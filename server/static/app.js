@@ -3034,9 +3034,11 @@ function apiOpt(opt) {
 function api(path, opt) {
   if (opt && opt.method && opt.method !== 'GET') dropCached();   // qualcosa cambia: le copie salvate non valgono piu'
   if (CENTRAL && !C.base) return Promise.reject(new Error('Scegli un server'));
+  var t0 = Date.now();
   return (CENTRAL ? cMediaKey(false).catch(function () {}) : Promise.resolve()).then(function () {
     return fetch(apiUrl(path), apiOpt(opt));
   }).then(function (r) {
+    if (APP && Date.now() - t0 > 1000) console.warn('[lag] api ' + path.split('?')[0] + ': ' + (Date.now() - t0) + ' ms');
     return r.json().catch(function () { return {}; }).then(function (j) {
       if (r.status === 503 && j.detail && !j.login && !/^\/auth\//.test(path) && !api.reloading) { api.reloading = true; location.reload(); }
       // Accesso scaduto (o password provvisoria da cambiare): si torna alla pagina di accesso
@@ -6519,11 +6521,19 @@ async function browsePage(id) {
 // ---------------------------------------------------------------- Riproduzione
 
 async function play(id, fromStart, at) {
+  // Un OK ripetuto mentre il video si prepara non apre un secondo player
+  if (Date.now() - (play.at || 0) < 2500) return;
+  play.at = Date.now();
+  // Subito un segno sul pulsante: il server puo' metterci un attimo a rispondere
+  var btn = document.activeElement;
+  var mark = btn && btn.classList && btn.classList.contains('btn');
+  if (mark) btn.classList.add('busy');
   var p;
   try { p = await api('/play/' + id); } catch (e) {
+    play.at = 0;
     if (e.data && e.data.missing) missingBox(e.data.missing); else toast(e.message);
     return;
-  }
+  } finally { if (mark) btn.classList.remove('busy'); }
   if (fromStart) p.start = 0;
   if (at > 0) p.start = at;
   // Il player dell'app TV si fa vivo col server con questo nome: dal telefono lo si comanda (Guarda su)
@@ -9477,6 +9487,28 @@ document.addEventListener('keydown', function (e) {
     else if (currentHash !== '#/home') history.back();
   }
 });
+
+// Nell'app: i tasti che arrivano a schermo dopo piu' di 300 ms finiscono nel registro di
+// Android (adb logcat -s BunkerPlex) con dove si perde il tempo: prima di arrivare alla
+// pagina (attesa), nel codice, o nel disegno. Anche i blocchi lunghi della pagina.
+if (APP && window.performance && performance.now) {
+  document.addEventListener('keydown', function (e) {
+    var t0 = performance.now(), late = keyLate(e), key = e.key || e.keyCode, page = currentHash;
+    setTimeout(function () {
+      var js = performance.now() - t0;
+      requestAnimationFrame(function () { requestAnimationFrame(function () {
+        var tot = late + performance.now() - t0;
+        if (tot > 300) console.warn('[lag] tasto ' + key + (e.repeat ? ' (tenuto)' : '') + ': attesa ' + Math.round(late) +
+          ' ms, codice ' + Math.round(js) + ' ms, a schermo ' + Math.round(tot) + ' ms ' + page);
+      }); });
+    }, 0);
+  }, true);
+  try {
+    new PerformanceObserver(function (l) {
+      l.getEntries().forEach(function (x) { if (x.duration > 200) console.warn('[lag] pagina bloccata ' + Math.round(x.duration) + ' ms ' + currentHash); });
+    }).observe({ entryTypes: ['longtask'] });
+  } catch (e) {}
+}
 
 document.addEventListener('keyup', function (e) {
   var key = e.key;
