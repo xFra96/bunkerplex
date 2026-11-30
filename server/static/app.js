@@ -3297,12 +3297,12 @@ function stars(x, short) {
   return short ? 'voto ' + n : '<span class="star">' + n + ' su 10</span>';
 }
 
-// Collegamento alla pagina IMDb del titolo, con il voto IMDb se c'e' (solo se la scheda ne ha l'id)
+// Etichetta IMDb col voto, se c'e' (solo se la scheda ne ha l'id). Non e' un link:
+// toccarla non deve far uscire dall'app.
 function imdbLink(x) {
   if (!/^tt\d+$/.test(x.imdb || '')) return '';
   var v = x.imdb_rating ? ' ' + x.imdb_rating.toFixed(1).replace('.', ',') : '';
-  return '<a class="tag f" href="https://www.imdb.com/title/' + x.imdb +
-    '/" target="_blank" rel="noopener" data-key="imdb">IMDb' + v + '</a>';
+  return '<span class="tag">IMDb' + v + '</span>';
 }
 
 // Badge della qualita' (4K, 1080p, 720p) in alto a sinistra sulla copertina
