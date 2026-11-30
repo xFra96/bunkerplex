@@ -3998,7 +3998,7 @@ try { castState.target = JSON.parse(localStorage.getItem('bp_cast_target')) || n
 function castOn() { return canCast() && !!castState.target; }
 
 function setCastTarget(d) {
-  castState.target = d ? { id: d.id, name: d.name, kind: d.kind } : null;
+  castState.target = d ? { id: d.id, name: d.name, kind: d.kind, wake: /si apre/.test(d.label || '') } : null;
   try {
     if (d) localStorage.setItem('bp_cast_target', JSON.stringify(castState.target));
     else localStorage.removeItem('bp_cast_target');
@@ -4090,8 +4090,17 @@ function castDevicePicker(id, at, done, r) {
       post('/cast/control', { device: old.device, action: 'stop' }).catch(function () {});
       if (!id) { id = old.item; at = old.position; }
     }
-    if (!id) { toast('Collegato a ' + d.name + ': scegli cosa guardare'); return; }
-    castSend(id, at, done);
+    if (id) { castSend(id, at, done); return; }
+    // La TV sta gia' guardando qualcosa: il telefono si aggancia e fa da telecomando
+    post('/cast/attach', { device: d.id }).then(function (r) {
+      if (r.session) {
+        castState.sessions = [r.session];
+        castState.had = true;
+        toast('Collegato a ' + d.name);
+        location.hash = '#/cast';
+        castPoll();
+      } else toast('Collegato a ' + d.name + ': scegli cosa guardare');
+    }, function () { toast('Collegato a ' + d.name + ': scegli cosa guardare'); castPoll(); });
   });
 }
 
@@ -4101,7 +4110,7 @@ async function castSend(id, at, done) {
   if (!t) return;
   if (Date.now() - (castSend.at || 0) < 2500) return;     // un tocco doppio manda un video solo
   castSend.at = Date.now();
-  toast('Mando il video a ' + t.name + '…');
+  toast(castState.target.wake ? 'Apro BunkerPlex su ' + t.name + '…' : 'Mando il video a ' + t.name + '…');
   var body = { device: t.id, item: +id, at: at === null || at === undefined ? null : at };
   if (t.kind === 'app') {
     // La TV con l'app apre anche i titoli degli amici: titolo e locandina li dice il telefono
@@ -4128,7 +4137,13 @@ async function castSend(id, at, done) {
 function castPoll() {
   clearTimeout(castState.timer);
   if (!canCast()) return;
-  api('/cast/status').then(function (r) {
+  // Collegato a una TV che non trasmette per te: se intanto ci si mette a guardare
+  // qualcosa (dal telecomando della TV o da un altro telefono) ti agganci da solo
+  var t = castState.target;
+  var hooked = t && castState.sessions.some(function (x) { return x.device === t.id; });
+  var check = t && !hooked && document.visibilityState === 'visible'
+    ? post('/cast/attach', { device: t.id }).catch(function () { return {}; }) : Promise.resolve({});
+  check.then(function () { return api('/cast/status'); }).then(function (r) {
     var was = castState.sessions.length;
     castState.sessions = r.sessions || [];
     if (was && !castState.sessions.length && castState.had) toast('Trasmissione finita');
@@ -4141,8 +4156,9 @@ function castPoll() {
     renderCastBar();
     renderCastRemote();
     if (castState.sessions.length) castState.timer = setTimeout(castPoll, location.hash === '#/cast' ? 1000 : 2000);
+    else if (castOn()) castState.timer = setTimeout(castPoll, 5000);
   }, function () {
-    if (castState.sessions.length) castState.timer = setTimeout(castPoll, 5000);
+    if (castState.sessions.length || castOn()) castState.timer = setTimeout(castPoll, 5000);
   });
 }
 
@@ -4365,10 +4381,17 @@ function tvName() {
   return 'TV' + (model && !/^(wv|K)$/.test(model) ? ' · ' + model : '');
 }
 
+// L'indirizzo della TV nella rete di casa (dall'app Android): il server la riconosce
+// tra i Chromecast e trasmette sempre con l'app
+function tvLanIp() {
+  if (tvLanIp.v === undefined) tvLanIp.v = APP && typeof tvApp.lanIp === 'function' ? String(callSafe(function () { return tvApp.lanIp(); }) || '') : '';
+  return tvLanIp.v === 'true' ? '' : tvLanIp.v;
+}
+
 function castListen() {
   if (!castId) return;
   if (document.visibilityState !== 'visible' || !auth || !auth.user || (CENTRAL && C.role === 'friend')) { setTimeout(castListen, 3000); return; }
-  post('/cast/app/poll', { id: castId, name: tvName(), source: 'web', state: 'idle' }).then(function (r) {
+  post('/cast/app/poll', { id: castId, name: tvName(), source: 'web', state: 'idle', ip: tvLanIp() }).then(function (r) {
     (r.commands || []).forEach(function (c) {
       if (c.cmd === 'load') { toast('Arriva dal telefono…'); play.at = 0; play(c.item, false, c.at); }
     });
@@ -7941,7 +7964,7 @@ function startPlayer(p) {
     var castBody = function (state) {
       var ai = 0;
       for (var i = 0; i < st.audios.length; i++) if (st.audios[i].index === st.audio) ai = i;
-      return { id: castId, name: tvName(), source: 'player', item: p.id,
+      return { id: castId, name: tvName(), source: 'player', item: p.id, title: p.title, subtitle: p.subtitle || '',
         state: state || (!st.loaded ? 'loading' : v.paused ? 'paused' : 'playing'),
         position: pos(), duration: dur(), audio: ai, sub: st.sub, volume: Math.round((v.muted ? 0 : v.volume) * 100),
         audios: st.audios.map(function (a) { return a.label; }), subs: p.subs.map(function (x) { return x.label; }) };

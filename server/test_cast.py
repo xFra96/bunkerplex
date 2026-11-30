@@ -13,7 +13,7 @@ class FakeTv:
     kind = "dlna"
 
     def __init__(self):
-        self.id, self.name, self.model = "dlna-1", "TV", ""
+        self.id, self.name, self.model, self.ip, self.udn = "dlna-1", "TV", "", "", ""
         self.loads, self.vol = [], 30
 
     def label(self):
@@ -99,6 +99,62 @@ class Telecomando(unittest.TestCase):
         self.assertEqual(r["volume"], 7)
         cast.control(1, tv.id, "volume", -5)
         self.assertEqual([c["cmd"] for c in tv.queue], ["load", "sub", "volume"])
+
+
+class SempreApp(unittest.TestCase):
+    """La TV con l'app: una voce sola, si usa l'app (aperta da qui se chiusa), ci si aggancia."""
+
+    def setUp(self):
+        cast._devices.clear()
+        cast._sessions.clear()
+        cast._app_ips.clear()
+        self.cc = FakeTv()
+        self.cc.id, self.cc.kind, self.cc.ip, self.cc.name = "cast-9", "chromecast", "192.168.1.9", "Salotto"
+        cast._devices[self.cc.id] = self.cc
+        self.launched = []
+        cast.setup(lambda: "192.168.1.5", media, lambda *a: False, lambda u, i: 0, self.launch)
+        self.user = {"id": 1}
+
+    def tearDown(self):
+        for s in list(cast._sessions.values()):
+            s.ended = True
+            s.wake.set()
+        cast._sessions.clear()
+
+    def poll(self, **kw):
+        body = {"id": "tv1", "name": "TV", "source": "player", "wait": 0}
+        body.update(kw)
+        asyncio.run(cast.app_poll(body, ip="192.168.1.9"))
+
+    def launch(self, ip):
+        self.launched.append(ip)
+        self.poll(source="web", state="idle")
+        return True
+
+    def test_una_voce_sola(self):
+        self.poll(source="web", state="idle")
+        devs = cast.devices()
+        self.assertEqual([(d["id"], d["name"], d["kind"]) for d in devs], [("app-tv1", "Salotto", "app")])
+
+    def test_app_chiusa_si_apre(self):
+        cast._app_ips.add("192.168.1.9")
+        self.assertEqual(cast.devices()[0]["label"], "App BunkerPlex · si apre da sola")
+        r = cast.start(self.user, "cast-9", 1, at=0)
+        self.assertEqual(self.launched, ["192.168.1.9"])
+        self.assertEqual(r["device"], "app-tv1")
+        self.assertEqual(self.cc.loads, [])           # niente cast classico
+
+    def test_senza_app_cast_classico(self):
+        r = cast.start(self.user, "cast-9", 1, at=0)
+        self.assertEqual(r["device"], "cast-9")
+        self.assertEqual(self.launched, [])
+
+    def test_aggancio(self):
+        self.poll(state="paused", item=7, position=300, duration=1000, title="Dune")
+        r = cast.attach(self.user, "cast-9")
+        self.assertEqual((r["device"], r["item"], r["state"], r["position"]), ("app-tv1", 7, "paused", 300))
+        self.assertEqual(cast.attach(self.user, "app-tv1")["device"], "app-tv1")     # gia' agganciato
+        self.assertEqual(cast.control(1, "app-tv1", "play")["device"], "app-tv1")
 
 
 if __name__ == "__main__":

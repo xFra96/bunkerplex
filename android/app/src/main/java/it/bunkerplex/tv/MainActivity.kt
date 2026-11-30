@@ -597,6 +597,11 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        /** Indirizzo di questo dispositivo nella rete di casa: la TV lo dice al server per
+         *  essere riconosciuta come la stessa del suo Chromecast (Trasmetti passa dall'app). */
+        @JavascriptInterface
+        fun lanIp(): String = Net.lanIp()
+
         /** Numero di versione di questa app: la pagina lo confronta con quello dell'APK sul PC. */
         @JavascriptInterface
         fun getVersion(): Int = PackageInfoCompat.getLongVersionCode(

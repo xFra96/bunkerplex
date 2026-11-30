@@ -334,6 +334,7 @@ class PlayerActivity : AppCompatActivity() {
     // che punto (la barra-telecomando del telefono lo mostra) e prende i comandi
     // (pausa, salto, stop, un altro titolo). La ripresa la salva lui, come sempre.
 
+    private val lanIp by lazy { Net.lanIp() }
     private var castId = ""
     private var castName = "TV"
     @Volatile private var castSnap = "{}"
@@ -359,6 +360,8 @@ class PlayerActivity : AppCompatActivity() {
         val out = JSONObject().put("id", castId).put("name", castName).put("source", "player")
             .put("state", state).put("item", data.optInt("id"))
             .put("position", realPosition() / 1000.0).put("duration", durationMs() / 1000.0)
+            .put("title", data.optString("title")).put("subtitle", data.optString("subtitle"))
+            .put("ip", lanIp)
         // Lingue, sottotitoli e volume: il telecomando sul telefono li mostra e li cambia
         try {
             if (transcoding) {

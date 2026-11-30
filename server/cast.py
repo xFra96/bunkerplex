@@ -44,7 +44,9 @@ DLNA_PATHS = ("/dmr", "/description.xml", "/rootDesc.xml", "/DeviceDescription.x
 CAST_PORT = 8009
 SCAN_EVERY = 600                     # la lista si ricontrolla da sola ogni 10 minuti
 
-_hooks = {"lan_ip": lambda: "", "media": None, "save": None, "next": None}
+_hooks = {"lan_ip": lambda: "", "media": None, "save": None, "next": None, "launch": None}
+_app_ips = set()                     # indirizzi dove e' stata vista l'app BunkerPlex (TV che ce l'hanno)
+APP_WAIT = 25                        # secondi per aspettare che l'app aperta da qui si faccia viva
 _devices = {}                        # id -> Dlna / Chromecast
 _scan = {"at": 0.0, "running": False, "error": ""}
 _scan_lock = threading.Lock()
@@ -57,15 +59,16 @@ class CastError(Exception):
     """Errore da mostrare cosi' com'e' (in italiano)."""
 
 
-def setup(lan_ip, media, save, next_item):
+def setup(lan_ip, media, save, next_item, launch=None):
     """Lo chiama app.py.
     lan_ip(): indirizzo del PC nella rete di casa.
     media(user, item_id, kind, audio=0, hint=None): dati del video per quel tipo di
       dispositivo (titolo, durata, come mandarlo: file originale o conversione,
       lingue audio e sottotitoli tra cui scegliere).
     save(user, item_id, pos, dur): salva la ripresa; True se il titolo e' finito.
-    next_item(user, item_id): l'episodio dopo (0 se non c'e')."""
-    _hooks.update(lan_ip=lan_ip, media=media, save=save, next=next_item)
+    next_item(user, item_id): l'episodio dopo (0 se non c'e').
+    launch(ip): apre l'app BunkerPlex sulla TV a quell'indirizzo (adb); True se ci riesce."""
+    _hooks.update(lan_ip=lan_ip, media=media, save=save, next=next_item, launch=launch)
 
 
 def _xml_text(root, name):
@@ -347,6 +350,7 @@ class AppTv:
     def __init__(self, cid, name):
         self.cid, self.name, self.model = cid, name, ""
         self.id = f"app-{cid}"
+        self.ip = ""                 # indirizzo nella rete di casa (per riconoscerla tra i Chromecast)
         self.queue = []
         self.state = {}
         self.seen = 0.0
@@ -406,7 +410,7 @@ class AppTv:
         pass
 
 
-async def app_poll(body, wait=2.0):
+async def app_poll(body, wait=2.0, ip=""):
     """La TV con l'app si fa viva: aggiorna cosa sta guardando e prende i comandi
     (aspettandoli fino a 'wait' secondi, cosi' arrivano subito)."""
     import asyncio
@@ -421,6 +425,11 @@ async def app_poll(body, wait=2.0):
             _devices[d.id] = d
         d.name = name
         d.seen = time.time()
+        if ip and ip != d.ip:
+            d.ip = ip
+            if ip not in _app_ips:
+                _app_ips.add(ip)
+                _remember()
         player = body.get("source") == "player"
         if player:
             # Il player che si chiude lo dice: da li' i comandi tornano alle pagine
@@ -432,7 +441,10 @@ async def app_poll(body, wait=2.0):
                        # Lingue e sottotitoli del player: il telecomando sul telefono li mostra
                        "audios": _labels(body.get("audios")), "audio": int(_num(body.get("audio"))),
                        "subs": _labels(body.get("subs")), "sub": int(_num(body.get("sub")) if body.get("sub") is not None else -1),
-                       "volume": None if body.get("volume") is None else int(_num(body.get("volume")))}
+                       "volume": None if body.get("volume") is None else int(_num(body.get("volume"))),
+                       # Cosa sta guardando, detto dalla TV (serve per agganciarsi dal telefono)
+                       "title": str(body.get("title") or "")[:200], "subtitle": str(body.get("subtitle") or "")[:200],
+                       "poster": str(body.get("poster") or "")[:500]}
     if body.get("wait") == 0:
         return []
     end = time.time() + wait
@@ -540,11 +552,106 @@ def scan_later(delay=20):
 
 
 def devices():
+    """L'elenco per il telefono. Una TV che ha l'app BunkerPlex compare una volta sola e
+    si usa sempre l'app (come le app di streaming): se e' aperta direttamente, se e' chiusa
+    la si apre da qui (vedi _wake_app). Il Chromecast «classico» resta per chi non ce l'ha."""
     with _lock:
-        return [{"id": d.id, "name": d.name, "kind": d.kind, "label": d.label(), "model": d.model,
-                 "busy": d.id in _sessions, "online": getattr(d, "online", True)}
-                for d in sorted(_devices.values(), key=lambda d: (not getattr(d, "online", True), d.name.lower()))
-                if d.kind != "app" or d.online]       # TV con l'app spenta o chiusa: non c'e'
+        apps = {d.ip: d for d in _devices.values() if isinstance(d, AppTv) and d.online and d.ip}
+        twins = {getattr(d, "ip", ""): d for d in _devices.values() if not isinstance(d, AppTv)}
+        out = []
+        for d in sorted(_devices.values(), key=lambda d: (not getattr(d, "online", True), d.name.lower())):
+            online = getattr(d, "online", True)
+            if isinstance(d, AppTv):
+                if not d.online:
+                    continue              # TV con l'app spenta o chiusa: c'e' il suo Chromecast, se ce l'ha
+                twin = twins.get(d.ip) if d.ip else None
+                out.append({"id": d.id, "name": twin.name if twin else d.name, "kind": "app",
+                            "label": "App BunkerPlex", "model": d.model, "online": True,
+                            "busy": d.id in _sessions, "playing": d.state.get("state") in ("playing", "paused")})
+                continue
+            if d.ip in apps:
+                continue                  # la stessa TV con l'app aperta: si usa l'app
+            app_inside = bool(d.ip in _app_ips and _hooks["launch"])
+            out.append({"id": d.id, "name": d.name, "kind": "app" if app_inside else d.kind,
+                        "label": "App BunkerPlex · si apre da sola" if app_inside else d.label(),
+                        "model": d.model, "busy": d.id in _sessions, "online": online})
+        return out
+
+
+def _app_at(ip):
+    with _lock:
+        return next((d for d in _devices.values() if isinstance(d, AppTv) and d.online and d.ip == ip), None)
+
+
+def _wake_app(ip):
+    """La TV a 'ip' ha l'app BunkerPlex: la si usa. Se e' chiusa la si apre (adb) e si
+    aspetta che si faccia viva. None se non si puo' (si trasmette allora col Chromecast)."""
+    if not ip or ip not in _app_ips:
+        return None
+    app = _app_at(ip)
+    if app:
+        return app
+    if not _hooks["launch"]:
+        return None
+    try:
+        if not _hooks["launch"](ip):
+            return None
+    except Exception as ex:
+        print("App sulla TV non aperta (Trasmetti):", repr(ex), flush=True)
+        return None
+    end = time.time() + APP_WAIT
+    while time.time() < end:
+        time.sleep(0.5)
+        app = _app_at(ip)
+        if app:
+            time.sleep(1.5)               # le pagine dell'app si mettono in ascolto
+            return app
+    return None
+
+
+def attach(user, device_id):
+    """Il telefono si collega a una TV: se sta gia' guardando qualcosa (avviato dalla TV
+    o da un altro telefono) il telefono si aggancia e fa da telecomando, senza
+    ricominciare il video. None se la TV non sta guardando niente."""
+    with _lock:
+        dev = _devices.get(device_id)
+    if not dev:
+        raise CastError("Dispositivo non trovato: premi «Cerca di nuovo»")
+    if not isinstance(dev, AppTv):
+        dev = _app_at(getattr(dev, "ip", "")) or dev
+    s = _sessions.get(dev.id)
+    if s:
+        return s.public()
+    if not isinstance(dev, AppTv) or not dev.online:
+        return None
+    st = dev.state
+    item = int(st.get("item") or 0)
+    if st.get("state") not in ("playing", "paused", "loading") or not item:
+        return None
+    s = Session(dev, user, item, _app_media(user, item, st))
+    s.state, s.position = st["state"], float(st.get("position") or 0)
+    s.duration = float(st.get("duration") or s.duration or 0)
+    s.seen_playing = True
+    with _lock:
+        if dev.id in _sessions:
+            return _sessions[dev.id].public()
+        _sessions[dev.id] = s
+    threading.Thread(target=_watch, args=(s,), daemon=True).start()
+    return s.public()
+
+
+def _app_media(user, item, st):
+    """Titolo e locandina di quello che guarda la TV con l'app (anche un titolo di un
+    amico: allora li dice la TV stessa)."""
+    hint = {"title": st.get("title") or "Sulla TV", "subtitle": st.get("subtitle") or "",
+            "duration": st.get("duration") or 0, "poster": st.get("poster") or ""}
+    try:
+        media = _hooks["media"](user, item, "app", 0, hint)
+    except Exception:
+        media = {"title": hint["title"], "subtitle": hint["subtitle"], "duration": hint["duration"],
+                 "seekable": True, "plan": {"mode": "direct"}, "poster_path": hint["poster"], "resume": 0}
+    media["item"] = item
+    return media
 
 
 # I dispositivi trovati si ricordano (data/cast.json): anche spenti restano in elenco
@@ -558,6 +665,8 @@ def _remember():
                         "rc": d.rc})
         else:
             out.append({"kind": "chromecast", "ip": d.ip, "name": d.name, "model": d.model, "udn": str(d.udn)})
+    # Le TV dove si e' vista l'app BunkerPlex: da li' in poi si trasmette con l'app
+    out += [{"kind": "app_ip", "ip": ip} for ip in sorted(_app_ips)]
     try:
         tmp = KNOWN.with_suffix(".tmp")
         tmp.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -573,6 +682,9 @@ def _load_known():
         return
     for x in saved if isinstance(saved, list) else []:
         try:
+            if x["kind"] == "app_ip":
+                _app_ips.add(x["ip"])
+                continue
             if x["kind"] == "dlna":
                 d = Dlna(x["ip"], x["name"], x.get("model") or "", x["control"], x.get("rc") or "")
             else:
@@ -666,6 +778,12 @@ def start(user, device_id, item_id, at=None, hint=None, like=None):
         dev = _devices.get(device_id)
     if not dev:
         raise CastError("Dispositivo non trovato: premi «Cerca di nuovo»")
+    # La TV ha l'app BunkerPlex: si passa sempre da lei (aperta da qui se serve).
+    # Senza app (o se non si apre) si trasmette col Chromecast / DLNA come prima.
+    if not isinstance(dev, AppTv) or not dev.online:
+        app = _wake_app(getattr(dev, "ip", ""))
+        if app:
+            dev, device_id = app, app.id
     media = _hooks["media"](user, item_id, dev.kind, 0, hint)
     media["item"] = item_id
     old = _sessions.get(device_id)
@@ -857,12 +975,8 @@ def _watch(s):
             continue                 # nel frattempo e' partito un altro video
         if len(res) > 3 and res[3] and res[3] != s.item and state != "stopped":
             # L'app sulla TV e' passata a un altro titolo (episodio dopo, scelto li'): si segue
-            try:
-                media = _hooks["media"](s.user, res[3], s.device.kind)
-                media["item"] = res[3]
-                s.item, s.media, s.duration = res[3], media, float(media.get("duration") or 0)
-            except Exception:
-                pass
+            media = _app_media(s.user, res[3], s.device.state)
+            s.item, s.media, s.duration = res[3], media, float(media.get("duration") or 0)
         if state in ("playing", "paused"):
             s.seen_playing = True
             s.state = state
