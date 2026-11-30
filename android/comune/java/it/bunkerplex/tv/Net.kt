@@ -130,6 +130,20 @@ object Net {
         return s
     }
 
+    /** L'indirizzo di questo dispositivo nella rete di casa ("" se non c'e'). */
+    fun lanIp(): String {
+        try {
+            for (ni in Collections.list(NetworkInterface.getNetworkInterfaces())) {
+                if (!ni.isUp || ni.isLoopback) continue
+                for (a in Collections.list(ni.inetAddresses)) {
+                    if (a is Inet4Address && a.isSiteLocalAddress) return a.hostAddress ?: ""
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return ""
+    }
+
     private fun localPrefixes(): List<String> {
         val out = mutableListOf<String>()
         try {
