@@ -6,6 +6,7 @@ import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Canvas
+import android.media.AudioManager
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
@@ -63,6 +64,7 @@ import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import androidx.media3.ui.SubtitleView
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 import kotlin.concurrent.thread
@@ -76,6 +78,11 @@ import kotlin.math.roundToInt
  */
 @OptIn(UnstableApi::class)
 class PlayerActivity : AppCompatActivity() {
+
+    companion object {
+        /** «Trasmetti» premuto nel player del telefono: {id, at} per la pagina, che apre la scelta della TV. */
+        @Volatile var castFrom: String? = null
+    }
 
     private lateinit var server: String
     private lateinit var playerView: PlayerView
@@ -349,9 +356,61 @@ class PlayerActivity : AppCompatActivity() {
             p.playWhenReady -> "playing"
             else -> "paused"
         }
-        return JSONObject().put("id", castId).put("name", castName).put("source", "player")
+        val out = JSONObject().put("id", castId).put("name", castName).put("source", "player")
             .put("state", state).put("item", data.optInt("id"))
             .put("position", realPosition() / 1000.0).put("duration", durationMs() / 1000.0)
+        // Lingue, sottotitoli e volume: il telecomando sul telefono li mostra e li cambia
+        try {
+            if (transcoding) {
+                out.put("audios", JSONArray(serverAudios)).put("audio", serverAudio)
+            } else {
+                val audios = trackList(C.TRACK_TYPE_AUDIO)
+                out.put("audios", JSONArray(audios.map { it.label }))
+                    .put("audio", audios.indexOfFirst { it.selected }.coerceAtLeast(0))
+            }
+            val texts = trackList(C.TRACK_TYPE_TEXT)
+            out.put("subs", JSONArray(texts.map { it.label })).put("sub", texts.indexOfFirst { it.selected })
+            val am = getSystemService(AUDIO_SERVICE) as AudioManager
+            val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            out.put("volume", am.getStreamVolume(AudioManager.STREAM_MUSIC) * 100 / max)
+        } catch (_: Exception) { }
+        return out
+    }
+
+    /** Volume della TV dal telefono: 'by' in centesimi (almeno un passo). */
+    private fun castVolume(by: Int) {
+        val am = getSystemService(AUDIO_SERVICE) as AudioManager
+        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val now = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+        var step = by * max / 100
+        if (step == 0 && by != 0) step = if (by > 0) 1 else -1
+        am.setStreamVolume(AudioManager.STREAM_MUSIC, (now + step).coerceIn(0, max), AudioManager.FLAG_SHOW_UI)
+    }
+
+    /** Lingua o sottotitoli scelti dal telefono (per posizione nell'elenco mandato). */
+    private fun castTrack(audio: Boolean, i: Int) {
+        if (audio) {
+            if (transcoding) {
+                if (i in serverAudios.indices && i != serverAudio) {
+                    serverTracks.getOrNull(i)?.let { rememberAudio(it.optString("title"), it.optString("lang"), it.optInt("channels")) }
+                    serverAudio = i
+                    open(data, realPosition(), true)
+                }
+            } else {
+                val audios = trackList(C.TRACK_TYPE_AUDIO)
+                audios.getOrNull(i)?.let {
+                    val f = it.group.getTrackFormat(it.index)
+                    rememberAudio(f.label, f.language, f.channelCount)
+                    selectTrack(C.TRACK_TYPE_AUDIO, it)
+                    showOsd("Audio: " + it.label, 2500)
+                }
+            }
+        } else {
+            val texts = trackList(C.TRACK_TYPE_TEXT)
+            selectTrack(C.TRACK_TYPE_TEXT, texts.getOrNull(i))
+            showOsd(if (i in texts.indices) "Sottotitoli: " + texts[i].label else "Sottotitoli disattivati", 2500)
+        }
+        castSnap = castState().toString()
     }
 
     private fun startCastLink() {
@@ -383,6 +442,9 @@ class PlayerActivity : AppCompatActivity() {
             "play" -> if (!p.playWhenReady) togglePlay()
             "seek" -> { jumpTo((c.optDouble("to", 0.0) * 1000).toLong()); showControls(Zone.BAR) }
             "stop" -> { report(false); finish() }
+            "volume" -> castVolume(c.optInt("by"))
+            "audio" -> castTrack(true, c.optInt("i"))
+            "sub" -> castTrack(false, c.optInt("i", -1))
             "load" -> {
                 val item = c.optInt("item")
                 if (item <= 0) return
@@ -1167,6 +1229,12 @@ class PlayerActivity : AppCompatActivity() {
             rowActions.add(action)
         }
         add("Audio e sottotitoli") { showAudioSubs() }
+        // Sul telefono: il video passa su una TV dal punto in cui sei (la pagina sceglie dove)
+        if (touch && data.optBoolean("can_cast", false)) add("Trasmetti") {
+            report(false)
+            castFrom = JSONObject().put("id", data.optInt("id")).put("at", realPosition() / 1000.0).toString()
+            finish()
+        }
         add("Velocità") { showSpeed() }
         val next = data.optInt("next", 0)
         val saga = data.optJSONObject("saga")
