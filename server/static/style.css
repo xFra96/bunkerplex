@@ -2026,3 +2026,12 @@ html.tv .gstatus { font-size: 1.15rem; margin-bottom: 1.8rem; }
 .secbox .secsec h2 { margin-top: 1.2rem; }
 .secpage .secsec:first-child h2 { margin-top: 0; }
 .secpage { text-align: left; }
+
+/* Trasmetti: sulla TV, i telefoni collegati; sul telecomando, quanti sono */
+#castremotes { position: fixed; top: 1.1rem; left: 50%; transform: translateX(-50%); z-index: 60; display: flex; align-items: center; gap: .45rem;
+  padding: .45rem .8rem; border-radius: 999px; background: var(--accent); color: var(--accent-ink, #fff);
+  font-size: 1.05rem; box-shadow: 0 4px 18px #0006; pointer-events: none; }
+#castremotes[hidden] { display: none; }
+#castremotes .ic { width: 1.35rem; height: 1.35rem; }
+.crdev .crcount { font-style: normal; font-size: .78rem; font-weight: 700; min-width: 1.3rem; height: 1.3rem; padding: 0 .35rem;
+  border-radius: 999px; background: var(--accent); color: var(--accent-ink, #fff); display: inline-flex; align-items: center; justify-content: center; }

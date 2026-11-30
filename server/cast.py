@@ -695,6 +695,43 @@ def attach(user, device_id, wake=False):
     return s.public()
 
 
+# I telefoni collegati a ogni TV (ce ne possono essere piu' d'uno a fare da telecomando):
+# id della TV -> {telefono: ultima volta che si e' fatto vivo}. La TV ne mostra il numero.
+REMOTE_TTL = 75          # col telefono in tasca la pagina si fa viva piu' di rado
+_remotes = {}
+
+
+def note_remote(device_id, client, bye=False):
+    """Il telefono 'client' e' collegato alla TV 'device_id' (o se ne va, con bye)."""
+    client = re.sub(r"[^A-Za-z0-9_-]", "", str(client or ""))[:40]
+    if not device_id or not client:
+        return
+    with _lock:
+        dev = _devices.get(device_id)
+    if dev is not None and not isinstance(dev, AppTv):
+        app = _app_at(getattr(dev, "ip", ""))     # la stessa TV con l'app aperta: conta li'
+        if app:
+            device_id = app.id
+    with _lock:
+        for k, m in _remotes.items():             # un telefono e' collegato a una TV sola
+            if k != device_id:
+                m.pop(client, None)
+        if bye:
+            _remotes.get(device_id, {}).pop(client, None)
+        else:
+            _remotes.setdefault(device_id, {})[client] = time.time()
+
+
+def remotes(device_id):
+    """Quanti telefoni sono collegati alla TV adesso."""
+    m = _remotes.get(device_id) or {}
+    now = time.time()
+    for c, t in list(m.items()):
+        if now - t > REMOTE_TTL:
+            m.pop(c, None)
+    return len(m)
+
+
 def device_for(device_id):
     """La voce dell'elenco a cui il telefono resta collegato: se nel frattempo l'app sulla
     stessa TV si e' aperta, quella dell'app (cosi' i comandi vanno all'app)."""
@@ -835,7 +872,8 @@ class Session:
                 "position": round(self.position, 1), "duration": round(self.duration or 0, 1),
                 "seekable": True, "error": self.error, "next": m.get("next_title") or "",
                 "next_item": m.get("next_item") or 0,
-                "audios": audios, "audio": audio, "subs": subs, "sub": sub, "volume": vol}
+                "audios": audios, "audio": audio, "subs": subs, "sub": sub, "volume": vol,
+                "remotes": remotes(self.device.id)}
 
 
 def start(user, device_id, item_id, at=None, hint=None, like=None):

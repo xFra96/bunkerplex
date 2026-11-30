@@ -88,6 +88,10 @@ class PlayerActivity : AppCompatActivity() {
     private lateinit var playerView: PlayerView
     private lateinit var titleView: TextView
     private lateinit var osd: TextView
+    /** Sulla TV: quanti telefoni fanno da telecomando (Trasmetti) */
+    private lateinit var remotesView: TextView
+    private var remotesN = 0
+    private val hideRemotes = Runnable { if (!shown) remotesView.visibility = View.GONE }
     private val prefs by lazy { getSharedPreferences("bunkerplex", MODE_PRIVATE) }
 
     private var player: ExoPlayer? = null
@@ -425,7 +429,10 @@ class PlayerActivity : AppCompatActivity() {
         thread {
             while (castOn) {
                 try {
-                    val cmds = JSONObject(Net.post(url, castSnap, 8000)).optJSONArray("commands")
+                    val res = JSONObject(Net.post(url, castSnap, 8000))
+                    val n = res.optInt("remotes", remotesN)
+                    if (n != remotesN) runOnUiThread { showRemotes(n) }
+                    val cmds = res.optJSONArray("commands")
                     if (cmds != null && cmds.length() > 0) {
                         runOnUiThread { for (i in 0 until cmds.length()) castCommand(cmds.getJSONObject(i)) }
                     }
@@ -435,6 +442,22 @@ class PlayerActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    /** Un telefono si collega o se ne va: per qualche secondo (e con i comandi aperti)
+     *  si vede quanti telefoni fanno da telecomando. */
+    private fun showRemotes(n: Int) {
+        val was = remotesN
+        remotesN = n
+        handler.removeCallbacks(hideRemotes)
+        if (n <= 0) {
+            remotesView.visibility = View.GONE
+            if (was > 0) showOsd("Telefono scollegato", 2500)
+            return
+        }
+        remotesView.text = if (n == 1) "1 telefono collegato" else "$n telefoni collegati"
+        remotesView.visibility = View.VISIBLE
+        handler.postDelayed(hideRemotes, 6000)
     }
 
     private fun castCommand(c: JSONObject) {
@@ -664,6 +687,21 @@ class PlayerActivity : AppCompatActivity() {
         val osdParams = FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
         osdParams.bottomMargin = dp(70)
         root.addView(osd, osdParams)
+
+        remotesView = TextView(this)
+        remotesView.setTextColor(Color.WHITE)
+        remotesView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+        remotesView.typeface = Typeface.DEFAULT_BOLD
+        remotesView.setPadding(dp(16), dp(7), dp(16), dp(7))
+        remotesView.background = GradientDrawable().apply {
+            setColor(Color.rgb(26, 127, 69))
+            cornerRadius = dp(40).toFloat()
+        }
+        remotesView.visibility = View.GONE
+        root.addView(remotesView, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply {
+            topMargin = dp(24)
+            rightMargin = dp(side())
+        })
         setContentView(root)
         if (touch) setupTouch(root)
     }
@@ -1176,6 +1214,7 @@ class PlayerActivity : AppCompatActivity() {
             controls.animate().alpha(1f).setDuration(160).start()
             shade.animate().alpha(1f).setDuration(160).start()
             osd.visibility = View.GONE
+            if (remotesN > 0) remotesView.visibility = View.VISIBLE
         }
         placeFloats()
         // Accende cio' che e' scelto (barra o bottone della fila): senza, il telecomando
@@ -1187,6 +1226,8 @@ class PlayerActivity : AppCompatActivity() {
     private fun hideControls() {
         if (!shown) return
         shown = false
+        handler.removeCallbacks(hideRemotes)
+        remotesView.visibility = View.GONE
         controls.animate().alpha(0f).setDuration(220).withEndAction {
             if (!shown) controls.visibility = View.INVISIBLE
         }.start()

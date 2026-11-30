@@ -11691,7 +11691,10 @@ async def cast_app_poll(request: Request):
         if cast.same_lan(cand, cast_lan_ip()):
             ip = cand
             break
-    return {"commands": await cast.app_poll(body, ip=ip)}
+    cmds = await cast.app_poll(body, ip=ip)
+    # Quanti telefoni fanno da telecomando a questa TV: la TV mostra l'icona col numero
+    cid = re.sub(r"[^A-Za-z0-9_-]", "", str(body.get("id") or ""))[:40]
+    return {"commands": cmds, "remotes": cast.remotes(f"app-{cid}")}
 
 
 @app.post("/api/cast/attach")
@@ -11708,8 +11711,12 @@ async def cast_attach(request: Request):
 
 
 @app.get("/api/cast/status")
-def cast_status():
-    return {"sessions": cast.status(cast_user()["id"])}
+def cast_status(device: str = "", client: str = "", bye: int = 0):
+    u = cast_user()
+    # Il telefono collegato a una TV lo dice a ogni controllo: la TV sa quanti telefoni ha
+    if device and client:
+        cast.note_remote(device, client, bool(bye))
+    return {"sessions": cast.status(u["id"])}
 
 
 @app.api_route("/api/cast/media/{ticket}/{rest:path}", methods=["GET", "HEAD"])
