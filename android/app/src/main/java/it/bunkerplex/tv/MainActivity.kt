@@ -12,9 +12,12 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.content.Intent
 import android.graphics.Color
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
@@ -35,6 +38,7 @@ import androidx.core.content.pm.PackageInfoCompat
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
@@ -70,6 +74,14 @@ class MainActivity : AppCompatActivity() {
     }
     private var clearHistoryOnLoad = false
     private var cameFromPlayer = false
+    private var lastPlay = 0L
+
+    /** Le richieste della pagina al server di casa, fuori dal filo della pagina. */
+    private val lanPool = Executors.newCachedThreadPool()
+
+    /** Perche' BunkerPlex con l'account non si e' aperto (lo mostra setup.html). */
+    @Volatile
+    private var loadError = ""
     private var onSetup = false
     private var onTvInstall = false
 
@@ -182,11 +194,13 @@ class MainActivity : AppCompatActivity() {
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                 if (!request.isForMainFrame) return
+                if (Build.VERSION.SDK_INT >= 23) loadError = error.description?.toString() ?: ""
                 if (onAppSettings) appSettingsOffline() else if (!onSetup) lost()
             }
 
             @Deprecated("Usato solo dalle versioni vecchie di Android")
             override fun onReceivedError(view: WebView, errorCode: Int, description: String?, failingUrl: String?) {
+                loadError = description ?: ""
                 if (onAppSettings) appSettingsOffline() else if (!onSetup) lost()
             }
 
@@ -267,6 +281,15 @@ class MainActivity : AppCompatActivity() {
     private val isTelevision by lazy {
         (getSystemService(UI_MODE_SERVICE) as? UiModeManager)?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION ||
             packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+    }
+
+    /** true se il dispositivo e' su Wi-Fi o cavo: solo li' un server di casa si puo' cercare. */
+    private fun onLocalNetwork(): Boolean {
+        if (Build.VERSION.SDK_INT < 23) return true
+        val cm = getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
     }
 
     /** La pagina di partenza: sempre BunkerPlex con l'account (la PWA centrale), sul
@@ -510,6 +533,7 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         try { unregisterReceiver(installResult) } catch (_: Exception) {}
         Notices.changed = null
+        lanPool.shutdownNow()
         web.destroy()
         super.onDestroy()
     }
@@ -523,6 +547,17 @@ class MainActivity : AppCompatActivity() {
         fun lanFetch(method: String, url: String, headers: String, body: String?): String =
             LanProxy.fetch(method, url, headers, body, cloudHost)
 
+        /** Come lanFetch ma senza fermare la pagina: la risposta arriva in window.bpLanDone(id, json).
+         *  «Guarda su» tiene aperta di continuo una richiesta di 2 secondi: con lanFetch il
+         *  telecomando rispondeva con secondi di ritardo. */
+        @JavascriptInterface
+        fun lanFetchAsync(id: String, method: String, url: String, headers: String, body: String?) {
+            val n = id.toLongOrNull() ?: return
+            lanPool.execute {
+                val out = LanProxy.fetch(method, url, headers, body, cloudHost)
+                js("window.bpLanDone&&bpLanDone($n,${JSONObject.quote(out)})")
+            }
+        }
 
         /** Apre un indirizzo nel browser del dispositivo (Google non accetta l'accesso
          *  dentro le finestre delle app). */
@@ -544,6 +579,10 @@ class MainActivity : AppCompatActivity() {
             val chosen = try { org.json.JSONObject(json).optString("server_base") } catch (_: Exception) { "" }
             val base = chosen.ifEmpty { null } ?: active ?: server ?: return
             runOnUiThread {
+                // OK premuto due volte di fila: un player solo
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastPlay < 2000) return@runOnUiThread
+                lastPlay = now
                 cameFromPlayer = true
                 startActivity(
                     Intent(this@MainActivity, PlayerActivity::class.java)
@@ -738,7 +777,16 @@ class MainActivity : AppCompatActivity() {
         fun tvClose() = runOnUiThread { if (web.canGoBack()) web.goBack() else showHome() }
 
         @JavascriptInterface
-        fun resetServer() = runOnUiThread { showSetup(false) }
+        fun resetServer() = runOnUiThread {
+            // Su rete mobile non c'e' nessun server di casa da cercare: si resta sulla pagina
+            if (onLocalNetwork()) showSetup(false)
+        }
+
+        @JavascriptInterface
+        fun onLan(): Boolean = onLocalNetwork()
+
+        @JavascriptInterface
+        fun loadError(): String = loadError
 
         /** Dalla ricerca del server: BunkerPlex con l'account. */
         @JavascriptInterface

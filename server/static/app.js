@@ -19,7 +19,8 @@ var TV = APP && !PHONE_APP;          // true dentro l'app su Android TV
 // Dentro l'app Android la pagina https dell'account non puo' chiedere niente in http al
 // server di casa (i WebView recenti lo bloccano come contenuto misto): chiede allora
 // <questa pagina>/__lan/<ip:porta>/..., e l'app lo gira in http al server (LanProxy.kt).
-// Le GET le prende l'app da sola; le altre passano dal ponte lanFetch.
+// Le GET le prende l'app da sola; le altre passano dal ponte lanFetchAsync (lanFetch nelle
+// app di prima: e' sincrono, la pagina resta ferma finche' il server non risponde).
 var LAN_VIA_APP = APP && typeof tvApp.lanFetch === 'function' && location.protocol === 'https:'
   ? location.origin + '/__lan/' : '';
 function lanUrl(u) {
@@ -29,6 +30,11 @@ function lanUrl(u) {
 if (LAN_VIA_APP) {
   (function () {
     var real = window.fetch.bind(window);
+    var waiting = {};
+    window.bpLanDone = function (id, text) {
+      var done = waiting[id];
+      if (done) { delete waiting[id]; done(text); }
+    };
     window.fetch = function (input, opt) {
       var url = typeof input === 'string' ? input : '';
       var method = ((opt && opt.method) || 'GET').toUpperCase();
@@ -39,12 +45,24 @@ if (LAN_VIA_APP) {
       else if (src) for (var k in src) if (Object.prototype.hasOwnProperty.call(src, k)) h[k] = src[k];
       var body = opt && opt.body != null ? String(opt.body) : null;
       return new Promise(function (ok, ko) {
-        setTimeout(function () {
+        function done(text) {
           var r;
-          try { r = JSON.parse(tvApp.lanFetch(method, url, JSON.stringify(h), body)); } catch (e) { ko(new TypeError('Failed to fetch')); return; }
+          try { r = JSON.parse(text); } catch (e) { ko(new TypeError('Failed to fetch')); return; }
           if (!r.status) { ko(new TypeError(r.error || 'Failed to fetch')); return; }
           var empty = r.status === 204 || r.status === 304;
           ok(new Response(empty ? null : (r.body || ''), { status: r.status, headers: r.headers || {} }));
+        }
+        if (typeof tvApp.lanFetchAsync === 'function') {
+          var id = Math.floor(Math.random() * 1e8);
+          waiting[id] = done;
+          try { tvApp.lanFetchAsync(String(id), method, url, JSON.stringify(h), body); }
+          catch (e) { delete waiting[id]; ko(new TypeError('Failed to fetch')); }
+          return;
+        }
+        setTimeout(function () {
+          var text;
+          try { text = tvApp.lanFetch(method, url, JSON.stringify(h), body); } catch (e) { text = ''; }
+          done(text);
         }, 0);
       });
     };
@@ -1609,8 +1627,14 @@ async function cAppPage() {
 
 // Nell'app Android senza servizio account (niente Internet): la ricerca del server
 // sulla rete di casa, con l'indirizzo da scrivere solo se non lo trova
+// Un intoppo solo (rete mobile che cambia, telefono appena sveglio) non basta: si riprova.
 function cOffline() {
-  if (APP && tvApp.resetServer && !cOffline.done) { cOffline.done = true; tvApp.resetServer(); }
+  if (!(APP && tvApp.resetServer) || cOffline.done || cOffline.busy) return;
+  cOffline.busy = true;
+  setTimeout(function () {
+    fetch('/', { cache: 'no-store' }).then(function () { cOffline.busy = false; },
+      function () { cOffline.busy = false; cOffline.done = true; tvApp.resetServer(); });
+  }, 4000);
 }
 
 // ---- La TV entra dal telefono
