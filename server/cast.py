@@ -554,6 +554,22 @@ def scan(force=False):
             _scan["running"] = False
 
 
+def available():
+    """Ci sono TV a cui trasmettere? Risponde subito con quello che si sa (l'icona
+    Trasmetti compare solo se si'); se la lista e' vecchia la ricontrolla in sottofondo."""
+    if not _scan["running"] and (not _scan["at"] or time.time() - _scan["at"] >= SCAN_EVERY):
+        _scan["running"] = True
+
+        def run():
+            try:
+                scan()
+            except Exception as ex:
+                _scan["running"] = False
+                print("Ricerca TV per «Guarda su» non riuscita:", repr(ex), flush=True)
+        threading.Thread(target=run, daemon=True).start()
+    return any(d["online"] for d in devices())
+
+
 def scan_later(delay=20):
     """Prima ricerca poco dopo l'avvio del server, cosi' la lista e' gia' pronta."""
     with _lock:

@@ -3991,7 +3991,7 @@ function castBtn(id) {
   return canCast() && !castOn() && id ? '<button class="btn f" data-act="cast" data-arg="' + id + '" data-key="cast">' + IC.cast + 'Guarda su…</button>' : '';
 }
 
-var castState = { sessions: [], timer: 0, dragging: false, had: false, target: null };
+var castState = { sessions: [], timer: 0, dragging: false, had: false, target: null, avail: false };
 try { castState.target = JSON.parse(localStorage.getItem('bp_cast_target')) || null; } catch (e) { /* niente */ }
 
 // La TV a cui il telefono e' collegato (null: nessuna, i video partono qui)
@@ -4015,13 +4015,30 @@ function castKindIcon(kind) {
 function renderCastButton() {
   var b = document.querySelector('#activity .castbtn');
   if (!b) return;
-  b.hidden = !canCast() || !auth || !auth.user;
   var on = castOn();
+  // Come nelle app di streaming: l'icona c'e' solo se in casa c'e' una TV a cui trasmettere
+  b.hidden = !canCast() || !auth || !auth.user || !(on || castState.sessions.length || castState.avail);
   b.classList.toggle('on', on);
   b.setAttribute('aria-label', on ? 'Collegato a ' + castState.target.name : 'Trasmetti su una TV');
   b.title = on ? 'Collegato a ' + castState.target.name : 'Trasmetti';
   if (!b.innerHTML) b.innerHTML = IC.cast;
 }
+
+// Ogni 30 s (con l'app in primo piano) chiede al server se c'e' qualche TV accesa
+function castAvail() {
+  clearTimeout(castAvail.t);
+  castAvail.t = setTimeout(castAvail, 30000);
+  if (!canCast() || !auth || !auth.user || document.visibilityState !== 'visible') return;
+  api('/cast/available').then(function (r) { return !!r.any; }, function (e) {
+    return !/404|non trovat/i.test(e.message || '') && castState.avail;   // server vecchio: niente icona
+  }).then(function (any) {
+    if (any === castState.avail) return;
+    castState.avail = any;
+    renderCastButton();
+  });
+}
+setTimeout(castAvail, 1500);
+document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') castAvail(); });
 
 function castMenu() {
   if (!castOn()) { castPick(null, null); return; }
@@ -4067,6 +4084,8 @@ function castPick(id, at, done) {
 
 function castDevicePicker(id, at, done, r) {
   var devs = r.devices || [];
+  castState.avail = devs.some(function (d) { return d.online; });
+  renderCastButton();
   var cur = castState.target ? castState.target.id : '';
   var opts = devs.map(function (d) {
     return { value: d.id, label: d.name, count: d.online ? castKindIcon(d.kind) + (d.busy ? ' · sta trasmettendo' : '') : 'spenta o non raggiungibile' };
