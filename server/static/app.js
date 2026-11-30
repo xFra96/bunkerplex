@@ -2078,13 +2078,16 @@ function cgPoll() {
   setTimeout(step, 1500);
 }
 
+// L'app Android (telefono o TV) apre Google nel browser del dispositivo
+function gInBrowser() { return APP && typeof tvApp.openUrl === 'function'; }
+
 function cgStatus(g) {
   var el = document.getElementById('gstatus');
   if (!el) return;
   var kind = g.note ? 'warn' : g.seen ? 'ok' : '';
   el.className = 'gstatus' + (kind ? ' ' + kind : '');
   el.lastChild.textContent = g.note ? 'Non riuscito: ' + g.note
-    : g.seen ? 'Scegli il tuo account nella finestra di Google' : 'Apro Google…';
+    : g.seen ? 'Scegli il tuo account nella finestra di Google' : gInBrowser() ? 'Google si apre nel browser…' : 'Apro Google…';
 }
 
 function cGooglePage(g) {
@@ -2230,6 +2233,7 @@ function cPkActions() {
     cgreopen: function () {
       var g = cache.cg;
       if (!g) return;
+      if (gInBrowser()) { tvApp.openUrl(g.url); return; }
       var w = window.open(g.url, '_blank');
       if (!w) location.href = g.url;
     },
@@ -2915,15 +2919,19 @@ function cActions() {
       } catch (e) { toast(e.message); }
     },
     cgoogle: async function () {
-      var win = window.open('about:blank', '_blank');
+      // Nell'app Android Google va aperto nel browser del telefono: dentro l'app non
+      // accetta l'accesso (e la finestra nuova la' non esiste: restava lo schermo nero)
+      var app = gInBrowser();
+      var win = app ? null : window.open('about:blank', '_blank');
       try {
         var L = cache.cLogin, typed = fieldValue('lname').trim();
         var hint = L && L.email.indexOf('@') > 0 ? L.email : typed.indexOf('@') > 0 ? typed : '';
-        var r = await cloud('POST', '/google/start', { device: pkLabel(), kind: 'browser', hint: hint,
-          back: location.origin + location.pathname + '#/home' });
+        var r = await cloud('POST', '/google/start', app ? { device: pkLabel(), kind: 'phone', hint: hint }
+          : { device: pkLabel(), kind: 'browser', hint: hint, back: location.origin + location.pathname + '#/home' });
         cgSet({ poll: r.poll, url: r.url, at: Date.now(), ttl: r.ttl || 600, seen: false, note: '' });
         C.error = '';
-        if (win) win.location.href = r.url;
+        if (app) tvApp.openUrl(r.url);
+        else if (win) win.location.href = r.url;
         else { location.href = r.url; return; }        // finestre bloccate: Google qui, poi si torna
         render();
         cgPoll();
