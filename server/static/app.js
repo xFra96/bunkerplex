@@ -1587,18 +1587,48 @@ async function cServersPage() {
       '<button class="btn primary f" data-act="caccept" data-arg="' + f.id + '" data-key="cacc-' + f.id + '">Accetta</button></div>';
   }).join('');
   var sent = friends.filter(function (f) { return f.status === 'sent'; }).map(function (f) { return esc(f.username); });
-  return { html: authShell('<h1>Cosa guardi oggi?</h1><p class="authsub">Scegli il server: i tuoi e quelli dei tuoi amici</p>' + reachLegend(kinds) +
-    (C.error ? '<p class="authnote">' + esc(C.error) + '</p>' : '') + req +
-    (list.length ? '' : '<p class="authnote">Nessun server nel tuo account. Installa BunkerPlex su un PC, entra lì con il tuo account e premi «Collega al mio account».</p>') +
-    srvGrid([{ title: 'I tuoi server', cards: mine,
-      tool: !kids && (mine.length || same.length) ? '<button class="srvtool f" data-act="cedit" data-key="cedit">' + (cache.cEdit ? 'Fatto' : 'Personalizza') + '</button>' : '' }]
-      .concat(same, [{ title: 'Amici', cards: cache.cEdit ? [] : theirs, extra: cache.cEdit ? '' : add }]),
+  // Senza un server tuo si parte dagli amici: il server serve solo per condividere i tuoi film
+  var ownNone = !mine.length && !same.length;
+  var welcome = !ownNone || theirs.length || req ? ''
+    : '<p class="authnote">' + (TVLOGIN
+      ? 'Con BunkerPlex guardi i film e le serie dei tuoi amici. Aggiungili dal telefono o dal PC: i loro server compaiono qui da soli.'
+      : 'Con BunkerPlex guardi i film e le serie dei tuoi amici. Aggiungi un amico con il nome del suo account: quando accetta, i suoi server compaiono qui.') + '</p>';
+  var share = ownNone && !TVLOGIN && !kids
+    ? '<p class="authnote">Vuoi condividere i tuoi film? Installa BunkerPlex su un PC, entra lì con il tuo account e premi «Collega al mio account».</p>' : '';
+  var friendsSec = { title: 'Amici', cards: cache.cEdit ? [] : theirs, extra: cache.cEdit ? '' : add };
+  var mineSecs = [{ title: 'I tuoi server', cards: mine,
+    tool: !kids && (mine.length || same.length) ? '<button class="srvtool f" data-act="cedit" data-key="cedit">' + (cache.cEdit ? 'Fatto' : 'Personalizza') + '</button>' : '' }].concat(same);
+  cPollServers();
+  return { html: authShell('<h1>Cosa guardi oggi?</h1><p class="authsub">' + (ownNone ? 'I server dei tuoi amici' : 'Scegli il server: i tuoi e quelli dei tuoi amici') + '</p>' + reachLegend(kinds) +
+    (C.error ? '<p class="authnote">' + esc(C.error) + '</p>' : '') + req + welcome +
+    srvGrid(ownNone ? [friendsSec] : mineSecs.concat([friendsSec]),
       mine.length + theirs.length + same.reduce(function (n, g) { return n + g.cards.length; }, 0)) +
-    (sent.length ? '<p class="authnote">In attesa di risposta: ' + sent.join(', ') + '</p>' : '') +
+    (sent.length ? '<p class="authnote">In attesa di risposta: ' + sent.join(', ') + '</p>' : '') + share +
     '<div class="srvfoot"><button class="authlink f" data-act="crefresh" data-key="crefresh">Aggiorna l\'elenco</button>' +
+    (TVLOGIN ? '' : '<a class="authlink f" href="#/tv" data-key="ctvlink">Collega una TV</a>') +
     (C.profiles && C.profiles.length > 1 ? '<a class="authlink f" href="#/chi" data-key="cwho">Cambia profilo</a>' : '') + cAppLink() +
     (TVLOGIN ? '' : '<a class="authlink f" href="#/sicurezza" data-key="csec">Sicurezza dell\'accesso</a>') +
     '<button class="authlink f" data-act="logout" data-key="clogout">Esci da ' + esc(C.user ? C.user.username : '') + '</button></div>', 'grid'), mount: srvMount };
+}
+
+// Mentre si guarda l'elenco dei server: ogni 30 secondi si richiede al servizio, cosi'
+// un amico che accetta (o un server che si accende) compare da solo. Non mentre si scrive.
+function cServersSig(list) {
+  return JSON.stringify([(list || []).map(function (s) { return [s.sid, s.online, s.role, s.owner && s.owner.id]; }),
+    (C.friends || []).map(function (f) { return [f.id, f.status]; })]);
+}
+function cPollServers() {
+  clearTimeout(cache.cSrvPoll);
+  cache.cSrvPoll = setTimeout(function () {
+    // Solo sull'elenco: da un'altra pagina (sicurezza, app...) ci si ferma, l'elenco riparte da se'
+    if (!CENTRAL || !C.token || C.base || ['', '#', '#/', '#/home'].indexOf(location.hash) < 0) return;
+    if (document.hidden || cache.cAdd || cache.cEdit) { cPollServers(); return; }
+    var before = cServersSig(C.list);
+    cServers(true).then(function (list) {
+      if (C.base) return;
+      if (cServersSig(list) !== before) render(); else cPollServers();
+    }, function () { cPollServers(); });
+  }, 30000);
 }
 
 // Le impostazioni dell'app (#/app), dall'accesso e dalla scelta del server: servono
@@ -1623,6 +1653,63 @@ async function cAppPage() {
   return authShell('<a class="authlink f" href="#/home" data-act="cappback" data-key="cappback" data-autofocus>‹ Indietro</a>' +
     '<h1>Impostazioni dell\'app</h1><p class="authsub">Valgono solo su ' + (TV ? 'questa TV' : 'questo dispositivo') +
     ', anche senza entrare in un server. Quelle di un server (raccolte, amici, aggiornamenti del server) stanno nelle sue Impostazioni.</p>' + app + notes, true);
+}
+
+// Gli amici dell'account, da ospite sul server di un amico (chi non ha un server suo,
+// o lo guarda da li'): parlano solo col servizio account, mai col server aperto.
+async function cFriendsArea() {
+  var r;
+  try { r = await cloud('GET', '/friends'); } catch (e) {
+    return settingsShell('friends', 'Amici', '', '<div class="panel"><p>' + esc(e.message) + '</p></div>');
+  }
+  var list = r.friends || [];
+  C.friends = list;
+  var row = function (f, right, small) {
+    return '<div class="folder"><div class="where"><b>' + esc(f.username) + '</b><small>' + small + '</small></div>' + right + '</div>';
+  };
+  var received = list.filter(function (f) { return f.status === 'received'; }).map(function (f) {
+    return row(f, '<button class="btn primary f" style="margin-right:.5rem" data-act="caccept" data-arg="' + f.id + '" data-key="cf-ok-' + f.id + '">Accetta</button>' +
+      '<button class="btn f" data-act="cdecline" data-arg="' + f.id + '" data-key="cf-no-' + f.id + '">Rifiuta</button>', 'vuole essere tuo amico');
+  }).join('');
+  var friends = list.filter(function (f) { return f.status === 'ok'; }).map(function (f) {
+    var n = (f.servers || []).length;
+    var small = n ? 'condivide ' + (n === 1 ? esc(f.servers[0].name || 'un server') : n + ' server') : 'per ora non condivide server';
+    return row(f, '<button class="btn danger f" data-act="cunfriend" data-arg="' + f.id + ':' + esc(f.username) + '" data-key="cf-del-' + f.id + '">Togli</button>', small);
+  }).join('');
+  var sent = list.filter(function (f) { return f.status === 'sent'; }).map(function (f) {
+    return row(f, '<button class="btn f" data-act="cdecline" data-arg="' + f.id + '" data-key="cf-undo-' + f.id + '">Annulla</button>', 'richiesta mandata: aspetta che accetti');
+  }).join('');
+  return settingsShell('friends', 'Amici',
+    'Guardi le raccolte dei tuoi amici direttamente dai loro server, da ogni dispositivo dove entri. Un server tuo serve solo per condividere i tuoi film.',
+    '<div class="panel"><h2>I tuoi amici</h2>' +
+    (received ? '<div class="lib"><div class="head"><div class="name"><b>Richieste da accettare</b></div></div>' + received + '</div>' : '') +
+    (friends ? '<div class="lib">' + friends + '</div>' : '<p>Ancora nessun amico.</p>') +
+    (sent ? '<div class="lib"><div class="head"><div class="name"><b>In attesa</b></div></div>' + sent + '</div>' : '') +
+    (TVLOGIN ? '<p class="kvnote">Gli amici si aggiungono dal telefono o dal PC: qui li accetti.</p>'
+      : '<label class="flabel" for="afname">Aggiungi un amico: il nome del suo account BunkerPlex</label>' +
+        '<div class="inline"><input class="field f" id="afname" data-key="afname" data-enter="caddsend" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="32" placeholder="Nome dell\'account">' +
+        '<button class="btn primary f" data-act="caddsend" data-key="caddsend">Manda la richiesta</button></div>') +
+    '<p class="kvnote">Vuoi che anche loro vedano i tuoi film? Installa BunkerPlex su un PC, entra con il tuo account e collegalo: poi accendi la condivisione con gli amici.</p></div>');
+}
+
+// L'account da ospite sul server di un amico: password, sicurezza, TV, uscita. Tutto
+// col servizio account: il server dell'amico non conosce la tua password.
+function cGuestAccountArea(u) {
+  var owner = auth.owner || 'un amico';
+  var who = '<div class="panel who">' + face(u.name, 'big') +
+    '<div class="whotext"><h2>' + esc(u.name) + '</h2>' +
+    '<p>Il tuo account · ospite sul server di ' + esc(owner) + '</p>' +
+    '<p class="kvnote">Qui vedi quello che ' + esc(owner) + ' condivide con gli amici. Visti e ripresa dei suoi titoli restano sul suo server.</p></div></div>';
+  var tv = TVLOGIN ? '' : '<div class="panel"><h2>Collega una TV</h2><p>Sulla TV compare un codice: scrivilo qui e la TV entra con il tuo account. ' +
+    'Non serve un server tuo: la TV vede gli stessi server degli amici.</p>' +
+    '<div class="actions"><a class="btn primary f" href="#/tv" data-key="totv">Collega una TV</a></div></div>';
+  var access = TVLOGIN ? '' : '<div class="panel"><h2>Accesso</h2><div class="actions">' +
+    (C.user && C.user.no_password ? '' : '<a class="btn f" href="#/password" data-key="pwchange">Cambia password</a>') +
+    '<a class="btn f" href="#/sicurezza" data-key="gsec">Sicurezza dell\'accesso</a></div></div>';
+  var leave = '<div class="panel"><h2>Su questo dispositivo</h2><div class="actions">' +
+    '<a class="btn f" href="#/server" data-key="gsrv">Cambia server</a>' +
+    '<button class="btn f" data-act="logout" data-key="logout">Esci</button></div></div>';
+  return settingsShell('account', 'Account', '', who + tv + access + leave);
 }
 
 // Nell'app Android senza servizio account (niente Internet): la ricerca del server
@@ -3005,7 +3092,7 @@ function cActions() {
       if (!name) { toast('Scrivi il nome dell\'account del tuo amico'); return; }
       try {
         var r = await cloud('POST', '/friends', { username: name });
-        toast(r.status === 'ok' ? 'Ora tu e ' + r.username + ' siete amici' : 'Richiesta mandata a ' + r.username + ': quando accetta, i suoi server compaiono qui');
+        toast(r.status === 'ok' ? 'Ora tu e ' + r.username + ' siete amici' : 'Richiesta mandata a ' + r.username + ': quando accetta, i suoi server compaiono nell\'elenco');
         cache.cAdd = false;
         C.list = null;
         render();
@@ -3021,6 +3108,12 @@ function cActions() {
     },
     cdecline: async function (id) {
       try { await cloud('DELETE', '/friends/' + id); C.list = null; render(); } catch (e) { toast(e.message); }
+    },
+    cunfriend: function (arg) {
+      var i = arg.indexOf(':'), id = arg.slice(0, i), name = arg.slice(i + 1);
+      confirmBox('Togliere ' + name + ' dai tuoi amici? Non vedrete più le raccolte l\'uno dell\'altro.', 'Sì, togli', function () {
+        cloud('DELETE', '/friends/' + id).then(function () { C.list = null; render(); }, function (e) { toast(e.message); });
+      });
     }
   };
 }
@@ -4613,6 +4706,8 @@ function syncState() {
   var u = auth && auth.user;
   if (!u) return null;
   if (!u.linked) return { state: 'local', text: 'Solo su questo PC' };
+  // Ospite sul server di un amico: qui non si sincronizza niente, e va bene cosi'
+  if (u.guest) return { state: 'ok', text: 'Ospite di ' + (auth.owner || 'un amico') };
   if (u.must_change) return { state: 'warn', text: 'Scegli la tua password per sincronizzare' };
   if (!u.online) return { state: 'warn', text: 'Ridai la password per sincronizzare' };
   if (auth.offline) {
@@ -4708,16 +4803,27 @@ function showSecret(title, name, pass, label) {
 // - Sottotitoli stanno in «Schede e sottotitoli»; sulla TV il QR per il telefono in «Collegamento e visione».
 // Le vecchie pagine (#/settings/subtitles, #/settings/apps sulla TV) rimandano a quelle nuove.
 // Ogni voce: [area, nome, gruppo]
+// Entrato come ospite sul server di un amico (vede solo quello che condivide)
+function guestHere() {
+  return !!(auth && auth.user && auth.user.guest);
+}
+
 function settingsAreas() {
   var out = [];
+  var guest = guestHere();
   if (auth && auth.user) out.push(['account', 'Account', 'account']);
-  // Dal telefono o dal PC: il codice che mostra la TV (le TV dicono «Impostazioni → Collega una TV»)
-  if (auth && auth.user && !auth.user.guest && !TVLOGIN) out.push(['tvlink', 'Collega una TV', 'account']);
-  out.push(['friends', 'Amici', 'account']);
+  // Dal telefono o dal PC: il codice che mostra la TV (le TV dicono «Impostazioni → Collega una TV»).
+  // Con l'account (PWA centrale) anche da ospite sul server di un amico: la TV entra nell'account,
+  // non nel server (chi non ha un server suo la collega da qui)
+  if (auth && auth.user && (!guest || CENTRAL) && !TVLOGIN) out.push(['tvlink', 'Collega una TV', 'account']);
+  if (!guest || CENTRAL) out.push(['friends', 'Amici', 'account']);
   if (adminHere()) out.push(['admin', 'Amministrazione', 'account']);
-  out.push(['libraries', 'Raccolte', 'server'], ['catalog', 'Schede e sottotitoli', 'server'],
-    ['pcs', 'PC e dispositivi', 'server'], ['updates', 'Aggiorna server', 'server'],
-    ['device', 'Collegamento e visione', 'device']);
+  // Da ospite il server e' di un amico: raccolte, schede, PC e aggiornamenti non sono cose sue
+  if (!guest) {
+    out.push(['libraries', 'Raccolte', 'server'], ['catalog', 'Schede e sottotitoli', 'server'],
+      ['pcs', 'PC e dispositivi', 'server'], ['updates', 'Aggiorna server', 'server']);
+  }
+  out.push(['device', 'Collegamento e visione', 'device']);
   if (APP) out.push(['app', appLabel(), 'device']);
   if (noticesLinked() && !TV) out.push(['notices', 'Notifiche', 'device']);
   if (!APP) out.push(['apps', 'App per TV e telefono', 'others']);
@@ -4900,7 +5006,7 @@ function settingsRows(i, u, sh) {
       desc: 'Su questo PC, senza account', value: auth.cloud ? 'Entra con un account' : s.text, state: '' });
   }
   // Dal telefono o dal PC: la TV mostra un codice, qui si scrive (anche Samsung e LG)
-  if (auth && auth.user && !auth.user.guest && !TVLOGIN) {
+  if (auth && auth.user && (!guestHere() || CENTRAL) && !TVLOGIN) {
     rows.push({ area: 'tvlink', href: '#/tv', label: 'Collega una TV', desc: 'Scrivi il codice che vedi sulla TV, anche Samsung e LG', value: '', state: '' });
   }
   var off = 0, films = 0, series = 0, away = 0;
@@ -4962,6 +5068,16 @@ function settingsRows(i, u, sh) {
   if (!APP) {
     rows.push({ area: 'apps', label: 'App per TV e telefono',
       desc: 'Da questo server: installa sulla TV, app sul telefono', value: '', state: '' });
+  }
+  if (guestHere()) {
+    // Ospite: niente voci del server dell'amico; gli amici sono quelli dell'account
+    var serverOnly = ['libraries', 'catalog', 'pcs', 'updates', 'friends'];
+    rows = rows.filter(function (r) { return serverOnly.indexOf(r.area) < 0; });
+    if (CENTRAL) {
+      var asked = (C.friends || []).filter(function (f) { return f.status === 'received'; }).length;
+      rows.push({ area: 'friends', label: 'Amici', desc: 'Aggiungi amici e guarda le loro raccolte',
+        value: asked ? (asked === 1 ? '1 richiesta' : asked + ' richieste') : '', state: asked ? 'warn' : '' });
+    }
   }
   return rows;
 }
@@ -5416,6 +5532,7 @@ async function settingsArea(area) {
 
   // Amici: chi sono, le richieste, la qualita' dei loro video
   if (area === 'friends') {
+    if (guestHere() && CENTRAL) return cFriendsArea();
     var sh = res[3];
     if (!sh) return settingsShell('friends', 'Amici', '', '<div class="panel"><p>La condivisione con gli amici non risponde in questo momento.</p></div>');
     var af = auth.cloud ? await api('/account-friends').catch(function () { return null; }) : null;
@@ -6152,6 +6269,7 @@ function noticeLabel(kind) {
 
 function accountArea(i) {
   var u = auth.user, s = syncState();
+  if (u.guest && CENTRAL) return cGuestAccountArea(u);
   var many = (auth.profiles || []).length > 1;
   var who = claimPanel() + '<div class="panel who">' + face(u.name, 'big') +
     '<div class="whotext"><h2>' + esc(u.name) + '</h2>' +
@@ -8818,6 +8936,15 @@ var actions = {
     if (naming && !name) { toast('Scegli il tuo nome'); return; }
     if (!old || !pw) { toast('Scrivi la password attuale e quella nuova'); return; }
     if (pw !== fieldValue('pnew2')) { toast('Le due password nuove non sono uguali'); return; }
+    // Ospite sul server di un amico: la password e' dell'account, si cambia nel servizio
+    if (CENTRAL && C.token && guestHere() && !forced) {
+      if (pw.length < 8) { toast('Almeno 8 caratteri'); return; }
+      toast('Salvo…');
+      Promise.all([cVerifier(C.user.username, old), cVerifier(C.user.username, pw)]).then(function (v) {
+        return cloud('POST', '/password', { verifier: v[0], new_verifier: v[1] });
+      }).then(function () { toast('Password cambiata'); history.back(); }, function (e) { toast(e.message); });
+      return;
+    }
     toast('Salvo…');
     post('/auth/password', naming ? { old: old, new: pw, name: name } : { old: old, new: pw }).then(function (r) {
       toast(naming ? 'Fatto, ' + name + '! Ora crea il tuo profilo' : 'Password cambiata');
