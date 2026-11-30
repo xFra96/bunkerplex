@@ -1216,7 +1216,8 @@ body.casting .rows { padding-bottom: calc(46vh + 7rem); }
 /* Icona «Trasmetti» in alto: piena e verde quando il telefono e' collegato a una TV */
 .actbtn.castbtn { padding: 0; width: 2.5rem; }
 .actbtn.castbtn .ic { width: 1.35rem; height: 1.35rem; }
-.actbtn.castbtn.on { background: var(--accent); color: var(--accent-ink, #fff); }
+.actbtn.castbtn.on, .actbtn.castbtn.on:focus, body:not(.kb) .actbtn.castbtn.on:focus { background: var(--accent); color: var(--accent-ink, #fff); }
+body.kb .actbtn.castbtn.on:focus { box-shadow: 0 0 0 3px var(--ink); }
 
 /* Telecomando a tutto schermo (#/cast) */
 .castremote {
