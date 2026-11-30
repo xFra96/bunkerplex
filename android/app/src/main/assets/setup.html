@@ -40,6 +40,14 @@
     <p>BunkerPlex con l'account non si apre (niente Internet?): cerco il PC con BunkerPlex sulla rete di casa.</p>
   </div>
 
+  <div id="nonet" hidden>
+    <h1>BunkerPlex non si collega</h1>
+    <p>Controlla la connessione a Internet, poi riprova. Se usi una VPN o un blocco pubblicità, prova a spegnerlo.</p>
+    <p class="err" id="why"></p>
+    <div class="row"><button class="f primary" id="again">Riprova</button></div>
+    <div class="row"><button class="f" id="appset2">Impostazioni dell'app</button></div>
+  </div>
+
   <div id="manual" hidden>
     <h1 id="mtitle">Server non trovato</h1>
     <p>Scrivi l'indirizzo del PC. Lo trovi nella finestra che si apre quando avvii BunkerPlex sul PC
@@ -72,6 +80,17 @@ function showManual(title, error) {
   if (saved && !$('addr').value) $('addr').value = saved.replace(/^https?:\/\//, '').replace(/:32500$/, '');
   $('connect').focus();
 }
+// Rete mobile: un indirizzo di casa da scrivere non servirebbe a niente
+function noLan() { return !!(app && app.onLan && !app.onLan()); }
+function showNoNet() {
+  $('searching').hidden = true;
+  $('manual').hidden = true;
+  $('nonet').hidden = false;
+  var why = app.loadError ? app.loadError() : '';
+  $('why').textContent = why ? 'Errore: ' + why : '';
+  $('again').focus();
+}
+function central() { if (app && app.openCentral) app.openCentral(); }
 function search() {
   showSearching();
   if (app) app.discover(); else setTimeout(setupNotFound, 800);
@@ -93,7 +112,10 @@ window.setupError = function (url) {
 
 $('connect').addEventListener('click', connect);
 $('retry').addEventListener('click', search);
-$('central').addEventListener('click', function () { if (app && app.openCentral) app.openCentral(); });
+$('central').addEventListener('click', central);
+$('again').addEventListener('click', central);
+window.addEventListener('online', central);     // tornata la rete: si riapre da solo
+$('appset2').addEventListener('click', function () { if (app && app.openAppSettings) app.openAppSettings(); });
 // Versione, aggiornamento e notifiche dell'app: con qualunque server, o nessuno
 $('appset').addEventListener('click', function () { if (app && app.openAppSettings) app.openAppSettings(); });
 $('addr').addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.keyCode === 13) connect(); });
@@ -115,7 +137,9 @@ document.addEventListener('keydown', function (e) {
 // Anche quando il server salvato non risponde (es. il PC ha cambiato indirizzo) rifa' la scansione
 // da solo; se non trova nulla resta il campo per scrivere l'indirizzo a mano.
 var offline = location.hash === '#offline';
-if (location.hash === '#manual') {
+if (noLan()) {
+  showNoNet();
+} else if (location.hash === '#manual') {
   showManual('Indirizzo del server', '');
   $('addr').focus();
 } else if (offline) {
