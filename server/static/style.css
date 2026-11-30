@@ -1211,6 +1211,60 @@ body.casting .rows { padding-bottom: calc(46vh + 7rem); }
   #castbar .cctl .pbtn:not(.main):not([data-cast="stop"]) { display: none; }
 }
 
+#castbar .cinfo { cursor: pointer; }
+
+/* Icona «Trasmetti» in alto: piena e verde quando il telefono e' collegato a una TV */
+.actbtn.castbtn { padding: 0; width: 2.5rem; }
+.actbtn.castbtn .ic { width: 1.35rem; height: 1.35rem; }
+.actbtn.castbtn.on { background: var(--accent); color: var(--accent-ink, #fff); }
+
+/* Telecomando a tutto schermo (#/cast) */
+.castremote {
+  --p-ink: var(--ink); position: relative; min-height: calc(100vh - 2rem); max-width: 34rem; margin: 0 auto;
+  display: flex; flex-direction: column; align-items: stretch; gap: 1.1rem; padding: 1rem 0 2rem;
+}
+.castremote::before {
+  content: ""; position: fixed; inset: 0; z-index: -1; background: var(--crbg, none) center / cover no-repeat;
+  filter: blur(40px) brightness(.35); transform: scale(1.2);
+}
+.crtop { display: flex; align-items: center; gap: .6rem; }
+.crtop .pbtn { width: 2.6rem; height: 2.6rem; font-size: 1.3rem; }
+.crdev { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; gap: .45rem; color: var(--accent-text); font-weight: 700; }
+.crdev span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.crdev .ic { flex: none; width: 1.2rem; height: 1.2rem; }
+.crart { display: flex; justify-content: center; }
+.crart img { width: min(62vw, 16rem); aspect-ratio: 2 / 3; object-fit: cover; border-radius: .7rem; box-shadow: 0 1rem 3rem #000c; }
+.crart .cicon { font-size: 5rem; color: var(--accent-text); padding: 3rem 0; }
+.crinfo { text-align: center; display: flex; flex-direction: column; gap: .2rem; }
+.crinfo b { font-size: 1.35rem; }
+.crinfo span { color: var(--ink); opacity: .85; }
+.crinfo small { color: var(--ink2); font-size: .88rem; }
+.crline { display: flex; flex-direction: column; gap: .3rem; }
+.crseek { width: 100%; accent-color: var(--accent-text); }
+.crtimes { display: flex; justify-content: space-between; color: var(--ink2); font-size: .85rem; font-variant-numeric: tabular-nums; }
+.crctl { display: flex; justify-content: center; align-items: center; gap: 1.6rem; }
+.crctl .pbtn { width: 3.6rem; height: 3.6rem; font-size: 1.9rem; }
+.crctl .pbtn.main { width: 4.6rem; height: 4.6rem; font-size: 1.8rem; background: var(--ink); color: var(--bg); }
+.crrow { display: flex; flex-wrap: wrap; justify-content: center; gap: .6rem; }
+.crbtn {
+  display: inline-flex; align-items: center; gap: .5rem; padding: .6rem 1rem; border-radius: 999px;
+  background: #ffffff14; color: var(--ink); font-weight: 600; font-size: .92rem;
+}
+.crbtn .ic { width: 1.15rem; height: 1.15rem; }
+.crbtn:hover { background: #ffffff24; }
+.crbtn[disabled] { opacity: .4; }
+.crvol { display: inline-flex; align-items: center; gap: .2rem; padding: 0 .3rem; border-radius: 999px; background: #ffffff14; }
+.crvol .pbtn { width: 2.4rem; height: 2.4rem; font-size: 1.15rem; }
+.crvol .num { min-width: 3.6rem; text-align: center; font-size: .88rem; color: var(--ink2); }
+.crempty { text-align: center; display: flex; flex-direction: column; align-items: center; gap: .8rem; padding: 3rem 1rem; }
+.crempty > .ic { width: 4rem; height: 4rem; color: var(--accent-text); }
+.crempty p { color: var(--ink2); max-width: 24rem; }
+body.crem #activity, body.crem #rail .railitem[data-key="nav-settings"] { display: none; }
+.castremote { padding-left: var(--pad); padding-right: var(--pad); }
+.crvol .num { display: inline-flex; align-items: center; justify-content: center; gap: .3rem; }
+.crvol .num .ic { width: 1rem; height: 1rem; }
+.crvol .pbtn { font-weight: 700; font-size: 1.4rem; }
+
 /* ---------- Impostazioni: niente filetti né barrette, più leggibili ---------- */
 .settings .stitle { font-size: 2.4rem; font-weight: 800; letter-spacing: -.025em; }
 .vchip { border-left: 0; }

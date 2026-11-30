@@ -11510,9 +11510,16 @@ def tmdb_art(name, w=342):
     return f"https://image.tmdb.org/t/p/w{w}/{m.group(2)}" if m else ""
 
 
-def cast_media(user, item_id, kind):
+def cast_media(user, item_id, kind, audio=0, hint=None):
     if item_id >= FRIEND_BASE:
-        raise cast.CastError("«Guarda su» per ora funziona con i tuoi titoli, non con quelli degli amici")
+        if kind != "app" or not hint:
+            raise cast.CastError("I titoli degli amici si possono mandare solo a una TV con l'app BunkerPlex")
+        # La TV con l'app lo apre da se' (come dal telefono): qui bastano titolo e locandina
+        h = hint if isinstance(hint, dict) else {}
+        return {"title": str(h.get("title") or "")[:200], "subtitle": str(h.get("subtitle") or "")[:200],
+                "duration": float(h.get("duration") or 0), "size": 0, "mime": "video/mp4", "ext": ".mp4",
+                "seekable": True, "plan": {"mode": "direct"}, "poster": "",
+                "poster_path": str(h.get("poster") or "")[:500], "resume": 0, "next_title": "", "next_item": 0}
     tok = CURRENT.set(user)
     con = db()
     try:
@@ -11541,6 +11548,18 @@ def cast_media(user, item_id, kind):
             ok = (ext in (".mp4", ".m4v", ".webm") and (h264 or vc in ("vp8", "vp9"))
                   and ac in ("aac", "mp3", "opus", "vorbis", ""))
             plan = {"mode": "direct"} if ok else {"mode": "transcode", "vcopy": 1 if h264 else 0, "aout": "aac"}
+        audios, subs = [], []
+        if kind != "app":
+            # Lingue e sottotitoli tra cui scegliere dal telecomando del telefono. Una
+            # lingua diversa dalla prima: la TV legge solo quella predefinita del file,
+            # quindi l'audio si converte (il video resta quello originale se si puo').
+            audios = [a["label"] + (f" ({a['title']})" if a.get("title") else "") for a in audio_tracks(r["path"])]
+            subs = [x["label"] for x in play_info(con, r)["subs"]]
+            if 0 < audio < len(audios):
+                plan = ({"mode": "transcode", "vcopy": 1, "aout": "ac3"} if kind == "dlna"
+                        else {"mode": "transcode", "vcopy": 1 if h264 else 0, "aout": "aac"})
+            if plan["mode"] == "transcode":
+                plan["audio"] = audio if 0 <= audio < len(audios) else 0
         direct = plan["mode"] == "direct"
         nxt = next_episode(con, r)
         return {
@@ -11551,6 +11570,7 @@ def cast_media(user, item_id, kind):
             "poster": tmdb_art(poster), "poster_path": img_url(poster) or "",
             "resume": 0 if r["watched"] else float(r["position"] or 0),
             "next_title": f"S{nxt['season']} · E{nxt['episode']}" if nxt else "",
+            "next_item": nxt["id"] if nxt else 0, "audios": audios, "subs": subs,
         }
     finally:
         con.close()
@@ -11615,7 +11635,7 @@ async def cast_start(request: Request):
     at = body.get("at")
     try:
         return await in_thread(cast.start, u, str(body.get("device") or ""), int(body.get("item") or 0),
-                               None if at is None else float(at))
+                               None if at is None else float(at), body.get("hint"))
     except cast.CastError as ex:
         raise HTTPException(400, str(ex))
 
@@ -11649,6 +11669,9 @@ def cast_media_file(ticket: str, rest: str, request: Request):
     tk = cast.ticket(ticket)
     if not tk:
         raise HTTPException(404)
+    sm = re.match(r"sub/(\d{1,3})/(\d{1,6})/sub\.(vtt|srt)$", rest)
+    if sm:
+        return cast_sub(tk, int(sm.group(1)), float(sm.group(2)), sm.group(3))
     plan = tk["plan"]
     direct = plan["mode"] == "direct"
     dlna = {"contentFeatures.dlna.org": cast.dlna_flags(direct), "transferMode.dlna.org": "Streaming"}
@@ -11661,11 +11684,40 @@ def cast_media_file(ticket: str, rest: str, request: Request):
         else:
             m = re.match(r"(\d+)/", rest)
             resp = run_transcode(tk["item"], float(m.group(1)) if m else 0.0,
-                                 plan["vcopy"], 0, aout=plan["aout"])
+                                 plan["vcopy"], plan.get("audio", 0), aout=plan["aout"])
     finally:
         CURRENT.reset(tok)
     resp.headers.update(dlna)
     return resp
+
+
+def vtt_to_srt(text):
+    """Da WebVTT a SRT, per le TV DLNA (le Samsung leggono solo SRT)."""
+    out, n = [], 0
+    for block in re.split(r"\n\s*\n", text.replace("\r\n", "\n")):
+        lines = [x for x in block.strip("\n").split("\n") if x.strip()]
+        at = next((i for i, x in enumerate(lines) if "-->" in x), -1)
+        if at < 0:
+            continue
+        a, b = [t.strip().split(" ")[0] for t in lines[at].split("-->")[:2]]
+        fix = lambda t: (t if t.count(":") == 2 else "00:" + t).replace(".", ",")
+        n += 1
+        out.append(f"{n}\n{fix(a)} --> {fix(b)}\n" + "\n".join(lines[at + 1:]))
+    return "\n\n".join(out) + "\n"
+
+
+def cast_sub(tk, index, offset, fmt):
+    """Il sottotitolo scelto dal telecomando, per la TV senza app (aperto, col biglietto)."""
+    tok = CURRENT.set(tk["user"])
+    try:
+        resp = subs(tk["item"], index, offset)
+    finally:
+        CURRENT.reset(tok)
+    text = bytes(resp.body).decode("utf-8")
+    cors = {"Access-Control-Allow-Origin": "*"}       # il Chromecast lo legge dal suo lettore web
+    if fmt == "srt":
+        return Response(vtt_to_srt(text), media_type="application/x-subrip; charset=utf-8", headers=cors)
+    return Response(text, media_type="text/vtt; charset=utf-8", headers=cors)
 
 
 class UIFiles(StaticFiles):

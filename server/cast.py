@@ -35,6 +35,7 @@ from xml.etree import ElementTree as ET
 KNOWN = Path(os.environ.get("DATA_DIR", "/data")) / "cast.json"
 
 AVT = "urn:schemas-upnp-org:service:AVTransport:1"
+RC = "urn:schemas-upnp-org:service:RenderingControl:1"
 # Porte dove le TV DLNA espongono la descrizione del "renderer" (9197, 7676: Samsung;
 # 49152-49155: la libreria UPnP piu' diffusa) e dove risponde il Chromecast (8009)
 DLNA_PORTS = (9197, 7676, 49152, 49153, 49154, 49155)
@@ -59,8 +60,9 @@ class CastError(Exception):
 def setup(lan_ip, media, save, next_item):
     """Lo chiama app.py.
     lan_ip(): indirizzo del PC nella rete di casa.
-    media(user, item_id, kind): dati del video per quel tipo di dispositivo
-      (titolo, durata, come mandarlo: file originale o conversione).
+    media(user, item_id, kind, audio=0, hint=None): dati del video per quel tipo di
+      dispositivo (titolo, durata, come mandarlo: file originale o conversione,
+      lingue audio e sottotitoli tra cui scegliere).
     save(user, item_id, pos, dur): salva la ripresa; True se il titolo e' finito.
     next_item(user, item_id): l'episodio dopo (0 se non c'e')."""
     _hooks.update(lan_ip=lan_ip, media=media, save=save, next=next_item)
@@ -84,22 +86,23 @@ def _get(url, timeout=3.0):
 class Dlna:
     kind = "dlna"
 
-    def __init__(self, ip, name, model, control):
+    def __init__(self, ip, name, model, control, rc=""):
         self.ip, self.name, self.model, self.control = ip, name, model, control
+        self.rc = rc                 # RenderingControl: il volume (non tutte le TV lo danno)
         self.id = f"dlna-{ip}"
 
     def label(self):
         return "TV · DLNA"
 
-    def _soap(self, action, args=(), timeout=8.0):
+    def _soap(self, action, args=(), timeout=8.0, service=AVT, url=None):
         body = ('<?xml version="1.0" encoding="utf-8"?>'
                 '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" '
                 's:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body>'
-                f'<u:{action} xmlns:u="{AVT}"><InstanceID>0</InstanceID>'
+                f'<u:{action} xmlns:u="{service}"><InstanceID>0</InstanceID>'
                 + "".join(f"<{k}>{html.escape(str(v), quote=False)}</{k}>" for k, v in args)
                 + f"</u:{action}></s:Body></s:Envelope>")
-        req = urllib.request.Request(self.control, data=body.encode("utf-8"), headers={
-            "Content-Type": 'text/xml; charset="utf-8"', "SOAPACTION": f'"{AVT}#{action}"',
+        req = urllib.request.Request(url or self.control, data=body.encode("utf-8"), headers={
+            "Content-Type": 'text/xml; charset="utf-8"', "SOAPACTION": f'"{service}#{action}"',
             "User-Agent": "BunkerPlex"})
         try:
             with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -153,6 +156,15 @@ class Dlna:
                  "STOPPED": "stopped", "NO_MEDIA_PRESENT": "stopped"}.get(t, "loading")
         return state, secs(_xml_text(p, "RelTime")), secs(_xml_text(p, "TrackDuration"))
 
+    def volume(self, delta):
+        """Alza o abbassa il volume della TV (delta in centesimi); ritorna il nuovo."""
+        if not self.rc:
+            raise CastError("Questa TV non lascia cambiare il volume da qui: usa il suo telecomando")
+        now = _xml_text(self._soap("GetVolume", [("Channel", "Master")], 4, RC, self.rc), "CurrentVolume")
+        vol = max(0, min(100, int(now or 0) + int(delta)))
+        self._soap("SetVolume", [("Channel", "Master"), ("DesiredVolume", vol)], 4, RC, self.rc)
+        return vol
+
     def close(self):
         pass
 
@@ -165,14 +177,19 @@ def didl(url, media):
     dur = f' duration="{hms(media["duration"])}.000"' if media.get("duration") else ""
     poster = (f"<upnp:albumArtURI>{html.escape(media['poster'])}</upnp:albumArtURI>"
               if media.get("poster") else "")
+    # Sottotitoli: le Samsung li prendono da qui (sec:CaptionInfoEx), in SRT
+    sub = media.get("sub_url") or ""
+    caption = (f'<sec:CaptionInfoEx sec:type="srt">{html.escape(sub)}</sec:CaptionInfoEx>'
+               f'<res protocolInfo="http-get:*:text/srt:*">{html.escape(sub)}</res>' if sub else "")
     return ('<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" '
             'xmlns:dc="http://purl.org/dc/elements/1.1/" '
             'xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" '
-            'xmlns:dlna="urn:schemas-dlna-org:metadata-1-0/">'
+            'xmlns:dlna="urn:schemas-dlna-org:metadata-1-0/" '
+            'xmlns:sec="http://www.sec.co.kr/">'
             '<item id="1" parentID="0" restricted="1">'
             f"<dc:title>{html.escape(media['title'])}</dc:title>"
             "<upnp:class>object.item.videoItem.movie</upnp:class>" + poster +
-            f'<res protocolInfo="{info}"{size}{dur}>{html.escape(url)}</res>'
+            f'<res protocolInfo="{info}"{size}{dur}>{html.escape(url)}</res>' + caption +
             "</item></DIDL-Lite>")
 
 
@@ -192,20 +209,27 @@ def _dlna_at(ip, port):
             continue
         if "MediaRenderer" not in _xml_text(root, "deviceType"):
             continue
-        control = ""
+        control, rc = "", ""
         for svc in root.iter():
-            if svc.tag.rsplit("}", 1)[-1] == "service" and _xml_text(svc, "serviceType").startswith(
-                    "urn:schemas-upnp-org:service:AVTransport"):
+            if svc.tag.rsplit("}", 1)[-1] != "service":
+                continue
+            st = _xml_text(svc, "serviceType")
+            if st.startswith("urn:schemas-upnp-org:service:AVTransport"):
                 control = _xml_text(svc, "controlURL")
+            elif st.startswith("urn:schemas-upnp-org:service:RenderingControl"):
+                rc = _xml_text(svc, "controlURL")
         if not control:
             continue
         maker = _xml_text(root, "manufacturer")
         if "sonos" in maker.lower():       # casse: niente video
             return None
         base_url = _xml_text(root, "URLBase") or base
+
+        def full(u):
+            return urllib.parse.urljoin(base_url + "/", u) if u else ""
         return Dlna(ip, _xml_text(root, "friendlyName") or f"TV {ip}",
                     " ".join(x for x in (maker.split()[0] if maker else "", _xml_text(root, "modelName")) if x),
-                    urllib.parse.urljoin(base_url + "/", control.lstrip("/") if not control.startswith("/") else control))
+                    full(control), full(rc))
     return None
 
 
@@ -243,11 +267,16 @@ class Chromecast:
 
     def load(self, url, media, start):
         mc = self._media()
+        sub = {}
+        if media.get("sub_url"):
+            # Una traccia di testo sola (quella scelta), accesa subito
+            sub = {"subtitles": media["sub_url"], "subtitles_lang": media.get("sub_lang") or "it",
+                   "subtitles_mime": "text/vtt", "subtitle_id": 1}
         mc.play_media(url, media["mime"], title=media["title"], thumb=media.get("poster") or None,
                       current_time=start if media["seekable"] and start > 5 else None,
                       stream_type="BUFFERED" if media["seekable"] else "LIVE",
                       metadata={"metadataType": 0, "title": media["title"],
-                                "subtitle": media.get("subtitle") or ""})
+                                "subtitle": media.get("subtitle") or ""}, **sub)
         mc.block_until_active(timeout=20)
 
     def pause(self):
@@ -264,6 +293,14 @@ class Chromecast:
             self._media().stop()
         finally:
             self.close()
+
+    def volume(self, delta):
+        cc = self._connect()
+        now = cc.status.volume_level if cc.status else 0.5
+        try:
+            return round(cc.set_volume(max(0.0, min(1.0, now + delta / 100))) * 100)
+        except Exception:
+            raise CastError(f"«{self.name}» non ha cambiato il volume")
 
     def status(self):
         if self._cc is None:
@@ -343,6 +380,21 @@ class AppTv:
     def stop(self):
         self._push({"cmd": "stop"})
 
+    def volume(self, delta):
+        self._push({"cmd": "volume", "by": int(delta)})
+        return None
+
+    def audio(self, i):
+        self._push({"cmd": "audio", "i": int(i)})
+
+    def sub(self, i):
+        self._push({"cmd": "sub", "i": int(i)})
+
+    def tracks(self):
+        """Lingue e sottotitoli come li vede il player della TV."""
+        st = self.state
+        return (st.get("audios") or [], st.get("audio", 0), st.get("subs") or [], st.get("sub", -1))
+
     def status(self):
         if not self.online:
             raise CastError("TV non raggiungibile")
@@ -376,7 +428,11 @@ async def app_poll(body, wait=2.0):
         # Le pagine dell'app restano vive dietro al player: conta quello che dice il player
         if player or time.time() - d.player_seen > 6:
             d.state = {"state": str(body.get("state") or "stopped"), "position": _num(body.get("position")),
-                       "duration": _num(body.get("duration")), "item": int(_num(body.get("item")))}
+                       "duration": _num(body.get("duration")), "item": int(_num(body.get("item"))),
+                       # Lingue e sottotitoli del player: il telecomando sul telefono li mostra
+                       "audios": _labels(body.get("audios")), "audio": int(_num(body.get("audio"))),
+                       "subs": _labels(body.get("subs")), "sub": int(_num(body.get("sub")) if body.get("sub") is not None else -1),
+                       "volume": None if body.get("volume") is None else int(_num(body.get("volume")))}
     if body.get("wait") == 0:
         return []
     end = time.time() + wait
@@ -392,6 +448,10 @@ async def app_poll(body, wait=2.0):
         if time.time() >= end:
             return []
         await asyncio.sleep(0.2)
+
+
+def _labels(v):
+    return [str(x)[:80] for x in v[:40]] if isinstance(v, list) else []
 
 
 def _num(v):
@@ -494,7 +554,8 @@ def _remember():
         if d.kind == "app":
             continue
         if d.kind == "dlna":
-            out.append({"kind": "dlna", "ip": d.ip, "name": d.name, "model": d.model, "control": d.control})
+            out.append({"kind": "dlna", "ip": d.ip, "name": d.name, "model": d.model, "control": d.control,
+                        "rc": d.rc})
         else:
             out.append({"kind": "chromecast", "ip": d.ip, "name": d.name, "model": d.model, "udn": str(d.udn)})
     try:
@@ -513,7 +574,7 @@ def _load_known():
     for x in saved if isinstance(saved, list) else []:
         try:
             if x["kind"] == "dlna":
-                d = Dlna(x["ip"], x["name"], x.get("model") or "", x["control"])
+                d = Dlna(x["ip"], x["name"], x.get("model") or "", x["control"], x.get("rc") or "")
             else:
                 d = Chromecast(x["ip"], x["name"], x.get("model") or "", uuid.UUID(x["udn"]))
         except (KeyError, ValueError, TypeError):
@@ -558,6 +619,9 @@ class Session:
         self.ended = False
         self.wake = threading.Event()
         self.gen = 0                 # cambia a ogni nuovo video (salto in conversione, episodio dopo)
+        self.audio = 0               # lingua audio scelta (per la TV senza app: la conversione)
+        self.sub = -1                # sottotitolo scelto (-1: nessuno)
+        self.volume = None           # ultimo volume noto (0-100)
 
     def url(self, start):
         m = self.media
@@ -565,34 +629,78 @@ class Session:
             return f"http://{_hooks['lan_ip']()}:32500/api/cast/media/{self.ticket}/video{m['ext']}"
         return f"http://{_hooks['lan_ip']()}:32500/api/cast/media/{self.ticket}/{int(start)}/video{m['ext']}"
 
+    def sub_url(self):
+        """Il sottotitolo scelto per la TV: WebVTT (Chromecast) o SRT (TV DLNA), a tempo
+        col video (in conversione il video parte da 'offset')."""
+        if self.sub < 0:
+            return ""
+        ext = "vtt" if self.device.kind == "chromecast" else "srt"
+        return (f"http://{_hooks['lan_ip']()}:32500/api/cast/media/{self.ticket}/sub/{self.sub}/"
+                f"{int(self.offset)}/sub.{ext}")
+
+    def tracks(self):
+        if hasattr(self.device, "tracks"):
+            return self.device.tracks()
+        return self.media.get("audios") or [], self.audio, self.media.get("subs") or [], self.sub
+
     def public(self):
         m = self.media
+        audios, audio, subs, sub = self.tracks()
+        vol = self.volume
+        if isinstance(self.device, AppTv) and self.device.state.get("volume") is not None:
+            vol = self.device.state["volume"]
         return {"device": self.device.id, "device_name": self.device.name, "kind": self.device.kind,
                 "item": self.item, "title": m["title"], "subtitle": m.get("subtitle") or "",
                 "poster": m.get("poster_path") or "", "state": self.state,
                 "position": round(self.position, 1), "duration": round(self.duration or 0, 1),
-                "seekable": True, "error": self.error, "next": m.get("next_title") or ""}
+                "seekable": True, "error": self.error, "next": m.get("next_title") or "",
+                "next_item": m.get("next_item") or 0,
+                "audios": audios, "audio": audio, "subs": subs, "sub": sub, "volume": vol}
 
 
-def start(user, device_id, item_id, at=None):
-    """Manda il titolo al dispositivo, dal punto di ripresa (o da 'at' secondi)."""
+def start(user, device_id, item_id, at=None, hint=None, like=None):
+    """Manda il titolo al dispositivo, dal punto di ripresa (o da 'at' secondi).
+    hint: titolo e locandina come li vede il telefono (per i titoli degli amici,
+    che questo PC non ha)."""
     with _lock:
         dev = _devices.get(device_id)
     if not dev:
         raise CastError("Dispositivo non trovato: premi «Cerca di nuovo»")
-    media = _hooks["media"](user, item_id, dev.kind)
+    media = _hooks["media"](user, item_id, dev.kind, 0, hint)
     media["item"] = item_id
     old = _sessions.get(device_id)
     if old:
         _finish(old, keep_device=True)
     s = Session(dev, user, item_id, media)
-    s.ticket = _new_ticket(user, item_id, media["plan"])
+    s.volume = (like or old).volume if (like or old) else None
+    if not isinstance(dev, AppTv):
+        _same_tracks(s, like or old)
+    s.ticket = _new_ticket(user, item_id, s.media["plan"])
     pos = media.get("resume", 0.0) if at is None else max(0.0, float(at))
     _load(s, pos)
     with _lock:
         _sessions[device_id] = s
     threading.Thread(target=_watch, args=(s,), daemon=True).start()
     return s.public()
+
+
+def _same_tracks(s, prev):
+    """Episodio dopo (o un altro titolo sulla stessa TV): stessa lingua e stessi
+    sottotitoli di prima, se ci sono anche qui (si cercano per nome)."""
+    if not prev or prev.user["id"] != s.user["id"] or isinstance(prev.device, AppTv):
+        return
+    pa, _, ps, _ = prev.tracks()
+    audios, subs = s.media.get("audios") or [], s.media.get("subs") or []
+    if 0 <= prev.sub < len(ps) and ps[prev.sub] in subs:
+        s.sub = subs.index(ps[prev.sub])
+    if 0 < prev.audio < len(pa) and pa[prev.audio] in audios[1:]:
+        i = audios.index(pa[prev.audio], 1)
+        try:
+            media = _hooks["media"](s.user, s.item, s.device.kind, i, None)
+            media["item"] = s.item
+            s.audio, s.media = i, media
+        except Exception:
+            pass
 
 
 def _load(s, pos):
@@ -602,9 +710,11 @@ def _load(s, pos):
     s.state = "loading"
     if s.media["seekable"]:
         s.offset = 0.0
+        s.media["sub_url"] = s.sub_url()
         s.device.load(s.url(0), s.media, pos)
     else:
         s.offset = pos
+        s.media["sub_url"] = s.sub_url()
         s.device.load(s.url(pos), s.media, 0)
     s.position = pos
 
@@ -644,8 +754,53 @@ def control(user_id, device_id, action, to=None):
     elif action == "stop":
         _finish(s)
         return {"stopped": True}
+    elif action == "volume":
+        try:
+            delta = int(float(to or 0))
+        except (TypeError, ValueError):
+            delta = 0
+        s.volume = s.device.volume(max(-100, min(100, delta)))
+    elif action in ("audio", "sub"):
+        _tracks(s, action, int(_num(to)) if to is not None else (-1 if action == "sub" else 0))
+    elif action == "next":
+        nxt = 0
+        try:
+            nxt = _hooks["next"](s.user, s.item)
+        except Exception:
+            pass
+        if not nxt:
+            raise CastError("Non c'è un episodio dopo")
+        return start(s.user, s.device.id, nxt, at=0, like=s)
     s.wake.set()
     return s.public()
+
+
+def _tracks(s, what, i):
+    """Cambia lingua audio o sottotitoli. La TV con l'app lo fa nel suo player; per le
+    altre il video riparte dal punto in cui era, con la lingua o i sottotitoli nuovi
+    (la lingua diversa dalla prima vuol dire convertire l'audio)."""
+    if isinstance(s.device, AppTv):
+        (s.device.audio if what == "audio" else s.device.sub)(i)
+        return
+    audios, _, subs, _ = s.tracks()
+    if what == "sub":
+        if i >= len(subs):
+            raise CastError("Sottotitolo non trovato")
+        if i == s.sub:
+            return
+        s.sub = max(-1, i)
+    else:
+        if not 0 <= i < max(1, len(audios)):
+            raise CastError("Lingua non trovata")
+        if i == s.audio:
+            return
+        media = _hooks["media"](s.user, s.item, s.device.kind, i, None)
+        media["item"] = s.item
+        s.audio, s.media = i, media
+        with _lock:
+            if s.ticket in _tickets:
+                _tickets[s.ticket]["plan"] = media["plan"]
+    _load(s, s.position)
 
 
 def _save(s, ended=False):
@@ -741,7 +896,7 @@ def _watch(s):
                     pass
                 if nxt:
                     try:
-                        start(s.user, s.device.id, nxt, at=None)
+                        start(s.user, s.device.id, nxt, at=None, like=s)
                         return           # stesso dispositivo, stessa connessione
                     except CastError as ex:
                         print("Episodio dopo non partito (Guarda su):", ex, flush=True)
