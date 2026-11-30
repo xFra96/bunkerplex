@@ -11609,7 +11609,21 @@ def cast_note_host(request):
         pass
 
 
-cast.setup(cast_lan_ip, cast_media, cast_save, cast_next)
+def cast_launch(ip):
+    """Apre l'app BunkerPlex sulla TV Android a 'ip' (debug di rete, come per installarla):
+    il cast passa sempre dall'app, come nelle app di streaming."""
+    target = f"{ip}:5555"
+    code, out = tvinstall.adb("connect", target, timeout=6)
+    if "connected" not in out or "cannot" in out or "failed" in out:
+        return False
+    for category in ("android.intent.category.LEANBACK_LAUNCHER", "android.intent.category.LAUNCHER"):
+        c, o = tvinstall.adb("-s", target, "shell", "monkey", "-p", tvinstall.PACKAGE, "-c", category, "1", timeout=12)
+        if c == 0 and "No activities found" not in o and "error" not in o.lower():
+            return True
+    return False
+
+
+cast.setup(cast_lan_ip, cast_media, cast_save, cast_next, cast_launch)
 
 
 def cast_user():
@@ -11655,7 +11669,30 @@ async def cast_control(request: Request):
 async def cast_app_poll(request: Request):
     """La TV con l'app BunkerPlex (pagine o player) si fa viva: stato e comandi."""
     cast_user()
-    return {"commands": await cast.app_poll(await read_json(request))}
+    body = await read_json(request)
+    # L'indirizzo nella rete di casa: lo dice l'app (dentro Docker quello della richiesta
+    # puo' essere quello del PC), altrimenti quello da cui arriva la richiesta
+    ip = ""
+    for cand in (str(body.get("ip") or ""), request.client.host if request.client else ""):
+        try:
+            a = ipaddress.ip_address(cand)
+        except ValueError:
+            continue
+        if a.is_private and not a.is_loopback and cand != cast_lan_ip():
+            ip = cand
+            break
+    return {"commands": await cast.app_poll(body, ip=ip)}
+
+
+@app.post("/api/cast/attach")
+async def cast_attach(request: Request):
+    """Il telefono si collega a una TV: se sta gia' guardando qualcosa, ci si aggancia."""
+    u = cast_user()
+    body = await read_json(request)
+    try:
+        return {"session": await in_thread(cast.attach, u, str(body.get("device") or ""))}
+    except cast.CastError as ex:
+        raise HTTPException(400, str(ex))
 
 
 @app.get("/api/cast/status")
