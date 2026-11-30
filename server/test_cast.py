@@ -175,6 +175,17 @@ class SempreApp(unittest.TestCase):
         cast._devices.clear()
         self.assertFalse(cast.available())
 
+    def test_telefoni_collegati(self):
+        self.poll(source="web", state="idle")
+        cast.note_remote("cast-9", "tel-a")           # dal Chromecast: conta sulla TV con l'app
+        cast.note_remote("app-tv1", "tel-b")
+        cast.note_remote("app-tv1", "tel-b")
+        self.assertEqual(cast.remotes("app-tv1"), 2)
+        cast.note_remote("app-tv1", "tel-a", bye=True)
+        self.assertEqual(cast.remotes("app-tv1"), 1)
+        cast._remotes["app-tv1"]["tel-b"] -= cast.REMOTE_TTL + 1
+        self.assertEqual(cast.remotes("app-tv1"), 0)
+
     def test_rete_di_docker(self):
         self.assertFalse(cast.same_lan("172.19.0.1", "192.168.1.72"))
         self.assertFalse(cast.same_lan("192.168.1.72", "192.168.1.72"))

@@ -256,6 +256,8 @@ class MainActivity : AppCompatActivity() {
         // Gettone FCM arrivato al servizio account: la pagina mostra subito «istantanee»
         Notices.changed = { js("window.fpNoticePerm&&fpNoticePerm()") }
         Notices.ensure(this)
+        // Tasti della notifica di Trasmetti: li fa la pagina, come il telecomando
+        CastService.onAction = { a -> if (a in setOf("back", "toggle", "stop", "open")) js("window.fpCastAction&&fpCastAction('$a')") }
         // L'app si aggiorna da sola dalle sue release su GitHub (app-v*), senza il server:
         // a ogni apertura si chiede subito, e la pagina propone la versione nuova (checkUpdate)
         thread { try { Releases.check(this, RELEASES, "BunkerPlex.apk", true) } catch (_: Exception) {} }
@@ -276,6 +278,8 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (intent.getBooleanExtra(AppUpdates.EXTRA, false)) js("window.fpOfferUpdate&&fpOfferUpdate()")
+        // Notifica di Trasmetti toccata: il telecomando
+        if (intent.getBooleanExtra(CastService.EXTRA_OPEN, false)) js("window.fpCastAction&&fpCastAction('open')")
     }
 
     private val isTelevision by lazy {
@@ -538,6 +542,8 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         try { unregisterReceiver(installResult) } catch (_: Exception) {}
         Notices.changed = null
+        CastService.onAction = null
+        CastService.hide(this)
         lanPool.shutdownNow()
         web.destroy()
         super.onDestroy()
@@ -601,6 +607,13 @@ class MainActivity : AppCompatActivity() {
          *  essere riconosciuta come la stessa del suo Chromecast (Trasmetti passa dall'app). */
         @JavascriptInterface
         fun lanIp(): String = Net.lanIp()
+
+        /** Trasmetti: la notifica con cosa guarda la TV ("" = la toglie). Solo telefono e tablet. */
+        @JavascriptInterface
+        fun castNote(json: String) {
+            if (isTelevision) return
+            if (json.isEmpty()) CastService.hide(this@MainActivity) else CastService.show(this@MainActivity, json)
+        }
 
         /** Numero di versione di questa app: la pagina lo confronta con quello dell'APK sul PC. */
         @JavascriptInterface
