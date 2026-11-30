@@ -515,6 +515,11 @@ class MainActivity : AppCompatActivity() {
         if (cameFromPlayer) {
             cameFromPlayer = false
             web.evaluateJavascript("window.fpRefresh&&window.fpRefresh()", null)
+            // «Trasmetti» nel player: la pagina manda il video a una TV da quel punto
+            PlayerActivity.castFrom?.let {
+                PlayerActivity.castFrom = null
+                web.evaluateJavascript("window.fpCastFrom&&window.fpCastFrom($it)", null)
+            }
         }
     }
 
