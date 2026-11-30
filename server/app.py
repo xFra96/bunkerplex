@@ -11646,6 +11646,13 @@ def cast_devices(request: Request, refresh: int = 0):
     return {"devices": found, "error": cast._scan["error"]}
 
 
+@app.get("/api/cast/available")
+def cast_available(request: Request):
+    cast_note_host(request)
+    cast_user()
+    return {"any": cast.available()}
+
+
 @app.post("/api/cast/start")
 async def cast_start(request: Request):
     cast_note_host(request)
