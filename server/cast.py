@@ -46,6 +46,7 @@ SCAN_EVERY = 600                     # la lista si ricontrolla da sola ogni 10 m
 
 _hooks = {"lan_ip": lambda: "", "media": None, "save": None, "next": None, "launch": None}
 _app_ips = set()                     # indirizzi dove e' stata vista l'app BunkerPlex (TV che ce l'hanno)
+_tried = {}                          # ip -> ultima volta che si e' provato ad aprire l'app (adb)
 APP_WAIT = 25                        # secondi per aspettare che l'app aperta da qui si faccia viva
 _devices = {}                        # id -> Dlna / Chromecast
 _scan = {"at": 0.0, "running": False, "error": ""}
@@ -355,10 +356,13 @@ class AppTv:
         self.state = {}
         self.seen = 0.0
         self.player_seen = 0.0
+        self.handed = 0.0            # quando le pagine hanno preso un titolo da aprire nel player
 
     @property
     def online(self):
-        return time.time() - self.seen < 30
+        # Le pagine e il player si fanno vivi ogni 2-3 secondi: dopo 10 di silenzio l'app
+        # e' chiusa o in secondo piano (e i comandi non li prenderebbe nessuno)
+        return time.time() - self.seen < 10
 
     def label(self):
         return "App BunkerPlex"
@@ -366,6 +370,8 @@ class AppTv:
     def _push(self, cmd):
         if not self.online:
             raise CastError(f"«{self.name}» non risponde: apri BunkerPlex sulla TV")
+        if cmd["cmd"] != "load":
+            self.queue = [c for c in self.queue if c["cmd"] != cmd["cmd"] or cmd["cmd"] == "seek"]
         self.queue.append(cmd)
 
     def load(self, url, media, start):
@@ -424,6 +430,15 @@ async def app_poll(body, wait=2.0, ip=""):
             d = AppTv(cid, name)
             _devices[d.id] = d
         d.name = name
+        gone = body.get("state") == "gone"
+        if (gone and body.get("source") != "player" and time.time() - d.player_seen > 6
+                and time.time() - d.handed > 15):     # non mentre il player si sta aprendo
+            # Le pagine dell'app vanno in secondo piano (tasto Home, app chiusa): la TV
+            # non ascolta piu', per aprirla di nuovo serve adb (vedi _wake_app)
+            d.seen = 0.0
+            return []
+        if gone:
+            return []
         d.seen = time.time()
         if ip and ip != d.ip:
             d.ip = ip
@@ -456,6 +471,8 @@ async def app_poll(body, wait=2.0, ip=""):
             take = [c for c in d.queue if player or (not player_open and c["cmd"] == "load")]
             if take:
                 d.queue = [c for c in d.queue if c not in take]
+                if not player:
+                    d.handed = time.time()
                 return take
         if time.time() >= end:
             return []
@@ -578,6 +595,19 @@ def devices():
         return out
 
 
+def same_lan(ip, pc):
+    """'ip' e' un dispositivo della stessa rete di casa del PC ('pc'), non il PC."""
+    try:
+        a = ipaddress.ip_address(ip)
+        if not a.is_private or a.is_loopback or ip == pc:
+            return False
+        if pc:
+            return a in ipaddress.ip_network(f"{pc}/24", strict=False)
+        return not ip.startswith("172.")
+    except ValueError:
+        return False
+
+
 def _app_at(ip):
     with _lock:
         return next((d for d in _devices.values() if isinstance(d, AppTv) and d.online and d.ip == ip), None)
@@ -586,19 +616,27 @@ def _app_at(ip):
 def _wake_app(ip):
     """La TV a 'ip' ha l'app BunkerPlex: la si usa. Se e' chiusa la si apre (adb) e si
     aspetta che si faccia viva. None se non si puo' (si trasmette allora col Chromecast)."""
-    if not ip or ip not in _app_ips:
+    if not ip:
         return None
     app = _app_at(ip)
     if app:
         return app
     if not _hooks["launch"]:
         return None
+    # Una TV mai vista con l'app: si prova (adb dice se l'app c'e') al massimo una volta l'ora
+    if ip not in _app_ips and time.time() - _tried.get(ip, 0) < 3600:
+        return None
+    _tried[ip] = time.time()
     try:
         if not _hooks["launch"](ip):
             return None
     except Exception as ex:
         print("App sulla TV non aperta (Trasmetti):", repr(ex), flush=True)
         return None
+    with _lock:
+        if ip not in _app_ips:
+            _app_ips.add(ip)
+            _remember()
     end = time.time() + APP_WAIT
     while time.time() < end:
         time.sleep(0.5)
@@ -609,7 +647,7 @@ def _wake_app(ip):
     return None
 
 
-def attach(user, device_id):
+def attach(user, device_id, wake=False):
     """Il telefono si collega a una TV: se sta gia' guardando qualcosa (avviato dalla TV
     o da un altro telefono) il telefono si aggancia e fa da telecomando, senza
     ricominciare il video. None se la TV non sta guardando niente."""
@@ -617,8 +655,9 @@ def attach(user, device_id):
         dev = _devices.get(device_id)
     if not dev:
         raise CastError("Dispositivo non trovato: premi «Cerca di nuovo»")
-    if not isinstance(dev, AppTv):
-        dev = _app_at(getattr(dev, "ip", "")) or dev
+    if not isinstance(dev, AppTv) or not dev.online:
+        # Collegandosi si apre l'app sulla TV (come nelle app di streaming)
+        dev = (_wake_app(getattr(dev, "ip", "")) if wake else _app_at(getattr(dev, "ip", ""))) or dev
     s = _sessions.get(dev.id)
     if s:
         return s.public()
@@ -638,6 +677,18 @@ def attach(user, device_id):
         _sessions[dev.id] = s
     threading.Thread(target=_watch, args=(s,), daemon=True).start()
     return s.public()
+
+
+def device_for(device_id):
+    """La voce dell'elenco a cui il telefono resta collegato: se nel frattempo l'app sulla
+    stessa TV si e' aperta, quella dell'app (cosi' i comandi vanno all'app)."""
+    with _lock:
+        dev = _devices.get(device_id)
+    if not dev:
+        return None
+    app = dev if isinstance(dev, AppTv) and dev.online else _app_at(getattr(dev, "ip", ""))
+    want = app.id if app else device_id
+    return next((d for d in devices() if d["id"] == want), None)
 
 
 def _app_media(user, item, st):
@@ -683,7 +734,8 @@ def _load_known():
     for x in saved if isinstance(saved, list) else []:
         try:
             if x["kind"] == "app_ip":
-                _app_ips.add(x["ip"])
+                if not str(x["ip"]).startswith("172."):      # rete interna di Docker: non e' una TV
+                    _app_ips.add(x["ip"])
                 continue
             if x["kind"] == "dlna":
                 d = Dlna(x["ip"], x["name"], x.get("model") or "", x["control"], x.get("rc") or "")
@@ -799,7 +851,20 @@ def start(user, device_id, item_id, at=None, hint=None, like=None):
     with _lock:
         _sessions[device_id] = s
     threading.Thread(target=_watch, args=(s,), daemon=True).start()
+    if isinstance(dev, AppTv):
+        threading.Thread(target=_make_sure, args=(dev,), daemon=True).start()
     return s.public()
+
+
+def _make_sure(dev, after=5.0):
+    """Il titolo mandato alla TV con l'app non e' stato preso (app in secondo piano,
+    pagina ferma): si riapre l'app con adb, e il comando resta li' ad aspettarla."""
+    time.sleep(after)
+    if any(c["cmd"] == "load" for c in dev.queue) and dev.ip and _hooks["launch"]:
+        try:
+            _hooks["launch"](dev.ip)
+        except Exception as ex:
+            print("App sulla TV non riaperta (Trasmetti):", repr(ex), flush=True)
 
 
 def _same_tracks(s, prev):

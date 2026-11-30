@@ -156,6 +156,24 @@ class SempreApp(unittest.TestCase):
         self.assertEqual(cast.attach(self.user, "app-tv1")["device"], "app-tv1")     # gia' agganciato
         self.assertEqual(cast.control(1, "app-tv1", "play")["device"], "app-tv1")
 
+    def test_collegandosi_si_apre(self):
+        cast._app_ips.add("192.168.1.9")
+        self.assertIsNone(cast.attach(self.user, "cast-9", wake=True))
+        self.assertEqual(self.launched, ["192.168.1.9"])
+        self.assertEqual(cast.device_for("cast-9")["id"], "app-tv1")
+
+    def test_in_secondo_piano(self):
+        self.poll(source="web", state="idle")
+        self.assertTrue(cast._devices["app-tv1"].online)
+        self.poll(source="web", state="gone")
+        self.assertFalse(cast._devices["app-tv1"].online)
+        self.assertEqual(cast.devices()[0]["id"], "cast-9")
+
+    def test_rete_di_docker(self):
+        self.assertFalse(cast.same_lan("172.19.0.1", "192.168.1.72"))
+        self.assertFalse(cast.same_lan("192.168.1.72", "192.168.1.72"))
+        self.assertTrue(cast.same_lan("192.168.1.41", "192.168.1.72"))
+
 
 if __name__ == "__main__":
     unittest.main()

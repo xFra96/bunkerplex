@@ -3163,7 +3163,7 @@ function api(path, opt) {
   return (CENTRAL ? cMediaKey(false).catch(function () {}) : Promise.resolve()).then(function () {
     return fetch(apiUrl(path), apiOpt(opt));
   }).then(function (r) {
-    if (APP && Date.now() - t0 > 1000) console.warn('[lag] api ' + path.split('?')[0] + ': ' + (Date.now() - t0) + ' ms');
+    if (APP && Date.now() - t0 > 1000 && !/^\/cast\/(app\/poll|attach)/.test(path)) console.warn('[lag] api ' + path.split('?')[0] + ': ' + (Date.now() - t0) + ' ms');
     return r.json().catch(function () { return {}; }).then(function (j) {
       if (r.status === 503 && j.detail && !j.login && !/^\/auth\//.test(path) && !api.reloading) { api.reloading = true; location.reload(); }
       // Accesso scaduto (o password provvisoria da cambiare): si torna alla pagina di accesso
@@ -4091,8 +4091,11 @@ function castDevicePicker(id, at, done, r) {
       if (!id) { id = old.item; at = old.position; }
     }
     if (id) { castSend(id, at, done); return; }
-    // La TV sta gia' guardando qualcosa: il telefono si aggancia e fa da telecomando
-    post('/cast/attach', { device: d.id }).then(function (r) {
+    // Collegandosi l'app si apre sulla TV (se c'e'); se sta gia' guardando qualcosa
+    // il telefono si aggancia e fa da telecomando
+    if (d.kind === 'app' && !d.busy) toast('Apro BunkerPlex su ' + d.name + '…');
+    post('/cast/attach', { device: d.id, wake: true }).then(function (r) {
+      if (r.device && castState.target && castState.target.id === d.id) setCastTarget(r.device);
       if (r.session) {
         castState.sessions = [r.session];
         castState.had = true;
@@ -4386,6 +4389,17 @@ function tvName() {
 function tvLanIp() {
   if (tvLanIp.v === undefined) tvLanIp.v = APP && typeof tvApp.lanIp === 'function' ? String(callSafe(function () { return tvApp.lanIp(); }) || '') : '';
   return tvLanIp.v === 'true' ? '' : tvLanIp.v;
+}
+
+// L'app va in secondo piano (o la TV la congela): lo dice subito al server, che
+// allora la riapre lui quando un telefono trasmette, invece di aspettarla
+function castGone() {
+  if (!castId || !auth || !auth.user) return;
+  post('/cast/app/poll', { id: castId, name: tvName(), source: 'web', state: 'gone', ip: tvLanIp(), wait: 0 }).catch(function () {});
+}
+if (castId) {
+  document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') castGone(); });
+  window.addEventListener('pagehide', castGone);
 }
 
 function castListen() {

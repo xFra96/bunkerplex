@@ -11615,6 +11615,11 @@ def cast_launch(ip):
     target = f"{ip}:5555"
     code, out = tvinstall.adb("connect", target, timeout=6)
     if "connected" not in out or "cannot" in out or "failed" in out:
+        print(f"Trasmetti: adb non collegato a {target}: {out[-200:]}", flush=True)
+        return False
+    code, out = tvinstall.adb("-s", target, "shell", "pm", "path", tvinstall.PACKAGE, timeout=8)
+    if "package:" not in out:
+        print(f"Trasmetti: su {target} l'app non c'e' o adb non e' autorizzato: {out[-200:]}", flush=True)
         return False
     for category in ("android.intent.category.LEANBACK_LAUNCHER", "android.intent.category.LAUNCHER"):
         c, o = tvinstall.adb("-s", target, "shell", "monkey", "-p", tvinstall.PACKAGE, "-c", category, "1", timeout=12)
@@ -11672,13 +11677,11 @@ async def cast_app_poll(request: Request):
     body = await read_json(request)
     # L'indirizzo nella rete di casa: lo dice l'app (dentro Docker quello della richiesta
     # puo' essere quello del PC), altrimenti quello da cui arriva la richiesta
+    # Solo indirizzi della rete di casa del PC: dentro Docker la richiesta puo' arrivare
+    # dalla rete interna (172.x), che e' uguale per tutte le TV e non va mai presa
     ip = ""
     for cand in (str(body.get("ip") or ""), request.client.host if request.client else ""):
-        try:
-            a = ipaddress.ip_address(cand)
-        except ValueError:
-            continue
-        if a.is_private and not a.is_loopback and cand != cast_lan_ip():
+        if cast.same_lan(cand, cast_lan_ip()):
             ip = cand
             break
     return {"commands": await cast.app_poll(body, ip=ip)}
@@ -11690,7 +11693,9 @@ async def cast_attach(request: Request):
     u = cast_user()
     body = await read_json(request)
     try:
-        return {"session": await in_thread(cast.attach, u, str(body.get("device") or ""))}
+        dev = str(body.get("device") or "")
+        sess = await in_thread(cast.attach, u, dev, bool(body.get("wake")))
+        return {"session": sess, "device": cast.device_for(dev)}
     except cast.CastError as ex:
         raise HTTPException(400, str(ex))
 
