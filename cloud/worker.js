@@ -3451,6 +3451,10 @@ async function route(request, env) {
   if (path === '/scarica' && method === 'GET') {
     return download(env);
   }
+  // L'app Android per chi non ha un server: l'ultimo BunkerPlex.apk delle release app-v
+  if ((path === '/app' || path === '/app/BunkerPlex.apk') && method === 'GET') {
+    return appDownload(env);
+  }
   if (path === '/app-update' && method === 'POST') {
     return json(await announceApp(env));
   }
@@ -4330,6 +4334,28 @@ async function announceApp(env) {
 }
 
 // Link da dare a chi installa BunkerPlex la prima volta: l'ultimo BunkerPlex.zip.
+// GET /app: l'APK piu' nuovo della linea app-v (il redirect di GitHub, come /scarica)
+async function appDownload(env) {
+  const r = await ghRequest(env, 'git/matching-refs/tags/' + APP_PREFIX, GH_ACCEPT[0]);
+  if (!r.ok) fail(502, 'App non disponibile, riprova tra poco');
+  const refs = await r.json().catch(() => []);
+  const tags = (Array.isArray(refs) ? refs : [])
+    .map((x) => String((x && x.ref) || '').replace(/^refs\/tags\//, ''))
+    .map((tag) => ({ tag, v: appVersion(tag) }))
+    .filter((x) => x.v)
+    .sort((a, b) => versionCmp(b.v, a.v));
+  for (const { tag } of tags.slice(0, 3)) {
+    const rr = await ghRequest(env, 'releases/tags/' + tag, GH_ACCEPT[0]);
+    if (!rr.ok) continue;
+    const rel = await rr.json().catch(() => ({}));
+    if (rel.draft || rel.prerelease) continue;
+    const apk = (rel.assets || []).find((x) => x.name === 'BunkerPlex.apk');
+    if (!apk) continue;   // allegati non ancora caricati
+    return ghPass(await ghRequest(env, 'releases/assets/' + apk.id, 'application/octet-stream'));
+  }
+  fail(404, 'App non disponibile, riprova tra poco');
+}
+
 async function download(env) {
   const r = await ghRequest(env, 'releases/latest', GH_ACCEPT[0]);
   if (!r.ok) fail(502, 'Pacchetto non disponibile, riprova tra poco');
