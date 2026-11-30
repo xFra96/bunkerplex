@@ -169,6 +169,12 @@ class SempreApp(unittest.TestCase):
         self.assertFalse(cast._devices["app-tv1"].online)
         self.assertEqual(cast.devices()[0]["id"], "cast-9")
 
+    def test_icona_solo_con_tv(self):
+        cast._scan["at"], cast._scan["running"] = __import__("time").time(), False
+        self.assertTrue(cast.available())             # il Chromecast del salotto
+        cast._devices.clear()
+        self.assertFalse(cast.available())
+
     def test_rete_di_docker(self):
         self.assertFalse(cast.same_lan("172.19.0.1", "192.168.1.72"))
         self.assertFalse(cast.same_lan("192.168.1.72", "192.168.1.72"))
