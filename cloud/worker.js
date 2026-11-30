@@ -2414,7 +2414,7 @@ async function googleRoutes(request, env, url, path, method) {
     } else if (f.kind === 'phone') {
       after = '<p>Torna all\'app BunkerPlex: entra da sola.</p>' +
         (/Android/i.test(request.headers.get('User-Agent') || '')
-          ? '<p><a class="btn" href="intent:#Intent;action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;package=it.bunkerplex.tv;end">Torna all\'app</a></p>' : '');
+          ? '<p><a class="btn" href="intent://torna#Intent;scheme=bunkerplex;package=it.bunkerplex.tv;end">Torna all\'app</a></p>' : '');
     } else {
       let host = '';
       let here = false;
