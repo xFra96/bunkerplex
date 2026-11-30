@@ -9,6 +9,9 @@
          Firebase Cloud Messaging aggiunge da solo i suoi permessi (INTERNET, WAKE_LOCK, c2dm RECEIVE) -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Trasmetti: la notifica con i comandi della TV tiene viva l'app in tasca (CastService) -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
 
     <!-- Funziona sia su Android TV / Google TV sia su telefoni e tablet -->
     <uses-feature android:name="android.software.leanback" android:required="false" />
@@ -54,6 +57,11 @@
             android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|navigation"
             android:exported="false"
             android:theme="@style/PlayerTheme" />
+
+        <service
+            android:name=".CastService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
 
         <!-- Avvisi istantanei da Firebase Cloud Messaging (se l'APK ha la configurazione Firebase) -->
         <service

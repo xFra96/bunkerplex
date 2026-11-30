@@ -4060,7 +4060,10 @@ function castDisconnect() {
   var s = castSession();
   var name = castState.target ? castState.target.name : 'la TV';
   clearTimeout(castState.timer);
+  if (castState.target) api('/cast/status' + castWho() + '&bye=1').catch(function () {});   // la TV non lo conta piu'
   setCastTarget(null);
+  castState.sessions = [];
+  castNotify();
   if (location.hash === '#/cast') history.back();
   if (!s) { toast('Scollegato da ' + name); return; }
   castState.sessions = [];
@@ -4165,7 +4168,7 @@ function castPoll() {
   var hooked = t && castState.sessions.some(function (x) { return x.device === t.id; });
   var check = t && !hooked && document.visibilityState === 'visible'
     ? post('/cast/attach', { device: t.id }).catch(function () { return {}; }) : Promise.resolve({});
-  check.then(function () { return api('/cast/status'); }).then(function (r) {
+  check.then(function () { return api('/cast/status' + castWho()); }).then(function (r) {
     var was = castState.sessions.length;
     castState.sessions = r.sessions || [];
     if (was && !castState.sessions.length && castState.had) toast('Trasmissione finita');
@@ -4177,12 +4180,45 @@ function castPoll() {
     })) setCastTarget({ id: s.device, name: s.device_name, kind: s.kind });
     renderCastBar();
     renderCastRemote();
+    castNotify();
     if (castState.sessions.length) castState.timer = setTimeout(castPoll, location.hash === '#/cast' ? 1000 : 2000);
     else if (castOn()) castState.timer = setTimeout(castPoll, 5000);
   }, function () {
     if (castState.sessions.length || castOn()) castState.timer = setTimeout(castPoll, 5000);
   });
 }
+
+// Questo telefono, per la TV: lo conta tra i telefoni collegati
+var castClient = (function () {
+  try {
+    var k = localStorage.getItem('bp_cast_client');
+    if (!k) { k = Math.random().toString(36).slice(2, 10) + Date.now().toString(36); localStorage.setItem('bp_cast_client', k); }
+    return k;
+  } catch (e) { return Math.random().toString(36).slice(2, 10); }
+})();
+function castWho() {
+  var t = castState.target;
+  return t ? '?device=' + encodeURIComponent(t.id) + '&client=' + castClient : '';
+}
+
+// La notifica di Trasmetti sul telefono (app Android), con pausa, salto e Interrompi:
+// si vede nella barra delle notifiche finche' la TV trasmette per te
+function castNotify() {
+  if (!APP || !tvApp || typeof tvApp.castNote !== 'function') return;
+  var s = castState.target ? castSession() : null;
+  var j = s ? JSON.stringify({ title: s.title, sub: s.subtitle || '', tv: s.device_name, state: s.state, remotes: s.remotes || 1 }) : '';
+  if (j === castNotify.last) return;
+  castNotify.last = j;
+  callSafe(function () { tvApp.castNote(j); });
+}
+// I tasti della notifica
+window.fpCastAction = function (a) {
+  var s = castSession();
+  if (!s) return;
+  if (a === 'toggle') castControl(s.state === 'playing' ? 'pause' : 'play');
+  else if (a === 'back' || a === 'stop') castControl(a);
+  else if (a === 'open') location.hash = '#/cast';
+};
 
 function castSession() {
   var t = castState.target;
@@ -4341,7 +4377,8 @@ function renderCastRemote(force) {
   var t = castState.target, s = castSession();
   if (!t) return;
   var head = '<div class="crtop"><button class="pbtn" data-cr="close" aria-label="Chiudi il telecomando">' + IC.back + '</button>' +
-    '<span class="crdev">' + IC.cast + '<span>' + esc(t.name) + '</span></span>' +
+    '<span class="crdev">' + IC.cast + '<span>' + esc(t.name) + '</span>' +
+      (s && s.remotes > 1 ? '<em class="crcount" title="Telefoni collegati">' + s.remotes + '</em>' : '') + '</span>' +
     '<button class="pbtn" data-cr="menu" aria-label="Opzioni di trasmissione">' + IC.dots + '</button></div>';
   if (!s) {
     box.innerHTML = head + '<div class="crempty">' + IC.cast + '<h2>Collegato a ' + esc(t.name) + '</h2>' +
@@ -4352,7 +4389,7 @@ function renderCastRemote(force) {
   var playing = s.state === 'playing', dur = s.duration || 0, pos = s.position || 0;
   var pct = dur ? Math.max(0, Math.min(100, pos / dur * 100)) : 0;
   var hasTracks = (s.audios || []).length > 1 || (s.subs || []).length > 0;
-  var sig = JSON.stringify([s.title, s.subtitle, s.poster, s.state, Math.round(pos), dur, s.audio, s.sub, s.volume, s.next_item, t.name]);
+  var sig = JSON.stringify([s.title, s.subtitle, s.poster, s.state, Math.round(pos), dur, s.audio, s.sub, s.volume, s.next_item, t.name, s.remotes]);
   if (!force && box.getAttribute('data-sig') === sig) return;
   box.setAttribute('data-sig', sig);
   box.style.setProperty('--crbg', s.poster ? 'url("' + small(s.poster, 342).replace(/"/g, '%22') + '")' : 'none');
@@ -4421,10 +4458,30 @@ if (castId) {
   window.addEventListener('pagehide', castGone);
 }
 
+// Sulla TV: l'icona Trasmetti col numero dei telefoni collegati (in alto a destra)
+function castRemotesBadge(n) {
+  var was = castRemotesBadge.n || 0;
+  castRemotesBadge.n = n;
+  var b = document.getElementById('castremotes');
+  if (!n) { if (b) b.hidden = true; return; }
+  if (!b) {
+    b = document.createElement('div');
+    b.id = 'castremotes';
+    b.setAttribute('role', 'status');
+    document.body.appendChild(b);
+  }
+  b.hidden = false;
+  b.title = n === 1 ? 'Un telefono collegato' : n + ' telefoni collegati';
+  b.innerHTML = IC.cast + '<b class="num">' + n + '</b>';
+  if (n > was) toast(n === 1 ? 'Telefono collegato' : 'Telefono collegato · ' + n + ' in tutto');
+  else if (n < was) toast('Telefono scollegato');
+}
+
 function castListen() {
   if (!castId) return;
   if (document.visibilityState !== 'visible' || !auth || !auth.user || (CENTRAL && C.role === 'friend')) { setTimeout(castListen, 3000); return; }
   post('/cast/app/poll', { id: castId, name: tvName(), source: 'web', state: 'idle', ip: tvLanIp() }).then(function (r) {
+    castRemotesBadge(r.remotes || 0);
     (r.commands || []).forEach(function (c) {
       if (c.cmd === 'load') { toast('Arriva dal telefono…'); play.at = 0; play(c.item, false, c.at); }
     });
