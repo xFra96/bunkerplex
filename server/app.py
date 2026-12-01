@@ -7607,9 +7607,9 @@ def audio_plan(track, aout=""):
     sync = ["-af", "aresample=async=1:first_pts=0"]      # riallinea l'audio al video
     if aout == "aac" and ch > 2:
         return sync + ["-c:a", "aac", "-b:a", "384k"] + (["-ac", "6"] if ch > 6 else [])
-    if not aout and codec == "aac" and ch > 2:
-        # AAC surround per il browser: resta 5.1 (ricodificato, non copiato, per tenerlo in sincrono)
-        return sync + ["-c:a", "aac", "-b:a", "384k"] + (["-ac", "6"] if ch > 6 else [])
+    # Per il browser l'audio esce sempre stereo, anche dall'AAC 5.1: il 5.1 mandato al
+    # browser andava fuori sincrono (es. Dr House in inglese) e un PC o un telefono
+    # lo riducono comunque a due canali.
     # Per il browser l'audio si ricodifica sempre (anche l'AAC): copiarlo lasciava
     # l'offset di partenza del file e l'audio slittava rispetto al video. Ricodificando,
     # aresample lo riallinea; costa pochissimo processore.
@@ -7692,6 +7692,14 @@ def run_transcode(item_id, start=0.0, vcopy=0, audio=0, height=0, aout=""):
         movflags += "+delay_moov"       # l'MP4 non sa scrivere l'intestazione AC3 prima del primo pezzo
     # nice: la conversione lascia sempre la precedenza al resto del PC.
     cmd = ["nice", "-n", "10", "ffmpeg", "-v", "error", "-nostdin"]
+    if not heavy and start > 0:
+        # Video copiato: non puo' partire da 'start' ma dal keyframe prima (anche 5-10 s
+        # prima con gli HEVC). Con il salto preciso l'audio partiva invece da 'start' e
+        # nel flusso restava un buco iniziale: il browser lo ignorava e suonava l'audio
+        # in anticipo di quei secondi. Cosi' audio e video partono insieme dal keyframe
+        # e l'audio non va piu' riallineato a zero (first_pts lo taglierebbe).
+        cmd += ["-noaccurate_seek"]
+        aargs = [a.replace("aresample=async=1:first_pts=0", "aresample=async=1") for a in aargs]
     if heavy:
         # Non corre piu' del necessario: converte i primi 30 secondi subito (partenza
         # rapida), poi tiene un passo poco sopra la velocita' di visione invece di
