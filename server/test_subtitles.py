@@ -55,5 +55,17 @@ class SubtitleMatch(unittest.TestCase):
         self.assertEqual(app._sub_split("Film"), ("Film", ""))
 
 
+    def test_online_meta_and_files(self):
+        d = self.folder("Film.mkv")
+        folder = app.SUBS_DIR / "424242"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "it.srt").write_text("1\n00:00:01,000 --> 00:00:02,000\nciao\n")
+        (folder / "it.json").write_text('{"file_id": 7, "release": "X"}')
+        # il file con i dati di chi l'ha scaricato non e' un sottotitolo
+        self.assertEqual(self.tags(d, "Film.mkv"), [])
+        self.assertEqual(sorted(t for _, t in app.subtitle_files(d / "Film.mkv", 424242)), ["it.online"])
+        self.assertEqual(app.online_meta(424242), {"it": {"file_id": 7, "release": "X"}})
+
+
 if __name__ == "__main__":
     unittest.main()

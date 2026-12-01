@@ -179,6 +179,7 @@ function pushPrefs() {
 
 // Le preferenze dell'account prendono il posto di quelle di questo dispositivo
 function applyPrefs(p) {
+  mergeLangMemo(p.langs);
   if (p.device && Object.keys(p.device).length) {
     var dev = without(p.device, LOCAL_ONLY);
     LOCAL_ONLY.forEach(function (k) { if (device[k] !== undefined) dev[k] = device[k]; });
@@ -7133,7 +7134,13 @@ async function play(id, fromStart, at) {
   // Il player dell'app TV si fa vivo col server con questo nome: dal telefono lo si comanda (Guarda su)
   if (TV && castId) { p.cast_id = castId; p.cast_name = tvName(); }
   p.can_cast = canCast() && !p.friend;      // «Trasmetti» nel player del telefono
-  if (APP) { if (CENTRAL) p.server_base = C.base; tvApp.play(JSON.stringify(p)); return; }
+  if (APP) {
+    if (CENTRAL) p.server_base = C.base;
+    // Lingue scelte per questa serie o saga sugli altri dispositivi dell'account
+    if (p.group && langMemo()[p.group]) p.lang_memo = langMemo()[p.group];
+    tvApp.play(JSON.stringify(p));
+    return;
+  }
   cache.pendingPlay = p;
   location.hash = '#/play/' + id;
 }
@@ -7157,6 +7164,59 @@ function playerPrefs() {
 function savePlayerPrefs(prefs) {
   try { localStorage.setItem('fpPlayer', JSON.stringify(prefs)); } catch (e) { /* niente */ }
   pushPrefs();
+}
+
+// Lingua audio e sottotitoli ricordate per serie o saga (p.group dal server): scelte
+// in un episodio valgono per gli altri, dove quella lingua c'e'. Seguono l'account.
+var LANG2 = { ita: 'it', eng: 'en', spa: 'es', fre: 'fr', fra: 'fr', ger: 'de', deu: 'de', jpn: 'ja', por: 'pt', rus: 'ru', chi: 'zh', zho: 'zh', kor: 'ko' };
+function lang2(code) { code = String(code || '').toLowerCase(); return code === 'und' ? '' : (LANG2[code] || code.slice(0, 2)); }
+function langMemo() {
+  try { return JSON.parse(localStorage.getItem('fpLangs')) || {}; } catch (e) { return {}; }
+}
+function storeLangMemo(m) {
+  try { localStorage.setItem('fpLangs', JSON.stringify(m)); } catch (e) { /* niente */ }
+}
+function rememberLang(group, what, value) {
+  if (!group) return;
+  var m = langMemo(), g = m[group] || {};
+  if (value) g[what] = value; else delete g[what];
+  g.t = Date.now();
+  m[group] = g;
+  var keys = Object.keys(m).sort(function (a, b) { return (m[b].t || 0) - (m[a].t || 0); });
+  keys.slice(150).forEach(function (k) { delete m[k]; });     // le piu' vecchie si dimenticano
+  storeLangMemo(m);
+  if (auth && auth.user) post('/me/prefs', { langs: m }).catch(function () {});
+}
+// Quelle dell'account si uniscono a quelle di qui: per ogni serie vale la scelta piu' recente
+function mergeLangMemo(remote) {
+  if (!remote || typeof remote !== 'object') return;
+  var m = langMemo();
+  Object.keys(remote).forEach(function (k) {
+    if (remote[k] && (!m[k] || (remote[k].t || 0) > (m[k].t || 0))) m[k] = remote[k];
+  });
+  storeLangMemo(m);
+}
+// Il sottotitolo che somiglia di piu' a quello ricordato (-1 se in quella lingua non c'e')
+function memoSub(subs, want) {
+  if (!want || !want.lang) return -1;
+  var best = -1, score = 0;
+  (subs || []).forEach(function (s, i) {
+    if (s.lang !== want.lang) return;
+    var sc = 1 + (!!s.forced === !!want.forced ? 4 : 0) + (!!s.online === !!want.online ? 2 : 0) + (s.label === want.label ? 1 : 0);
+    if (!!s.forced !== !!want.forced && s.forced) sc = 0.5;        // forzati al posto dei completi: solo se non c'e' altro
+    if (sc > score) { score = sc; best = i; }
+  });
+  return best;
+}
+function memoAudio(audios, want) {
+  if (!want || !want.lang) return -1;
+  var best = -1, score = 0;
+  (audios || []).forEach(function (a) {
+    if (lang2(a.lang) !== want.lang) return;
+    var sc = 1 + (want.title && a.title === want.title ? 4 : 0) + (want.ch && a.channels === want.ch ? 2 : 0);
+    if (sc > score) { score = sc; best = a.index; }
+  });
+  return best;
 }
 
 var SEEK_STEPS = { short: [5, 10], normal: [10, 30], long: [30, 60] };
@@ -7258,6 +7318,22 @@ function startPlayer(p) {
     introOn: false, introOff: false, card: false, cardOff: false, cardLeft: 10
   };
   p.intro_start = p.intro_start || 0; p.intro_end = p.intro_end || 0; p.credits = p.credits || 0;
+  // Sottotitoli scelti negli altri episodi della serie (o film della saga)
+  var memo = p.group ? langMemo()[p.group] || {} : {};
+  if (memo.sub) {
+    var ms = memoSub(p.subs, memo.sub);
+    if (ms >= 0) st.sub = ms;
+    else if (p.subs_online && !p.friend) {
+      setTimeout(function () {
+        if (player === st) toast('Sottotitoli in ' + (memo.sub.name || memo.sub.lang) + ' non presenti: li trovi su internet dal menu');
+      }, 2500);
+    }
+  }
+  function noteSub() {
+    var s = st.sub >= 0 ? p.subs[st.sub] : null;
+    rememberLang(p.group, 'sub', s && s.lang && !s.forced
+      ? { lang: s.lang, forced: false, online: !!s.online, label: s.label, name: s.label.split(' · ')[0] } : null);
+  }
   // Se questo dispositivo sa decodificare il video originale (es. H.265), il PC lo
   // copia cosi' com'e' invece di ricodificarlo: quasi nessun lavoro per il processore.
   st.vcopy = canDecode(v, p.vcodec, p.bits);
@@ -7741,23 +7817,32 @@ function startPlayer(p) {
         api('/subs-online/' + p.id + '?langs=' + lang).then(function (r) {
           if (player !== st) return;
           if (!r.ok) { toast(r.error); return; }
-          if (!r.results.length) { toast('Nessun sottotitolo trovato in questa lingua'); return; }
-          choose('Scegli i sottotitoli', r.results.map(function (s, i) {
-            var notes = [s.match ? '✓ fatti per questo file' : '', s.hi ? 'per non udenti' : '',
+          var had = (r.downloaded || []).indexOf(lang) >= 0;
+          if (!r.results.length && !had) { toast('Nessun sottotitolo trovato in questa lingua'); return; }
+          var cur = -1;
+          var rows = r.results.map(function (s, i) {
+            if (s.current) cur = i;
+            var notes = [s.current ? '● in uso adesso' : '', s.match ? '✓ fatti per questo file' : '', s.hi ? 'per non udenti' : '',
               s.machine ? 'tradotti in automatico' : '', s.downloads ? s.downloads.toLocaleString('it-IT') + ' download' : ''];
             return { value: i, label: s.release || s.language, count: esc(notes.filter(Boolean).join(' · ')) };
-          }), null, function (i) { getSubs(r.results[i]); });
+          });
+          // Quelli scaricati sono sbagliati: si possono anche togliere del tutto
+          if (had) rows.push({ value: -1, label: 'Togli quelli scaricati da internet' });
+          choose(had ? 'Cambia i sottotitoli' : 'Scegli i sottotitoli', rows, cur >= 0 ? cur : null, function (i) {
+            if (i === -1) dropSubs(lang); else if (i !== cur) getSubs(r.results[i]);
+          });
         }, function (e) { toast(e.message); });
       });
   }
 
   function getSubs(s) {
     toast('Scarico i sottotitoli…');
-    post('/subs-online/' + p.id, { file_id: s.file_id, lang: s.lang }).then(function (r) {
+    post('/subs-online/' + p.id, { file_id: s.file_id, lang: s.lang, release: s.release || '' }).then(function (r) {
       if (player !== st) return;
       if (!r.ok) { toast(r.error); return; }
       p.subs = r.subs;
       st.sub = r.index;
+      noteSub();
       if (!subsBtn) {   // prima non c'erano sottotitoli: compare il bottone
         root.querySelector('.ctl [data-p=menu]').insertAdjacentHTML('beforebegin', SUBS_BTN);
         subsBtn = root.querySelector('.ctl [data-p=subs]');
@@ -7765,6 +7850,19 @@ function startPlayer(p) {
       tracks();
       toast('Sottotitoli: ' + p.subs[st.sub].label +
         (typeof r.remaining === 'number' ? ' · ne puoi scaricare ancora ' + r.remaining + ' oggi' : ''));
+    }, function (e) { toast(e.message); });
+  }
+
+  function dropSubs(lang) {
+    post('/subs-online/' + p.id, { remove: true, lang: lang }).then(function (r) {
+      if (player !== st) return;
+      if (!r.ok) { toast(r.error); return; }
+      var was = st.sub >= 0 ? p.subs[st.sub] : null;
+      p.subs = r.subs;
+      st.sub = was ? p.subs.map(function (x) { return x.url + x.label; }).indexOf(was.url + was.label) : -1;
+      if (was && was.online) st.sub = -1;
+      tracks();
+      toast('Sottotitoli da internet tolti');
     }, function (e) { toast(e.message); });
   }
 
@@ -7787,14 +7885,24 @@ function startPlayer(p) {
       add('Lingua audio', esc(st.audios[st.audio] ? st.audios[st.audio].label : ''), function () {
         choose('Lingua audio', st.audios.map(function (a) {
           return { value: a.index, label: a.label + (a.title ? ' (' + a.title + ')' : '') };
-        }), st.audio, setAudio);
+        }), st.audio, function (i) {
+          var a = st.audios.filter(function (x) { return x.index === i; })[0];
+          if (a && lang2(a.lang)) rememberLang(p.group, 'audio', { lang: lang2(a.lang), title: a.title || '', ch: a.channels || 0 });
+          setAudio(i);
+        });
       });
     }
     if (p.subs.length) {
       add('Sottotitoli', st.sub >= 0 ? esc(p.subs[st.sub].label) : 'No', function () {
-        choose('Sottotitoli', [{ value: -1, label: 'Nessuno' }].concat(p.subs.map(function (s, i) {
+        var list = [{ value: -1, label: 'Nessuno' }].concat(p.subs.map(function (s, i) {
           return { value: i, label: s.label };
-        })), st.sub, function (i) { st.sub = i; showSubs(); });
+        }));
+        // Quelli da internet sono sbagliati, o ne servono altri: si cercano da qui
+        if (p.subs_online && !p.friend) list.push({ value: -2, label: p.subs.some(function (s) { return s.online; }) ? 'Cambia o cerca altri su internet…' : 'Cerca su internet…' });
+        choose('Sottotitoli', list, st.sub, function (i) {
+          if (i === -2) { findSubs(); return; }
+          st.sub = i; showSubs(); noteSub();
+        });
       });
       add('Dimensione dei sottotitoli', named(SUB_SIZES, prefs.subsize || ''), function () {
         choose('Dimensione dei sottotitoli', SUB_SIZES.map(function (s) { return { value: s[0], label: s[1] }; }),
@@ -7872,6 +7980,7 @@ function startPlayer(p) {
     } else if (name === 'subs' && p.subs.length) {
       st.sub = st.sub + 1 >= p.subs.length ? -1 : st.sub + 1;
       showSubs();
+      noteSub();
       toast(st.sub >= 0 ? 'Sottotitoli: ' + p.subs[st.sub].label : 'Sottotitoli disattivati');
     }
   }
@@ -8136,7 +8245,13 @@ function startPlayer(p) {
   wake();
   if (p.marks_pending && !p.friend) fetchMarks(1);
   // Le lingue disponibili: servono solo al menu, quindi si chiedono senza far aspettare il video
-  api('/tracks/' + p.id).then(function (t) { if (player === st) st.audios = t.audio || []; }).catch(function () {});
+  api('/tracks/' + p.id).then(function (t) {
+    if (player !== st) return;
+    st.audios = t.audio || [];
+    // La lingua audio scelta negli altri episodi della serie (o film della saga)
+    var ai = memo.audio && st.audios.length > 1 ? memoAudio(st.audios, memo.audio) : -1;
+    if (ai >= 0 && ai !== st.audio) { setAudio(ai); toast('Audio: ' + st.audios.filter(function (a) { return a.index === ai; })[0].label); }
+  }).catch(function () {});
 
   // «Trasmetti»: sulla TV Samsung con l'app (o nel browser della TV) questo player si
   // fa vivo col server come quello dell'app Android: dice a che punto e', con lingue,
