@@ -2412,6 +2412,17 @@ def play_info(con, r):
                      "lang": code[:2] if code in LANGS else "", "online": online, "forced": forced})
     nxt = next_episode(con, r)
     saga = saga_next(con, r)
+    # Gruppo per ricordare lingua audio e sottotitoli: la serie (episodi), la saga o
+    # tutti i film. Per nome, cosi' vale anche per le serie degli amici.
+    group = ""
+    if r["kind"] == "episode" and (show or r["title"]):
+        group = "show:" + ((show["title"] if show else "") or r["title"] or "").strip().lower()
+    elif r["collection_id"]:
+        c = con.execute("SELECT name FROM collections WHERE id=?", (r["collection_id"],)).fetchone()
+        if c and c["name"]:
+            group = "saga:" + saga_name(c["name"]).lower()
+    if not group and r["kind"] == "movie":
+        group = "film"            # film fuori da una saga: la scelta vale per gli altri film
     vcodec, pix = r["vcodec"] or "", r["pix"] or ""
     direct = (Path(r["path"]).suffix.lower() in BROWSER_EXT
               and vcodec in BROWSER_VIDEO
@@ -2424,6 +2435,7 @@ def play_info(con, r):
             "fps": video_fps(con, r),
             # Episodio di una serie: il player ricorda la traccia audio scelta per tutta la serie
             "show_id": r["show_id"] or 0,
+            "group": group,
             "url": f"/api/stream/{r['id']}", "transcode": f"/api/transcode/{r['id']}",
             "browser_direct": direct, "vcodec": vcodec, "bits": 10 if "10" in pix else 8,
             "start": 0 if r["watched"] else (r["position"] or 0),
@@ -4842,7 +4854,7 @@ async def auth_email(request: Request):
 
 
 # Preferenze di visione (animazioni, locandine, sottotitoli, velocita'...): nell'account
-PREF_KEYS = ("device", "player")
+PREF_KEYS = ("device", "player", "langs")    # langs: lingua audio e sottotitoli per serie o saga
 
 
 @app.get("/api/me/prefs")
@@ -4860,7 +4872,7 @@ async def me_prefs_save(request: Request):
     if u is None:
         return {"ok": False}
     for k in PREF_KEYS:
-        if isinstance(body.get(k), dict) and len(json.dumps(body[k])) < 8000:
+        if isinstance(body.get(k), dict) and len(json.dumps(body[k])) < (40000 if k == "langs" else 8000):
             put_user_setting(u["id"], k, body[k])
     return {"ok": True}
 
@@ -7143,7 +7155,8 @@ def subs(item_id: int, index: int, offset: float = 0):
         text = text.replace("\r\n", "\n")
     if offset > 0:
         text = shift_vtt(text, offset)
-    return Response(text, media_type="text/vtt; charset=utf-8")
+    # Quello da internet si puo' cambiare restando allo stesso indirizzo: niente copie vecchie
+    return Response(text, media_type="text/vtt; charset=utf-8", headers={"Cache-Control": "no-store"})
 
 
 # --------------------------------------------------------------------------
@@ -7296,7 +7309,29 @@ def subs_online_search(item_id: int, langs: str = ""):
             "trusted": bool(a.get("from_trusted"))})
     order = {l: i for i, l in enumerate(want)}
     out.sort(key=lambda x: (order.get(x["lang"], 99), not x["match"], x["machine"], -x["downloads"]))
-    return {"ok": True, "results": out[:40], "langs": want}
+    out = out[:40]
+    # Quelli gia' scaricati per questo video: segnati «in uso», per cambiarli con un altro
+    used = online_meta(item_id)
+    for x in out:
+        x["current"] = (used.get(x["lang"]) or {}).get("file_id") == x["file_id"]
+    return {"ok": True, "results": out, "langs": want,
+            "downloaded": sorted(used)}
+
+
+def online_meta(item_id):
+    """Lingua -> {file_id, release} dei sottotitoli scaricati per questo video."""
+    out = {}
+    try:
+        for f in (SUBS_DIR / str(int(item_id))).glob("*.json"):
+            try:
+                m = json.loads(f.read_text("utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(m, dict):
+                out[f.stem] = m
+    except OSError:
+        pass
+    return out
 
 
 @app.post("/api/subs-online/{item_id}")
@@ -7309,6 +7344,9 @@ async def subs_online_get(item_id: int, request: Request):
     except (TypeError, ValueError):
         file_id = 0
     lang = re.sub(r"[^a-z]", "", str(body.get("lang") or "").lower())[:3] or "xx"
+    release = str(body.get("release") or "")[:120]
+    if body.get("remove"):
+        return await asyncio.to_thread(subs_online_remove, item_id, lang)
     if item_id >= FRIEND_BASE or file_id <= 0:
         return {"ok": False, "error": "Richiesta non valida"}
 
@@ -7351,6 +7389,8 @@ async def subs_online_get(item_id: int, request: Request):
         tmp = folder / (lang + ext + ".tmp")
         tmp.write_text(text, "utf-8")
         os.replace(tmp, folder / (lang + ext))
+        (folder / (lang + ".json")).write_text(
+            json.dumps({"file_id": file_id, "release": release}), "utf-8")
         return res.get("remaining")
 
     try:
@@ -7368,6 +7408,25 @@ async def subs_online_get(item_id: int, request: Request):
                  len(info["subs"]) - 1)
     return {"ok": True, "subs": info["subs"], "index": index,
             "remaining": remaining if isinstance(remaining, int) else None}
+
+
+def subs_online_remove(item_id: int, lang: str = ""):
+    """Toglie il sottotitolo scaricato da internet in quella lingua (sbagliato o non serve)."""
+    lang = re.sub(r"[^a-z]", "", lang.lower())[:3]
+    if item_id >= FRIEND_BASE or not lang or lang == "xx":
+        return {"ok": False, "error": "Richiesta non valida"}
+    folder = SUBS_DIR / str(item_id)
+    try:
+        for old in list(folder.glob(lang + ".*")):
+            old.unlink()
+    except OSError:
+        return {"ok": False, "error": "Non riesco a togliere il sottotitolo"}
+    con = db()
+    try:
+        info = play_info(con, get_item(con, item_id))
+    finally:
+        con.close()
+    return {"ok": True, "subs": info["subs"]}
 
 
 @app.post("/api/settings/opensubtitles")
