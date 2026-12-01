@@ -4067,6 +4067,7 @@ function castDisconnect() {
   setCastTarget(null);
   castState.sessions = [];
   castNotify();
+  castMedia();
   if (location.hash === '#/cast') history.back();
   if (!s) { toast('Scollegato da ' + name); return; }
   castState.sessions = [];
@@ -4110,6 +4111,7 @@ function castDevicePicker(id, at, done, r) {
     if (!d) return;
     var old = castState.sessions[0];
     setCastTarget(d);
+    castAudioStart();
     // Stava trasmettendo su un'altra TV: quella si ferma, il video passa a questa
     if (old && old.device !== d.id) {
       post('/cast/control', { device: old.device, action: 'stop' }).catch(function () {});
@@ -4138,6 +4140,7 @@ async function castSend(id, at, done) {
   if (!t) return;
   if (Date.now() - (castSend.at || 0) < 2500) return;     // un tocco doppio manda un video solo
   castSend.at = Date.now();
+  castAudioStart();          // comandi sulla schermata di blocco (iPhone) e nei media del browser
   toast(castState.target.wake ? 'Apro BunkerPlex su ' + t.name + '…' : 'Mando il video a ' + t.name + '…');
   var body = { device: t.id, item: +id, at: at === null || at === undefined ? null : at };
   if (t.kind === 'app') {
@@ -4184,6 +4187,7 @@ function castPoll() {
     renderCastBar();
     renderCastRemote();
     castNotify();
+    castMedia();
     if (castState.sessions.length) castState.timer = setTimeout(castPoll, location.hash === '#/cast' ? 1000 : 2000);
     else if (castOn()) castState.timer = setTimeout(castPoll, 5000);
   }, function () {
@@ -4214,6 +4218,77 @@ function castNotify() {
   castNotify.last = j;
   callSafe(function () { tvApp.castNote(j); });
 }
+// Browser e iPhone: niente notifica dell'app, ma i comandi multimediali del sistema
+// (schermata di blocco e Centro di Controllo su iPhone, notifica multimediale di Chrome
+// su Android, pannello dei media sul PC). Il sistema li mostra solo se la pagina sta
+// suonando qualcosa: un audio muto in loop, avviato da un tocco, che segue la TV.
+var castAudio = null;
+function castSilence() {
+  // 1 secondo di silenzio (WAV 8 kHz, 8 bit, mono)
+  var n = 8000, b = new Uint8Array(44 + n), v = new DataView(b.buffer);
+  function str(o, t) { for (var i = 0; i < t.length; i++) b[o + i] = t.charCodeAt(i); }
+  str(0, 'RIFF'); v.setUint32(4, 36 + n, true); str(8, 'WAVEfmt '); v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, 8000, true); v.setUint32(28, 8000, true);
+  v.setUint16(32, 1, true); v.setUint16(34, 8, true); str(36, 'data'); v.setUint32(40, n, true);
+  b.fill(128, 44);
+  return URL.createObjectURL(new Blob([b], { type: 'audio/wav' }));
+}
+function castMediaOk() { return !APP && 'mediaSession' in navigator && canCast(); }
+// Da chiamare dentro un tocco: il browser lascia partire l'audio solo cosi'
+function castAudioStart() {
+  if (!castMediaOk()) return;
+  try {
+    if (!castAudio) {
+      castAudio = new Audio(castSilence());
+      castAudio.loop = true;
+      castAudio.setAttribute('playsinline', '');
+    }
+    if (castAudio.paused) castAudio.play().catch(function () {});
+  } catch (e) { /* niente */ }
+}
+function castMedia() {
+  if (!castMediaOk()) return;
+  var ms = navigator.mediaSession;
+  var s = castState.target ? castSession() : null;
+  if (!s) {
+    if (castAudio && !castAudio.paused) castAudio.pause();
+    try { ms.metadata = null; ms.playbackState = 'none'; } catch (e) { /* niente */ }
+    castMedia.sig = '';
+    return;
+  }
+  var sig = [s.title, s.subtitle, s.poster, s.device_name].join('|');
+  if (castMedia.sig !== sig && window.MediaMetadata) {
+    castMedia.sig = sig;
+    var art = s.poster ? [{ src: new URL(small(s.poster, 342), location.href).href, sizes: '342x513', type: 'image/jpeg' }] : [];
+    ms.metadata = new MediaMetadata({ title: s.title, artist: (s.subtitle ? s.subtitle + ' · ' : '') + 'su ' + s.device_name, album: 'BunkerPlex', artwork: art });
+  }
+  if (!castMedia.wired) {
+    castMedia.wired = true;
+    var on = function (a, fn) { try { ms.setActionHandler(a, fn); } catch (e) { /* non c'e' in questo browser */ } };
+    on('play', function () { castAudioStart(); castControl('play'); });
+    on('pause', function () { castControl('pause'); });
+    on('seekbackward', function () { castControl('back'); });
+    on('seekforward', function () { castControl('fwd'); });
+    on('seekto', function (d) { if (d && typeof d.seekTime === 'number') castControl('seek', Math.round(d.seekTime)); });
+    on('stop', function () { castControl('stop'); });
+    on('nexttrack', function () { var x = castSession(); if (x && x.next_item) castControl('next'); });
+  }
+  var playing = s.state === 'playing' || s.state === 'loading';
+  try { ms.playbackState = playing ? 'playing' : 'paused'; } catch (e) { /* niente */ }
+  if (castAudio) {
+    // L'audio muto segue la TV: in pausa anche lui, cosi' il sistema mostra il tasto giusto
+    if (playing && castAudio.paused) castAudio.play().catch(function () {});
+    else if (!playing && !castAudio.paused) castAudio.pause();
+  }
+  if (s.duration > 0 && ms.setPositionState) {
+    try { ms.setPositionState({ duration: s.duration, position: Math.min(s.duration, Math.max(0, s.position || 0)), playbackRate: playing ? 1 : 0 }); } catch (e) { /* niente */ }
+  }
+}
+// Collegato da solo (aggancio, altra scheda): l'audio parte al primo tocco sulla pagina
+document.addEventListener('pointerdown', function () {
+  if (castMediaOk() && castState.target && castSession() && (!castAudio || castAudio.paused)) { castAudioStart(); castMedia(); }
+}, true);
+
 // I tasti della notifica
 window.fpCastAction = function (a) {
   var s = castSession();
@@ -4290,6 +4365,7 @@ function castSkip(kind, n) { return '<span class="sk">' + PIC[kind] + '<b>' + n 
 function castControl(what, to) {
   var s = castSession();
   if (!s) return;
+  if (what !== 'stop' && what !== 'pause') castAudioStart();
   var body = { device: s.device, action: what };
   if (what === 'back' || what === 'fwd') {
     body.action = 'seek';
