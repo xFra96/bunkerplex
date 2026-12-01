@@ -117,6 +117,7 @@ class PlayerActivity : AppCompatActivity() {
     // «Italiano 2.0» quando il 5.1 del file e' fatto male): si rimette da sola una
     // volta per episodio.
     private var audioRestored = false
+    private var subRestored = false     // idem per la lingua dei sottotitoli
 
     // In conversione: che audio chiedere al PC. "tv" = l'audio Dolby si copia, DTS e
     // TrueHD diventano AC3 5.1 (alla soundbar arrivano surround e bassi, non stereo);
@@ -834,6 +835,7 @@ class PlayerActivity : AppCompatActivity() {
             serverAudios = listOf()
             serverTracks = listOf()
             audioRestored = false
+            subRestored = false
             audioOut = "tv"
             endedAt = -1
             recoveries = 0
@@ -916,9 +918,10 @@ class PlayerActivity : AppCompatActivity() {
                     // La traccia scelta per la serie, se non e' gia' quella che arriva
                     val saved = savedAudio()
                     if (saved != null && serverAudio == 0 && transcoding) {
-                        val k = found.indexOfFirst {
-                            matchesAudio(saved, it.optString("title"), it.optString("lang"), it.optInt("channels"))
+                        val scores = found.map {
+                            audioScore(saved, it.optString("title"), it.optString("lang"), it.optInt("channels"))
                         }
+                        val k = if ((scores.maxOrNull() ?: 0) > 0) scores.indexOf(scores.maxOrNull()) else -1
                         if (k > 0) {
                             serverAudio = k
                             open(data, realPosition(), true)
@@ -995,6 +998,7 @@ class PlayerActivity : AppCompatActivity() {
         override fun onTracksChanged(tracks: Tracks) {
             matchRefresh(tracks)
             applyPendingSub()
+            restoreSub(tracks)
             applyAutoSubs(tracks)
             restoreAudio(tracks)
             var hasVideo = false
@@ -1532,6 +1536,9 @@ class PlayerActivity : AppCompatActivity() {
                                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                                 .build()
                         }
+                        // Le lingue arrivate dall'account valgono anche per gli episodi dopo
+                        if (info.optString("group") == data.optString("group") && data.has("lang_memo"))
+                            info.put("lang_memo", data.optJSONObject("lang_memo"))
                         open(info, startMs, false)
                     }
                 }
@@ -1682,14 +1689,17 @@ class PlayerActivity : AppCompatActivity() {
                     if (isFinishing || data.optInt("id") != id) return@runOnUiThread
                     osd.visibility = View.GONE
                     val list = res?.optJSONArray("results")
+                    val had = res?.optJSONArray("downloaded")?.let { d -> (0 until d.length()).any { d.optString(it) == lang } } == true
                     when {
                         res == null -> showOsd("Il server non risponde", 3000)
                         !res.optBoolean("ok") -> showOsd(res.optString("error", "Ricerca non riuscita"), 5000)
-                        list == null || list.length() == 0 -> showOsd("Nessun sottotitolo trovato in questa lingua", 3000)
+                        (list == null || list.length() == 0) && !had -> showOsd("Nessun sottotitolo trovato in questa lingua", 3000)
                         else -> {
-                            val rows = (0 until list.length()).map { list.getJSONObject(it) }
+                            val rows = (0 until (list?.length() ?: 0)).map { list!!.getJSONObject(it) }
+                            val cur = rows.indexOfFirst { it.optBoolean("current") }
                             val labels = rows.map { s ->
                                 val notes = listOfNotNull(
+                                    if (s.optBoolean("current")) "● in uso adesso" else null,
                                     if (s.optBoolean("match")) "✓ fatti per questo file" else null,
                                     if (s.optBoolean("hi")) "per non udenti" else null,
                                     if (s.optBoolean("machine")) "tradotti in automatico" else null,
@@ -1698,8 +1708,15 @@ class PlayerActivity : AppCompatActivity() {
                                 s.optString("release").ifBlank { s.optString("language") } +
                                     (if (notes.isEmpty()) "" else "\n" + notes.joinToString(" · "))
                             }
-                            AlertDialog.Builder(this).setTitle("Scegli i sottotitoli")
-                                .setItems(labels.toTypedArray()) { _, k -> getSubs(rows[k]) }
+                            // Quelli scaricati sono sbagliati: se ne sceglie un altro o si tolgono
+                            val all = labels + (if (had) listOf("Togli quelli scaricati da internet") else listOf())
+                            AlertDialog.Builder(this).setTitle(if (had) "Cambia i sottotitoli" else "Scegli i sottotitoli")
+                                .setItems(all.toTypedArray()) { _, k ->
+                                    when {
+                                        k >= rows.size -> dropSubs(lang)
+                                        k != cur -> getSubs(rows[k])
+                                    }
+                                }
                                 .show()
                         }
                     }
@@ -1708,9 +1725,37 @@ class PlayerActivity : AppCompatActivity() {
         }
     }
 
+    private fun dropSubs(lang: String) {
+        val id = data.optInt("id")
+        val body = JSONObject().put("remove", true).put("lang", lang)
+        thread {
+            val res = try {
+                JSONObject(Net.post(api("/api/subs-online/$id"), body.toString(), 15000))
+            } catch (_: Exception) {
+                null
+            }
+            runOnUiThread {
+                if (isFinishing || player == null || data.optInt("id") != id) return@runOnUiThread
+                val subs = res?.optJSONArray("subs")
+                if (res == null || !res.optBoolean("ok") || subs == null) {
+                    showOsd(res?.optString("error", "Non riuscito") ?: "Il server non risponde", 4000)
+                    return@runOnUiThread
+                }
+                data.put("subs", subs)
+                player?.let { p ->
+                    p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                        .clearOverridesOfType(C.TRACK_TYPE_TEXT).setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
+                }
+                open(data, realPosition(), transcoding)
+                showOsd("Sottotitoli da internet tolti", 2500)
+            }
+        }
+    }
+
     private fun getSubs(s: JSONObject) {
         val id = data.optInt("id")
         val body = JSONObject().put("file_id", s.optLong("file_id")).put("lang", s.optString("lang"))
+            .put("release", s.optString("release"))
         showOsd("Scarico i sottotitoli…", 20000)
         thread {
             val res = try {
@@ -1728,6 +1773,10 @@ class PlayerActivity : AppCompatActivity() {
                     else -> {
                         data.put("subs", subs)
                         pendingSubLabel = subs.optJSONObject(res.optInt("index"))?.optString("label")
+                        // Vale anche per gli altri episodi: lì si accendono quelli in questa lingua
+                        remember("sub", JSONObject().put("lang", s.optString("lang")).put("forced", false)
+                            .put("online", true).put("label", pendingSubLabel ?: "")
+                            .put("name", (pendingSubLabel ?: "").substringBefore(" · ")))
                         // Si ricarica il video dallo stesso punto, con il sottotitolo nuovo tra quelli esterni
                         open(data, realPosition(), transcoding)
                         val left = if (res.isNull("remaining")) "" else " · ne puoi scaricare ancora ${res.optInt("remaining")} oggi"
@@ -1784,49 +1833,139 @@ class PlayerActivity : AppCompatActivity() {
             .build()
     }
 
-    // ---- Traccia audio ricordata per la serie
+    // ---- Lingua audio e sottotitoli ricordate per la serie o la saga
+    // Il gruppo lo dice il server ("show:<serie>" o "saga:<saga>", per nome: vale anche
+    // per gli amici). Si salva su questo dispositivo; se qui non c'e' niente valgono le
+    // scelte fatte con l'account sugli altri dispositivi (lang_memo, dalla pagina).
 
-    /** Chiave della serie (il nome: vale anche per le serie degli amici). Null per i film. */
-    private fun seriesKey(): String? =
-        if (data.optInt("show_id") > 0 && data.optString("title").isNotBlank()) "audio_show:" + data.optString("title") else null
+    private fun groupKey(): String? {
+        val g = data.optString("group")
+        if (g.isNotBlank()) return "lang:$g"
+        return if (data.optInt("show_id") > 0 && data.optString("title").isNotBlank())
+            "lang:show:" + data.optString("title").trim().lowercase(Locale.ROOT) else null
+    }
+
+    private fun memo(): JSONObject {
+        val raw = groupKey()?.let { prefs.getString(it, null) }
+        val mine = try { raw?.let { JSONObject(it) } } catch (_: Exception) { null }
+        return mine ?: JSONObject()
+    }
+
+    private fun remember(what: String, value: JSONObject?) {
+        val key = groupKey() ?: return
+        val m = memo()
+        if (value == null) m.remove(what) else m.put(what, value)
+        // Se qui non c'era ancora niente, si tiene il resto di quanto arrivato dall'account
+        data.optJSONObject("lang_memo")?.let { web ->
+            for (k in listOf("audio", "sub")) if (k != what && !m.has(k) && web.has(k)) m.put(k, web.get(k))
+        }
+        prefs.edit().putString(key, m.toString()).apply()
+    }
 
     private fun rememberAudio(label: String?, language: String?, channels: Int) {
-        val key = seriesKey() ?: return
-        val v = JSONObject().put("label", label ?: "").put("lang", lang(language)).put("ch", channels)
-        prefs.edit().putString(key, v.toString()).apply()
+        remember("audio", JSONObject().put("label", label ?: "").put("lang", lang(language)).put("ch", channels))
     }
 
     private fun savedAudio(): JSONObject? {
-        val raw = seriesKey()?.let { prefs.getString(it, null) } ?: return null
-        return try { JSONObject(raw) } catch (_: Exception) { null }
+        memo().optJSONObject("audio")?.let { return it }
+        // Scelta fatta con le versioni precedenti dell'app (solo per la serie)
+        if (data.optInt("show_id") > 0) {
+            prefs.getString("audio_show:" + data.optString("title"), null)?.let {
+                try { return JSONObject(it) } catch (_: Exception) {}
+            }
+        }
+        val web = data.optJSONObject("lang_memo")?.optJSONObject("audio") ?: return null
+        return JSONObject().put("label", web.optString("title")).put("lang", web.optString("lang")).put("ch", web.optInt("ch"))
     }
 
-    /** Stessa traccia: per nome («Italiano 2.0») se ce l'ha, se no per lingua e canali. */
-    private fun matchesAudio(saved: JSONObject, label: String?, language: String?, channels: Int): Boolean {
+    /** Quanto somiglia alla traccia ricordata: stesso nome («Italiano 2.0») vale di piu',
+     *  poi stessa lingua e canali; 0 = lingua diversa (non va bene). */
+    private fun audioScore(saved: JSONObject, label: String?, language: String?, channels: Int): Int {
         val name = saved.optString("label")
-        if (name.isNotEmpty() && !label.isNullOrEmpty()) return name == label
-        return lang(language) == saved.optString("lang") && channels == saved.optInt("ch")
+        val want = saved.optString("lang")
+        val sameName = name.isNotEmpty() && !label.isNullOrEmpty() && name == label
+        if (want.isEmpty()) return if (sameName) 4 else 0
+        if (lang(language) != want) return 0
+        return 1 + (if (sameName) 4 else 0) + (if (channels == saved.optInt("ch")) 2 else 0)
     }
+
+    private fun matchesAudio(saved: JSONObject, label: String?, language: String?, channels: Int): Boolean =
+        audioScore(saved, label, language, channels) > 0
 
     private fun restoreAudio(tracks: Tracks) {
         if (audioRestored || transcoding || tracks.groups.none { it.type == C.TRACK_TYPE_AUDIO }) return
         audioRestored = true
         val saved = savedAudio() ?: return
         val p = player ?: return
+        var best: Pair<Tracks.Group, Int>? = null
+        var bestScore = 0
         for (g in tracks.groups) {
             if (g.type != C.TRACK_TYPE_AUDIO) continue
             for (i in 0 until g.length) {
                 val f = g.getTrackFormat(i)
-                if (!g.isTrackSupported(i) || !matchesAudio(saved, f.label, f.language, f.channelCount)) continue
-                if (!g.isTrackSelected(i)) {
-                    p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
-                        .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
-                        .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, i))
-                        .build()
-                }
-                return
+                if (!g.isTrackSupported(i)) continue
+                val sc = audioScore(saved, f.label, f.language, f.channelCount)
+                if (sc > bestScore) { best = g to i; bestScore = sc }
             }
         }
+        val (group, index) = best ?: return
+        if (!group.isTrackSelected(index)) {
+            p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, index))
+                .build()
+        }
+    }
+
+    private fun savedSub(): JSONObject? =
+        memo().optJSONObject("sub") ?: data.optJSONObject("lang_memo")?.optJSONObject("sub")
+
+    private fun rememberSub(f: Format?) {
+        val l = f?.let { lang(it.language) } ?: ""
+        if (f == null || l.isEmpty() || isForced(f)) { remember("sub", null); return }
+        val label = f.label ?: ""
+        remember("sub", JSONObject().put("lang", l).put("forced", false)
+            .put("online", "da internet" in label).put("label", label)
+            .put("name", label.substringBefore(" · ").ifBlank { languageName(l) ?: l }))
+    }
+
+    /** Sottotitoli nella lingua scelta negli altri episodi, se questo li ha. */
+    private fun restoreSub(tracks: Tracks) {
+        if (subRestored || pendingSubLabel != null || tracks.groups.isEmpty()) return
+        // I sottotitoli esterni arrivano insieme al resto: se il video ne ha, si aspettano
+        if (tracks.groups.none { it.type == C.TRACK_TYPE_TEXT } && (data.optJSONArray("subs")?.length() ?: 0) > 0) return
+        subRestored = true
+        val saved = savedSub() ?: return
+        val want = lang(saved.optString("lang"))
+        if (want.isEmpty()) return
+        val p = player ?: return
+        var best: Pair<Tracks.Group, Int>? = null
+        var bestScore = 0
+        for (g in tracks.groups) {
+            if (g.type != C.TRACK_TYPE_TEXT) continue
+            for (i in 0 until g.length) {
+                val f = g.getTrackFormat(i)
+                if (!g.isTrackSupported(i) || lang(f.language) != want) continue
+                val online = "da internet" in (f.label ?: "")
+                val sc = if (isForced(f)) 1 else 4 + (if (online == saved.optBoolean("online")) 2 else 0) +
+                    (if (f.label == saved.optString("label")) 1 else 0)
+                if (sc > bestScore) { best = g to i; bestScore = sc }
+            }
+        }
+        if (best == null || bestScore < 4) {
+            if (data.optBoolean("subs_online") && data.optString("friend").isBlank()) {
+                showOsd("Sottotitoli in " + saved.optString("name").ifBlank { want } +
+                    " non presenti: li trovi su internet in Audio e sottotitoli", 5000)
+            }
+            return
+        }
+        val (group, index) = best
+        autoSubs = false
+        p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, index))
+            .build()
     }
 
     private fun applyPendingSub() {
@@ -1881,9 +2020,16 @@ class PlayerActivity : AppCompatActivity() {
         val texts = trackList(C.TRACK_TYPE_TEXT)
         if (texts.isNotEmpty()) {
             val current = texts.indexOfFirst { it.selected }
+            val online = data.optBoolean("subs_online") && data.optString("friend").isBlank()
+            val hasOnline = texts.any { "da internet" in it.label }
             items.add("Sottotitoli:  " + (texts.getOrNull(current)?.label ?: "No") to {
-                pick("Sottotitoli", listOf("Nessuno") + texts.map { it.label }, current + 1) { i ->
-                    selectTrack(C.TRACK_TYPE_TEXT, if (i == 0) null else texts[i - 1])
+                val labels = listOf("Nessuno") + texts.map { it.label } +
+                    (if (online) listOf(if (hasOnline) "Cambia o cerca altri su internet…" else "Cerca su internet…") else listOf())
+                pick("Sottotitoli", labels, current + 1) { i ->
+                    if (i > texts.size) { findSubs(); return@pick }
+                    val t = if (i == 0) null else texts[i - 1]
+                    rememberSub(t?.let { it.group.getTrackFormat(it.index) })
+                    selectTrack(C.TRACK_TYPE_TEXT, t)
                 }
             })
             val size = prefs.getFloat("p_subsize", 1f)
