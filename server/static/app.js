@@ -3990,7 +3990,9 @@ async function item(id) {
 // navighi, telecomando a tutto schermo con lingua, sottotitoli e volume). Il server
 // comanda le TV (server/cast.py). Dentro l'app della TV non serve: si guarda gia' li'.
 
-function canCast() { return !TV && !TVLOOK && !(CENTRAL && C.role === 'friend'); }
+// Trasmettere ha senso solo nella rete di casa del server (le TV sono li'): fuori casa
+// (Tailscale, Internet) niente icona, anche se a casa ci sono TV accese
+function canCast() { return !TV && !TVLOOK && !(CENTRAL && C.role === 'friend') && hereReach() !== 'net'; }
 
 function castBtn(id) {
   return canCast() && !castOn() && id ? '<button class="btn f" data-act="cast" data-arg="' + id + '" data-key="cast">' + IC.cast + 'Guarda su…</button>' : '';
