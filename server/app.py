@@ -5039,7 +5039,7 @@ def local_overview():
     with config_lock:
         nlibs = len(config.get("libraries") or [])
     upd = updater.snapshot()
-    return {"name": pc_name(), "release": upd.get("release") or "", "update": bool(upd.get("enabled") and upd.get("available")),
+    return {"name": pc_name(), "release": upd.get("release") or "", "update": bool(upd.get("enabled") and upd.get("available")) and sees_updates(),
             "auto_update": auto_update(), "share": share_on(), "libraries": nlibs,
             "users": users, "sessions": sessions, "guests": guests}
 
@@ -5438,8 +5438,11 @@ async def notices_get():
         notices_cloud[uid] = {"at": time.time(), "notices": res.get("notices") or [], "supported": True}
     except HTTPException:
         pass
+    owner_view = sees_updates(u)
     return {"linked": True, "prefs": prefs.get("prefs") or {}, "devices": devices.get("devices") or [],
-            "notices": (notices_cloud.get(uid) or {}).get("notices") or [], "cloud": accounts.cloud_url()}
+            "notices": [n for n in (notices_cloud.get(uid) or {}).get("notices") or []
+                        if owner_view or not isinstance(n, dict) or n.get("kind") != "update"],
+            "updates": owner_view, "cloud": accounts.cloud_url()}
 
 
 @app.put("/api/notices/prefs")
@@ -5864,6 +5867,18 @@ def can_update(uid):
     return owner is None or uid == owner
 
 
+def sees_updates(u=None):
+    """Gli avvisi «aggiornamento del server» (campanella, banner, Novita') li vede
+    solo il padrone del server: non gli amici, non gli ospiti, non i profili bimbi,
+    non gli altri account di casa. Gli avvisi dell'app del dispositivo restano a tutti."""
+    u = CURRENT.get() if u is None else u
+    if u is None:
+        return server_owner() is None
+    if u.get("friend") or u.get("guest") or u.get("kids"):
+        return False
+    return can_update(u.get("id"))
+
+
 def update_json(uid=None):
     out = updater.snapshot()
     out["auto"] = auto_update()
@@ -6018,6 +6033,7 @@ def info():
                 "apk": APK_PATH.is_file(), "apk_version": apk_code, "apk_version_name": apk_name,
                 "addresses": other_addresses(), "cloud": accounts.cloud_url(), "sid": pc_id()}
     con = db()
+    owner_view = sees_updates()
     try:
         key = tmdb_key()
         return {
@@ -6038,17 +6054,20 @@ def info():
             "subs_online": bool(os_conf()["key"]), "subs_user": os_conf()["user"],
             "libraries": len(get_libraries()), "apk": APK_PATH.is_file(),
             "apk_version": apk_code, "apk_version_name": apk_name,
-            "update": updater.available(),
+            # Aggiornamento del server: solo per il padrone (vedi sees_updates)
+            "update": updater.available() if owner_view else False,
             # Richieste di amicizia arrivate all'account di chi guarda
             "friend_requests": sum(1 for f in (friends_cloud.get((CURRENT.get() or {}).get("id")) or {})
                                    .get("friends", []) if f.get("status") == "received"),
-            "updated": update_notice(),      # appena aggiornato: le novita'
+            "updated": update_notice() if owner_view else None,      # appena aggiornato: le novita'
             # Doppioni da sistemare (solo per chi gestisce il server)
             "duplicates": duplicates_count() if (CURRENT.get() or {}).get("id") is not None
                 and not (CURRENT.get() or {}).get("friend")
                 and can_manage(CURRENT.get()["id"], CURRENT.get().get("admin")) else 0,
             # Gli ultimi avvisi dell'account (nuovi titoli, amici...), anche per la campanella
-            "notices": [] if (CURRENT.get() or {}).get("friend") else recent_notices((CURRENT.get() or {}).get("id")),
+            "notices": [] if (CURRENT.get() or {}).get("friend") else [
+                n for n in recent_notices((CURRENT.get() or {}).get("id"))
+                if owner_view or n.get("kind") != "update"],
             # Richieste di condivisione degli amici ancora da approvare
             "share_requests": con.execute(
                 "SELECT COUNT(*) FROM accounts WHERE approved=0").fetchone()[0] if share_on() else 0,

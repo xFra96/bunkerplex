@@ -6434,7 +6434,10 @@ function noticesPanels(d, full) {
   // Ogni tipo di avviso: una riga con l'interruttore a destra, come nelle app del telefono
   // Le TV Samsung in attesa riguardano solo chi amministra (l'accesso a Samsung e' suo)
   var isAdmin = (C.user && C.user.admin) || (auth && auth.user && auth.user.admin);
-  var kinds = NOTICE_KINDS.filter(function (k) { return k[2] !== 'admin' || isAdmin; }).map(function (k) {
+  // Aggiornamenti del server: solo per il proprietario di questo server (d.updates === false per gli altri)
+  var kinds = NOTICE_KINDS.filter(function (k) {
+    return (k[2] !== 'admin' || isAdmin) && !(k[0] === 'update' && d.updates === false);
+  }).map(function (k) {
     var on = prefs[k[0]] !== false;
     return swRow(k[1], on, 'data-act="noticepref" data-arg="' + k[0] + ':' + (on ? 0 : 1) + '" data-key="npref-' + k[0] + '"');
   }).join('');
