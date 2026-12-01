@@ -7711,7 +7711,10 @@ def run_transcode(item_id, start=0.0, vcopy=0, audio=0, height=0, aout=""):
     cmd += (["-fflags", "+genpts", "-ss", f"{max(0.0, start):.2f}", "-i", path,
              "-avoid_negative_ts", "make_zero",
              "-map", "0:v:0", "-map", f"0:a:{audio}?", "-sn", "-dn", "-map_chapters", "-1"] + vargs + aargs +
-            ["-movflags", movflags, "-f", "mp4", "pipe:1"])
+            # Un pezzo dell'MP4 al secondo, anche a meta' di un GOP: con il video copiato
+            # (HEVC 4K, GOP da 6-8 s) il primo pezzo era di decine di MB e da fuori casa
+            # il player restava fermo finche' non arrivava tutto.
+            ["-movflags", movflags, "-frag_duration", "1000000", "-f", "mp4", "pipe:1"])
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 
     async def body():
