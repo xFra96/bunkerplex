@@ -320,6 +320,7 @@ html.tv .art .more { display: none; }
 }
 .seenbtn:hover { border-color: var(--ink); color: var(--ink); }
 .seenbtn.on { border-color: var(--ok); color: var(--ok); }
+.seenbtn.reset { margin-right: -.6rem; }
 .seenbtn:focus { background: var(--ink); border-color: var(--ink); color: var(--bg); }
 .ep .dur.gone { color: var(--warn); }
 .ep .dur .ic { margin-right: .35rem; }
@@ -684,6 +685,7 @@ body:not(.kb) .letter:focus { background: var(--surface2); color: inherit; }
   .ep .playico { opacity: 1; }
   .eprow { align-items: flex-start; }
   .seenbtn { width: 2.3rem; height: 2.3rem; margin: 2.2rem .2rem 0 .6rem; font-size: 1rem; }
+  .seenbtn.reset { margin-right: 0; }
   .ephead h2 { font-size: 1.3rem; }
   .ephead .btn { margin: .8rem 0 0; }
   .lib .btn { margin-left: 0; margin-right: .5rem; }
