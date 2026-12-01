@@ -6579,7 +6579,10 @@ async def show_watched(show_id: int, request: Request):
         else:
             ids = [r[0] for r in con.execute("SELECT id FROM items WHERE show_id=? AND season=?",
                                              (show_id, season))]
-        set_state(con, ids, watched=1 if body.get("watched") else 0, position=0)
+        if body.get("watched"):
+            set_state(con, ids, watched=1, position=0)
+        else:
+            set_state(con, ids, watched=0, position=0, last_played=0)
         con.commit()
         return {"ok": True}
     finally:
@@ -6976,7 +6979,12 @@ async def set_watched(item_id: int, request: Request):
     con = db()
     try:
         get_item(con, item_id)
-        set_state(con, [item_id], watched=1 if body.get("watched") else 0, position=0)
+        if body.get("watched"):
+            set_state(con, [item_id], watched=1, position=0)
+        else:
+            # Non visto: come mai iniziato, sparisce da «Continua a guardare» e
+            # non conta piu' come ultimo episodio guardato della serie
+            set_state(con, [item_id], watched=0, position=0, last_played=0)
         con.commit()
         return {"ok": True}
     finally:
@@ -10112,7 +10120,8 @@ def friend_item_meta(f, rid):
     return d if isinstance(d, dict) else None
 
 
-def friend_put_state(n, rid, show, position, watched, played):
+def friend_put_state(n, rid, show, position, watched, played, forget=False):
+    """forget: non visto, come mai iniziato (si azzera anche quando l'hai guardato)."""
     con = db()
     try:
         con.execute(
@@ -10121,6 +10130,8 @@ def friend_put_state(n, rid, show, position, watched, played):
             "position=excluded.position, watched=excluded.watched, "
             "last_played=CASE WHEN excluded.last_played>0 THEN excluded.last_played ELSE last_played END",
             (n, rid, show, position, 1 if watched else 0, played))
+        if forget:
+            con.execute("UPDATE friend_state SET last_played=0 WHERE friend=? AND item=?", (n, rid))
         con.commit()
     finally:
         con.close()
@@ -10146,7 +10157,7 @@ def friend_progress(vid, pos, dur, ended):
 
 def friend_set_watched(vid, on):
     f, rid = friend_of(vid)
-    friend_put_state(f["n"], rid, _show_of(friend_item_meta(f, rid)), 0, on, 0)
+    friend_put_state(f["n"], rid, _show_of(friend_item_meta(f, rid)), 0, on, 0, forget=not on)
     return {"ok": True}
 
 
@@ -10158,7 +10169,7 @@ def friend_show_watched(vid, on, season=None):
             continue
         for e in s.get("episodes") or []:
             if isinstance(e, dict) and _is_id(e.get("id")):
-                friend_put_state(f["n"], e["id"], rid, 0, on, 0)
+                friend_put_state(f["n"], e["id"], rid, 0, on, 0, forget=not on)
     return {"ok": True}
 
 
