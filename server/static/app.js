@@ -120,6 +120,7 @@ var IC = {
   shuffle: '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7h3.2c2 0 3.4 1 4.6 2.8l1.4 2.4c1.2 1.8 2.6 2.8 4.6 2.8h3.2M3.5 17h3.2c1.4 0 2.5-.5 3.4-1.4M20.5 7h-3.2c-1.4 0-2.5.5-3.4 1.4M18 4.5 20.5 7 18 9.5M18 12.5l2.5 2.5-2.5 2.5"/></svg>',
   disk: '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="6" width="17" height="12" rx="2"/><path d="M7 14.5h4"/></svg>',
   folder: '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7v11h17V9h-8l-2-2z"/></svg>',
+  undo: '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4.5 4.5 9 9 13.5M4.5 9H14a5.5 5.5 0 0 1 0 11h-3.5"/></svg>',
   bell: '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 16.5V11a5.5 5.5 0 0 1 11 0v5.5l1.5 1.5H5zM10 20.5h4"/></svg>'
 };
 function callSafe(fn) { try { return fn(); } catch (e) { return true; } }
@@ -3962,6 +3963,7 @@ async function item(id) {
         (isEp || x.friend ? '' : favButton(x)) +
         '<button class="btn f" data-act="watched" data-arg="' + x.id + ':' + (x.watched ? 0 : 1) + '" data-key="watched">' +
           (x.watched ? 'Segna come da vedere' : 'Segna come visto') + '</button>' +
+        (resume ? '<button class="btn f" data-act="unseen" data-arg="' + x.id + '" data-key="unseen">' + IC.undo + 'Segna come non visto</button>' : '') +
         (isEp
           ? '<a class="btn f" href="#/show/' + x.show_id + '" data-key="toshow">Vai alla serie</a>'
           : (x.friend ? '' : '<a class="btn f" href="#/match/movie/' + x.id + '" data-key="match">Correggi scheda</a>' +
@@ -4610,6 +4612,9 @@ async function show(id) {
               : started ? 'mancano ' + fmtDur(e.duration - e.position) : fmtDur(e.duration)) + '</span></div>' +
         '<p>' + esc(e.overview || '') + '</p>' +
       '</button>' +
+      // Iniziato per sbaglio: torna come mai visto e sparisce da «Continua a guardare»
+      (started ? '<button class="seenbtn reset f" data-act="unseen" data-arg="' + e.id + '" data-key="unseen-' + e.id +
+        '" title="Segna come non visto" aria-label="Segna come non visto">' + IC.undo + '</button>' : '') +
       '<button class="seenbtn f' + (e.watched ? ' on' : '') + '" data-act="watched" data-arg="' + e.id + ':' + (e.watched ? 0 : 1) +
         '" data-key="seen-' + e.id + '" title="' + (e.watched ? 'Visto: segna come da vedere' : 'Segna come visto') +
         '" aria-label="' + (e.watched ? 'Segna come da vedere' : 'Segna come visto') + '">' + IC.check + '</button>' +
@@ -4646,6 +4651,8 @@ async function show(id) {
         (up ? '<button class="btn primary f" data-act="play" data-arg="' + up.id + '" data-key="play">' + IC.play +
           (up.position > 20 ? 'Riprendi' : 'Riproduci') + ' S' + up.season + ' · E' + up.episode + '</button>' : '') +
         (up && !s.friend && !up.offline ? castBtn(up.id) : '') +
+        (up && up.position > 20 && !up.watched ? '<button class="btn f" data-act="unseen" data-arg="' + up.id + '" data-key="unseen">' +
+          IC.undo + 'Segna S' + up.season + ' · E' + up.episode + ' come non visto</button>' : '') +
         (shuffleEps(s).length > 1 ? '<button class="btn f" data-act="randomep" data-arg="' + s.id + '" data-key="randomep">' + IC.shuffle +
           'Episodio a caso</button>' : '') +
         (s.friend ? '' : favButton(s)) +
@@ -8244,6 +8251,7 @@ function openCardMenu(key) {
              : (x.watched ? 'Segna come da vedere' : 'Segna come visto'), function () {
     post(isShow ? '/shows/' + x.id + '/watched' : '/watched/' + x.id, { watched: !x.watched }).then(render, fail);
   });
+  if (resume) add('Segna come non visto (togli da Continua a guardare)', function () { actions.unseen(String(x.id)); });
   if (!isEp && !x.friend) {
     add(x.fav ? 'Togli dalla mia lista' : 'Aggiungi alla mia lista', function () { setFav(x.kind, x.id, !x.fav); });
   }
@@ -9367,6 +9375,16 @@ var actions = {
     var parts = arg.split(':');
     post('/watched/' + parts[0], { watched: parts[1] === '1' }).then(function () {
       popKeys = ['watched', 'seen-' + parts[0]];
+      return render();
+    }, function (e) { toast(e.message); });
+  },
+  // Iniziato per sbaglio: punto di ripresa azzerato, fuori da «Continua a guardare»
+  unseen: function (id) {
+    post('/watched/' + id, { watched: false }).then(function () {
+      toast('Segnato come non visto');
+      // Il pulsante premuto sparisce: il fuoco va sul visto dell'episodio o su Riproduci
+      if (byKey('unseen') || byKey('unseen-' + id)) focusMemory[location.hash] = byKey('seen-' + id) ? 'seen-' + id : 'play';
+      popKeys = ['watched', 'seen-' + id];
       return render();
     }, function (e) { toast(e.message); });
   },
