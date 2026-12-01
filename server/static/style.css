@@ -2046,3 +2046,9 @@ html.tv .gstatus { font-size: 1.15rem; margin-bottom: 1.8rem; }
 #castremotes .ic { width: 1.35rem; height: 1.35rem; }
 .crdev .crcount { font-style: normal; font-size: .78rem; font-weight: 700; min-width: 1.3rem; height: 1.3rem; padding: 0 .35rem;
   border-radius: 999px; background: var(--accent); color: var(--accent-ink, #fff); display: inline-flex; align-items: center; justify-content: center; }
+
+/* Trasmetti: con la barra in basso le pagine finiscono sopra di lei (scorrendo fino in fondo si vede tutto) */
+body.casting #view { padding-bottom: 9.5rem; }
+@media (max-width: 720px) {
+  body.casting #view { padding-bottom: calc(12rem + env(safe-area-inset-bottom)); }
+}
