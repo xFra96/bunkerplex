@@ -8831,6 +8831,10 @@ function serverHomePage() {
     '<p class="authnote">' + (owner ? 'È il tuo server.' : 'Questo server è di <b>' + esc(auth.owner || '?') + '</b>.') +
     ' Film, serie e impostazioni si aprono dall\'app BunkerPlex, da qualsiasi dispositivo.</p>' +
     banner + app +
+    // Automatico o manuale: lo sceglie il proprietario, qui in casa
+    (owner && u && u.enabled && serverUpdatesHere(u) ? '<div class="srvauto">' + swRow('Aggiornamento automatico', !!u.auto,
+      'data-act="updauto" data-arg="' + (u.auto ? '0' : '1') + '" data-key="updauto"',
+      u.auto ? 'Si aggiorna da solo quando nessuno guarda un video' : 'Manuale: quando c\'è una versione nuova la installi da qui') + '</div>' : '') +
     '<div class="srvfoot">' + release +
     '<button class="authlink f" data-act="logout" data-key="srvout">Esci</button></div>');
 }
@@ -8947,6 +8951,7 @@ function checkServerUpdate() {
     if (!serverUpdatesHere(u) || u.can_update === false) return;     // dalle app e da fuori casa no
     if (u.phase === 'pc' && !player && modal.hidden && !/^#\/play/.test(location.hash)) { watchServerUpdate(); return; }
     if (!u.enabled || !u.available || u.phase) return;
+    if (serverPageOnly()) return;           // la pagina del server ha gia' l'avviso con «Aggiorna server»
     var sig = u.remote;
     if (serverUpdateLater === sig) return;
     // Non si sovrappone a un film o a un'altra finestra: riprova tra poco
@@ -10020,6 +10025,7 @@ var actions = {
   updauto: function (arg) {
     post('/update/auto', { auto: arg === '1' }).then(function () {
       toast(arg === '1' ? 'Aggiornamento automatico attivo' : 'Aggiornamento manuale: ti avviso quando ce n\'è uno');
+      cache.srvHome = null;
       render();
     }, function (e) { toast(e.message); });
   },
