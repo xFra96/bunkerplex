@@ -6190,7 +6190,7 @@ function getAppSteps(kind) {
   }
   if (kind === 'tv') {
     return ['Premi <b>Scarica l\'app per la TV</b>.',
-      'Apri l\'app dei file della TV (<b>File</b> o <b>Gestione file</b>), entra in <b>Download</b>, scegli <b>BunkerPlex.apk</b> e poi <b>Installa</b>. ' +
+      'Scegli <b>Installa</b>. Se non si apre da solo: apri l\'app dei file della TV (<b>File</b> o <b>Gestione file</b>), entra in <b>Download</b> e scegli <b>BunkerPlex.apk</b>. ' +
         'Se la TV lo blocca, nelle sue impostazioni consenti a quell\'app di installare le <b>app sconosciute</b> e riprova.',
       'Apri <b>BunkerPlex</b> sulla TV e collegala dal telefono: la TV entra da sola.'];
   }
