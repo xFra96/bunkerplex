@@ -671,6 +671,7 @@ function googleWide() {
 // Passo 1: email (o nome) e password, sotto Google. Niente altro.
 function loginPage() {
   if (cache.s2fa) return authShell(twoFaForm(cache.s2fa.user, 's2fago', 's2facancel'));
+  if (claimOpen() && !cache.claimNoQr) return claimLoginPage();
   var where = auth.pc || '';
   return authShell(getAppSlot() + '<h1>Accedi</h1>' +
     '<p class="authsub">' + (where ? 'al server <b>' + esc(where) + '</b>' : 'con il tuo account BunkerPlex') + '</p>' +
@@ -1596,7 +1597,7 @@ async function cServersPage() {
       ? 'Con BunkerPlex guardi i film e le serie dei tuoi amici. Aggiungili dal telefono o dal PC: i loro server compaiono qui da soli.'
       : 'Con BunkerPlex guardi i film e le serie dei tuoi amici. Aggiungi un amico con il nome del suo account: quando accetta, i suoi server compaiono qui.') + '</p>';
   var share = ownNone && !TVLOGIN && !kids
-    ? '<p class="authnote">Vuoi condividere i tuoi film? Installa BunkerPlex su un PC, entra lì con il tuo account e premi «Collega al mio account».</p>' : '';
+    ? '<p class="authnote">Vuoi condividere i tuoi film? <a class="f" href="#/nuovo-server" data-key="cnewsrv2">Aggiungi il tuo server</a>: tre passi, fa quasi tutto da solo.</p>' : '';
   var friendsSec = { title: 'Amici', cards: cache.cEdit ? [] : theirs, extra: cache.cEdit ? '' : add };
   var mineSecs = [{ title: 'I tuoi server', cards: mine,
     tool: !kids && (mine.length || same.length) ? '<button class="srvtool f" data-act="cedit" data-key="cedit">' + (cache.cEdit ? 'Fatto' : 'Personalizza') + '</button>' : '' }].concat(same);
@@ -1608,6 +1609,7 @@ async function cServersPage() {
     (sent.length ? '<p class="authnote">In attesa di risposta: ' + sent.join(', ') + '</p>' : '') + share +
     '<div class="srvfoot"><button class="authlink f" data-act="crefresh" data-key="crefresh">Aggiorna l\'elenco</button>' +
     (TVLOGIN ? '' : '<a class="authlink f" href="#/tv" data-key="ctvlink">Collega una TV</a>') +
+    (TVLOGIN || kids ? '' : '<a class="authlink f" href="#/nuovo-server" data-key="cnewsrv">Aggiungi il tuo server</a>') +
     (C.profiles && C.profiles.length > 1 ? '<a class="authlink f" href="#/chi" data-key="cwho">Cambia profilo</a>' : '') +
     (TVLOGIN ? '' : '<a class="authlink f" href="#/sicurezza" data-key="csec">Sicurezza dell\'accesso</a>') +
     '<button class="authlink f" data-act="logout" data-key="clogout">Esci da ' + esc(C.user ? C.user.username : '') + '</button></div>', 'grid'), mount: srvMount };
@@ -1779,6 +1781,76 @@ async function cTvPage(code) {
       'vai su <b class="num">' + esc(location.host) + '</b> e aggiungilo ai preferiti. Il codice compare lì.</p>' + cancel);
 }
 
+// ---- Aggiungere un server tuo: si scarica BunkerPlex sul PC, lo si installa e alla fine
+// il PC mostra un QR e un codice (vedi claimLoginPage sul server). Lo si conferma qui:
+// dal QR (#/collega/<codice>/<segno del browser del PC>, e il PC entra da solo) o
+// scrivendo il codice. Il codice resta in sospeso durante l'accesso, come quello della TV.
+function cClaimPending() {
+  try { return sessionStorage.getItem('bpClaim'); } catch (e) { return cache.cClaimCode === undefined ? null : cache.cClaimCode; }
+}
+
+function cClaimSet(v) {
+  cache.cClaimCode = v;
+  try {
+    if (v === null) sessionStorage.removeItem('bpClaim'); else sessionStorage.setItem('bpClaim', v);
+  } catch (e) { /* resta in cache */ }
+}
+
+async function cAddServerPage() {
+  var phone = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) && !TV;
+  var site = location.host;
+  var dl = phone
+    ? '<p class="authsub">Fallo dal <b>PC dove tieni i video</b> (Windows o Mac): lì apri <b class="num">' + esc(site) + '/scarica</b>.</p>' +
+      (navigator.share ? '<button class="btn block f" data-act="caddshare" data-key="caddshare">Manda il link al PC</button>' : '')
+    : '<a class="btn primary block f" href="/scarica" download data-key="caddget">Scarica BunkerPlex</a>';
+  return authShell('<a class="authlink f" href="#/home" data-key="caddback">‹ Indietro</a>' +
+    '<h1>Aggiungi il tuo server</h1>' +
+    '<p class="authsub">Un server serve a condividere i tuoi film e serie con gli amici o ad averli tutti tuoi. Per guardare quelli degli amici non serve.</p>' +
+    '<ol class="steps">' +
+      '<li><b>Scarica BunkerPlex</b> sul PC e scompattalo.</li>' +
+      '<li>Apri la cartella <b>Windows</b> (o <b>macOS</b>) e fai doppio clic su <b>Installa BunkerPlex</b>. Fa tutto da solo, anche Docker: se serve riavvia il PC e riparte da sé.</li>' +
+      '<li>Alla fine sul PC compare un <b>QR</b>: inquadralo con il telefono e premi <b>Aggiungi ai miei server</b>. Oppure scrivi qui sotto il codice.</li>' +
+    '</ol>' + dl +
+    '<label class="flabel" for="cclcode" style="margin-top:1.4rem">Codice che vedi sul PC</label>' +
+    '<input class="field f num" id="cclcode" data-key="cclcode" maxlength="9" autocapitalize="characters" autocomplete="off" spellcheck="false" data-enter="cclgo" placeholder="XXXX-XXXX">' +
+    '<button class="btn block f" data-act="cclgo" data-key="cclgo">Collega</button>', true);
+}
+
+async function cClaimPage(pending) {
+  var parts = String(pending).split('/'), code = parts[0], pc = parts[1] || '';
+  var cancel = '<button class="authlink f" data-act="cclclose" data-key="cclclose">Annulla</button>';
+  var st = cache.cClaim;
+  if (st && st.done) {
+    return authShell('<div class="authico">' + SRV_ICON + '</div><h1>Fatto</h1>' +
+      '<p class="authsub"><b>' + esc(st.done) + '</b> è tra i tuoi server.' + (pc ? ' Sul PC la pagina entra da sola: lì scegli le cartelle dei video.' : ' Sul PC entra con il tuo account per scegliere le cartelle dei video.') + '</p>' +
+      '<button class="btn primary block f" data-autofocus data-act="cclclose" data-key="cclclose">Continua</button>');
+  }
+  if (!st || st.code !== code) {
+    try {
+      var r = await cloud('GET', '/claim/' + code);
+      var old = (r.same_machine || []).filter(function (x) { return !x.online; })[0];
+      st = cache.cClaim = { code: code, r: r, replace: old ? old.sid : '', name: old ? old.name : (r.name || '') };
+    } catch (e) {
+      return authShell('<h1>Aggiungi il tuo server</h1><p class="authnote">' + esc(e.message) + '</p>' + cancel);
+    }
+  }
+  var who = C.user ? C.user.username : '';
+  if (st.r.mine) {
+    return authShell('<div class="authico">' + SRV_ICON + '</div><h1>È già tuo</h1><p class="authsub">Questo server è già tra i tuoi.</p>' +
+      '<button class="btn primary block f" data-autofocus data-act="cclclose" data-key="cclclose">Continua</button>');
+  }
+  if (st.r.taken) {
+    return authShell('<h1>Server di un altro account</h1><p class="authsub">Questo server è già collegato a un altro account BunkerPlex.</p>' + cancel);
+  }
+  return authShell('<div class="authico">' + SRV_ICON + '</div><h1>Aggiungi ai tuoi server</h1>' +
+    '<p class="authsub">Codice <b class="num">' + esc(code.slice(0, 4) + '-' + code.slice(4)) + '</b> · il server diventa di <b>' + esc(who) + '</b>. Se il codice non è quello che vedi sul PC, annulla.</p>' +
+    '<label class="flabel" for="cclname">Nome del server (lo vedono anche i tuoi amici)</label>' +
+    '<input class="field f" id="cclname" data-key="cclname" maxlength="40" autocomplete="off" data-enter="cclok" value="' + esc(st.name) + '">' +
+    sameMachineHtml(st.r.same_machine || [], st.replace, 'cclpick') +
+    '<button class="btn primary block f" data-autofocus data-act="cclok" data-key="cclok">' + (st.replace ? 'Sostituisci e aggiungi' : 'Aggiungi ai miei server') + '</button>' +
+    '<button class="authlink f" data-act="ctvother" data-key="cclother">Usa un altro account</button>' + cancel);
+}
+
 // Il browser di una smart TV (Samsung, LG...) nella PWA centrale: come l'app TV, la TV
 // chiede un codice al servizio (/tv/start) e lo si conferma dal telefono (#/tv/<codice>);
 // intanto la TV domanda se e' fatto (/tv/poll) e riceve il gettone dell'account.
@@ -1849,6 +1921,13 @@ async function cGate() {
     cGate.probed = true;
     fetch('/', { headers: { Accept: 'application/json' }, cache: 'no-store' }).catch(cOffline);
   }
+  // Il QR (o il codice) di un server appena installato: si conferma dopo l'accesso
+  var clm = /^#\/collega\/([A-Za-z0-9-]{8,9})(?:\/([0-9a-f]{32}))?$/.exec(location.hash);
+  if (clm) {
+    cClaimSet(cTvClean(clm[1]) + (clm[2] ? '/' + clm[2] : ''));
+    cache.cClaim = null;
+    location.replace('#/home');
+  }
   var tvm = /^#\/tv(?:\/([A-Za-z0-9-]{1,12}))?$/.exec(location.hash);
   if (tvm) {
     cTvSet(cTvClean(tvm[1]));
@@ -1867,6 +1946,9 @@ async function cGate() {
   if (C.user && C.user.must_change) { lockScreen(true); return C.user.google && C.user.needs_name ? cNamePage() : cPasswordPage(); }
   var tv = cTvPending();
   if (tv !== null) { lockScreen(true); return cTvPage(tv); }
+  var cl = cClaimPending();
+  if (cl !== null) { lockScreen(true); return cClaimPage(cl); }
+  if (location.hash === '#/nuovo-server' && !TVLOGIN) { lockScreen(true); return cAddServerPage(); }
   if ((location.hash === '#/passkey' || location.hash === '#/sicurezza') && !TVLOGIN) { lockScreen(true); return secPage(); }
   if (await pkShouldOffer()) { lockScreen(true); return pkOfferPage(); }
   // «Chi guarda?» subito dopo l'accesso, con i profili dell'account (come Netflix), poi il server
@@ -2885,6 +2967,50 @@ function cActions() {
     },
     // Un altro account: si esce da questo (qui) e il codice resta per dopo l'accesso
     ctvother: function () { cLogout(); },
+    cclgo: function () {
+      var code = cTvClean(fieldValue('cclcode'));
+      if (code.length !== 8) { toast('Il codice ha 8 caratteri'); return; }
+      cClaimSet(code);
+      cache.cClaim = null;
+      location.replace('#/home');
+      render();
+    },
+    cclpick: function (sid) {
+      var st = cache.cClaim;
+      if (!st) return;
+      st.name = claimPickName(st.r.same_machine || [], st.replace, sid, fieldValue('cclname'), st.r.name);
+      st.replace = sid;
+      lastHtml = '';
+      render();
+    },
+    cclok: async function () {
+      var st = cache.cClaim, pending = cClaimPending();
+      if (!st || !pending) return;
+      var name = fieldValue('cclname').trim();
+      if (!name) { toast('Dai un nome al server'); return; }
+      var pc = String(pending).split('/')[1] || '';
+      var b = { name: name };
+      if (st.replace) b.replace = st.replace;
+      if (pc) b.pc = pc;
+      try {
+        var r = await cloud('POST', '/claim/' + st.code, b);
+        st.done = r.name || name;
+        C.list = null;
+        lastHtml = '';
+        render();
+      } catch (e) { toast(e.message); }
+    },
+    cclclose: function () {
+      cClaimSet(null);
+      cache.cClaim = null;
+      C.list = null;
+      lastHtml = '';
+      location.replace('#/home');
+      render();
+    },
+    caddshare: function () {
+      navigator.share({ title: 'BunkerPlex per il PC', url: location.origin + '/scarica' }).catch(function () { /* annullato */ });
+    },
     ctvclose: function () {
       cTvSet(null);
       cache.cTvDone = null;
@@ -3658,10 +3784,11 @@ function emptyLibrary(hasLibraries) {
       '<div class="actions"><a class="btn primary f" href="#/settings" data-key="to-settings">Apri Impostazioni</a>' +
       '<button class="btn f" data-act="scan" data-key="scan">Aggiorna adesso</button></div></div></div>';
   }
-  return '<div class="page"><div class="empty center"><h2>Crea la tua prima raccolta</h2>' +
-    '<p>Una raccolta è una sezione del tuo cinema: le dai il nome che vuoi (Film, Cartoni, Serie, Documentari…) ' +
-    'e le indichi una o più cartelle del PC. Film e serie vengono riconosciuti da soli.</p>' +
-    '<div class="actions"><a class="btn primary f" href="#/newlib" data-key="new-lib">+ Aggiungi raccolta</a></div></div></div>';
+  return '<div class="page"><div class="empty center"><h2>Scegli i tuoi video</h2>' +
+    '<p>BunkerPlex cerca da solo le cartelle con video sui dischi del PC: tu spunti quelle da aggiungere. ' +
+    'Film e serie vengono riconosciuti da soli.</p>' +
+    '<div class="actions"><a class="btn primary f" href="#/scegli" data-key="to-suggest">Trova i miei video</a>' +
+    '<a class="btn f" href="#/newlib" data-key="new-lib">Scegli una cartella a mano</a></div></div></div>';
 }
 
 // ---------------------------------------------------------------- Pagina di una raccolta, con filtri
@@ -5709,7 +5836,7 @@ async function settingsArea(area) {
 
   if (area === 'catalog') {
     return settingsShell('catalog', 'Schede e sottotitoli', i.tmdb
-      ? dot(true) + ' Locandine, trame, cast, generi e voti si scaricano da soli' + (i.tmdb_hint ? ' (chiave ' + esc(i.tmdb_hint) + ')' : '') + '.'
+      ? dot(true) + ' Locandine, trame, cast, generi e voti si scaricano da soli' + (i.tmdb_shared ? ' (chiave comune di BunkerPlex)' : i.tmdb_hint ? ' (chiave ' + esc(i.tmdb_hint) + ')' : '') + '.'
       : dot(false) + ' Schede non attive: i film compaiono con un fotogramma, senza trama né cast.',
       '<div class="panel"><div class="stats">' +
         '<div class="stat"><b class="num">' + i.movies + '</b><span>film</span></div>' +
@@ -5723,7 +5850,8 @@ async function settingsArea(area) {
         '<button class="btn f" data-act="refreshall" data-key="refreshall">Riscarica tutte le schede</button>' +
       '</div></div>' + (i.tmdb ? refreshPanel(i) : '') +
       '<div class="panel"><h2>Chiave TMDB</h2>' +
-      '<p>Serve una chiave gratuita di <b>themoviedb.org</b>: crea un account, poi Impostazioni → API → copia la «Chiave API» e incollala qui.' +
+      (i.tmdb_shared ? '<p>Funziona già con la chiave comune di BunkerPlex: non serve fare niente. Se vuoi usarne una tua (gratuita, da <b>themoviedb.org</b> → Impostazioni → API), incollala qui.'
+        : '<p>Serve una chiave gratuita di <b>themoviedb.org</b>: crea un account, poi Impostazioni → API → copia la «Chiave API» e incollala qui.') +
         (inAccount ? ' Resta nel tuo account: sugli altri PC dove entri non va rimessa.' : '') +
         (TV ? ' È più comodo farlo dal PC: apri <b>http://' + esc(location.host) + '</b> nel browser.' : '') + '</p>' +
       '<div class="inline"><input class="field f" id="tmdbkey" data-key="tmdbkey" data-enter="savekey" autocomplete="off" placeholder="' +
@@ -8970,6 +9098,16 @@ var actions = {
     render();
   },
   claimgo: function () { claimConfirm(); },
+  claimhere: function () { cache.claimNoQr = true; clearInterval(cache.claimTimer); render(); },
+  claimqr: function () { cache.claimNoQr = false; render(); },
+  suggesttoggle: function (i) {
+    var st = cache.suggest, f = st && st.folders && st.folders[+i];
+    if (!f) return;
+    st.off[f.path] = !st.off[f.path];
+    render();
+  },
+  suggestgo: function () { suggestGo(); },
+  suggestagain: function () { cache.suggest = null; render(); },
   claimcancel: function () { cache.claimPrev = null; render(); },
   whomode: function (mode) {
     cache.whoMode = cache.whoMode === mode ? '' : mode;
@@ -10355,6 +10493,7 @@ var routes = [
   [/^#\/saga\/(\d+)$/, sagaPage],
   [/^#\/settings$/, settings],
   [/^#\/newlib$/, newLibPage],
+  [/^#\/scegli$/, suggestPage],
   [/^#\/rename\/(\d+)$/, renamePage],
   [/^#\/browse\/(\d+)(?:\?.*)?$/, browsePage],
   [/^#\/match\/(movie|show)\/(\d+)$/, matchPage],
@@ -10453,6 +10592,7 @@ async function gate() {
     }
   }
   cache.ask = null;
+  if (!CENTRAL && claimOpen() && claimCanLink() && !cache.claimAuto) claimAuto();
   if (auth.user.must_change && (needsName() || !pwLater())) { lockScreen(true); return passwordPage(true); }
   if (conflicts) { lockScreen(true); return conflictsPage(); }
   // Quale server: a ogni apertura (e da «Cambia server»)
@@ -10826,7 +10966,8 @@ function claimBox(panel) {
   } else {
     // Non si e' ancora entrati con l'account (o con uno che non puo' collegarlo)
     if (auth.user) return '';
-    body = '<p>Entra qui sotto con il tuo account BunkerPlex: poi lo colleghi con un tocco e lo ritrovi su ogni dispositivo, anche fuori casa.</p>';
+    body = '<p>Entra qui sopra con il tuo account BunkerPlex: il server si collega da solo e lo ritrovi su ogni dispositivo.</p>' +
+      (cache.claimNoQr ? '<div class="actions"><button class="btn f" data-act="claimqr" data-key="claimqr">Usa il QR dal telefono</button></div>' : '');
   }
   return '<div class="' + (panel ? 'panel ' : '') + 'claimbox"><h2>Questo server non è collegato a un account</h2>' + body + '</div>';
 }
@@ -10883,6 +11024,151 @@ function claimConfirm() {
     auth = null;
     render();
   }, function (e) { toast(e.message); });
+}
+
+// Entrato qui con l'account su un server non ancora collegato: si collega da solo, con
+// il nome proposto (e al posto del tuo server spento sulla stessa macchina, se c'e').
+// Se qualcosa non va resta il riquadro con «Collega al mio account» (vedi claimBox).
+function claimAuto() {
+  cache.claimAuto = true;
+  api('/server/claim').then(function (r) {
+    if (r.claimed) { auth = null; render(); return; }
+    var old = (r.same_machine || []).filter(function (x) { return !x.online; })[0];
+    var st = { same_machine: r.same_machine || [], taken: !!r.taken, replace: old ? old.sid : '', name: old ? old.name : (r.name || '') };
+    if (st.taken || !st.name) { cache.claimPrev = st; render(); return; }
+    return post('/server/claim', st.replace ? { name: st.name, replace: st.replace } : { name: st.name }).then(function (c) {
+      if (!c.claimed) return;
+      toast('Fatto: «' + (c.name || st.name) + '» è nel tuo account');
+      auth = null;
+      if (location.hash === '' || location.hash === '#/' || location.hash === '#/home') location.hash = '#/scegli';
+      render();
+    });
+  }).catch(function () { /* resta il riquadro in Impostazioni → Account */ });
+}
+
+// Il segno di questo browser per il QR: chi lo inquadra e conferma fa entrare questo browser
+function claimPcSign() {
+  if (!cache.claimPc) {
+    var a = new Uint8Array(16);
+    (window.crypto || window.msCrypto).getRandomValues(a);
+    cache.claimPc = Array.prototype.map.call(a, function (b) { return ('0' + b.toString(16)).slice(-2); }).join('');
+  }
+  return cache.claimPc;
+}
+
+// Server appena installato, non ancora di nessuno: a sinistra il QR da inquadrare col
+// telefono (dove sei gia' entrato in BunkerPlex), a destra il codice; sotto si entra
+// anche qui con l'account e il server si collega da solo. Intanto si chiede se e' fatto.
+async function claimLoginPage() {
+  var pc = claimPcSign();
+  var r;
+  try {
+    r = await api('/auth/claim-screen?pc=' + pc);
+  } catch (e) {
+    cache.claimNoQr = true;            // senza Internet o servizio: solo l'accesso qui
+    return loginPage();
+  }
+  if (r.claimed) { claimDone(r); return '<div class="page"></div>'; }
+  var here = location.hash;
+  clearInterval(cache.claimTimer);
+  cache.claimTimer = setInterval(function () {
+    if (location.hash !== here || (auth && auth.user) || !claimOpen()) { clearInterval(cache.claimTimer); return; }
+    api('/auth/claim-screen?pc=' + pc).then(function (x) {
+      if (!x.claimed) {
+        if (x.code !== r.code) { clearInterval(cache.claimTimer); render(); }    // codice nuovo
+        return;
+      }
+      clearInterval(cache.claimTimer);
+      claimDone(x);
+    }, function () { /* rete: si riprova */ });
+  }, 3000);
+  var site = (auth.central || '').replace(/^https?:\/\//, '');
+  return '<div class="auth"><div class="tvlink">' +
+    '<div class="authbrand">' + LOGO + '<span><b>Bunker</b>Plex</span></div>' +
+    '<h1>Collega questo server al tuo account</h1>' +
+    '<p class="authsub">Un passo solo: poi <b>' + esc(r.name || auth.pc || 'questo server') + '</b> compare tra i tuoi server su ogni dispositivo.</p>' +
+    '<div class="gstatus" id="gstatus"><i></i><span>In attesa della conferma…</span></div>' +
+    '<div class="tvcols">' +
+      (r.svg ? '<div class="tvcol"><div class="qrtile big" role="img" aria-label="Codice QR per collegare il server">' + r.svg + '</div>' +
+        '<b>Inquadra il QR</b><small>con il telefono dove usi BunkerPlex e premi <b>Aggiungi ai miei server</b>: questa pagina entra da sola</small></div>' +
+        '<div class="tvor"><span>oppure</span></div>' : '') +
+      '<div class="tvcol"><small class="tvstep">In BunkerPlex, su <b>Cosa guardi oggi?</b> → <b>Aggiungi il tuo server</b>' +
+        (site ? ' (o su <span class="num">' + esc(site) + '</span>)' : '') + ', scrivi</small>' +
+        '<div class="tvcode num">' + esc(r.code.slice(0, 4)) + '<i></i>' + esc(r.code.slice(4)) + '</div>' +
+        '<small>Il codice cambia da solo ogni 15 minuti</small></div>' +
+    '</div>' +
+    '<div class="tvmore"><button class="btn f" data-act="claimhere" data-key="claimhere">Oppure entra qui con il tuo account</button></div>' +
+    '</div></div>';
+}
+
+// Collegato (dal telefono): se questo browser ha mostrato il QR e' entrato come
+// proprietario (cookie gia' messo). Niente scelta del server: subito i video.
+function claimDone(x) {
+  clearInterval(cache.claimTimer);
+  auth = null;
+  if (!x.entered) { setTimeout(render, 0); return; }
+  toast('Fatto: «' + (x.name || '') + '» è nel tuo account');
+  loadAuth().then(function () {
+    try { sessionStorage.setItem(serverKey(), 'here'); } catch (e) { /* niente */ }
+    location.hash = '#/scegli';
+    render();
+  }, function () { render(); });
+}
+
+// «Scegli i tuoi video»: le cartelle con video trovate sui dischi, gia' spuntate
+function suggestPage() {
+  var st = cache.suggest;
+  if (!st) {
+    st = cache.suggest = { loading: true, off: {} };
+    api('/setup/suggest').then(function (r) {
+      st.loading = false;
+      st.folders = r.folders || [];
+      if (location.hash === '#/scegli') render();
+    }, function (e) { st.loading = false; st.error = e.message; if (location.hash === '#/scegli') render(); });
+  }
+  var body;
+  if (st.loading) {
+    body = '<div class="authwait"><i class="spinner"></i><span>Cerco i video sui dischi del PC…</span></div>';
+  } else if (st.error || !st.folders.length) {
+    body = '<p>' + esc(st.error || 'Non ho trovato cartelle con video sui dischi collegati.') + ' Scegli tu la cartella: se i video sono su un disco esterno, collegalo prima.</p>' +
+      '<div class="actions"><a class="btn primary f" href="#/newlib" data-key="sgmanual">Scegli una cartella</a>' +
+      '<button class="btn f" data-act="suggestagain" data-key="suggestagain">Cerca di nuovo</button></div>';
+  } else {
+    var n = st.folders.filter(function (f) { return !st.off[f.path]; }).length;
+    body = '<div class="cpicks">' + st.folders.map(function (f, i) {
+      var on = !st.off[f.path];
+      return '<button class="cpick f' + (on ? ' on' : '') + '" data-act="suggesttoggle" data-arg="' + i + '" data-key="sg-' + i + '" aria-pressed="' + on + '">' +
+        (on ? '✓ ' : '') + esc(f.where) + '<small>' + f.count + ' video · ' + (f.kind === 'shows' ? 'sembrano serie TV' : 'sembrano film') +
+        ' · raccolta «' + esc(f.name) + '»</small></button>';
+    }).join('') + '</div>' +
+      '<div class="actions"><button class="btn primary f" data-act="suggestgo" data-key="suggestgo"' + (n ? '' : ' disabled') + '>' +
+        (n ? 'Aggiungi ' + (n === 1 ? 'questa cartella' : 'queste ' + n + ' cartelle') : 'Scegli almeno una cartella') + '</button>' +
+      '<a class="btn f" href="#/newlib" data-key="sgmanual">Un\'altra cartella</a></div>';
+  }
+  return '<div class="page"><div class="panel" style="max-width:44rem;margin:2rem auto"><h1>Scegli i tuoi video</h1>' +
+    '<p>Ho guardato nei dischi del PC: queste cartelle hanno dei video. Togli la spunta a quelle che non vuoi. ' +
+    'BunkerPlex legge soltanto, non tocca mai i tuoi file; locandine e trame arrivano da sole.</p>' + body +
+    '<p class="kvnote" style="margin-top:1rem"><a class="f" href="#/home" data-key="sgskip">Lo faccio dopo</a></p></div></div>';
+}
+
+function suggestGo() {
+  var st = cache.suggest;
+  if (!st || !st.folders) return;
+  var byName = {}, order = [];
+  st.folders.forEach(function (f) {
+    if (st.off[f.path]) return;
+    if (!byName[f.name]) { byName[f.name] = []; order.push(f.name); }
+    byName[f.name].push(f.path);
+  });
+  if (!order.length) return;
+  toast('Aggiungo le raccolte…');
+  order.reduce(function (p, name) {
+    return p.then(function () { return post('/libraries', { name: name, folders: byName[name] }); });
+  }, Promise.resolve()).then(function () {
+    cache.suggest = null;
+    toast(order.length === 1 ? 'Raccolta «' + order[0] + '» aggiunta: i titoli compaiono tra poco' : order.length + ' raccolte aggiunte: i titoli compaiono tra poco');
+    location.hash = '#/home';
+  }, function (e) { toast(e.message); cache.suggest = null; render(); });
 }
 
 // Impostazioni a due colonne: la voce aperta dell'elenco resta in vista nella sua

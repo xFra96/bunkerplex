@@ -114,7 +114,8 @@ CREATE TABLE IF NOT EXISTS claims(
   user_id INTEGER,
   target TEXT,
   secret TEXT,                       -- la credenziale, finche' il server non la ritira
-  exp REAL NOT NULL
+  exp REAL NOT NULL,
+  pc TEXT                            -- segno del browser del PC che ha mostrato il QR: entra da solo
 );
 
 -- Profili dell'account («Chi guarda?»): main = 1 per il principale (id 0 nelle API).

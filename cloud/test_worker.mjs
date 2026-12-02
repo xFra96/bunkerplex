@@ -1300,3 +1300,24 @@ test('TV Samsung: il DUID aspetta, chi amministra entra in Samsung, GitHub fa il
   assert.equal(job.need, true);
   assert.deepEqual(job.duids, [DUID, 'ZZZZZZZZZZ1111']);
 });
+
+test('collegamento dal QR del PC: il browser del PC riceve il suo segno; chiave TMDB comune ai server', async () => {
+  const t = await twoFriends();
+  const anna = await t.login('anna', 'pwa');
+  const st = await t.call('POST', '/claim/start', { sid: 'c0ffee00', machine: 'cd'.repeat(16), name: 'PC' });
+  const pc = 'a1'.repeat(16);
+  const ok = await t.call('POST', `/claim/${st.body.code}`, { name: 'Studio', pc }, anna);
+  assert.equal(ok.status, 200);
+  const done = (await t.call('POST', '/claim/poll', { code: st.body.code, poll: st.body.poll })).body;
+  assert.deepEqual([done.status, done.pc], ['done', pc]);
+  // Senza segno (codice scritto a mano) niente pc; un segno storto si scarta
+  const st2 = await t.call('POST', '/claim/start', { sid: 'c0ffee01', name: 'PC2' });
+  await t.call('POST', `/claim/${st2.body.code}`, { name: 'Studio 2', pc: 'zz' }, anna);
+  const d2 = (await t.call('POST', '/claim/poll', { code: st2.body.code, poll: st2.body.poll })).body;
+  assert.equal(d2.pc, '');
+  // TMDB: vuota senza segreto, la chiave col segreto; solo con la credenziale del server
+  assert.equal((await t.call('GET', '/server/tmdb', undefined, done.credential)).body.key, '');
+  t.env.TMDB_KEY = 'f'.repeat(32);
+  assert.equal((await t.call('GET', '/server/tmdb', undefined, done.credential)).body.key, 'f'.repeat(32));
+  assert.equal((await t.call('GET', '/server/tmdb', undefined, anna)).status, 401);
+});
