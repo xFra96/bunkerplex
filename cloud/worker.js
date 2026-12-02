@@ -152,7 +152,11 @@ async function ensureCreds(env) {
     env.DB.prepare('CREATE TABLE IF NOT EXISTS server_creds(sid TEXT PRIMARY KEY, owner_id INTEGER NOT NULL, ' +
       'secret_hash TEXT NOT NULL, name TEXT, version TEXT, created REAL NOT NULL, last_seen REAL NOT NULL DEFAULT 0)'),
     env.DB.prepare('CREATE INDEX IF NOT EXISTS server_creds_owner ON server_creds(owner_id)'),
-    env.DB.prepare('CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT)')
+    env.DB.prepare('CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT)'),
+    // Server ceduti (vedi «Cedere un server»): il server lo scopre alla prima chiamata (410)
+    env.DB.prepare('CREATE TABLE IF NOT EXISTS server_released(sid TEXT PRIMARY KEY, at REAL NOT NULL)'),
+    env.DB.prepare('CREATE TABLE IF NOT EXISTS server_releases(token_hash TEXT PRIMARY KEY, sid TEXT NOT NULL, ' +
+      'user_id INTEGER NOT NULL, exp REAL NOT NULL, sent REAL NOT NULL)')
   ]);
   credTable = true;
 }
@@ -163,6 +167,9 @@ async function authServer(request, env) {
   if (!m) fail(401, 'Credenziale del server mancante');
   await ensureCreds(env);
   const c = await env.DB.prepare('SELECT * FROM server_creds WHERE sid = ?').bind(m[1]).first();
+  if (!c && await env.DB.prepare('SELECT 1 FROM server_released WHERE sid = ?').bind(m[1]).first()) {
+    throw new Reply(json({ detail: 'Il proprietario ha ceduto questo server: si adotta di nuovo', released: true }, 410));
+  }
   if (!c || !sameString(c.secret_hash, await sha256(m[2]))) fail(401, 'Credenziale del server non valida: va ripresa');
   const owner = await env.DB.prepare('SELECT id, username, disabled FROM users WHERE id = ?').bind(c.owner_id).first();
   if (!owner || owner.disabled) fail(403, "L'account del proprietario non è attivo");
@@ -568,6 +575,41 @@ async function sameMachine(env, user, machine, sid) {
     online: !!r.last_seen && t - r.last_seen < ONLINE_SECONDS }));
 }
 
+// La conferma dal link dell'email: GET mostra il pulsante (i programmi di posta aprono
+// i link da soli per controllarli: non deve bastare quello), POST cede davvero.
+const RELEASE_TTL = 86400;
+async function releasePublicRoutes(request, env, url, path, method) {
+  if (path !== '/cedi-server') return null;
+  await ensureCreds(env);
+  let t = url.searchParams.get('t') || '';
+  if (method === 'POST') t = String(new URLSearchParams(await request.text()).get('t') || '');
+  if (method !== 'GET' && method !== 'POST') return null;
+  const row = /^[0-9a-f]{64}$/.test(t)
+    ? await env.DB.prepare('SELECT r.*, s.name FROM server_releases r LEFT JOIN servers s ON s.sid = r.sid AND s.user_id = r.user_id ' +
+      'WHERE r.token_hash = ?').bind(await sha256(t)).first() : null;
+  if (!row || row.exp < now()) {
+    return page('Link scaduto', '<h1>Link scaduto</h1><p>Questo link non vale più. Se vuoi ancora cedere il server, chiedilo di nuovo dall\'app: ' +
+      'Impostazioni → Server e aggiornamenti → Cedi il server.</p>', 410);
+  }
+  const name = row.name || 'PC';
+  if (method === 'GET') {
+    return page('Cedi il server', '<h1>Cedi il server «' + esc(name) + '»?</h1>' +
+      '<p>Il server esce dal tuo account: tu e i tuoi amici non lo vedrete più. I video restano sul PC, e chi è davanti a quel PC ' +
+      'può adottarlo di nuovo con il suo account.</p>' +
+      '<form method="post" action="/cedi-server"><input type="hidden" name="t" value="' + esc(t) + '">' +
+      '<button class="btn" type="submit">Sì, cedi il server</button></form>');
+  }
+  await dropServerDns(env, row.sid);
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM server_creds WHERE sid = ? AND owner_id = ?').bind(row.sid, row.user_id),
+    env.DB.prepare('DELETE FROM servers WHERE sid = ? AND user_id = ?').bind(row.sid, row.user_id),
+    env.DB.prepare('INSERT OR REPLACE INTO server_released(sid, at) VALUES(?, ?)').bind(row.sid, now()),
+    env.DB.prepare('DELETE FROM server_releases WHERE sid = ?').bind(row.sid)
+  ]);
+  return page('Server ceduto', '<div class="ok">✓</div><h1>Server ceduto</h1><p>«' + esc(name) + '» non è più nel tuo account. ' +
+    'Tra pochi minuti il PC del server torna alla schermata di adozione: chi è lì lo collega al suo account.</p>');
+}
+
 async function claimPublicRoutes(request, env, path, method) {
   if (path === '/claim/start' && method === 'POST') {
     await ensureClaims(env);
@@ -638,6 +680,8 @@ async function claimUserRoutes(request, env, path, method, user) {
     env.DB.prepare('UPDATE claims SET user_id = ?, target = ?, secret = ?, name = ?, exp = ?, pc = ? WHERE code = ?')
       .bind(user.id, target, secret, name, t + CLAIM_TTL, /^[0-9a-f]{32}$/.test(String(b.pc || '')) ? String(b.pc) : null, c.code)
   ];
+  // Un server ceduto torna adottato: non e' piu' «ceduto»
+  stmts.push(env.DB.prepare('DELETE FROM server_released WHERE sid IN (?, ?)').bind(target, c.sid));
   // Il sid nuovo era gia' stato registrato (vecchio collegamento automatico): sparisce, resta quello sostituito
   if (target !== c.sid && other) stmts.push(env.DB.prepare('DELETE FROM server_creds WHERE sid = ?').bind(c.sid),
     env.DB.prepare('DELETE FROM servers WHERE user_id = ? AND sid = ?').bind(user.id, c.sid));
@@ -827,6 +871,41 @@ async function userServerRoutes(request, env, path, method, user) {
     const claims = { iss: 'bunkerplex', sub: String(user.id), name: user.username, sid, own: ownerId, role,
       iat, exp: iat + ACCESS_TTL, jti: randomHex(8) };
     return json({ token: await signAccess(env, claims), exp: claims.exp, role });
+  }
+
+  // Cedere un server: il proprietario lo chiede dall'app, conferma dal link nell'email
+  // dell'account (vedi releasePublicRoutes). Dopo la conferma il server esce dall'account
+  // e, alla prima chiamata, torna alla schermata di adozione.
+  const rm = /^\/servers\/([0-9a-f]{8})\/release$/.exec(path);
+  if (rm && method === 'POST') {
+    await ensureCreds(env);
+    const sid = rm[1];
+    const own = await env.DB.prepare('SELECT s.name FROM servers s JOIN server_creds c ON c.sid = s.sid AND c.owner_id = s.user_id ' +
+      'WHERE s.user_id = ? AND s.sid = ?').bind(user.id, sid).first();
+    if (!own) fail(404, 'Questo server non è tuo');
+    const to = resetOn(env) ? accountMail(user) : '';
+    if (!to) fail(400, 'Per cedere un server serve un\'email nel tuo account: aggiungila da Account');
+    const last = await env.DB.prepare('SELECT MAX(sent) AS sent FROM server_releases WHERE user_id = ?').bind(user.id).first('sent');
+    if (last && now() - last < RESET_GAP) fail(429, 'Ti abbiamo appena scritto: aspetta un minuto prima di chiedere di nuovo');
+    const token = randomHex(32);
+    await env.DB.batch([
+      env.DB.prepare('DELETE FROM server_releases WHERE exp < ? OR (user_id = ? AND sid = ?)').bind(now(), user.id, sid),
+      env.DB.prepare('INSERT INTO server_releases(token_hash, sid, user_id, exp, sent) VALUES(?,?,?,?,?)')
+        .bind(await sha256(token), sid, user.id, now() + RELEASE_TTL, now())
+    ]);
+    const link = new URL(request.url).origin + '/cedi-server?t=' + token;
+    const name = own.name || 'PC';
+    await sendMail(env, to, 'Conferma: cedi il server «' + name + '»',
+      'Ciao ' + user.username + ',\n\nhai chiesto di cedere il server «' + name + '». Per confermare apri questo link:\n\n' + link +
+      '\n\nDopo la conferma il server esce dal tuo account e chiunque sia davanti a quel PC può adottarlo di nuovo. ' +
+      'Il link vale 24 ore. Se non l\'hai chiesto tu, ignora questa email: il server resta tuo.\n\n--\nBunkerPlex · Only for bunkers',
+      mailPage('Conferma per cedere il server ' + name,
+        '<p style="margin:0 0 16px">Ciao <b>' + esc(user.username) + '</b>,</p>' +
+        '<p style="margin:0 0 8px">hai chiesto di cedere il server <b>' + esc(name) + '</b>.</p>' +
+        '<p style="margin:0">Dopo la conferma il server esce dal tuo account e chi è davanti a quel PC può adottarlo di nuovo.</p>' +
+        mailButton(link, 'Conferma e cedi il server') +
+        '<p style="margin:24px 0 0;color:#5b6660;font-size:14px">Il link vale 24 ore. Se non l\'hai chiesto tu, ignora questa email: il server resta tuo.</p>'));
+    return json({ ok: true, mailed: true, to: maskMail(to) });
   }
 
   // Un proprio server non lo si vuole piu' nell'elenco (anche se e' spento)
@@ -3591,6 +3670,8 @@ async function route(request, env) {
     return new Response(bin, { headers: { 'Content-Type': m[1], 'Cache-Control': 'public, max-age=31536000, immutable',
       'Access-Control-Allow-Origin': '*' } });
   }
+  const rr = await releasePublicRoutes(request, env, url, path, method);
+  if (rr) return rr;
   const sr = await serverRoutes(request, env, path, method);
   if (sr) return sr;
   const cp = await claimPublicRoutes(request, env, path, method);
