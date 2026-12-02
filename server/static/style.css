@@ -1974,7 +1974,7 @@ body.kb .snav.on:focus { background: var(--ink); }
 
 /* ================= Accesso (rifiniture, novembre 2026) =================
    Stato in diretta di «Entra con Google» / TV, occhio per vedere la password,
-   pulsante occupato mentre si entra, avviso del Bloc Maiusc, passkey. */
+   pulsante occupato mentre si entra, avviso del Bloc Maiusc. */
 .gstatus { display: flex; align-items: center; justify-content: center; gap: .6rem; margin: 0 0 1.2rem; color: var(--ink2); font-size: .95rem; line-height: 1.4; text-align: left; }
 .gstatus i { width: .6rem; height: .6rem; border-radius: 50%; flex: none; background: var(--ink3); animation: gpulse 1.6s ease-in-out infinite; }
 .gstatus.ok { color: var(--accent-text); }
@@ -1996,8 +1996,6 @@ html.tv .gstatus { font-size: 1.15rem; margin-bottom: 1.8rem; }
 .autherr, .authcard > p.autherr, .panel p.autherr { display: block; color: #ff8f80; font-size: .95rem; line-height: 1.4; margin: .1rem 0 .9rem; }
 .authcard > p.autherr { text-align: center; }
 .autherr::before { content: "●"; margin-right: .45rem; font-size: .7em; vertical-align: .15em; }
-.pkbtn { display: flex; align-items: center; justify-content: center; gap: .7rem; width: 100%; }
-.pkbtn svg { width: 1.3rem; height: 1.3rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .pklist { display: flex; flex-direction: column; gap: .5rem; margin: .4rem 0 1rem; }
 .pklist .pkrow { display: flex; align-items: center; gap: .8rem; padding: .7rem .9rem; border-radius: .6rem; background: var(--surface); }
 .pklist .pkrow span { flex: 1; min-width: 0; }

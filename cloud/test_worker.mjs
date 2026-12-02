@@ -839,107 +839,7 @@ test('google: un nonce diverso non entra; lo stesso browser salta la conferma', 
   }
 });
 
-// ---- Passkey (autenticatore finto: chiave P-256 vera, CBOR scritto a mano)
-
-function cborEnc(v) {
-  const head = (major, n) => n < 24 ? [major << 5 | n] : n < 256 ? [major << 5 | 24, n] : [major << 5 | 25, n >> 8, n & 255];
-  if (typeof v === 'number') return Buffer.from(v >= 0 ? head(0, v) : head(1, -1 - v));
-  if (typeof v === 'string') { const b = Buffer.from(v); return Buffer.concat([Buffer.from(head(3, b.length)), b]); }
-  if (v instanceof Uint8Array) return Buffer.concat([Buffer.from(head(2, v.length)), v]);
-  const entries = [...v.entries()];
-  return Buffer.concat([Buffer.from(head(5, entries.length)), ...entries.flatMap(([k, x]) => [cborEnc(k), cborEnc(x)])]);
-}
-
-function fakeAuthenticator(origin = 'https://acc.test') {
-  const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
-  const jwk = publicKey.export({ format: 'jwk' });
-  const credId = Buffer.from('cred-' + Math.random().toString(36).slice(2));
-  const rpHash = createHash('sha256').update('acc.test').digest();
-  let counter = 0;
-  const ad = (flags, extra = Buffer.alloc(0)) => {
-    const c = Buffer.alloc(4); c.writeUInt32BE(counter);
-    return Buffer.concat([rpHash, Buffer.from([flags]), c, extra]);
-  };
-  const cd = (type, challenge) => Buffer.from(JSON.stringify({ type, challenge, origin }));
-  return {
-    id: credId.toString('base64url'),
-    create(challenge) {
-      const cose = new Map([[1, 2], [3, -7], [-1, 1], [-2, Buffer.from(jwk.x, 'base64url')], [-3, Buffer.from(jwk.y, 'base64url')]]);
-      const len = Buffer.from([credId.length >> 8, credId.length & 255]);
-      const authData = ad(0x45, Buffer.concat([Buffer.alloc(16), len, credId, cborEnc(cose)]));
-      return { clientDataJSON: cd('webauthn.create', challenge).toString('base64url'),
-        attestationObject: cborEnc(new Map([['fmt', 'none'], ['attStmt', new Map()], ['authData', authData]])).toString('base64url') };
-    },
-    get(challenge, flags = 0x05) {
-      counter++;
-      const authData = ad(flags);
-      const client = cd('webauthn.get', challenge);
-      const sig = createSign('sha256').update(Buffer.concat([authData, createHash('sha256').update(client).digest()])).sign(privateKey);
-      return { id: credId.toString('base64url'), clientDataJSON: client.toString('base64url'),
-        authenticatorData: authData.toString('base64url'), signature: sig.toString('base64url') };
-    }
-  };
-}
-
-test('passkey: si aggiunge con l\'account, poi si entra con impronta o volto', async () => {
-  const t = setup();
-  t.addUser('anna');
-  const tok = await t.login('anna', 'pwa');
-  const dev = fakeAuthenticator();
-  // Senza account non si aggiunge
-  assert.equal((await t.call('POST', '/passkeys/register/start', {})).status, 401);
-  const rs = (await t.call('POST', '/passkeys/register/start', {}, tok)).body;
-  assert.equal(rs.rp.id, 'acc.test');
-  const reg = await t.call('POST', '/passkeys/register/finish', { ...dev.create(rs.challenge), label: 'iPhone' }, tok);
-  assert.equal(reg.status, 200, JSON.stringify(reg.body));
-  // La stessa sfida non vale due volte
-  assert.equal((await t.call('POST', '/passkeys/register/finish', { ...dev.create(rs.challenge) }, tok)).status, 400);
-  const list = (await t.call('GET', '/passkeys', undefined, tok)).body.passkeys;
-  assert.deepEqual(list.map((p) => p.label), ['iPhone']);
-  assert.deepEqual((await t.call('POST', '/passkeys/register/start', {}, tok)).body.exclude, [dev.id]);
-
-  const ls = (await t.call('POST', '/passkeys/login/start', {})).body;
-  const ok = await t.call('POST', '/passkeys/login/finish', { ...dev.get(ls.challenge), device: 'iPhone', kind: 'pwa' });
-  assert.equal(ok.status, 200, JSON.stringify(ok.body));
-  assert.equal(ok.body.user.username, 'anna');
-  assert.equal((await t.call('GET', '/me', undefined, ok.body.token)).body.user.username, 'anna');
-  // Sfida gia' usata
-  assert.equal((await t.call('POST', '/passkeys/login/finish', dev.get(ls.challenge))).status, 400);
-  // Senza verifica dell'identita' (UV) non entra
-  const ls2 = (await t.call('POST', '/passkeys/login/start', {})).body;
-  assert.equal((await t.call('POST', '/passkeys/login/finish', dev.get(ls2.challenge, 0x01))).status, 401);
-  // Da un altro indirizzo non vale
-  const other = fakeAuthenticator('https://evil.test');
-  const ls3 = (await t.call('POST', '/passkeys/login/start', {})).body;
-  assert.equal((await t.call('POST', '/passkeys/login/finish', other.get(ls3.challenge))).status, 400);
-  // Firma sbagliata
-  const ls4 = (await t.call('POST', '/passkeys/login/start', {})).body;
-  const bad = dev.get(ls4.challenge);
-  bad.signature = fakeAuthenticator().get(ls4.challenge).signature;
-  assert.equal((await t.call('POST', '/passkeys/login/finish', bad)).status, 401);
-  // Tolta: non entra piu'
-  // La via di prima (DELETE) non toglie piu' niente
-  assert.equal((await t.call('DELETE', '/passkeys/' + dev.id, undefined, tok)).status, 409);
-  // Senza email: sessione appena aperta = gia' verificata, si toglie subito
-  assert.equal((await t.call('POST', '/passkeys/' + dev.id + '/remove', {}, tok)).body.removed, true);
-  const ls5 = (await t.call('POST', '/passkeys/login/start', {})).body;
-  assert.equal((await t.call('POST', '/passkeys/login/finish', dev.get(ls5.challenge))).status, 401);
-});
-
-test('assetlinks: l\'app Android dichiarata solo con le impronte giuste', async () => {
-  const t = setup();
-  assert.equal((await worker.fetch(new Request('https://acc.test/.well-known/assetlinks.json'), t.env)).status, 404);
-  const fp = Array.from({ length: 32 }, () => 'ab').join(':');
-  t.env.ANDROID_CERT_SHA256 = fp + ', nonvalida';
-  const r = await worker.fetch(new Request('https://acc.test/.well-known/assetlinks.json'), t.env);
-  assert.equal(r.status, 200);
-  const j = await r.json();
-  assert.equal(j[0].target.package_name, 'it.bunkerplex.tv');
-  assert.deepEqual(j[0].target.sha256_cert_fingerprints, [fp.toUpperCase()]);
-  assert.ok(j[0].relation.includes('delegate_permission/common.get_login_creds'));
-});
-
-test('google: «back» solo verso questo servizio; sfide passkey tante: via le vecchie', async () => {
+test('google: «back» solo verso questo servizio', async () => {
   const t = setup();
   t.env.GOOGLE_CLIENT_ID = 'cid';
   t.env.GOOGLE_CLIENT_SECRET = 'sec';
@@ -947,56 +847,24 @@ test('google: «back» solo verso questo servizio; sfide passkey tante: via le v
   await t.call('POST', '/google/start', { kind: 'browser', back: 'https://acc.test/#/home' });
   const backs = t.env.DB.raw.prepare('SELECT back FROM google_flows ORDER BY rowid').all().map((r) => r.back);
   assert.deepEqual(backs, [null, 'https://acc.test/#/home']);
-  for (let i = 0; i < 505; i++) assert.equal((await t.call('POST', '/passkeys/login/start', {})).status, 200);
-  assert.ok(t.env.DB.raw.prepare('SELECT COUNT(*) n FROM passkey_challenges').get().n <= 500);
 });
 
-test('passkey: aggiungere chiede di confermare chi sei; togliere si conferma con un codice via email', async () => {
+test('conferma che sei tu: con la password o il codice; le passkey non ci sono piu', async () => {
   const t = setup();
-  const anna = t.addUser('anna');
-  t.env.DB.raw.prepare('UPDATE users SET email = ? WHERE id = ?').run('anna@example.com', anna);
-  t.env.BREVO_API_KEY = 'brevo';
-  const mails = [];
-  const real = globalThis.fetch;
-  globalThis.fetch = async (input, init = {}) => {
-    if (String(input.url || input) === 'https://api.brevo.com/v3/smtp/email') { mails.push(JSON.parse(init.body)); return new Response('{}'); }
-    return new Response('{}', { status: 404 });
-  };
-  try {
-    const tok = await t.login('anna', 'pwa');
-    // Una sessione vecchia: prima va confermato chi sei
-    t.env.DB.raw.prepare('UPDATE sessions SET created = 0').run();
-    const no = await t.call('POST', '/passkeys/register/start', {}, tok);
-    assert.equal(no.status, 403);
-    assert.equal(no.body.reauth, true);
-    assert.equal((await t.call('POST', '/passkeys/verify', { verifier: 'b'.repeat(64) }, tok)).status, 401);
-    const ok = await t.call('POST', '/passkeys/verify', { verifier: VER }, tok);
-    assert.equal(ok.status, 200);
-    assert.ok((await t.call('GET', '/passkeys', undefined, tok)).body.verified_until > 0);
-    const dev = fakeAuthenticator();
-    const rs = (await t.call('POST', '/passkeys/register/start', {}, tok)).body;
-    assert.equal((await t.call('POST', '/passkeys/register/finish', { ...dev.create(rs.challenge), label: 'Pixel' }, tok)).status, 200);
-    assert.match(mails.at(-1).subject, /Nuova passkey/);
-    // Rinominare
-    assert.equal((await t.call('PATCH', '/passkeys/' + dev.id, { label: 'Pixel 9' }, tok)).body.passkey.label, 'Pixel 9');
-    // Togliere: codice via email
-    const rm = await t.call('POST', '/passkeys/' + dev.id + '/remove', {}, tok);
-    assert.equal(rm.body.mailed, true);
-    assert.equal(rm.body.to, 'an***@example.com');
-    const code = /([0-9]{3}) ([0-9]{3})/.exec(mails.at(-1).subject).slice(1).join('');
-    // Subito un altro: troppo presto
-    assert.equal((await t.call('POST', '/passkeys/' + dev.id + '/remove', {}, tok)).status, 429);
-    const wrong = code === '000000' ? '111111' : '000000';
-    assert.equal((await t.call('POST', '/passkeys/' + dev.id + '/remove/confirm', { code: wrong }, tok)).status, 400);
-    // Un altro account non la tocca
-    t.addUser('bob');
-    assert.equal((await t.call('POST', '/passkeys/' + dev.id + '/remove/confirm', { code }, await t.login('bob', 'pwa'))).status, 404);
-    assert.equal((await t.call('POST', '/passkeys/' + dev.id + '/remove/confirm', { code }, tok)).body.removed, true);
-    assert.match(mails.at(-1).subject, /Passkey tolta/);
-    assert.equal((await t.call('GET', '/passkeys', undefined, tok)).body.passkeys.length, 0);
-  } finally {
-    globalThis.fetch = real;
-  }
+  t.addUser('anna');
+  const tok = await t.login('anna', 'pwa');
+  t.env.DB.raw.prepare('UPDATE sessions SET created = 0').run();
+  assert.equal((await t.call('GET', '/sec', undefined, tok)).body.verified_until, 0);
+  assert.equal((await t.call('POST', '/reauth', { verifier: 'b'.repeat(64) }, tok)).status, 401);
+  assert.equal((await t.call('POST', '/reauth', {}, tok)).status, 400);
+  assert.equal((await t.call('POST', '/reauth', { verifier: VER }, tok)).status, 200);
+  assert.ok((await t.call('GET', '/sec', undefined, tok)).body.verified_until > 0);
+  // I server di casa non ancora aggiornati: elenco vuoto, conferma come prima, il resto 410
+  assert.deepEqual((await t.call('GET', '/passkeys', undefined, tok)).body.passkeys, []);
+  assert.equal((await t.call('POST', '/passkeys/verify', { verifier: VER }, tok)).status, 200);
+  assert.equal((await t.call('POST', '/passkeys/register/start', {}, tok)).status, 410);
+  assert.equal((await t.call('POST', '/passkeys/login/start', {})).status, 401);
+  assert.notEqual((await worker.fetch(new Request('https://acc.test/.well-known/assetlinks.json'), t.env)).status, 200);
 });
 
 // ---- Verifica in due passaggi (TOTP)
@@ -1022,7 +890,7 @@ test('2FA: si attiva con un codice giusto, poi dopo la password serve il codice 
   // Sessione vecchia: prima conferma chi sei
   t.env.DB.raw.prepare('UPDATE sessions SET created = 0').run();
   assert.equal((await t.call('POST', '/2fa/setup', {}, tok)).body.reauth, true);
-  await t.call('POST', '/passkeys/verify', { verifier: VER }, tok);
+  await t.call('POST', '/reauth', { verifier: VER }, tok);
   const st = (await t.call('POST', '/2fa/setup', {}, tok)).body;
   assert.match(st.uri, /^otpauth:\/\/totp\/BunkerPlex%3Aanna\?secret=[A-Z2-7]{32}&issuer=BunkerPlex/);
   assert.equal((await t.call('POST', '/2fa/enable', { code: '000000' === totpCode(st.secret) ? '111111' : '000000' }, tok)).status, 400);
@@ -1059,25 +927,6 @@ test('2FA: si attiva con un codice giusto, poi dopo la password serve il codice 
   assert.equal((await t.call('POST', '/2fa/disable', { code: '123' }, tok2)).status, 400);
   assert.equal((await t.call('POST', '/2fa/disable', { code: en.recovery[2] }, tok2)).body.on, false);
   assert.ok((await t.call('POST', '/login', { username: 'anna', verifier: VER })).body.token);
-});
-
-test('passkey: conferma chi sei con una passkey del tuo account (non con quella di un altro)', async () => {
-  const t = setup();
-  t.addUser('anna');
-  t.addUser('bob');
-  const tok = await t.login('anna', 'pwa');
-  const dev = fakeAuthenticator();
-  const rs = (await t.call('POST', '/passkeys/register/start', {}, tok)).body;
-  await t.call('POST', '/passkeys/register/finish', dev.create(rs.challenge), tok);
-  t.env.DB.raw.prepare('UPDATE sessions SET created = 0').run();
-  const vs = (await t.call('POST', '/passkeys/verify/start', {}, tok)).body;
-  assert.deepEqual(vs.allow, [dev.id]);
-  // Una sfida di login (senza account) non vale per confermare
-  const ls = (await t.call('POST', '/passkeys/login/start', {})).body;
-  assert.equal((await t.call('POST', '/passkeys/verify', dev.get(ls.challenge), tok)).status, 400);
-  assert.equal((await t.call('POST', '/passkeys/verify', dev.get(vs.challenge), tok)).status, 200);
-  // Bob non ha passkey
-  assert.equal((await t.call('POST', '/passkeys/verify/start', {}, await t.login('bob', 'pwa'))).status, 404);
 });
 
 test('2FA: «Ricorda questo dispositivo» salta il codice per quell’account, finche’ non si cambia la password', async () => {
