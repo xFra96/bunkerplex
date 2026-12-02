@@ -674,7 +674,8 @@ function loginPage() {
   if (claimOpen() && !cache.claimNoQr) return claimLoginPage();
   var where = auth.pc || '';
   return authShell(getAppSlot() + '<h1>Accedi</h1>' +
-    '<p class="authsub">' + (where ? 'al server <b>' + esc(where) + '</b>' : 'con il tuo account BunkerPlex') + '</p>' +
+    '<p class="authsub">' + (where ? 'al server <b>' + esc(where) + '</b>' : 'con il tuo account BunkerPlex') +
+    (where && auth.owner && serverPageOnly() ? ' di <b>' + esc(auth.owner) + '</b>' : '') + '</p>' +
     '<input class="field f" id="lname" data-key="lname" data-autofocus type="email" inputmode="email" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="120" placeholder="Email o nome utente" value="' + esc(fieldValue('lname')) + '">' +
     '<input class="field f" id="lpass" data-key="lpass" type="password" autocomplete="current-password" data-enter="login" placeholder="Password">' +
     '<button class="btn primary block f" data-act="login" data-key="login">Entra</button>' +
@@ -1185,9 +1186,9 @@ function anyOf(list) {
 }
 
 // Risponde, ed e' proprio quel server (sid)?
-function cProbe(base, sid) {
+function cProbe(base, sid, wait) {
   var ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  var t = setTimeout(function () { if (ctl) ctl.abort(); }, 3500);
+  var t = setTimeout(function () { if (ctl) ctl.abort(); }, Math.max(wait || 0, 3500));
   return fetch(base + '/api/info', { cache: 'no-store', signal: ctl ? ctl.signal : undefined })
     .then(function (r) { return r.json(); })
     .then(function (j) {
@@ -1197,16 +1198,63 @@ function cProbe(base, sid) {
     }, function (e) { clearTimeout(t); throw e; });
 }
 
-function cCandidates(s) {
-  var out = [];
-  if (s.addresses && s.addresses.secure_lan) out.push(s.addresses.secure_lan);
+// Gli indirizzi per arrivare a un server: prima quelli locali (questo PC, rete di casa),
+// poi Internet. In locale e' piu' veloce e va anche senza Internet.
+function cLocalCandidates(s) {
+  var out = [], a = s.addresses || {};
+  if (a.secure_lan) out.push(a.secure_lan);
   // Indirizzo di casa in http: va nell'app Android (che lo permette); un browser lo blocca subito
-  var lan = s.addresses && /^https:\/\/([\d.]+):\d+$/.exec(s.addresses.lan || '');
-  if (lan) out.push(lanUrl('http://' + lan[1] + ':32500'));
-  if (s.role === 'owner' && !LAN_VIA_APP) out.push('http://localhost:32500');
-  // Fuori casa: l'indirizzo pubblico del server (Tailscale Funnel), se acceso
+  var lan = /^https:\/\/([\d.]+):\d+$/.exec(a.lan || '');
+  if (lan && APP) out.push(lanUrl('http://' + lan[1] + ':32500'));
+  // Il server su questo stesso PC: solo da un computer (su telefono e TV non c'e')
+  if (s.role === 'owner' && !APP && !MOBILE_UA) out.push('http://localhost:32500');
+  return out;
+}
+
+function cCandidates(s) {
+  var out = cLocalCandidates(s);
   if (s.addresses && s.addresses.public) out.push(s.addresses.public);
   return out;
+}
+
+// Chrome chiede il permesso prima di lasciar parlare un sito su Internet (questa app)
+// con la rete di casa o con questo PC («Accesso alla rete locale»). Senza quel permesso
+// il collegamento locale non parte e si passa da Internet.
+//   'granted' | 'prompt' (ancora da chiedere) | 'denied' | '' (browser senza permesso: va da se')
+var MOBILE_UA = /Android|iPhone|iPad|iPod|Mobile|Tizen|Web0S|SmartTV/i.test(navigator.userAgent || '');
+var lnaCache = { at: 0, v: '' };
+function lnaState() {
+  if (APP || !CENTRAL || !navigator.permissions || !navigator.permissions.query) return Promise.resolve('');
+  if (Date.now() - lnaCache.at < 3000) return Promise.resolve(lnaCache.v);
+  function q(name) {
+    return navigator.permissions.query({ name: name }).then(function (p) { return p.state; }, function () { return ''; });
+  }
+  return Promise.all([q('local-network-access'), q('local-network'), q('loopback-network')]).then(function (st) {
+    var known = st.filter(Boolean);
+    // Il piu' permissivo vince: basta che uno dei due (rete o questo PC) sia permesso
+    var v = known.indexOf('granted') >= 0 ? 'granted' : known.indexOf('prompt') >= 0 ? 'prompt' : known.length ? 'denied' : '';
+    lnaCache = { at: Date.now(), v: v };
+    return v;
+  });
+}
+
+// Prova gli indirizzi locali: entro wait ms (con il permesso da chiedere si aspetta
+// la risposta di chi guarda, fino a un minuto)
+function cLocalTry(s, wait) {
+  var c = cLocalCandidates(s);
+  if (!c.length) return Promise.reject(new Error('nessun indirizzo locale'));
+  return Promise.race([anyOf(c.map(function (b) { return cProbe(b, s.sid, wait); })),
+    new Promise(function (ok, ko) { setTimeout(function () { ko(new Error('locale non raggiungibile')); }, wait); })])
+    .then(function (base) { s.local = true; s.localBase = base; s.reach = reachOf(base); return base; });
+}
+
+// Quanto aspettare il locale: con il permesso gia' dato basta poco (o risponde subito
+// o non siamo in casa); da chiedere, il tempo di rispondere a Chrome, ma solo se il
+// servizio dice che siamo nella stessa rete (fuori casa niente domande inutili)
+function cLocalWait(s, st) {
+  if (st === 'denied') return 0;
+  if (st === 'prompt') return s.local || cache.lnaAsk ? 60000 : 0;
+  return 2500;
 }
 
 // La scadenza si conta con l'orologio di QUESTO dispositivo (quanto manca, non l'ora
@@ -1271,9 +1319,21 @@ document.addEventListener('visibilitychange', function () {
 // «friend» e quel server fa entrare l'amico come ospite (le raccolte condivise).
 async function cOpen(s) {
   var host = s;
-  var base;
+  var base = '';
+  // Prima in locale (questo PC, rete di casa); Internet solo se il locale non risponde
+  if (host.localBase) base = await cProbe(host.localBase, host.sid).catch(function () { return ''; });
+  if (!base) {
+    var lst = await lnaState();
+    // Appena provato dall'elenco senza risposta, con lo stesso permesso: non si riaspetta
+    var wait = host.localMiss === lst && lst !== 'prompt' ? 0 : cLocalWait(host, lst);
+    if (wait) base = await cLocalTry(host, wait).catch(function () { return ''; });
+  }
   try {
-    base = await anyOf(cCandidates(host).map(function (c) { return cProbe(c, host.sid); }));
+    if (!base) {
+      var pub = host.addresses && host.addresses.public;
+      if (!pub) throw new Error('nessun indirizzo');
+      base = await cProbe(pub, host.sid);
+    }
   } catch (e) {
     var ne = new Error('non raggiungibile');
     ne.net = true;
@@ -1330,14 +1390,15 @@ async function cServers(force) {
     var sorted = C.list = cSort(list);
     // Il servizio riconosce la stessa rete dall'indirizzo pubblico; se non basta
     // (IPv4 e IPv6 diversi) si prova il tuo server sulla rete di casa, senza aspettare
-    if (!list.some(function (s) { return s.local; })) {
-      cLocalProbe(list).then(function () {
-        if (C.list === sorted && list.some(function (s) { return s.local; })) {
-          C.list = cSort(C.list);
-          if (!C.base) render();
-        }
-      });
-    }
+    // Si cerca anche l'indirizzo locale giusto (questo PC o la rete di casa), cosi' poi
+    // si apre in locale e non via Internet
+    var before = list.map(cReach).join();
+    cLocalProbe(list).then(function () {
+      if (C.list === sorted && list.map(cReach).join() !== before) {
+        C.list = cSort(C.list);
+        if (!C.base) render();
+      }
+    });
   }
   return C.list;
 }
@@ -1355,23 +1416,24 @@ function cSort(list) {
 
 function cLocalProbe(list) {
   var mine = list.filter(function (s) { return s.role === 'owner' && s.online !== false; });
-  return Promise.all(mine.map(function (s) {
-    var a = s.addresses || {}, c = [];
-    if (a.secure_lan) c.push(a.secure_lan);
-    var lan = /^https:\/\/([\d.]+):\d+$/.exec(a.lan || '');
-    if (lan && APP) c.push(lanUrl('http://' + lan[1] + ':32500'));
-    if (!c.length) return null;
-    return Promise.race([anyOf(c.map(function (b) { return cProbe(b, s.sid); })),
-      new Promise(function (ok, ko) { setTimeout(ko, 1500); })])
-      .then(function (base) { s.local = true; s.reach = reachOf(base); }, function () { /* non in casa */ });
-  }));
+  return lnaState().then(function (st) {
+    cache.lna = st;
+    return Promise.all(mine.map(function (s) {
+      var wait = cLocalWait(s, st);
+      if (!wait) return null;
+      // Il servizio aveva detto «stessa rete» ma il locale non risponde: si va online
+      return cLocalTry(s, Math.min(wait, st === 'prompt' ? 60000 : 1500)).catch(function () {
+        s.local = false; s.localBase = ''; s.localMiss = st;
+      });
+    }));
+  }).then(function () { return lnaState(); }).then(function (st) { cache.lna = st; });
 }
 
 // Come si arriva da qui a un server dell'elenco: locale (stessa rete o questo PC),
 // online (indirizzo pubblico, sempre acceso) o '' (spento, o indirizzo pubblico non ancora pronto)
 function cReach(s) {
   if (s.online === false) return '';
-  if (s.local) return s.reach === 'pc' ? 'pc' : 'lan';
+  if (s.local && (s.localBase || APP)) return s.reach === 'pc' ? 'pc' : 'lan';
   return s.addresses && s.addresses.public ? 'net' : '';
 }
 
@@ -1602,8 +1664,17 @@ async function cServersPage() {
   var mineSecs = [{ title: 'I tuoi server', cards: mine,
     tool: !kids && (mine.length || same.length) ? '<button class="srvtool f" data-act="cedit" data-key="cedit">' + (cache.cEdit ? 'Fatto' : 'Personalizza') + '</button>' : '' }].concat(same);
   cPollServers();
+  // Il tuo server e' acceso ma non si arriva in locale perche' Chrome non ha ancora
+  // il permesso per la rete locale: si spiega come darlo (sullo stesso PC o in casa)
+  var lnaNote = '';
+  var notLocal = list.some(function (s) { return s.role === 'owner' && s.online !== false && !cReach(s).match(/pc|lan/); });
+  if (notLocal && !kids && cache.lna === 'prompt') {
+    lnaNote = '<p class="authnote">Sei in casa o sul PC del server? <button class="authlink inline f" data-act="clna" data-key="clna">Collegati in locale</button>: più veloce, e va anche senza Internet. Chrome ti chiede il permesso per la rete locale: tocca «Consenti».</p>';
+  } else if (notLocal && !kids && cache.lna === 'denied') {
+    lnaNote = '<p class="authnote">Per collegarti in locale quando sei in casa (più veloce, e va anche senza Internet) permetti a BunkerPlex la <b>rete locale</b>: tocca l\'icona a sinistra dell\'indirizzo, poi <b>Impostazioni sito</b> e metti <b>Consenti</b> su «Accesso alla rete locale» (e su «App su questo dispositivo»). Poi <button class="authlink inline f" data-act="crefresh" data-key="clnare">aggiorna l\'elenco</button>.</p>';
+  }
   return { html: authShell('<h1>Cosa guardi oggi?</h1><p class="authsub">' + (ownNone ? 'I server dei tuoi amici' : 'Scegli il server: i tuoi e quelli dei tuoi amici') + '</p>' + reachLegend(kinds) +
-    (C.error ? '<p class="authnote">' + esc(C.error) + '</p>' : '') + req + welcome +
+    (C.error ? '<p class="authnote">' + esc(C.error) + '</p>' : '') + lnaNote + req + welcome +
     srvGrid(ownNone ? [friendsSec] : mineSecs.concat([friendsSec]),
       mine.length + theirs.length + same.reduce(function (n, g) { return n + g.cards.length; }, 0)) +
     (sent.length ? '<p class="authnote">In attesa di risposta: ' + sent.join(', ') + '</p>' : '') + share +
@@ -3211,6 +3282,32 @@ function cActions() {
       }
     },
     crefresh: function () { C.list = null; C.error = ''; render(); },
+    srvreleasehere: function () {
+      confirmBox('Cedere il server «' + (auth.pc || 'questo server') + '»? Ti mandiamo un\'email: si cede solo dopo che confermi dal link.', 'Sì, manda l\'email', function () {
+        post('/server/release').then(function (r) {
+          cache.relSent = { sid: 'here', to: r.to || 'la tua email' };
+          toast('Email mandata: conferma dal link per cedere il server');
+          render();
+        }, function (e) { toast(e.message); });
+      });
+    },
+    srvrelease: function () {
+      var name = srvLabel();
+      confirmBox('Cedere il server «' + name + '»? Ti mandiamo un\'email: si cede solo dopo che confermi dal link.', 'Sì, manda l\'email', function () {
+        cloud('POST', '/servers/' + C.sid + '/release').then(function (r) {
+          cache.relSent = { sid: C.sid, to: r.to || 'la tua email' };
+          toast('Email mandata: conferma dal link per cedere il server');
+          render();
+        }, function (e) { toast(e.message); });
+      });
+    },
+    // «Collegati in locale»: Chrome chiede il permesso per la rete locale, poi si riprova
+    clna: function () {
+      cache.lnaAsk = true;
+      lnaCache.at = 0;
+      toast('Se Chrome lo chiede, tocca «Consenti»');
+      cLocalProbe(C.list || []).then(function () { C.list = cSort(C.list || []); render(); });
+    },
     // Aperte dall'app senza Internet (setup.html): si torna li'; se no all'accesso
     cappback: function () {
       if (tvCall('closeAppSettings') === true) return;
@@ -5897,7 +5994,7 @@ async function settingsArea(area) {
         '<a class="link f" href="#/settings/app" data-key="upd-app">' + deviceTitle() + ' → ' + appLabel() + '</a>' +
         (appOld(i) ? ' <span class="nodot">(c\'è una versione nuova)</span>' : '') + '.</p>' : '') +
       (u && u.enabled ? updatePanel(u, 'Server · ' + srvLabel()) : '<div class="panel"><p>Gli aggiornamenti automatici del server non sono configurati su questo PC.</p></div>') +
-      changelogPanel(u));
+      changelogPanel(u) + releasePanel());
   }
 
   // L'app Android installata qui (APK): versione e aggiornamento
@@ -8693,6 +8790,65 @@ function serverUpdatesHere(u) {
   return (k === 'pc' || k === 'lan') && !(u && u.local === false);
 }
 
+// ---- La pagina del server nel browser (http://<PC>:32500) ----------------------------
+// Il server non e' piu' un'app da guardare: nel browser mostra l'adozione (se e' nuovo)
+// o, dopo l'accesso, di chi e', nome e versione. Il proprietario vede anche l'avviso di
+// una versione nuova con «Aggiorna server» (se l'aggiornamento e' manuale, solo in casa)
+// e «Cedi il server». Tutto il resto sta nell'app. Restano com'erano: le app Android e
+// Samsung, le smart TV e l'ingresso senza Internet (auth.home).
+function serverPageOnly() {
+  return !CENTRAL && !APP && !TV_WRAP && !SMART_TV && !!(auth && auth.cloud && !auth.setup) &&
+    !(auth.user && auth.user.home);
+}
+
+function serverHomePage() {
+  var d = cache.srvHome;
+  if (!d) {
+    Promise.all([api('/info').catch(function () { return {}; }), api('/update').catch(function () { return null; })])
+      .then(function (r) { cache.srvHome = { i: r[0] || {}, u: r[1] }; render(); });
+    return authShell('<h1>' + esc(auth.pc || 'Server') + '</h1><p class="authsub">Un momento…</p>');
+  }
+  var i = d.i, u = d.u;
+  var owner = !!(u && u.can_update !== false && auth.user && !auth.user.guest && !kidsNow());
+  var ver = serverVer(i) || '';
+  var banner = '';
+  var install = !!(u && (owner || u.can_install) && !kidsNow());
+  if (install && u.enabled && u.available && !u.phase) {
+    banner = '<div class="srvbanner"><b>È disponibile una nuova versione' + updateWhat(u) + '</b>' +
+      (u.auto ? '<span>Si installa da sola appena nessuno guarda un video. Puoi anche farlo adesso.</span>' : '') +
+      (serverUpdatesHere(u) ? '<button class="btn primary f" data-act="updinstall" data-key="updinstall">Aggiorna server</button>'
+        : '<span>Per aggiornarlo apri questa pagina in casa: sul PC del server o nella stessa rete.</span>') + '</div>';
+  } else if (install && u.phase) {
+    banner = '<div class="srvbanner"><b>Aggiornamento in corso…</b><span>Il server si riavvia da solo tra poco.</span></div>';
+  }
+  var sent = cache.relSent && cache.relSent.sid === 'here' ? cache.relSent : null;
+  var release = !owner ? '' : sent
+    ? '<p class="authnote">Ti abbiamo scritto a <b>' + esc(sent.to) + '</b>: apri l\'email e tocca <b>Conferma e cedi il server</b>. Fino ad allora il server resta tuo.</p>'
+    : '<button class="authlink f" data-act="srvreleasehere" data-key="srvrel">Cedi il server (togli il tuo account da proprietario)</button>';
+  var app = auth.central ? '<a class="btn primary block f" href="' + esc(auth.central) + '" data-key="srvapp">Apri BunkerPlex</a>' : '';
+  return authShell('<h1>' + esc(auth.pc || 'Server') + '</h1>' +
+    '<p class="authsub">Server BunkerPlex' + (ver ? ' · versione <b class="num">' + esc(ver) + '</b>' : '') + '</p>' +
+    '<p class="authnote">' + (owner ? 'È il tuo server.' : 'Questo server è di <b>' + esc(auth.owner || '?') + '</b>.') +
+    ' Film, serie e impostazioni si aprono dall\'app BunkerPlex, da qualsiasi dispositivo.</p>' +
+    banner + app +
+    '<div class="srvfoot">' + release +
+    '<button class="authlink f" data-act="logout" data-key="srvout">Esci</button></div>');
+}
+
+// Cedere il server (solo il proprietario, dall'app con l'account): arriva un'email
+// con il link di conferma; dopo la conferma il server esce dall'account e sul PC torna
+// la schermata di adozione, per il prossimo padrone.
+function releasePanel() {
+  if (!CENTRAL || C.role !== 'owner' || !C.sid || kidsNow()) return '';
+  var sent = cache.relSent && cache.relSent.sid === C.sid ? cache.relSent : null;
+  return '<div class="panel"><h2>Cedi il server</h2>' +
+    '<p>Vuoi dare questo server a un\'altra persona, o cambiarne il titolare? Lo togli dal tuo account e chi è davanti al PC lo adotta con il suo. ' +
+    'I video e le raccolte restano sul PC; i tuoi visti restano nel tuo account.</p>' +
+    (sent ? '<p>' + dot(true) + ' Ti abbiamo scritto a <b>' + esc(sent.to) + '</b>: apri l\'email e tocca <b>Conferma e cedi il server</b>. Fino ad allora il server resta tuo.</p>'
+      : '<p class="snote">Per sicurezza ti mandiamo un\'email: il server si cede solo dopo che confermi dal link.</p>' +
+        '<div class="actions"><button class="btn danger f" data-act="srvrelease" data-key="srvrelease">Cedi il server…</button></div>') + '</div>';
+}
+
 function updatesLabel() {
   return serverUpdatesHere() ? 'Aggiorna server' : 'Server e aggiornamenti';
 }
@@ -8769,6 +8925,7 @@ function watchServerUpdate() {
       } else {
         toast('Il server BunkerPlex è aggiornato');
         if (/^#\/settings/.test(location.hash)) render();
+        if (serverPageOnly()) { cache.srvHome = null; render(); }
       }
     }).catch(function () {
       down = true;
@@ -10603,6 +10760,9 @@ async function gate() {
   if (!CENTRAL && claimOpen() && claimCanLink() && !cache.claimAuto) claimAuto();
   if (auth.user.must_change && (needsName() || !pwLater())) { lockScreen(true); return passwordPage(true); }
   if (conflicts) { lockScreen(true); return conflictsPage(); }
+  // La pagina del server aperta nel browser: solo chi e' il padrone, versione e (per lui)
+  // aggiornamento e «Cedi il server». Si guarda e si configura dall'app (PWA dell'account).
+  if (serverPageOnly() && location.hash !== '#/scegli') { lockScreen(true); return serverHomePage(); }
   // Quale server: a ogni apertura (e da «Cambia server»)
   if (needServer() || (location.hash === '#/server' && auth.cloud)) { lockScreen(true); return serversPage(); }
   // «Gestisci profili» e «Chi guarda?» dei profili dell'account: dopo il login, mai al posto
