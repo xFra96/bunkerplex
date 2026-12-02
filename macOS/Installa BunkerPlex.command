@@ -26,14 +26,36 @@ fine() {
   exit "${1:-0}"
 }
 
+# Docker Desktop mancante: lo installa da solo (gratuito), per il chip giusto, con le
+# condizioni d'uso gia' accettate. Il Mac chiede una volta la password (amministratore).
+if ! command -v docker >/dev/null 2>&1 && [ ! -d /Applications/Docker.app ] && [ ! -d "$HOME/Applications/Docker.app" ]; then
+  echo "Su questo Mac manca Docker Desktop, il motore su cui gira BunkerPlex: lo installo io."
+  case "$(uname -m)" in arm64) chip=arm64 ;; *) chip=amd64 ;; esac
+  dmg="${TMPDIR:-/tmp}/Docker.dmg"
+  echo "Scarico Docker Desktop (circa 600 MB): qualche minuto..."
+  if curl -fL --progress-bar -o "$dmg" "https://desktop.docker.com/mac/main/$chip/Docker.dmg"; then
+    echo "Installo Docker Desktop: scrivi la password del Mac quando la chiede (non si vede mentre scrivi)."
+    vol="$(hdiutil attach -nobrowse -noautoopen "$dmg" 2>/dev/null | awk -F'\t' '/\/Volumes\//{print $NF; exit}')"
+    if [ -n "$vol" ] && sudo "$vol/Docker.app/Contents/MacOS/install" --accept-license --user="$USER"; then
+      echo "Docker Desktop installato."
+    fi
+    [ -n "$vol" ] && hdiutil detach "$vol" -quiet 2>/dev/null
+    rm -f "$dmg"
+  fi
+fi
+
 if ! command -v docker >/dev/null 2>&1; then
   if [ -d /Applications/Docker.app ] || [ -d "$HOME/Applications/Docker.app" ]; then
-    echo "Docker Desktop c'e' ma non e' ancora pronto: aprilo una volta dalla"
-    echo "cartella Applicazioni, accetta le condizioni, aspetta che dica"
-    echo "\"Engine running\" e poi rilancia questo file."
-    fine 1
+    open -a Docker 2>/dev/null
+    echo "Accendo Docker Desktop per la prima volta: ci vuole un paio di minuti..."
+    for _ in $(seq 1 120); do
+      command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 && break
+      sleep 2
+    done
   fi
-  echo "Su questo Mac manca Docker Desktop."
+fi
+if ! command -v docker >/dev/null 2>&1; then
+  echo "Non sono riuscito a installare Docker Desktop da solo."
   echo "Scaricalo da https://www.docker.com/products/docker-desktop/ , installalo,"
   echo "aprilo una volta (accetta le condizioni) e poi rilancia questo file."
   fine 1
@@ -169,6 +191,8 @@ fi
 
 echo
 echo "BunkerPlex e' installato e acceso."
+echo "Nel browser compare un QR: inquadralo con il telefono dove usi BunkerPlex"
+echo "e il server diventa tuo. Poi scegli le cartelle dei video."
 echo "  Da questo Mac:        http://localhost:32500"
 [ -n "$ip" ] && echo "  Da TV, telefono e PC: http://$ip:32500"
 echo

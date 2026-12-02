@@ -194,15 +194,74 @@ $desktop = Find-DockerDesktop
 if (-not (Get-Command docker -ErrorAction SilentlyContinue) -and $desktop) {
     $env:Path += ';' + (Join-Path (Split-Path $desktop) 'resources\bin')
 }
-if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
-    Say 'Su questo PC non c''e'' Docker Desktop: BunkerPlex ne ha bisogno.' Yellow
-    if ((Get-Command winget -ErrorAction SilentlyContinue) -and (Ask 'Vuoi che lo installi adesso?')) {
-        winget install -e --id Docker.DockerDesktop --accept-source-agreements --accept-package-agreements
-        Stop-Here @('Finita l''installazione riavvia il PC, apri Docker Desktop una volta',
-                    '(accetta le condizioni) e poi rilancia "Installa BunkerPlex.bat".')
+# Docker Desktop mancante: lo installa da solo (gratuito), con WSL 2, accettando le
+# condizioni d'uso (cosi' al primo avvio non chiede niente). Serve una conferma di
+# Windows (amministratore). Se poi serve riavviare, l'installazione riparte da sola
+# al prossimo accesso (RunOnce) e finisce il lavoro.
+$runOnce = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce'
+$bat = Join-Path $root 'Windows\Installa BunkerPlex.bat'
+
+function Install-Docker {
+    $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'amd64' }
+    $url = "https://desktop.docker.com/win/main/$arch/Docker%20Desktop%20Installer.exe"
+    $exe = Join-Path $env:TEMP 'DockerDesktopInstaller.exe'
+    Say 'Scarico Docker Desktop (circa 500 MB): qualche minuto...' Cyan
+    try {
+        $ProgressPreference = 'SilentlyContinue'
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        Invoke-WebRequest -Uri $url -OutFile $exe -UseBasicParsing -ErrorAction Stop
+    } catch {
+        return $false
     }
-    Stop-Here @('Installa Docker Desktop da https://www.docker.com/products/docker-desktop/',
-                'poi rilancia "Installa BunkerPlex.bat".')
+    # Un solo passaggio da amministratore: WSL 2 e Docker Desktop
+    $job = Join-Path $env:TEMP 'bunkerplex-docker.ps1'
+    $lines = @(
+        'wsl.exe --install --no-distribution 2>$null | Out-Null',
+        'wsl.exe --update 2>$null | Out-Null',
+        "& `"$exe`" install --quiet --accept-license --backend=wsl-2 | Out-Null",
+        'exit $LASTEXITCODE'
+    )
+    [System.IO.File]::WriteAllLines($job, $lines)
+    Say 'Installo Docker Desktop: conferma la richiesta di Windows (Si'').' Cyan
+    try {
+        $p = Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -PassThru -WindowStyle Hidden `
+            -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$job`"" -ErrorAction Stop
+        $ok = $p.ExitCode -in 0, 3010          # 3010: fatto, serve riavviare
+    } catch {
+        $ok = $false
+    }
+    Remove-Item -LiteralPath $exe, $job -Force -ErrorAction SilentlyContinue
+    return $ok
+}
+
+if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
+    Say 'Su questo PC non c''e'' Docker Desktop, il motore su cui gira BunkerPlex: lo installo io.' Yellow
+    if ($env:BUNKERPLEX_AUTO -or -not (Install-Docker)) {
+        Stop-Here @('Non sono riuscito a installare Docker Desktop da solo.',
+                    'Scaricalo da https://www.docker.com/products/docker-desktop/ , installalo',
+                    'e poi rilancia "Installa BunkerPlex.bat".')
+    }
+    $desktop = Find-DockerDesktop
+    if ($desktop) { $env:Path += ';' + (Join-Path (Split-Path $desktop) 'resources\bin') }
+    # Dopo un eventuale riavvio si riparte da qui, da soli
+    try { Set-ItemProperty -LiteralPath $runOnce -Name 'BunkerPlex' -Value "`"$bat`"" -ErrorAction Stop } catch { }
+    $ready = $false
+    if ($desktop) {
+        Say 'Docker Desktop e'' installato: lo accendo...'
+        Start-Process -FilePath $desktop -ErrorAction SilentlyContinue
+        $ready = Wait-Docker 240
+    }
+    if (-not $ready) {
+        Say ''
+        Say '============================================================' Yellow
+        Say ' Per finire serve riavviare il PC.' Yellow
+        Say ' Dopo il riavvio l''installazione di BunkerPlex riparte da sola:' Yellow
+        Say ' tu non devi fare niente.' Yellow
+        Say '============================================================' Yellow
+        if (Ask 'Riavvio il PC adesso?') { Restart-Computer -Force }
+        exit 0
+    }
+    Remove-ItemProperty -LiteralPath $runOnce -Name 'BunkerPlex' -ErrorAction SilentlyContinue
 }
 
 if (-not (Docker-Ready)) {
@@ -465,8 +524,8 @@ if ($ip) {
     Say "                 $ip"
 }
 Say ''
-Say ' Le raccolte e le cartelle dei video si scelgono dall''app:'
-Say ' "Aggiungi raccolta" nel menu a sinistra.'
+Say ' Nel browser compare un QR: inquadralo con il telefono dove usi'
+Say ' BunkerPlex e il server diventa tuo. Poi scegli le cartelle dei video.'
 Say ''
 Say ' Da adesso BunkerPlex lo tiene acceso Docker, anche dopo un riavvio'
 Say ' del PC: non serve rilanciare niente. I dischi che colleghi dopo'

@@ -239,6 +239,12 @@ async function serverRoutes(request, env, path, method) {
       domain: certOn(env) ? env.SERVER_DOMAIN : '' });
   }
 
+  // Chiave TMDB comune (segreto TMDB_KEY): locandine e schede subito, senza che chi
+  // installa un server debba crearsi un account su themoviedb.org. Solo ai server collegati.
+  if (path === '/server/tmdb' && method === 'GET') {
+    return json({ key: /^[0-9a-f]{32}$/.test(String(env.TMDB_KEY || '')) ? String(env.TMDB_KEY) : '' });
+  }
+
   // Presenza e indirizzi, ogni pochi minuti. url = indirizzo da fuori casa (vuoto se
   // non c'e' o se il server non si fa raggiungere), lan = nella rete di casa,
   // friends = lo vedono anche gli amici.
@@ -507,6 +513,9 @@ async function ensureClaims(env) {
   const cols = (await env.DB.prepare('PRAGMA table_info(server_creds)').all()).results.map((c) => c.name);
   if (!cols.includes('machine')) await env.DB.prepare('ALTER TABLE server_creds ADD COLUMN machine TEXT').run();
   if (!cols.includes('build')) await env.DB.prepare('ALTER TABLE server_creds ADD COLUMN build TEXT').run();
+  // pc: il browser del PC che ha mostrato il QR (vedi claimUserRoutes): entra da solo
+  const ccols = (await env.DB.prepare('PRAGMA table_info(claims)').all()).results.map((c) => c.name);
+  if (!ccols.includes('pc')) await env.DB.prepare('ALTER TABLE claims ADD COLUMN pc TEXT').run();
   claimTable = true;
 }
 
@@ -585,7 +594,7 @@ async function claimPublicRoutes(request, env, path, method) {
     await env.DB.prepare('DELETE FROM claims WHERE code = ?').bind(c.code).run();
     const owner = await env.DB.prepare('SELECT id, username FROM users WHERE id = ?').bind(c.user_id).first();
     return json({ status: 'done', credential: 's_' + c.target + '_' + c.secret, sid: c.target, name: c.name,
-      owner: { id: owner.id, username: owner.username } });
+      owner: { id: owner.id, username: owner.username }, pc: c.pc || '' });
   }
   return null;
 }
@@ -625,8 +634,9 @@ async function claimUserRoutes(request, env, path, method, user) {
       .bind(target, user.id, await sha256(secret), name, c.version || '', t, c.machine || null),
     env.DB.prepare("INSERT INTO servers(user_id, sid, name, url, pin, t, friends) VALUES(?,?,?,'','',?,0) " +
       'ON CONFLICT(user_id, sid) DO UPDATE SET name = excluded.name').bind(user.id, target, name, t),
-    env.DB.prepare('UPDATE claims SET user_id = ?, target = ?, secret = ?, name = ?, exp = ? WHERE code = ?')
-      .bind(user.id, target, secret, name, t + CLAIM_TTL, c.code)
+    // pc: dal QR mostrato nel browser del PC; quel browser (e solo lui) entra come proprietario
+    env.DB.prepare('UPDATE claims SET user_id = ?, target = ?, secret = ?, name = ?, exp = ?, pc = ? WHERE code = ?')
+      .bind(user.id, target, secret, name, t + CLAIM_TTL, /^[0-9a-f]{32}$/.test(String(b.pc || '')) ? String(b.pc) : null, c.code)
   ];
   // Il sid nuovo era gia' stato registrato (vecchio collegamento automatico): sparisce, resta quello sostituito
   if (target !== c.sid && other) stmts.push(env.DB.prepare('DELETE FROM server_creds WHERE sid = ?').bind(c.sid),

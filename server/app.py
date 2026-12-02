@@ -147,7 +147,45 @@ def tmdb_key():
     u = CURRENT.get()
     own = user_setting(u["id"], "tmdb_key") if u else ""
     return (own or config.get("tmdb_key") or os.environ.get("TMDB_API_KEY", "")
-            or any_user_setting("tmdb_key") or "").strip()
+            or any_user_setting("tmdb_key") or config.get("tmdb_shared") or "").strip()
+
+
+def tmdb_shared_only():
+    """Locandine e schede con la chiave comune del servizio (nessuna chiave propria)."""
+    key = tmdb_key()
+    return bool(key) and key == (config.get("tmdb_shared") or "")
+
+
+def tmdb_shared_refresh():
+    """La chiave TMDB comune dal servizio account (GET /server/tmdb, con la credenziale
+    del server): chi installa un server ha subito locandine e schede, senza crearsi un
+    account su themoviedb.org. Una chiave propria (Impostazioni) resta prima."""
+    cred = server_cred()
+    if not cred:
+        return
+    try:
+        res = accounts.call("GET", "/server/tmdb", None, cred["secret"], 8)
+    except Exception:
+        return
+    key = str(res.get("key") or "")
+    if not re.fullmatch(r"[0-9a-f]{32}", key):
+        key = ""
+    with config_lock:
+        if (config.get("tmdb_shared") or "") == key:
+            return
+        if key:
+            config["tmdb_shared"] = key
+        else:
+            config.pop("tmdb_shared", None)
+        save_config()
+    if key:
+        scan_async()          # i titoli senza scheda la prendono adesso
+
+
+def tmdb_shared_loop():
+    while True:
+        tmdb_shared_refresh()
+        time.sleep(6 * 3600)
 
 
 # --------------------------------------------------------------------------
@@ -2728,6 +2766,7 @@ def startup():
     threading.Thread(target=friends_loop, daemon=True).start()
     cast.scan_later()     # la lista di «Guarda su» pronta quando serve
     threading.Thread(target=sync_loop, daemon=True).start()
+    threading.Thread(target=tmdb_shared_loop, daemon=True).start()
     if SECURE_PORT:
         threading.Thread(target=secure_loop, daemon=True).start()
     if SHARE_PORT:
@@ -6062,7 +6101,8 @@ def info():
                 "SELECT COUNT(*) FROM items WHERE kind='movie' AND tmdb_id IS NULL").fetchone()[0],
             "scanning": state["scanning"], "message": state["message"],
             "last_scan": state["last_scan"],
-            "tmdb": bool(key), "tmdb_hint": ("…" + key[-4:]) if key else "",
+            "tmdb": bool(key), "tmdb_hint": ("…" + key[-4:]) if key and not tmdb_shared_only() else "",
+            "tmdb_shared": tmdb_shared_only(),
             "subs_online": bool(os_conf()["key"]), "subs_user": os_conf()["user"],
             "libraries": len(get_libraries()), "apk": APK_PATH.is_file(),
             "apk_version": apk_code, "apk_version_name": apk_name,
@@ -6130,6 +6170,88 @@ def _add_folders(lib, raw_paths):
             lib["folders"].append(path)
             added.append(display_path(path))
     return added
+
+
+# ---- Prime raccolte: le cartelle con video trovate sui dischi -------------------------
+# Chi ha appena installato il server non deve cercare le cartelle una per una: si
+# guardano i dischi (pochi secondi al massimo) e si propongono le cartelle con video,
+# gia' divise in film e serie. Si sceglie con una spunta (vedi «Scegli i tuoi video»).
+
+SUGGEST_SKIP = {"windows", "program files", "program files (x86)", "programdata", "appdata", "$recycle.bin",
+                "system volume information", "recovery", "perflogs", "msocache", "node_modules", ".git",
+                "library", "applications", "system", "private", "cores", "bunkerplex", "data", "$windows.~bt",
+                "$windows.~ws", "windows.old", "temp", "tmp", "cache", "steamapps", "xboxgames", "onedrivetemp"}
+SUGGEST_MEDIA = re.compile(r"(film|movie|serie|series|tv|show|video|cartoni|anime|documentar|cinema|telefilm|plex|media)", re.I)
+EPISODE_RE = re.compile(r"(?:^|[^a-z0-9])(?:s\d{1,2}[ ._-]?e\d{1,3}|\d{1,2}x\d{2,3})(?:[^0-9]|$)", re.I)
+SUGGEST_TITLE = re.compile(r"(19|20)\d\d|s\d{1,2}e\d", re.I)     # «The Truman Show (1998)»: un titolo
+SUGGEST_MIN = 30 * 1024 * 1024       # sotto: campioni, trailer, clip del telefono
+
+
+def suggest_root(rel):
+    """La cartella da proporre per un video (rel = parti del percorso dopo il disco):
+    la prima con un nome da video (Film, Serie TV...), se no quella al primo livello
+    (dentro Users/<nome> per le cartelle personali). () = il disco intero."""
+    base = 2 if len(rel) > 2 and rel[0].lower() == "users" else 0
+    best = None
+    # La piu' interna tra le prime (Video/Serie TV -> Serie TV), non il titolo di un film
+    for i in range(base, min(len(rel) - 1, base + 3)):
+        if SUGGEST_MEDIA.search(rel[i]) and not SUGGEST_TITLE.search(rel[i]) and len(rel[i]) <= 24:
+            best = i
+    if best is not None:
+        return rel[:best + 1]
+    return rel[:base + 1] if len(rel) > base + 1 else rel[:base]
+
+
+def suggest_folders(budget=8.0, max_dirs=40000):
+    started, seen = time.time(), 0
+    with config_lock:
+        taken = [p for lib in config.get("libraries") or [] for p in lib.get("folders") or []]
+    groups = {}
+    for drive in drive_roots():
+        stack = [(drive, ())]
+        while stack and time.time() - started < budget and seen < max_dirs:
+            d, rel = stack.pop()
+            seen += 1
+            try:
+                with os.scandir(d) as it:
+                    entries = list(it)
+            except OSError:
+                continue
+            for e in entries:
+                name = e.name
+                if name.startswith((".", "$", "~")):
+                    continue
+                try:
+                    if e.is_dir(follow_symlinks=False):
+                        if name.lower() not in SUGGEST_SKIP and len(rel) < 8:
+                            stack.append((Path(e.path), rel + (name,)))
+                    elif Path(name).suffix.lower() in VIDEO_EXT and e.stat().st_size >= SUGGEST_MIN:
+                        root = suggest_root(rel + (name,))
+                        g = groups.setdefault((str(drive), root), {"n": 0, "ep": 0})
+                        g["n"] += 1
+                        if EPISODE_RE.search(name):
+                            g["ep"] += 1
+                except OSError:
+                    continue
+    out = []
+    for (drive, root), g in groups.items():
+        path = str(Path(drive).joinpath(*root))
+        if g["n"] < 2 or any(path == t or path.startswith(t.rstrip("/") + "/") for t in taken):
+            continue
+        shows = g["ep"] * 2 > g["n"]
+        label = root[-1] if root else display_path(drive)
+        out.append({"path": path, "where": display_path(path), "count": g["n"], "kind": "shows" if shows else "movies",
+                    "name": label if root and SUGGEST_MEDIA.search(label) else ("Serie TV" if shows else "Film")})
+    out.sort(key=lambda x: -x["count"])
+    return {"folders": out[:12], "partial": time.time() - started >= budget or seen >= max_dirs}
+
+
+@app.get("/api/setup/suggest")
+async def setup_suggest():
+    u = CURRENT.get()
+    if u is None or u.get("kids") or u.get("guest") or u.get("friend"):
+        raise HTTPException(403, "Le raccolte le sceglie chi gestisce il server")
+    return await asyncio.to_thread(suggest_folders)
 
 
 @app.get("/api/libraries")
@@ -10876,6 +10998,10 @@ def heartbeat_body(uid):
 
 claim_state = {"code": "", "poll": "", "exp": 0.0, "error": "", "need": False}
 claim_lock = threading.Lock()
+# Il browser del PC che mostra il QR (vedi claim_screen): segno -> momento. Quando il
+# proprietario conferma dal telefono, quel browser (solo lui) entra da solo.
+claim_pcs = {}
+claim_welcome = {}
 
 
 def machine_id():
@@ -10967,10 +11093,15 @@ def claim_poll():
             config["pc_name"] = name
         save_config()
     set_server_cred({"secret": secret, "owner": owner["id"], "owner_name": str(owner.get("username") or "")})
+    pc = str(res.get("pc") or "")
     with claim_lock:
         claim_state.update(code="", poll="", exp=0.0, need=False, error="")
+        if pc and pc in claim_pcs:
+            claim_welcome[pc] = time.time()
+        claim_pcs.clear()
     ensure_cred_owner()
     sync_soon()
+    threading.Thread(target=tmdb_shared_refresh, daemon=True).start()
     print("Server collegato all'account", owner.get("username"), flush=True)
     return True
 
@@ -11061,6 +11192,51 @@ async def claim_confirm(request: Request):
     except accounts.CloudError as ex:
         raise HTTPException(ex.status if ex.status in (400, 403, 404, 409) else 502, ex.detail)
     return claim_info()
+
+
+CLAIM_PC_RE = re.compile(r"[0-9a-f]{32}")
+
+
+@app.get("/api/auth/claim-screen")
+async def claim_screen(pc: str = ""):
+    """La pagina di un server appena installato: QR e codice da confermare dal telefono
+    (PWA centrale, #/collega/<codice>/<pc>). pc = segno casuale di questo browser: il QR lo
+    porta al servizio e, a collegamento fatto, solo questo browser entra come proprietario
+    (chi scrive il codice a mano conferma lo stesso, ma qui poi si entra con l'account)."""
+    if not CLAIM_PC_RE.fullmatch(pc):
+        raise HTTPException(400, "Segno non valido")
+    if not auth_on():
+        raise HTTPException(404, "Questo server non usa il servizio account")
+    if server_cred():
+        with claim_lock:
+            at = claim_welcome.pop(pc, 0)
+        if not at or time.time() - at > 600:
+            return {"claimed": True, "name": pc_name()}
+
+        def enter():
+            uid = ensure_cred_owner()
+            con = db(raw=True)
+            try:
+                token = open_session(con, uid, "Browser del server")
+                con.execute("UPDATE users SET last_login=? WHERE id=?", (time.time(), uid))
+                con.commit()
+            finally:
+                con.close()
+            return token
+        token = await asyncio.to_thread(enter)
+        return with_session({"claimed": True, "entered": True, "name": pc_name()}, token)
+    try:
+        st = await asyncio.to_thread(claim_start)
+    except accounts.CloudOffline:
+        raise HTTPException(503, "Serve Internet per collegare il server")
+    except accounts.CloudError as ex:
+        raise HTTPException(502, ex.detail)
+    with claim_lock:
+        if pc not in claim_pcs and len(claim_pcs) >= 8:
+            claim_pcs.pop(min(claim_pcs, key=claim_pcs.get))
+        claim_pcs[pc] = time.time()
+    url = accounts.cloud_url().rstrip("/") + "/#/collega/" + st["code"] + "/" + pc
+    return {"claimed": False, "code": st["code"], "exp": st["exp"], "name": pc_name(), "url": url, "svg": qr_svg(url)}
 
 
 def heartbeat(body, cred):
