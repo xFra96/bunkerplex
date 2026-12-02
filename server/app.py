@@ -5401,7 +5401,7 @@ def announce_new(ids, lib_before, gone_names):
 
 def notice_update_available():
     """Versione nuova trovata: lo si dice al padrone del server, una volta per ogni
-    versione. Manuale: la installa lui (Impostazioni → Aggiornamenti). Automatico:
+    versione. Manuale: la installa lui dalle impostazioni del server aperte in casa. Automatico:
     parte da sola, e a installazione finita arriva «BunkerPlex aggiornato»
     (notice_updated). La chiama anche il giro degli aggiornamenti prima di
     installare, cosi' l'avviso c'e' anche quando il server si riavvia subito."""
@@ -5417,14 +5417,12 @@ def notice_update_available():
         save_config()
     ver = updater.announced_version(remote)
     what = f"la versione {ver} del server" if ver else "una versione nuova del server"
+    # Due sole notifiche del server: «disponibile» (qui) e «aggiornato» (notice_updated).
     # Il soggetto sempre in testa: sul telefono arrivano anche le notifiche delle app
-    if auto_update():
-        queue_notice(owner, {"kind": "update", "title": "Server BunkerPlex: aggiornamento in corso",
-                             "body": f"«{pc_name()}» sta installando {what} (se c'è un video in corso, appena finisce). "
-                                     "Ti avviso quando ha finito."})
-    else:
-        queue_notice(owner, {"kind": "update", "title": "Server BunkerPlex: aggiornamento disponibile",
-                             "body": f"Per «{pc_name()}» c'è {what}: installala da Impostazioni → Aggiornamenti."})
+    how = ("si installa da sola appena nessuno sta guardando, e ti avviso quando ha finito." if auto_update()
+           else "installala dalle impostazioni del server, aperte sul PC del server o in casa.")
+    queue_notice(owner, {"kind": "update", "title": "Server BunkerPlex: aggiornamento disponibile",
+                         "body": f"Per «{pc_name()}» c'è {what}: {how}"})
 
 
 def sync_notices(uid, token):
@@ -5898,10 +5896,10 @@ def update_notice():
 # preso il posto di «Casa»). Gli altri account di casa vedono lo stato ma non
 # lanciano l'installazione; gli amici non arrivano mai qui. Senza account
 # (solo «Casa») decide chi e' davanti al server, come prima.
-# Fuori casa il padrone aggiorna dalle app passando dalla porta 32501 (vedi
-# /api/share/update): vale solo il suo biglietto «da te a te», e solo se su
-# questo PC e' lui il padrone. Un suo account entrato sul PC di un amico non
-# basta per aggiornare il server dell'amico.
+# E solo dalle impostazioni del server aperte in casa (sul PC del server o nella
+# stessa rete, vedi home_client): mai dalle app, da fuori casa, dal servizio
+# account o dalla porta 32501 degli amici e degli altri tuoi PC. Per il resto il
+# server si aggiorna da solo (aggiornamento automatico).
 
 def server_owner():
     """L'id del padrone di questo server, o None se non c'e' ancora nessun account."""
@@ -5930,7 +5928,7 @@ def sees_updates(u=None):
     return can_update(u.get("id"))
 
 
-def update_json(uid=None):
+def update_json(uid=None, request=None):
     out = updater.snapshot()
     out["auto"] = auto_update()
     out["changelog"] = updater.changelog()
@@ -5938,37 +5936,42 @@ def update_json(uid=None):
         u = CURRENT.get()
         uid = u["id"] if u is not None and not u.get("friend") else -1
     out["can_update"] = can_update(uid)
+    # Da qui si puo' aggiornare? Solo dalla rete di casa (o dal PC del server)
+    out["local"] = bool(request is not None and home_client(request))
     return out
 
 
-def update_owner_only():
+def update_owner_only(request):
     u = CURRENT.get()
     if u is None or u.get("friend") or not can_update(u["id"]):
         raise HTTPException(403, "Solo il proprietario di questo server può aggiornarlo")
+    if not home_client(request):
+        raise HTTPException(403, "Il server si aggiorna dalle sue impostazioni aperte in casa, "
+                                 "sul PC del server o nella stessa rete")
 
 
 @app.get("/api/update")
-def update_status():
-    return update_json()
+def update_status(request: Request):
+    return update_json(request=request)
 
 
 @app.post("/api/update/check")
-def update_check():
+def update_check(request: Request):
     updater.check()
-    return update_json()
+    return update_json(request=request)
 
 
 @app.post("/api/update/install")
-def update_install():
-    update_owner_only()
+def update_install(request: Request):
+    update_owner_only(request)
     if not updater.start_install():
         raise HTTPException(409, "C'è già un aggiornamento in corso")
-    return update_json()
+    return update_json(request=request)
 
 
 @app.post("/api/update/auto")
 async def update_auto(request: Request):
-    update_owner_only()
+    update_owner_only(request)
     body = await read_json(request)
     auto = bool(body.get("auto"))
     with config_lock:
@@ -5977,18 +5980,18 @@ async def update_auto(request: Request):
         save_config()
     if auto:
         updater.wake()          # se c'e' gia' una versione nuova si installa adesso
-    return update_json()
+    return update_json(request=request)
 
 
 @app.post("/api/update/token")
 async def update_token(request: Request):
     """Salva il token di sola lettura per il repository privato (dopo averlo provato)."""
-    update_owner_only()
+    update_owner_only(request)
     body = await read_json(request)
     if not await asyncio.to_thread(updater.set_token, str(body.get("token") or "")):
         raise HTTPException(400, "Con questo token GitHub non dà accesso al repository degli aggiornamenti")
     await asyncio.to_thread(updater.check)
-    return update_json()
+    return update_json(request=request)
 
 
 _apk_seen = {}
@@ -6108,6 +6111,7 @@ def info():
             "apk_version": apk_code, "apk_version_name": apk_name,
             # Aggiornamento del server: solo per il padrone (vedi sees_updates)
             "update": updater.available() if owner_view else False,
+            "update_auto": auto_update() if owner_view else False,
             # Richieste di amicizia arrivate all'account di chi guarda
             "friend_requests": sum(1 for f in (friends_cloud.get((CURRENT.get() or {}).get("id")) or {})
                                    .get("friends", []) if f.get("status") == "received"),
@@ -8307,36 +8311,6 @@ async def share_login(request: Request):
             con.close()
 
     return await in_thread(work)
-
-
-@app.get("/api/share/update")
-def share_update_status(request: Request):
-    """Aggiornamento del server visto da fuori casa (app o un altro tuo PC):
-    solo per il padrone di questo server, con il suo biglietto «da te a te»."""
-    return update_json(share_update_owner(request))
-
-
-@app.post("/api/share/update/check")
-def share_update_check(request: Request):
-    uid = share_update_owner(request)
-    updater.check()
-    return update_json(uid)
-
-
-@app.post("/api/share/update/install")
-def share_update_install(request: Request):
-    uid = share_update_owner(request)
-    if not updater.start_install():
-        raise HTTPException(409, "C'è già un aggiornamento in corso")
-    return update_json(uid)
-
-
-def share_update_owner(request):
-    share_guard(request)
-    uid = getattr(request.state, "share_self", None)
-    if uid is None or server_owner() != uid:
-        raise HTTPException(403, "Solo il proprietario di questo server può aggiornarlo")
-    return uid
 
 
 @app.post("/api/share/ticket")
@@ -11461,49 +11435,6 @@ def self_pc(n):
     if not f or not f.get("self") or u is None or f.get("owner") != u["id"]:
         raise HTTPException(404, "PC non trovato")
     return f
-
-
-def self_pc_json(f, path, body=None, timeout=8):
-    if not f.get("token"):
-        friend_ticket_login(f)
-    try:
-        return friend_json(f, path, timeout, body)
-    except FriendDown as ex:
-        if ex.code != 401:
-            raise
-        friend_ticket_login(f)           # gettone non piu' valido: biglietto nuovo
-        return friend_json(f, path, timeout, body)
-
-
-def self_pc_update(n, action=""):
-    """Aggiornamento di un altro tuo PC, chiesto da qui: risponde lui, e solo se
-    su quel PC sei tu il padrone (altrimenti can_update e' falso)."""
-    f = self_pc(n)
-    try:
-        return self_pc_json(f, "/update" + ("/" + action if action else ""), {} if action else None,
-                            timeout=20 if action == "check" else 8)
-    except HTTPException as ex:
-        if ex.status_code == 404:        # quel PC ha una versione di prima: da qui non si aggiorna
-            return {"can_update": False, "enabled": False, "old": True}
-        raise
-    except FriendDown as ex:
-        if ex.code == 403:
-            return {"can_update": False, "enabled": False}
-        if ex.code == 404:
-            return {"can_update": False, "enabled": False, "old": True}
-        raise HTTPException(409 if ex.code == 409 else 502, str(ex))
-
-
-@app.get("/api/my-pcs/{n}/update")
-async def my_pc_update(n: int):
-    return await in_thread(self_pc_update, n)
-
-
-@app.post("/api/my-pcs/{n}/update/{action}")
-async def my_pc_update_action(n: int, action: str):
-    if action not in ("check", "install"):
-        raise HTTPException(404, "Azione sconosciuta")
-    return await in_thread(self_pc_update, n, action)
 
 
 def profile_token():

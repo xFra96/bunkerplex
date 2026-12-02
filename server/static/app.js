@@ -1300,7 +1300,7 @@ async function cOpen(s) {
       var se = new Error(j.detail || 'Il server non ha accettato l\'accesso');
       // Un server di prima della 3.26 non conosce il gettone degli amici
       if (s.role === 'friend' && r.status === 403 && /Gettone/.test(se.message)) {
-        se.message = 'il server di ' + s.owner.username + ' va aggiornato per far entrare gli amici (Impostazioni → Aggiorna server)';
+        se.message = 'il server di ' + s.owner.username + ' va aggiornato per far entrare gli amici (dalle impostazioni del suo server)';
       }
       throw se;
     }
@@ -5150,7 +5150,7 @@ function settingsAreas() {
   // Da ospite il server e' di un amico: raccolte, schede, PC e aggiornamenti non sono cose sue
   if (!guest) {
     out.push(['libraries', 'Raccolte', 'server'], ['catalog', 'Schede e sottotitoli', 'server'],
-      ['pcs', 'PC e dispositivi', 'server'], ['updates', 'Aggiorna server', 'server']);
+      ['pcs', 'PC e dispositivi', 'server'], ['updates', updatesLabel(), 'server']);
   }
   out.push(['device', 'Collegamento e visione', 'device']);
   if (APP) out.push(['app', appLabel(), 'device']);
@@ -5378,7 +5378,7 @@ function settingsRows(i, u, sh) {
   }
   // Aggiornamenti del server, con la sua versione (l'app Android ha la sua riga, sotto)
   var srvWarn = !!(u && u.enabled && (u.error || u.access === false || u.available || u.phase));
-  rows.push({ area: 'updates', label: 'Aggiorna server',
+  rows.push({ area: 'updates', label: updatesLabel(),
     desc: 'Il server BunkerPlex sul PC · versione ' + serverVer(i),
     value: !(u && u.enabled) ? serverVer(i)
       : u.error || u.access === false ? 'Da controllare' : (u.phase ? 'In corso' : (u.available ? 'Disponibile' : 'Aggiornato')),
@@ -5890,7 +5890,7 @@ async function settingsArea(area) {
   // dispositivo ha la sua area («App Android» / «App TV»); la PWA non si aggiorna.
   if (area === 'updates') {
     var u = res[2];
-    return settingsShell('updates', 'Aggiorna server', 'Qui si aggiorna BunkerPlex sul PC <b>' + esc(srvLabel()) + '</b>: ' +
+    return settingsShell('updates', updatesLabel(), (serverUpdatesHere(u) ? 'Qui si aggiorna' : 'Lo stato di') + ' BunkerPlex sul PC <b>' + esc(srvLabel()) + '</b>: ' +
         'versione <b class="num">' + esc(serverVer(i)) + '</b>.' +
         (i.updated ? ' <a class="link f" href="#/news" data-key="upd-news">Novità dell\'ultimo aggiornamento</a>' : ''),
       (APP ? '<p class="snote">L\'' + appLabel(true) + ' di ' + (TV ? 'questa TV' : 'questo dispositivo') + ' si aggiorna a parte: ' +
@@ -6000,7 +6000,7 @@ function appUpdatePanel(i) {
     '<p class="kvnote">Qui si aggiorna solo l\'app installata su ' + where + ', non il server. ' +
       (selfUpdating() ? 'Le versioni nuove arrivano da sole, anche senza aggiornare il server. ' : 'La versione nuova arriva dal server sul PC. ') +
       'Le pagine di BunkerPlex invece non vanno aggiornate: arrivano sempre nuove.</p>' +
-    (i.api && serverTooOld(i) ? '<p class="nodot">Questa app è più nuova del server: aggiorna il server (Impostazioni → Aggiorna server) per usare tutte le funzioni.</p>' : '') +
+    (i.api && serverTooOld(i) ? '<p class="nodot">Questa app è più nuova del server: aggiorna il server (dalle sue impostazioni aperte in casa) per usare tutte le funzioni.</p>' : '') +
     '<div class="actions">' + (can ? '<button class="btn primary f" data-act="cappupdate" data-key="cappupdate">Aggiorna l\'app</button>' : '') +
       '<button class="btn' + (old && !can ? ' primary' : '') + ' f" data-act="checkupdate" data-key="checkupdate">Controlla aggiornamenti</button></div></div>';
 }
@@ -6931,29 +6931,6 @@ function whenSeen(sec) {
 // BunkerPlex; se il servizio account non lo offre, la porta aperta sul router
 // I tuoi altri PC (stesso account): le loro raccolte si vedono da qui, prima
 // dalla rete di casa e, fuori casa, da Tailscale.
-var myPcNames = {};
-
-// Aggiorna un altro tuo PC passando da questo (rete di casa o Tailscale): decide
-// quel PC, e lo permette solo se lì il padrone sei tu
-function updateMyPc(n) {
-  var name = myPcNames[n] || 'il tuo altro PC';
-  toast('Controllo gli aggiornamenti di ' + name + '…');
-  post('/my-pcs/' + n + '/update/check').then(function (u) {
-    if (u.old) { toast(name + ' ha una versione di prima: aggiornalo una volta da lì'); return; }
-    if (u.can_update === false) { toast('Solo il proprietario di ' + name + ' può aggiornarlo'); return; }
-    if (!u.enabled) { toast('Su ' + name + ' gli aggiornamenti non sono configurati'); return; }
-    if (u.phase === 'pc' || u.phase === 'installing' || u.phase === 'restarting') { toast(name + ' si sta già aggiornando'); return; }
-    if (u.error) { toast(name + ': ' + u.error); return; }
-    if (!u.available) { toast(name + ' è aggiornato' + (u.release ? ' (versione ' + u.release + ')' : '')); return; }
-    openPicker('Su ' + name + ' c\'è un aggiornamento' + updateWhat(u) + '. Installarlo adesso? Il server si riaccende da solo: se qualcuno sta guardando un film, si interrompe.',
-      [{ value: 'yes', label: 'Aggiorna ora' }, { value: 'no', label: 'Più tardi' }], 'yes', function (answer) {
-        if (answer !== 'yes') return;
-        post('/my-pcs/' + n + '/update/install').then(function () {
-          toast('Aggiornamento avviato su ' + name + ': torna disponibile in qualche minuto');
-        }, function (e) { toast(e.message); });
-      });
-  }, function (e) { toast(e.message); });
-}
 
 function myPcsPanel(af) {
   if (!af || !af.linked || af.supported === false || !af.mine) return '';
@@ -6962,10 +6939,7 @@ function myPcsPanel(af) {
       : m.online ? dot(true) + ' collegato' + (m.route === 'lan' ? ' nella stessa rete ' + reachTag('lan')
         : m.route === 'tailscale' ? ' via Internet (Tailscale) ' + reachTag('net') : m.route ? ' via Internet ' + reachTag('net') : '')
         : 'collegamento in corso…';
-    myPcNames[m.n] = m.name || 'il tuo altro PC';
-    var upd = m.online && m.n != null
-      ? '<button class="btn f" data-act="pcupd" data-arg="' + m.n + '" data-key="pcupd-' + m.n + '">Aggiorna il server</button>' : '';
-    return '<div class="folder"><div class="where"><b>' + esc(m.name || 'Il tuo altro PC') + '</b><small>' + st + '</small></div>' + upd + '</div>';
+    return '<div class="folder"><div class="where"><b>' + esc(m.name || 'Il tuo altro PC') + '</b><small>' + st + '</small></div></div>';
   }).join('');
   var state = af.reachable ? 'Ogni PC dove sei entrato vede le raccolte degli altri accesi, in casa e fuori'
     : 'Gli altri tuoi PC non raggiungono ancora questo (Tailscale in avvio)';
@@ -8709,6 +8683,20 @@ function changelogPanel(u) {
   return '<div class="panel"><h2>Novità delle ultime versioni</h2><div class="lib">' + rows + '</div></div>';
 }
 
+// Il server si aggiorna solo dalle sue impostazioni aperte in casa: dal browser del PC
+// del server o di un dispositivo nella stessa rete. Mai dalle app (Android, TV, Samsung),
+// dalla PWA dell'account o da fuori casa: li' si vede solo lo stato, e per il resto
+// il server si aggiorna da solo (aggiornamento automatico).
+function serverUpdatesHere(u) {
+  if (APP || TV_WRAP || TVLOOK || CENTRAL) return false;
+  var k = hereReach();
+  return (k === 'pc' || k === 'lan') && !(u && u.local === false);
+}
+
+function updatesLabel() {
+  return serverUpdatesHere() ? 'Aggiorna server' : 'Server e aggiornamenti';
+}
+
 function updatePanel(u, title) {
   if (!u || !u.enabled) return '';
   var state;
@@ -8728,14 +8716,18 @@ function updatePanel(u, title) {
       ? ' e installa le novità quando nessuno sta guardando un video.'
       : ': ti avvisa, e decidi tu quando installare.') +
       (u.agent
-        ? ' Sul PC è acceso l\'aiutante degli aggiornamenti: da qui, dalla TV o dal telefono si aggiorna tutto il server, Docker e pacchetti compresi' +
+        ? ' Sul PC è acceso l\'aiutante degli aggiornamenti: si aggiorna tutto il server, Docker e pacchetti compresi' +
           (u.dev_copy ? ' (questa è la copia di sviluppo: il programma lo aggiorna git).' : '.')
         : (u.dev_copy ? ' Questa è la copia di sviluppo e l\'aiutante sul PC è spento: da qui arriva solo l\'app per la TV. Rilancia «Installa BunkerPlex» sul computer per riaccenderlo.'
                       : ' L\'aiutante sul PC è spento: le novità che toccano Docker si completano rilanciando «Installa BunkerPlex».')) + '</p>' +
     (u.can_update === false ? '<p>' + dot(false) + ' Solo il proprietario di questo server può aggiornarlo.</p>' : '') +
-    (u.access === false && u.can_update !== false
-      ? (TV ? '<p>Per dare l\'accesso apri <b>http://' + esc(location.host) + '</b> dal PC, Impostazioni → Aggiorna server, e incolla il token di GitHub.</p>'
-            : '<p>Incolla qui un token di GitHub di sola lettura per quel repository (su GitHub: Settings → Developer settings → Fine-grained tokens, permesso Contents: Read-only). Resta salvato sul disco di BunkerPlex.</p>' +
+    (u.can_update !== false && !serverUpdatesHere(u)
+      ? '<p class="snote">Da qui vedi solo lo stato. ' + (u.auto ? 'Il server si aggiorna da solo; ' : '') +
+        'per controllare o installare a mano apri le impostazioni del server in casa: dal browser del PC del server ' +
+        '(<b>http://localhost:32500</b>) o di un computer nella stessa rete, Impostazioni → Aggiorna server.</p>' : '') +
+    (!serverUpdatesHere(u) ? '</div>' : '') +
+    (!serverUpdatesHere(u) ? '' : (u.access === false && u.can_update !== false
+      ? ('<p>Incolla qui un token di GitHub di sola lettura per quel repository (su GitHub: Settings → Developer settings → Fine-grained tokens, permesso Contents: Read-only). Resta salvato sul disco di BunkerPlex.</p>' +
               '<div class="inline" style="margin-bottom:.8rem"><input class="field f" id="ghtoken" data-key="ghtoken" data-enter="updtoken" autocomplete="off" placeholder="Token di GitHub">' +
               '<button class="btn f" data-act="updtoken" data-key="updtoken">Salva</button></div>')
       : '') +
@@ -8747,7 +8739,7 @@ function updatePanel(u, title) {
     '<div class="actions">' +
       (u.available && !u.phase && u.can_update !== false ? '<button class="btn primary f" data-act="updinstall" data-key="updinstall">Aggiorna ora</button>' : '') +
       '<button class="btn f" data-act="updcheck" data-key="updcheck">Controlla adesso</button>' +
-    '</div></div>';
+    '</div></div>');
 }
 
 // Segue l'installazione finche' il server non e' tornato su con la versione nuova
@@ -8777,7 +8769,6 @@ function watchServerUpdate() {
       } else {
         toast('Il server BunkerPlex è aggiornato');
         if (/^#\/settings/.test(location.hash)) render();
-        if (APP && !selfUpdating()) setTimeout(checkUpdate, 1500);     // e' arrivata una nuova app per la TV?
       }
     }).catch(function () {
       down = true;
@@ -8796,14 +8787,14 @@ function checkServerUpdate() {
   api('/update').then(function (u) {
     // Aggiornamento gia' in corso (partito da un altro dispositivo, o il server si
     // e' appena riacceso a meta' lavoro): si segue fino alla fine
+    if (!serverUpdatesHere(u) || u.can_update === false) return;     // dalle app e da fuori casa no
     if (u.phase === 'pc' && !player && modal.hidden && !/^#\/play/.test(location.hash)) { watchServerUpdate(); return; }
-    if (!u.enabled || !u.available || u.phase || u.can_update === false) return;
+    if (!u.enabled || !u.available || u.phase) return;
     var sig = u.remote;
     if (serverUpdateLater === sig) return;
     // Non si sovrappone a un film o a un'altra finestra: riprova tra poco
     if (player || !modal.hidden || /^#\/play/.test(location.hash)) { setTimeout(checkServerUpdate, 60000); return; }
-    openPicker('È disponibile un aggiornamento del server BunkerPlex' + (auth && auth.pc ? ' «' + auth.pc + '»' : '') + updateWhat(u) + '. Vuoi installarlo adesso?' +
-      (TV ? ' Si aggiorna il server sul PC; se c\'è una nuova app, subito dopo la TV propone di installarla.' : ''),
+    openPicker('È disponibile un aggiornamento del server BunkerPlex' + (auth && auth.pc ? ' «' + auth.pc + '»' : '') + updateWhat(u) + '. Vuoi installarlo adesso?',
       [{ value: 'yes', label: 'Aggiorna ora' }, { value: 'no', label: 'Più tardi' }], 'yes', function (answer) {
         if (answer === 'yes') startServerUpdate();
         else { serverUpdateLater = sig; toast('Puoi aggiornare il server quando vuoi da Impostazioni → Aggiorna server'); }
@@ -9176,7 +9167,6 @@ var actions = {
     if (name === 'no') { go(); return; }
     confirmBox('Togliere ' + name + ' dai tuoi amici? Non vedrete più le raccolte l\'uno dell\'altro.', 'Sì, togli', go);
   },
-  pcupd: function (arg) { updateMyPc(+arg); },
   noticeon: function (arg) {
     if (arg === 'push') {                    // PWA: notifiche push del browser
       pushOn().catch(function (e) { toast(e.message); render(); });
@@ -11471,13 +11461,11 @@ function activityState() {
     ops.push({ key: 'scan', title: 'Lettura dei titoli', text: scanLabel(i.message), pct: scanProgress(i.message), href: '#/settings/catalog' });
   }
   var srv = auth && auth.pc ? ' · ' + auth.pc : '';
-  if (u && u.phase === 'pc') {
-    ops.push({ key: 'upd', title: 'Aggiornamento del server' + srv, text: 'Scarico le novità e riallineo Docker…', pct: null, href: '#/settings/updates' });
-  }
-  if (u && u.phase === 'host') {
-    notes.push({ key: 'updhost', title: 'Aggiornamento del server da completare', text: 'Rilancia «Installa BunkerPlex» sul computer', href: '#/settings/updates' });
-  } else if (i.update && !(u && u.phase)) {
-    notes.push({ key: 'upd', title: 'Server BunkerPlex: aggiornamento disponibile', text: 'Server' + srv + ': installalo da Impostazioni → Aggiorna server', href: '#/settings/updates' });
+  // Del server solo due avvisi: «aggiornamento disponibile» e «aggiornato» (sotto)
+  if (i.update && !(u && u.phase)) {
+    notes.push({ key: 'upd', title: 'Server BunkerPlex: aggiornamento disponibile', href: '#/settings/updates',
+      text: 'Server' + srv + (i.update_auto ? ': si installa da solo appena nessuno guarda'
+        : serverUpdatesHere(u) ? ': installalo da Impostazioni → Aggiorna server' : ': installalo dalle impostazioni del server, aperte in casa') });
   }
   if (i.updated) {
     var ch = i.updated.changes || [];
