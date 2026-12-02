@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS sessions(
   created REAL NOT NULL,
   last_seen REAL NOT NULL,           -- dopo 180 giorni senza usarla scade
   kind TEXT,                         -- server / pwa / tv / app / browser (NULL = di prima)
-  reauth REAL                        -- fino a quando ha confermato che e' lei (passkey, 2FA)
+  reauth REAL                        -- fino a quando ha confermato che e' lei (password, 2FA)
 );
 CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
 
@@ -282,25 +282,6 @@ CREATE TABLE IF NOT EXISTS magic_links(user_id INTEGER PRIMARY KEY, token_hash T
 -- La TV entra dal telefono: codice (QR) confermato dalla PWA, la TV ritira il gettone con poll.
 CREATE TABLE IF NOT EXISTS tv_links(code TEXT PRIMARY KEY, poll_hash TEXT NOT NULL, device TEXT, user_id INTEGER, exp REAL NOT NULL,
   seen INTEGER);                     -- 1 = il telefono ha aperto il codice
-
--- Passkey (impronta, volto o PIN del dispositivo) per entrare dalla PWA del servizio.
--- Solo la chiave pubblica (JWK); il Worker crea le tabelle anche da solo.
-CREATE TABLE IF NOT EXISTS passkeys(
-  id TEXT PRIMARY KEY,               -- id della credenziale (base64url)
-  user_id INTEGER NOT NULL,
-  jwk TEXT NOT NULL,                 -- chiave pubblica
-  alg INTEGER NOT NULL,              -- -7 ES256 / -257 RS256
-  counter INTEGER NOT NULL DEFAULT 0,
-  label TEXT,                        -- il nome del dispositivo
-  created REAL NOT NULL,
-  used REAL
-);
-CREATE INDEX IF NOT EXISTS passkeys_user ON passkeys(user_id);
--- Sfide a uso singolo (5 minuti)
-CREATE TABLE IF NOT EXISTS passkey_challenges(hash TEXT PRIMARY KEY, user_id INTEGER, exp REAL NOT NULL);
--- Togliere una passkey: codice a 6 cifre via email (15 minuti, 5 tentativi)
-CREATE TABLE IF NOT EXISTS passkey_removals(id TEXT PRIMARY KEY, user_id INTEGER NOT NULL, code_hash TEXT NOT NULL,
-  exp REAL NOT NULL, tries INTEGER NOT NULL DEFAULT 0, sent REAL NOT NULL);
 
 -- Verifica in due passaggi: codici di recupero (impronta, una volta sola) e accessi a meta' (5 minuti)
 CREATE TABLE IF NOT EXISTS totp_recovery(user_id INTEGER NOT NULL, code_hash TEXT NOT NULL, PRIMARY KEY(user_id, code_hash));

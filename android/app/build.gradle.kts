@@ -80,6 +80,6 @@ dependencies {
     implementation("dev.mobile:dadb:2.0.0")
     // Notifiche push (vedi NoticePush). 24.1.x: l'ultima che va ancora da Android 5 (minSdk 21)
     implementation("com.google.firebase:firebase-messaging:24.1.2")
-    // Passkey (impronta, volto) dentro la WebView: WebSettingsCompat.setWebAuthenticationSupport
-    implementation("androidx.webkit:webkit:1.12.1")
+    // Sblocco con impronta, volto o PIN all'apertura (BioLock)
+    implementation("androidx.biometric:biometric:1.1.0")
 }
