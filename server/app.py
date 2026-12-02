@@ -7992,28 +7992,42 @@ ACCOUNT_NAME = re.compile(r"^[\w .\-]{2,30}$")
 
 
 def share_on():
-    return bool((config.get("share") or {}).get("on"))
+    """La porta degli amici e' aperta: con gli account basta che un profilo condivida
+    con i suoi amici (un solo interruttore, «Condividi con gli amici»); l'interruttore
+    del server resta per i vecchi collegamenti con indirizzo e password."""
+    return bool((config.get("share") or {}).get("on")) or any(friends_shared(i) for i in linked_ids())
+
+
+_linked = {"at": 0.0, "ids": []}
+
+
+def linked_ids():
+    """I profili collegati a un account su questo PC (ricontati ogni 5 secondi: si
+    chiede a ogni richiesta degli amici)."""
+    if not auth_on():
+        return []
+    if time.time() - _linked["at"] > 5:
+        con = db(raw=True)
+        try:
+            ids = [r[0] for r in con.execute("SELECT id FROM users WHERE cloud_id IS NOT NULL AND token IS NOT NULL")]
+        finally:
+            con.close()
+        _linked.update(at=time.time(), ids=ids)
+    return list(_linked["ids"])
 
 
 # ---- I propri PC: da ogni server dove sei entrato con l'account si arriva agli
 # altri tuoi server accesi (rete di casa se ci sei, altrimenti Tailscale), anche
-# se non condividi con gli amici. Si spegne per account (self_reach = False).
+# se non condividi con gli amici. Sempre: il tuo server e' sempre tuo, in casa e fuori.
 
 def self_reach(uid):
-    return user_setting(uid, "self_reach") is not False
+    return True
 
 
 def self_wanted():
-    """C'e' qui almeno un account collegato che vuole raggiungere (ed essere
-    raggiunto da) i suoi altri PC: serve la porta 32501 e Tailscale."""
-    if not auth_on():
-        return False
-    con = db(raw=True)
-    try:
-        ids = [r[0] for r in con.execute("SELECT id FROM users WHERE cloud_id IS NOT NULL AND token IS NOT NULL")]
-    finally:
-        con.close()
-    return any(self_reach(i) for i in ids)
+    """C'e' qui almeno un account collegato: i suoi altri PC (e le sue app fuori
+    casa) lo raggiungono sempre, quindi servono la porta 32501 e Tailscale."""
+    return bool(linked_ids())
 
 
 def share_open():
@@ -9060,7 +9074,11 @@ public = {"on": False, "url": "", "error": "", "at": 0.0}
 
 
 def public_wanted():
-    return bool(PUBLIC_PORT) and bool((config.get("public") or {}).get("on"))
+    """L'indirizzo pubblico e' sempre acceso quando qui c'e' un account: il proprietario
+    raggiunge il suo server da ovunque, e gli amici se condivide. Non c'e' piu' un
+    interruttore; BUNKERPLEX_PUBLIC=0 lo spegne per chi proprio non lo vuole."""
+    return (bool(PUBLIC_PORT) and os.environ.get("BUNKERPLEX_PUBLIC", "1") != "0"
+            and bool(linked_ids()))
 
 
 def public_listener():
@@ -9119,17 +9137,12 @@ def public_state():
 
 @app.post("/api/public")
 async def public_set(request: Request):
-    u = manager_only()
-    body = await read_json(request)
-    on = bool(body.get("on"))
-    if on and not (u and u.get("linked")):
-        raise HTTPException(403, "Per l'indirizzo pubblico entra con un account (Impostazioni → Account)")
-    with config_lock:
-        config.setdefault("public", {})["on"] = on
-        save_config()
+    """Di prima («Da ovunque» a scelta): ora l'indirizzo pubblico e' sempre acceso.
+    Resta per le app vecchie, e serve solo a riprovare subito dopo un errore."""
+    manager_only()
     public.update(error="")
     tailnet_wake.set()
-    return {"ok": True, "wanted": on}
+    return {"ok": True, "wanted": public_wanted()}
 
 
 # ---- Lato di chi guarda: collegamento con il server dell'amico -------------
@@ -11449,10 +11462,9 @@ async def account_friends_share(request: Request):
     uid, token = profile_token()
     on = bool((await read_json(request)).get("on"))
     put_user_setting(uid, "friends_share", on)
-    if on and not share_on():
-        with config_lock:
-            config.setdefault("share", {})["on"] = True
-            save_config()
+    if on:
+        # Basta questo interruttore: la porta degli amici si apre da sola (vedi share_on)
+        _linked["at"] = 0.0
         asked = time.time()
         portmap_wake.set()
         tailnet_wake.set()

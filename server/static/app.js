@@ -1367,7 +1367,7 @@ function cLocalProbe(list) {
 }
 
 // Come si arriva da qui a un server dell'elenco: locale (stessa rete o questo PC),
-// online (indirizzo pubblico, «Da ovunque») o '' (spento, o acceso ma solo dalla sua rete)
+// online (indirizzo pubblico, sempre acceso) o '' (spento, o indirizzo pubblico non ancora pronto)
 function cReach(s) {
   if (s.online === false) return '';
   if (s.local) return s.reach === 'pc' ? 'pc' : 'lan';
@@ -1552,11 +1552,11 @@ async function cServersPage() {
     if (reach) kinds.push(reach);
     // Nella sezione «I tuoi server» basta da dove si raggiunge; per gli amici anche di chi e'
     var where = off ? 'non raggiungibile' : REACH[reach] ? REACH[reach].how
-      // Acceso ma senza indirizzo pubblico («Da ovunque» spento): si apre solo dalla sua rete
-      : s.online ? 'acceso, solo dalla sua rete' : '';
+      // Acceso ma l'indirizzo pubblico non e' ancora pronto (o non parte): per ora solo dalla sua rete
+      : s.online ? 'acceso, da fuori casa non ancora' : '';
     // I tuoi: acceso o spento, e la versione
     var sub = friend ? 'di ' + esc(s.owner.username) + (where ? ' · ' + where : '')
-      : (off ? 'Spento' : REACH[reach] ? REACH[reach].card : s.online ? 'Acceso, solo dalla sua rete' : 'Il tuo server') +
+      : (off ? 'Spento' : REACH[reach] ? REACH[reach].card : s.online ? 'Acceso, da fuori casa non ancora' : 'Il tuo server') +
         (s.version ? ' · ' + esc(srvVersion(s.version)) : '');
     var edit = !friend && cache.cEdit;
     var card = srvCard({ act: edit ? 'clook' : !friend && off ? 'csrvoff' : 'cpick', arg: edit ? s.sid : i, key: 'csrv-' + s.sid + '-' + (friend ? s.owner.id : 0),
@@ -3079,8 +3079,8 @@ function cActions() {
         cDrop();
         // Il consiglio sull'indirizzo pubblico solo se il server non si raggiunge
         C.error = (s.name || 'PC') + ': ' + e.message + (!e.net ? ''
-          : s.role === 'owner' ? ' (fuori casa serve l\'indirizzo pubblico acceso sul server: dal PC, Impostazioni → App per TV e telefono → Da ovunque)'
-            : ' (fuori casa il server di ' + s.owner.username + ' deve avere l\'indirizzo pubblico acceso)');
+          : s.role === 'owner' ? ' (da fuori casa non risponde: guarda sul PC, Impostazioni → App per TV e telefono → Da fuori casa)'
+            : ' (da fuori casa il server di ' + s.owner.username + ' non risponde: forse è spento o senza Internet)');
         render();
       }
     },
@@ -5918,29 +5918,29 @@ if (!APP && window.isSecureContext && 'serviceWorker' in navigator) {
   navigator.serviceWorker.register('sw.js').catch(function () {});
 }
 
-// Da ovunque: BunkerPlex su un indirizzo https pubblico (Tailscale Funnel, vedi
-// /api/public). Col QR iPhone e iPad (o qualsiasi telefono) lo aprono e lo
-// mettono sulla schermata Home: funziona in casa e fuori, sempre con il login.
+// Da fuori casa: BunkerPlex su un indirizzo https pubblico (Tailscale Funnel, vedi
+// /api/public), sempre acceso quando sul server c'e' un account: niente interruttore.
+// Col QR iPhone e iPad (o qualsiasi telefono) lo aprono e lo mettono sulla schermata
+// Home: funziona in casa e fuori, sempre con il login.
 async function publicPanel() {
   var p = await api('/public').catch(function () { return null; });
   if (!p || !p.available || TVLOOK) return '';
   var manage = auth && auth.user && auth.user.linked && !auth.user.guest;
-  var body;
+  var body, retry = '';
   if (p.on && p.url) {
-    body = '<div class="apkqr"><div class="qrtile" role="img" aria-label="Codice QR per aprire BunkerPlex da ovunque">' + p.svg + '</div>' +
+    body = '<p>Il tuo server si apre sempre anche fuori casa, con il login del tuo account. I tuoi amici ci arrivano solo se condividi con loro (Impostazioni → Amici).</p>' +
+      '<div class="apkqr"><div class="qrtile" role="img" aria-label="Codice QR per aprire BunkerPlex da fuori casa">' + p.svg + '</div>' +
       '<div class="apktext"><p>Inquadra il QR con la fotocamera del telefono: si apre BunkerPlex, anche fuori casa. ' +
       (IOS ? 'In Safari tocca <b>Condividi</b> → <b>Aggiungi alla schermata Home</b>' : 'Poi dal menu del browser scegli <b>Installa app</b> o <b>Aggiungi a schermata Home</b>') +
       ': diventa un\'app, con il login del tuo account.</p><p class="apkurl num">' + esc(p.url) + '</p></div></div>';
   } else if (p.wanted) {
-    body = '<p>' + (p.error ? '<span class="nodot">●</span> ' + esc(p.error) : 'Preparo l\'indirizzo pubblico…') + '</p>';
+    body = '<p>' + (p.error ? '<span class="nodot">●</span> ' + esc(p.error) : 'Preparo l\'indirizzo per raggiungere il server da fuori casa…') + '</p>';
     if (!p.error) setTimeout(function () { if (/^#\/settings\/apps/.test(location.hash)) render(); }, 5000);
+    else if (manage) retry = '<div class="actions"><button class="btn f" data-act="publicretry" data-key="publicretry">Riprova</button></div>';
   } else {
-    body = '<p>Accendilo per usare BunkerPlex da qualsiasi telefono o browser, anche fuori casa e su iPhone, senza installare niente: ' +
-      'un indirizzo https fisso, con un QR da inquadrare. Si entra sempre con nome e password.</p>';
+    body = '<p>Entra con il tuo account (Impostazioni → Account): da quel momento il server si apre anche fuori casa, sempre con il login.</p>';
   }
-  return '<div class="panel"><h2>Da ovunque</h2>' + body +
-    (manage ? '<div class="actions"><button class="btn' + (p.wanted ? '' : ' primary') + ' f" data-act="publictoggle" data-arg="' + (p.wanted ? 0 : 1) + '" data-key="publictoggle">' +
-      (p.wanted ? 'Spegni l\'indirizzo pubblico' : 'Accendi l\'indirizzo pubblico') + '</button></div>' : '') + '</div>';
+  return '<div class="panel"><h2>Da fuori casa</h2>' + body + retry + '</div>';
 }
 
 function installPanel() {
@@ -6821,12 +6821,11 @@ function myPcsPanel(af) {
       ? '<button class="btn f" data-act="pcupd" data-arg="' + m.n + '" data-key="pcupd-' + m.n + '">Aggiorna il server</button>' : '';
     return '<div class="folder"><div class="where"><b>' + esc(m.name || 'Il tuo altro PC') + '</b><small>' + st + '</small></div>' + upd + '</div>';
   }).join('');
-  var state = !af.self_reach ? 'Da qui non vedi le raccolte degli altri tuoi PC, e loro non vedono quelle di qui'
-    : af.reachable ? 'Ogni PC dove sei entrato vede le raccolte degli altri accesi'
-      : 'Gli altri tuoi PC non raggiungono ancora questo (Tailscale in avvio)';
+  var state = af.reachable ? 'Ogni PC dove sei entrato vede le raccolte degli altri accesi, in casa e fuori'
+    : 'Gli altri tuoi PC non raggiungono ancora questo (Tailscale in avvio)';
   return '<div class="panel"><h2>I tuoi PC</h2>' +
-    (af.self_reach ? (rows ? '<div class="lib">' + rows + '</div>' : '<p>Nessun altro PC acceso con il tuo account, per ora.</p>') : '') +
-    swRow('Raggiungi le tue raccolte dagli altri tuoi PC', !!af.self_reach, 'data-act="afself" data-arg="' + (af.self_reach ? 0 : 1) + '" data-key="afself"', state) +
+    (rows ? '<div class="lib">' + rows + '</div>' : '<p>Nessun altro PC acceso con il tuo account, per ora.</p>') +
+    '<p>' + state + '</p>' +
     '<p class="kvnote">' + reachTag('lan') + ' nella stessa rete: più veloce, anche senza Internet. ' + reachTag('net') +
       ' via Internet con Tailscale, cifrato. Solo i PC dove sei entrato con il tuo account.</p></div>';
 }
@@ -6929,7 +6928,7 @@ function accountFriendsPanel(af, sh) {
   }).join('');
   var sharing = af.sharing
     ? (af.published ? 'I tuoi amici vedono le tue raccolte' : 'Gli amici non ti raggiungono ancora')
-    : 'I tuoi amici non vedono le tue raccolte (tu vedi le loro)';
+    : 'I tuoi amici non vedono le tue raccolte (tu vedi le loro). Se condividi, le vedono in casa e fuori';
   return head +
     (received ? '<div class="lib"><div class="head"><div class="name"><b>Richieste da accettare</b></div></div>' + received + '</div>' : '') +
     (friends ? '<div class="lib">' + friends + '</div>' : '<p>Ancora nessun amico.</p>') +
@@ -9022,10 +9021,6 @@ var actions = {
     confirmBox('Togliere ' + name + ' dai tuoi amici? Non vedrete più le raccolte l\'uno dell\'altro.', 'Sì, togli', go);
   },
   pcupd: function (arg) { updateMyPc(+arg); },
-  afself: function (arg) {
-    toast(arg === '1' ? 'Collego i tuoi PC…' : 'Scollego i tuoi PC…');
-    post('/account-friends/self', { on: arg === '1' }).then(function () { libsLoadedAt = 0; render(); }, function (e) { toast(e.message); });
-  },
   noticeon: function (arg) {
     if (arg === 'push') {                    // PWA: notifiche push del browser
       pushOn().catch(function (e) { toast(e.message); render(); });
@@ -9603,10 +9598,10 @@ var actions = {
       post('/friends/quality', { quality: q }).then(function () { libsLoadedAt = 0; render(); }, function (e) { toast(e.message); });
     });
   },
-  publictoggle: function (arg) {
-    post('/public', { on: arg === '1' }).then(function () {
-      toast(arg === '1' ? 'Accendo l\'indirizzo pubblico…' : 'Indirizzo pubblico spento');
-      render();
+  publicretry: function () {
+    post('/public', {}).then(function () {
+      toast('Riprovo ad accendere l\'indirizzo da fuori casa…');
+      setTimeout(render, 4000);
     }, function (e) { toast(e.message); });
   },
   sharetoggle: function (arg) {
