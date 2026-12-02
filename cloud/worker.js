@@ -1419,6 +1419,12 @@ function accountMail(u) {
   return u.email || u.google_email || '';
 }
 
+// L'email mostrata a meta' (an***@esempio.it): per dire dove abbiamo scritto
+function maskMail(e) {
+  const [n, d] = String(e).split('@');
+  return (n.length <= 2 ? n[0] + '*' : n.slice(0, 2) + '***') + '@' + d;
+}
+
 // Questa sessione ha confermato da poco che e' lei (o e' appena entrata)?
 async function reauthState(env, u) {
   await ensureSessionCols(env);
