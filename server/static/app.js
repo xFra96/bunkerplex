@@ -6092,19 +6092,21 @@ function installPanel() {
   return '<div class="panel"><h2>App sulla schermata Home</h2>' + body + '</div>';
 }
 
-// ---- Dall'indirizzo pubblico (*.ts.net): l'app giusta per il dispositivo
-// Chi apre il server dal suo indirizzo pubblico (Tailscale Funnel) in un browser:
+// ---- Dall'indirizzo pubblico (*.ts.net) e dalla PWA centrale: l'app giusta per il dispositivo
+// Chi apre BunkerPlex in un browser, dall'indirizzo pubblico di un server (Tailscale
+// Funnel) o dal servizio account (PWA centrale, l'APK arriva da /app/BunkerPlex.apk):
 // - Android (telefono e tablet): solo l'app. Al posto di BunkerPlex c'e' la pagina per
 //   scaricare l'APK (la copia che tiene il server, /BunkerPlex.apk, anche prima
 //   dell'accesso), sempre, anche nella web app installata da Chrome;
 // - TV Android (Google TV, Fire TV, Bravia...) col suo browser: lo stesso APK (la stessa
 //   app del telefono: sulla TV ha l'aspetto da TV e il player della TV);
-// - iPhone, iPad e computer: il browser va bene, con l'invito a installare la web app
+// - iPhone, iPad e computer (solo da ts.net; la PWA centrale e' gia' la loro app): il browser va bene, con l'invito a installare la web app
 //   (sulla pagina d'accesso una scheda sopra il modulo, dopo l'accesso una barra in
 //   basso). «Continua nel browser» la mette da parte per la visita, «Ce l'ho gia'» per
 //   un mese. Le altre TV (Samsung, LG...) restano col browser.
-// Mai dentro le app (telefono, TV) e mai nella PWA centrale (che non e' su ts.net). La
-// pagina che apre il QR di una TV (#/pair) resta raggiungibile anche da Android.
+// Mai dentro le app (telefono, TV). Sulla PWA centrale restano raggiungibili anche da
+// Android le pagine aperte da un QR o da un'email (TV da collegare, attivazione,
+// accesso, password): finite quelle, compare la pagina dell'app.
 var PUBLIC_HOST = /\.ts\.net$/i.test(location.hostname);
 var TV_ANDROID_UA = /Android ?TV|Google ?TV|BRAVIA|\bAFT[A-Z]|\bMiTV|MIBOX|SHIELD Android TV|Chromecast|\bTV Build\b|SmartTV|SMART-TV/i;
 var TV_OTHER_UA = /Tizen|Web0S|webOS|NetCast|HbbTV|VIDAA|Roku|PlayStation|Xbox|CrKey|SmartTV|SMART-TV/i;
@@ -6134,9 +6136,10 @@ var GA_DOWN = '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><path
 var GA_X = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>';
 
 function getAppKind() {
-  if (APP || !PUBLIC_HOST) return '';
+  if (APP || !(PUBLIC_HOST || CENTRAL)) return '';
   var ua = navigator.userAgent;
   if (/Android/i.test(ua)) return TV_ANDROID_UA.test(ua) ? 'tv' : 'android';
+  if (CENTRAL) return '';            // PWA centrale: iPhone e computer usano lei
   if (STANDALONE || TVLOOK || TV_OTHER_UA.test(ua)) return '';
   if (IOS) return 'ios';
   return /Mobi/i.test(ua) ? '' : 'pc';
@@ -6145,7 +6148,16 @@ function getAppKind() {
 // Android e TV Android: dal browser niente BunkerPlex, solo l'app
 function getAppOnly() {
   var kind = getAppKind();
-  return kind === 'android' || kind === 'tv';
+  return (kind === 'android' || kind === 'tv') && !(CENTRAL && cFlowPending());
+}
+
+// PWA centrale: un passo dell'account aperto da un QR o da un'email (TV da collegare,
+// server da adottare, attivazione, accesso, password, Google, verifica) si finisce nel
+// browser anche su Android; dopo, al posto di BunkerPlex, la pagina dell'app.
+function cFlowPending() {
+  return /^#\/(tv|pair|collega|attiva|entra|reset)(\/|\?|$)/.test(location.hash) ||
+    cTvPending() !== null || cClaimPending() !== null || !!cache.cLogin || !!cache.c2fa || !!cgLoad() ||
+    !!(C.user && C.user.must_change);
 }
 
 function getAppStore(add) {
@@ -6174,7 +6186,7 @@ function getAppSteps(kind) {
     return ['Tocca <b>Scarica l\'app</b>. Se Chrome chiede conferma, scegli <b>Scarica comunque</b>.',
       'Apri <b>BunkerPlex.apk</b> dalla notifica o da <b>Download</b>. Se Android lo blocca, tocca <b>Impostazioni</b>, ' +
         'accendi <b>Consenti da questa origine</b> e torna indietro: <b>Installa</b>.',
-      'Apri <b>BunkerPlex</b>, entra con il tuo account e scegli questo server.'];
+      CENTRAL ? 'Apri <b>BunkerPlex</b> ed entra con il tuo account.' : 'Apri <b>BunkerPlex</b>, entra con il tuo account e scegli questo server.'];
   }
   if (kind === 'tv') {
     return ['Premi <b>Scarica l\'app per la TV</b>.',
@@ -6205,6 +6217,11 @@ function getAppList(kind) {
   return '<ol class="gasteps">' + getAppSteps(kind).map(function (s) { return '<li>' + s + '</li>'; }).join('') + '</ol>';
 }
 
+// L'APK: la copia del server, o sulla PWA centrale l'ultima release (/app del servizio account)
+function gaApkHref(t) {
+  return CENTRAL ? '/app/' + t.file : '/' + t.file;
+}
+
 // Android e TV Android: la pagina che prende il posto di BunkerPlex
 function getAppOnlyCard(kind) {
   var t = GA_TEXT[kind];
@@ -6214,10 +6231,10 @@ function getAppOnlyCard(kind) {
     ? '<p class="ganote">Download avviato: ' + (kind === 'tv' ? 'aprilo dai download del browser.' : 'lo trovi nelle notifiche o in <b>Download</b>.') + '</p>'
     : missing ? '<p class="ganote warn">Il server sta ancora prendendo l\'app: se il download non parte, riprova tra qualche minuto.</p>' : '';
   return '<div class="getapp only">' + getAppHead(t) +
-    '<a class="btn primary block f" data-autofocus href="/' + t.file + '" download="' + t.file + '" data-apk data-key="gaapk">' + GA_DOWN + t.btn + '</a>' +
+    '<a class="btn primary block f" data-autofocus href="' + gaApkHref(t) + '" download="' + t.file + '" data-apk data-key="gaapk">' + GA_DOWN + t.btn + '</a>' +
     note + getAppList(kind) +
     '<p class="gaafter">' + (kind === 'tv'
-      ? 'Se il browser non scarica, usa l\'app <b>Downloader</b> con l\'indirizzo <b class="num">' + esc(location.origin + '/' + t.file) + '</b>'
+      ? 'Se il browser non scarica, usa l\'app <b>Downloader</b> con l\'indirizzo <b class="num">' + esc(location.origin + gaApkHref(t)) + '</b>'
       : 'Hai già l\'app? Aprila dalle app del telefono: su Android BunkerPlex non si usa dal browser.') + '</p></div>';
 }
 
