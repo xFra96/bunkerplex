@@ -63,6 +63,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private lateinit var web: WebView
+    /** Sblocco con impronta, volto o PIN all'apertura (Impostazioni → Account) */
+    private lateinit var bio: BioLock
     private val prefs by lazy { getSharedPreferences("bunkerplex", MODE_PRIVATE) }
 
     /** La scelta di un file chiesta dalla pagina (<input type=file>, es. l'immagine di un
@@ -133,20 +135,15 @@ class MainActivity : AppCompatActivity() {
         web.setBackgroundColor(Color.parseColor("#060A07"))
         web.isFocusable = true
         web.isFocusableInTouchMode = true
-        setContentView(web)
+        bio = BioLock(this, prefs, !isTelevision) { st -> js("window.fpBio&&fpBio('$st')") }
+        setContentView(bio.wrap(web))
+        bio.onCreate()
 
         web.settings.javaScriptEnabled = true
         web.settings.domStorageEnabled = true
         web.settings.mediaPlaybackRequiresUserGesture = false
         // BunkerPlex con l'account (pagina https del servizio) parla col server di casa in http
         web.settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-        // «Entra con impronta o volto» (passkey) nella pagina del servizio account: la WebView
-        // le passa al telefono come un'app. Il servizio dichiara l'app in
-        // /.well-known/assetlinks.json (segreto ANDROID_CERT_SHA256 del Worker).
-        if (!isTelevision && androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.WEB_AUTHENTICATION)) {
-            androidx.webkit.WebSettingsCompat.setWebAuthenticationSupport(web.settings,
-                androidx.webkit.WebSettingsCompat.WEB_AUTHENTICATION_SUPPORT_FOR_APP)
-        }
         web.addJavascriptInterface(Bridge(), "BunkerPlexTV")
 
         Posters.init(this)
@@ -238,6 +235,7 @@ class MainActivity : AppCompatActivity() {
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
+                if (bio.locked) { moveTaskToBack(true); return }
                 // Prima chiede alla pagina (es. per chiudere una finestra di scelta)
                 web.evaluateJavascript("(window.fpBack&&window.fpBack())?1:0") { handled ->
                     if (handled != "1") {
@@ -507,6 +505,16 @@ class MainActivity : AppCompatActivity() {
         js("window.fpUpdate&&fpUpdate('error',${JSONObject.quote(e.message ?: e.javaClass.simpleName)})")
     }
 
+    override fun onStart() {
+        super.onStart()
+        bio.onStart(cameFromPlayer)
+    }
+
+    override fun onStop() {
+        bio.onStop(isChangingConfigurations)
+        super.onStop()
+    }
+
     override fun onResume() {
         super.onResume()
         web.onResume()
@@ -553,6 +561,13 @@ class MainActivity : AppCompatActivity() {
     private val cloudHost by lazy { Uri.parse(Remote.cloud(this)).host ?: "" }
 
     inner class Bridge {
+        /** Sblocco con impronta: on, off o none (vedi BioLock) */
+        @JavascriptInterface
+        fun bioState(): String = bio.state()
+
+        @JavascriptInterface
+        fun bioSet(on: Boolean) = runOnUiThread { bio.set(on) }
+
         /** Richieste non GET della pagina al server di casa (vedi LanProxy). */
         @JavascriptInterface
         fun lanFetch(method: String, url: String, headers: String, body: String?): String =

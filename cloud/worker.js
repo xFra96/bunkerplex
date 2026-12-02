@@ -15,8 +15,6 @@
 // TS_OAUTH_SECRET (Tailscale dentro BunkerPlex, vedi /tailscale/key; permessi
 // «Auth Keys: write» e «Devices: Core» sull'etichetta tag:bunkerplex).
 // GOOGLE_CLIENT_ID e GOOGLE_CLIENT_SECRET: «Entra con Google» (vedi /google/start).
-// ANDROID_CERT_SHA256: impronte dei certificati dell'APK del telefono, per le passkey
-// dentro l'app (vedi /.well-known/assetlinks.json e «Passkey»).
 // RELEASE_KEY: chiave con cui il giro «Pubblica la release» annuncia la release nuova
 // (POST /release, stesso valore nel segreto RELEASE_KEY del repository GitHub).
 // BREVO_API_KEY (e MAIL_FROM, di base bunkerplex@outlook.it): «Password dimenticata?»
@@ -139,7 +137,7 @@ async function ensureSessionCols(env) {
   if (sessionCols) return;
   const cols = (await env.DB.prepare('PRAGMA table_info(sessions)').all()).results.map((c) => c.name);
   if (!cols.includes('kind')) await env.DB.prepare('ALTER TABLE sessions ADD COLUMN kind TEXT').run();
-  // reauth: fino a quando questa sessione ha confermato che e' lei (password, passkey, codice)
+  // reauth: fino a quando questa sessione ha confermato che e' lei (password o codice)
   if (!cols.includes('reauth')) await env.DB.prepare('ALTER TABLE sessions ADD COLUMN reauth REAL').run();
   sessionCols = true;
 }
@@ -1297,322 +1295,49 @@ async function tsDeleteDevice(ts, d) {
   if (!r.ok && r.status !== 404) fail(502, 'Tailscale non ha tolto il dispositivo (errore ' + r.status + ')');
 }
 
-// ---- Passkey: entrare con impronta, volto o PIN del dispositivo (WebAuthn)
+// ---- Sicurezza dell'accesso: «Conferma che sei tu» (per la verifica in due passaggi)
 //
-// Dalla PWA di questo servizio (l'indirizzo delle passkey e' il suo nome: sui server
-// di casa non valgono). Si aggiunge una passkey da Impostazioni → Account (o subito
-// dopo essere entrati con la password); poi «Entra con impronta o volto» non chiede
-// niente: il dispositivo propone le passkey dell'account e ne controlla l'identita'
-// (userVerification: required). Qui resta solo la chiave pubblica.
-// /passkeys/login/start e /passkeys/register/start danno una sfida a uso singolo
-// (PASSKEY_TTL); /finish controlla firma, sfida, indirizzo e contatore.
+// GET /sec: stato della conferma e cosa sa fare l'account. POST /reauth: conferma con
+// la password (impronta lenta) o con il codice dell'app; vale per questa sessione per
+// REAUTH_TTL. Le passkey non ci sono piu': /passkeys e /passkeys/verify restano solo
+// per i server di casa non ancora aggiornati.
 
-const PASSKEY_TTL = 300;
-const PASSKEY_MAX = 10;          // passkey per account
-
-let passkeyTables = false;
-async function ensurePasskeys(env) {
-  if (passkeyTables) return;
-  await env.DB.prepare('CREATE TABLE IF NOT EXISTS passkeys(id TEXT PRIMARY KEY, user_id INTEGER NOT NULL, jwk TEXT NOT NULL, ' +
-    'alg INTEGER NOT NULL, counter INTEGER NOT NULL DEFAULT 0, label TEXT, created REAL NOT NULL, used REAL)').run();
-  await env.DB.prepare('CREATE INDEX IF NOT EXISTS passkeys_user ON passkeys(user_id)').run();
-  await env.DB.prepare('CREATE TABLE IF NOT EXISTS passkey_challenges(hash TEXT PRIMARY KEY, user_id INTEGER, exp REAL NOT NULL)').run();
-  // Togliere una passkey: codice via email (15 minuti, 5 tentativi)
-  await env.DB.prepare('CREATE TABLE IF NOT EXISTS passkey_removals(id TEXT PRIMARY KEY, user_id INTEGER NOT NULL, ' +
-    'code_hash TEXT NOT NULL, exp REAL NOT NULL, tries INTEGER NOT NULL DEFAULT 0, sent REAL NOT NULL)').run();
-  passkeyTables = true;
-}
-
-// CBOR (RFC 8949), quanto basta per l'oggetto di attestazione e la chiave COSE
-function cbor(bytes) {
-  let p = 0;
-  const len = (info) => {
-    if (info < 24) return info;
-    let n = 0;
-    const size = { 24: 1, 25: 2, 26: 4, 27: 8 }[info];
-    if (!size) throw new Error('cbor');
-    for (let i = 0; i < size; i++) n = n * 256 + bytes[p++];
-    return n;
-  };
-  const item = () => {
-    if (p >= bytes.length) throw new Error('cbor');
-    const b = bytes[p++];
-    const major = b >> 5;
-    const info = b & 31;
-    if (major === 7) return { 20: false, 21: true, 22: null }[info];
-    const n = len(info);
-    if (major === 0) return n;
-    if (major === 1) return -1 - n;
-    if (major === 2) { const v = bytes.slice(p, p + n); p += n; return v; }
-    if (major === 3) { const v = new TextDecoder().decode(bytes.slice(p, p + n)); p += n; return v; }
-    if (major === 4) { const a = []; for (let i = 0; i < n; i++) a.push(item()); return a; }
-    if (major === 5) { const m = new Map(); for (let i = 0; i < n; i++) { const k = item(); m.set(k, item()); } return m; }
-    throw new Error('cbor');
-  };
-  const v = item();
-  return { value: v, end: p };
-}
-
-// I dati dell'autenticatore: impronta dell'indirizzo, segnali, contatore (e la chiave, alla creazione)
-function authData(bytes) {
-  if (bytes.length < 37) throw new Error('authData');
-  const flags = bytes[32];
-  const out = { rpHash: bytes.slice(0, 32), up: !!(flags & 1), uv: !!(flags & 4),
-    counter: ((bytes[33] << 24) >>> 0) + (bytes[34] << 16) + (bytes[35] << 8) + bytes[36] };
-  if (flags & 64) {
-    const idLen = (bytes[53] << 8) + bytes[54];
-    out.credId = bytes.slice(55, 55 + idLen);
-    out.cose = cbor(bytes.slice(55 + idLen)).value;
-  }
-  return out;
-}
-
-// Chiave COSE → JWK per WebCrypto: ES256 (-7) o RS256 (-257)
-function coseJwk(m) {
-  const alg = m.get(3);
-  if (alg === -7 && m.get(1) === 2 && m.get(-1) === 1) {
-    return { alg, jwk: { kty: 'EC', crv: 'P-256', x: b64url(m.get(-2)), y: b64url(m.get(-3)) } };
-  }
-  if (alg === -257 && m.get(1) === 3) {
-    return { alg, jwk: { kty: 'RSA', n: b64url(m.get(-1)), e: b64url(m.get(-2)) } };
-  }
-  fail(400, 'Questo dispositivo usa un tipo di passkey che BunkerPlex non conosce');
-}
-
-// Firma ECDSA in DER (come la danno gli autenticatori) → r||s (come la vuole WebCrypto)
-function derToRaw(der) {
-  let p = 2;
-  if (der[0] !== 0x30) throw new Error('der');
-  if (der[1] & 0x80) p = 2 + (der[1] & 0x7f);
-  const int = () => {
-    if (der[p++] !== 0x02) throw new Error('der');
-    const n = der[p++];
-    let v = der.slice(p, p + n);
-    p += n;
-    while (v.length > 32 && v[0] === 0) v = v.slice(1);
-    const out = new Uint8Array(32);
-    out.set(v, 32 - v.length);
-    return out;
-  };
-  const r = int();
-  const s = int();
-  const raw = new Uint8Array(64);
-  raw.set(r, 0);
-  raw.set(s, 32);
-  return raw;
-}
-
-async function passkeyVerify(row, data, sig) {
-  const jwk = JSON.parse(row.jwk);
-  if (row.alg === -7) {
-    const key = await crypto.subtle.importKey('jwk', jwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
-    let raw;
-    try { raw = derToRaw(sig); } catch (e) { return false; }
-    return crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, raw, data);
-  }
-  const key = await crypto.subtle.importKey('jwk', jwk, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify']);
-  return crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, sig, data);
-}
-
-async function newChallenge(env, userId) {
-  await env.DB.prepare('DELETE FROM passkey_challenges WHERE exp < ?').bind(now()).run();
-  // Tante sfide aperte (anche da chi prova a riempire): via le piu' vecchie, mai un rifiuto per tutti
-  const n = await env.DB.prepare('SELECT COUNT(*) n FROM passkey_challenges').first('n');
-  if (n >= 500) {
-    await env.DB.prepare('DELETE FROM passkey_challenges WHERE hash IN (SELECT hash FROM passkey_challenges ORDER BY exp LIMIT ?)')
-      .bind(n - 499).run();
-  }
-  const c = new Uint8Array(32);
-  crypto.getRandomValues(c);
-  const challenge = b64url(c);
-  await env.DB.prepare('INSERT INTO passkey_challenges(hash, user_id, exp) VALUES(?,?,?)')
-    .bind(await sha256(challenge), userId || null, now() + PASSKEY_TTL).run();
-  return challenge;
-}
-
-// clientDataJSON: tipo giusto, la sfida data da qui (una volta sola), questo indirizzo
-async function checkClient(env, url, raw, type, userId) {
-  let cd = null;
-  try { cd = JSON.parse(new TextDecoder().decode(b64urlBytes(raw))); } catch (e) { cd = null; }
-  if (!cd || cd.type !== type || cd.origin !== url.origin || typeof cd.challenge !== 'string') fail(400, 'Passkey non valida');
-  const h = await sha256(cd.challenge);
-  const row = await env.DB.prepare('SELECT * FROM passkey_challenges WHERE hash = ?').bind(h).first();
-  // Una volta sola: vale solo per chi la cancella davvero (due richieste insieme: una perde)
-  const del = await env.DB.prepare('DELETE FROM passkey_challenges WHERE hash = ?').bind(h).run();
-  const gone = del && del.meta && typeof del.meta.changes === 'number' ? del.meta.changes : 1;
-  if (!row || gone !== 1 || row.exp < now() || (userId && row.user_id !== userId)) fail(400, 'Tempo scaduto: riprova');
-}
-
-const passkeyJson = (r) => ({ id: r.id, label: r.label || 'Passkey', created: r.created, used: r.used || null });
-
-async function passkeyRoutes(request, env, url, path, method) {
-  if (!path.startsWith('/passkeys')) return null;
-  await ensurePasskeys(env);
-  const rpId = url.hostname;
-
-  // Entrare: la sfida (senza account: il dispositivo propone le sue passkey)
-  if (path === '/passkeys/login/start' && method === 'POST') {
-    return json({ challenge: await newChallenge(env, null), rpId, timeout: PASSKEY_TTL * 1000 });
-  }
-  if (path === '/passkeys/login/finish' && method === 'POST') {
-    const b = await body(request);
-    const row = await passkeyAssert(env, url, b, null);
-    const user = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(row.user_id).first();
-    if (!user) fail(401, 'Account non trovato');
-    if (user.disabled) fail(403, "Questo account è disattivato: chiedi all'amministratore");
-    if (user.fails || user.locked_until) {
-      await env.DB.prepare('UPDATE users SET fails = 0, locked_until = 0 WHERE id = ?').bind(user.id).run();
-    }
-    return json({ token: await newSession(env, user, b.device, b.kind), user: userJson(user) });
-  }
-
+let passkeysGone = false;
+async function secRoutes(request, env, url, path, method) {
+  if (path !== '/sec' && path !== '/reauth' && !path.startsWith('/passkeys')) return null;
   const u = await auth(request, env);
-
-  if (path === '/passkeys' && method === 'GET') {
-    const rows = (await env.DB.prepare('SELECT * FROM passkeys WHERE user_id = ? ORDER BY created').bind(u.id).all()).results;
+  if (!passkeysGone) {        // le tabelle delle vecchie passkey: non servono piu'
+    await env.DB.batch(['passkeys', 'passkey_challenges', 'passkey_removals'].map((t) => env.DB.prepare('DROP TABLE IF EXISTS ' + t)));
+    passkeysGone = true;
+  }
+  if ((path === '/sec' || path === '/passkeys') && method === 'GET') {
     const st = await reauthState(env, u);
-    return json({ passkeys: rows.map(passkeyJson), verified_until: st.until, mail: !!(resetOn(env) && accountMail(u)),
-      password: !u.no_password });
+    return json({ passkeys: [], verified_until: st.until, mail: !!(resetOn(env) && accountMail(u)), password: !u.no_password });
   }
-
-  // La sfida per confermare con una passkey dell'account (solo le sue)
-  if (path === '/passkeys/verify/start' && method === 'POST') {
-    const rows = (await env.DB.prepare('SELECT id FROM passkeys WHERE user_id = ?').bind(u.id).all()).results;
-    if (!rows.length) fail(404, 'Su questo account non ci sono passkey');
-    return json({ challenge: await newChallenge(env, u.id), rpId, allow: rows.map((r) => r.id), timeout: PASSKEY_TTL * 1000 });
-  }
-
-  // Conferma che sei tu: con la password o con una passkey dell'account. Vale per
-  // questa sessione per REAUTH_TTL (aggiungere una passkey, toglierla senza email).
-  if (path === '/passkeys/verify' && method === 'POST') {
+  if ((path === '/reauth' || path === '/passkeys/verify') && method === 'POST') {
     const b = await body(request);
     if (b.verifier) {
-      if (u.no_password) fail(400, 'Questo account entra con Google: conferma con impronta o volto, oppure esci e rientra');
+      if (u.no_password) fail(400, 'Questo account entra con Google: esci e rientra con Google');
       await checkPassword(env, u, cleanVerifier(b.verifier));
     } else if (b.code) {
       await ensureTotp(env);
       if (!u.totp_on || !(await secondFactor(env, u, b.code))) fail(401, 'Codice sbagliato: riprova');
-    } else {
-      const row = await passkeyAssert(env, url, b, u.id);
-      if (row.user_id !== u.id) fail(401, 'Questa passkey è di un altro account');
-    }
+    } else fail(400, 'Scrivi la password o il codice');
     await ensureSessionCols(env);
     const until = now() + REAUTH_TTL;
     await env.DB.prepare('UPDATE sessions SET reauth = ? WHERE token_hash = ?').bind(until, u.token_hash).run();
     return json({ ok: true, verified_until: until });
   }
-
-  // Aggiungere: solo dopo aver confermato che sei tu (o appena entrato). La sfida porta
-  // le passkey che l'account ha gia' (per non farne due sullo stesso dispositivo).
-  if (path === '/passkeys/register/start' && method === 'POST') {
-    await needReauth(env, u);
-    const rows = (await env.DB.prepare('SELECT id FROM passkeys WHERE user_id = ?').bind(u.id).all()).results;
-    if (rows.length >= PASSKEY_MAX) fail(409, 'Hai già ' + PASSKEY_MAX + ' passkey: togline una prima');
-    return json({
-      challenge: await newChallenge(env, u.id), rp: { id: rpId, name: 'BunkerPlex' },
-      user: { id: b64url(new TextEncoder().encode('bp-' + u.id)), name: u.email || u.google_email || u.username, displayName: u.username },
-      exclude: rows.map((r) => r.id), timeout: PASSKEY_TTL * 1000
-    });
-  }
-  if (path === '/passkeys/register/finish' && method === 'POST') {
-    const b = await body(request);
-    await checkClient(env, url, b.clientDataJSON, 'webauthn.create', u.id);
-    await needReauth(env, u);
-    let att;
-    try { att = cbor(b64urlBytes(b.attestationObject)).value; } catch (e) { att = null; }
-    if (!(att instanceof Map) || !(att.get('authData') instanceof Uint8Array)) fail(400, 'Passkey non valida');
-    let ad;
-    try { ad = authData(att.get('authData')); } catch (e) { fail(400, 'Passkey non valida'); }
-    const rpHash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(rpId)));
-    if (b64url(ad.rpHash) !== b64url(rpHash) || !ad.up || !ad.uv || !ad.credId || !(ad.cose instanceof Map)) {
-      fail(400, 'Il dispositivo non ha confermato che sei tu');
-    }
-    const key = coseJwk(ad.cose);
-    const id = b64url(ad.credId);
-    if (id.length > 400) fail(400, 'Passkey non valida');
-    const taken = await env.DB.prepare('SELECT user_id FROM passkeys WHERE id = ?').bind(id).first();
-    if (taken) fail(409, 'Questa passkey c\'è già');
-    const label = cleanLabel(b.label);
-    await env.DB.prepare('INSERT INTO passkeys(id, user_id, jwk, alg, counter, label, created) VALUES(?,?,?,?,?,?,?)')
-      .bind(id, u.id, JSON.stringify(key.jwk), key.alg, ad.counter, label, now()).run();
-    await passkeyNotice(env, u, url.origin, 'added', label);
-    return json({ ok: true, passkey: passkeyJson({ id, label, created: now() }) });
-  }
-
-  const one = /^\/passkeys\/([A-Za-z0-9_-]{1,400})(\/remove|\/remove\/confirm)?$/.exec(path);
-  if (!one) return null;
-  const pk = await env.DB.prepare('SELECT * FROM passkeys WHERE id = ? AND user_id = ?').bind(one[1], u.id).first();
-  if (!pk) fail(404, 'Passkey non trovata');
-
-  // Rinominare: basta l'account
-  if (!one[2] && method === 'PATCH') {
-    const label = cleanLabel((await body(request)).label);
-    await env.DB.prepare('UPDATE passkeys SET label = ? WHERE id = ?').bind(label, pk.id).run();
-    return json({ ok: true, passkey: passkeyJson({ ...pk, label }) });
-  }
-
-  // Togliere: si conferma con un codice via email (all'email dell'account). Senza email
-  // o senza il servizio di posta, serve aver confermato che sei tu (password o passkey).
-  if (one[2] === '/remove' && method === 'POST') {
-    const to = resetOn(env) ? accountMail(u) : '';
-    if (!to) {
-      await needReauth(env, u);
-      await removePasskey(env, u, pk, url.origin);
-      return json({ ok: true, removed: true });
-    }
-    const old = await env.DB.prepare('SELECT sent FROM passkey_removals WHERE id = ?').bind(pk.id).first();
-    if (old && now() - old.sent < RESET_GAP) fail(429, 'Ti abbiamo appena scritto: aspetta un minuto prima di chiedere un altro codice');
-    const a = new Uint32Array(1);
-    crypto.getRandomValues(a);
-    const code = String(a[0] % 1000000).padStart(6, '0');
-    await env.DB.prepare('INSERT OR REPLACE INTO passkey_removals(id, user_id, code_hash, exp, tries, sent) VALUES(?,?,?,?,0,?)')
-      .bind(pk.id, u.id, await sha256(pk.id + ':' + code), now() + RESET_TTL, now()).run();
-    const shown = code.slice(0, 3) + ' ' + code.slice(3);
-    await sendMail(env, to, 'Togli la passkey «' + pk.label + '»: codice ' + shown,
-      'Ciao ' + u.username + ',\n\nper togliere la passkey «' + pk.label + '» dal tuo account BunkerPlex scrivi questo codice:\n\n    ' + shown +
-      '\n\nVale 15 minuti. Se non l\'hai chiesto tu, ignora questa email: la passkey resta, ma cambia la password.\n\n--\nBunkerPlex · Only for bunkers',
-      mailPage('Codice per togliere una passkey: ' + shown,
-        '<p style="margin:0 0 16px">Ciao <b>' + esc(u.username) + '</b>,</p>' +
-        '<p style="margin:0 0 24px">per togliere la passkey <b>' + esc(pk.label) + '</b> dal tuo account scrivi questo codice in BunkerPlex:</p>' +
-        '<div style="background:#f1f6f2;border:1px solid #dce7df;border-radius:10px;padding:18px 0;text-align:center;' +
-        'font:700 34px/1 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:8px;color:#0f1a13">' + shown + '</div>' +
-        '<p style="margin:24px 0 0;color:#5b6660;font-size:14px">Vale 15 minuti. Se non l\'hai chiesto tu, ignora questa email: ' +
-        'la passkey resta, ma cambia la password.</p>'));
-    return json({ ok: true, mailed: true, to: maskMail(to) });
-  }
-  if (one[2] === '/remove/confirm' && method === 'POST') {
-    const code = String((await body(request)).code || '').replace(/\D/g, '');
-    const bad = () => fail(400, 'Codice sbagliato o scaduto: chiedine uno nuovo');
-    const row = await env.DB.prepare('SELECT * FROM passkey_removals WHERE id = ? AND user_id = ?').bind(pk.id, u.id).first();
-    if (!row || row.exp < now() || row.tries >= RESET_TRIES || code.length !== 6) bad();
-    if (!sameString(await sha256(pk.id + ':' + code), row.code_hash)) {
-      await env.DB.prepare('UPDATE passkey_removals SET tries = tries + 1 WHERE id = ?').bind(pk.id).run();
-      bad();
-    }
-    await removePasskey(env, u, pk, url.origin);
-    return json({ ok: true, removed: true });
-  }
-  // La via di prima (DELETE) non c'e' piu': si toglie solo con la conferma
-  if (!one[2] && method === 'DELETE') fail(409, 'Per togliere una passkey serve la conferma: usa «Togli» nelle impostazioni');
-  return null;
+  fail(410, 'Impronta e volto si attivano dall\'app sul telefono: entra con password o Google');
 }
 
-// ---- Passkey: verifiche e avvisi
+// ---- Conferma che sei tu
 
-const REAUTH_TTL = 600;          // dopo «Conferma che sei tu»: 10 minuti per aggiungere o togliere
+const REAUTH_TTL = 600;          // dopo «Conferma che sei tu»: 10 minuti per le modifiche
 const FRESH_LOGIN = 600;         // appena entrati (password, Google, link): vale come conferma
-
-function cleanLabel(raw) {
-  return String(raw || '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 60) || 'Passkey';
-}
 
 function accountMail(u) {
   return u.email || u.google_email || '';
-}
-
-function maskMail(e) {
-  const [n, d] = String(e).split('@');
-  return (n.length <= 2 ? n[0] + '*' : n.slice(0, 2) + '***') + '@' + d;
 }
 
 // Questa sessione ha confermato da poco che e' lei (o e' appena entrata)?
@@ -1628,63 +1353,12 @@ async function needReauth(env, u) {
   throw new Reply(json({ detail: 'Prima conferma che sei tu', reauth: true }, 403));
 }
 
-// Una firma di passkey valida (sfida di questo servizio, utente verificato, contatore):
-// la riga della passkey. userId: la sfida deve essere stata chiesta da quell'account.
-async function passkeyAssert(env, url, b, userId) {
-  const rpId = url.hostname;
-  const row = await env.DB.prepare('SELECT * FROM passkeys WHERE id = ?').bind(String(b.id || '').slice(0, 400)).first();
-  await checkClient(env, url, b.clientDataJSON, 'webauthn.get', userId);
-  if (!row) fail(401, 'Questa passkey non è più valida: entra con la password e aggiungila di nuovo');
-  let ad;
-  try { ad = authData(b64urlBytes(b.authenticatorData)); } catch (e) { fail(400, 'Passkey non valida'); }
-  const rpHash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(rpId)));
-  if (b64url(ad.rpHash) !== b64url(rpHash) || !ad.up || !ad.uv) fail(401, 'Il dispositivo non ha confermato che sei tu');
-  const cdHash = new Uint8Array(await crypto.subtle.digest('SHA-256', b64urlBytes(b.clientDataJSON)));
-  // Firmati: i dati dell'autenticatore seguiti dall'impronta di clientDataJSON
-  const adBytes = b64urlBytes(b.authenticatorData);
-  const data = new Uint8Array(adBytes.length + 32);
-  data.set(adBytes, 0);
-  data.set(cdHash, adBytes.length);
-  if (!(await passkeyVerify(row, data, b64urlBytes(b.signature)))) fail(401, 'Passkey non valida');
-  // Contatore: se il dispositivo lo usa, deve crescere (una copia clonata resta indietro)
-  if (row.counter && ad.counter <= row.counter) fail(401, 'Passkey non valida: toglila e aggiungila di nuovo');
-  await env.DB.prepare('UPDATE passkeys SET counter = ?, used = ? WHERE id = ?').bind(ad.counter, now(), row.id).run();
-  return row;
-}
-
-async function removePasskey(env, u, pk, origin) {
-  await env.DB.batch([
-    env.DB.prepare('DELETE FROM passkeys WHERE id = ? AND user_id = ?').bind(pk.id, u.id),
-    env.DB.prepare('DELETE FROM passkey_removals WHERE id = ?').bind(pk.id)
-  ]);
-  await passkeyNotice(env, u, origin, 'removed', pk.label);
-}
-
-// Avviso via email quando una passkey si aggiunge o si toglie (se l'account ha un'email).
-// Non blocca: senza posta l'operazione resta fatta.
-async function passkeyNotice(env, u, origin, what, label) {
-  const to = resetOn(env) ? accountMail(u) : '';
-  if (!to) return;
-  const added = what === 'added';
-  const head = added ? 'Nuova passkey sul tuo account' : 'Passkey tolta dal tuo account';
-  const line = added ? 'è stata aggiunta la passkey «' + label + '»: da quel dispositivo si entra con impronta, volto o PIN.'
-    : 'è stata tolta la passkey «' + label + '»: da quel dispositivo serve di nuovo la password.';
-  try {
-    await sendMail(env, to, head + ' BunkerPlex',
-      'Ciao ' + u.username + ',\n\n' + line + '\n\nNon sei stato tu? Cambia subito la password e controlla le passkey in Impostazioni → Account:\n' +
-      origin + '/#/settings/account\n\n--\nBunkerPlex · Only for bunkers',
-      mailPage(head, '<p style="margin:0 0 16px">Ciao <b>' + esc(u.username) + '</b>,</p><p style="margin:0">' + esc(line) + '</p>' +
-        mailButton(origin + '/#/settings/account', 'Controlla le passkey') +
-        '<p style="margin:24px 0 0;color:#5b6660;font-size:14px">Non sei stato tu? Cambia subito la password.</p>'));
-  } catch (e) { /* l'avviso e' in piu': l'operazione resta fatta */ }
-}
-
 // ---- Verifica in due passaggi (2FA): codice a 6 cifre da un'app (TOTP, RFC 6238)
 //
-// L'alternativa alle passkey per chi entra con la password: dopo la password (o il
+// Per chi entra con la password: dopo la password (o il
 // link via email, o la password nuova) serve anche il codice dell'app di autenticazione
 // (Google Authenticator, Microsoft Authenticator, 1Password...) o uno dei 10 codici
-// di recupero (una volta sola ciascuno). Google e passkey non lo chiedono: sono gia'
+// di recupero (una volta sola ciascuno). Google non lo chiede: e' gia'
 // due fattori. Attivare, disattivare e rifare i codici di recupero chiedono prima di
 // confermare chi sei; ogni cambio arriva anche via email.
 //
@@ -2120,11 +1794,6 @@ function b64url(buf) {
   return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-function b64urlBytes(part) {
-  const b = atob(String(part || '').replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((String(part || '').length + 3) % 4));
-  return Uint8Array.from(b, (c) => c.charCodeAt(0));
-}
-
 function b64urlJson(part) {
   const b = atob(part.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((part.length + 3) % 4));
   return JSON.parse(new TextDecoder().decode(Uint8Array.from(b, (c) => c.charCodeAt(0))));
@@ -2368,7 +2037,6 @@ async function googleRoutes(request, env, url, path, method) {
       'nome utente, un\'impronta della password (mai la password), impostazioni, visti e lista, amici e indirizzi dei propri server.</p>' +
       '<p>Con «Entra con Google» riceve da Google soltanto l\'identificativo dell\'account e l\'indirizzo email, ' +
       'usati unicamente per riconoscerti all\'accesso. Niente viene venduto, condiviso con terzi o usato per pubblicità.</p>' +
-      '<p>Con «Entra con impronta o volto» (passkey) tiene solo la chiave pubblica: impronta e volto restano sul tuo dispositivo.</p>' +
       '<p>Per scollegare Google: BunkerPlex → Impostazioni → Account → Scollega Google, oppure da ' +
       '<a href="https://myaccount.google.com/connections" style="color:#7fd6a0">myaccount.google.com</a>. ' +
       'Per cancellare l\'account chiedi all\'amministratore del tuo BunkerPlex.</p>');
@@ -3406,19 +3074,6 @@ async function route(request, env) {
   const path = url.pathname.replace(/\/+$/, '') || '/';
   const method = request.method;
 
-  // L'app Android del telefono e' di questo servizio: le sue passkey valgono qui
-  // (impronta e volto dentro la WebView). ANDROID_CERT_SHA256: impronte SHA-256 dei
-  // certificati di firma dell'APK, separate da virgole (AA:BB:...).
-  if (path === '/.well-known/assetlinks.json' && method === 'GET') {
-    const prints = String(env.ANDROID_CERT_SHA256 || '').split(',').map((s) => s.trim().toUpperCase())
-      .filter((s) => /^([0-9A-F]{2}:){31}[0-9A-F]{2}$/.test(s));
-    if (!prints.length) fail(404, 'Nessuna app dichiarata');
-    return new Response(JSON.stringify([{
-      relation: ['delegate_permission/common.handle_all_urls', 'delegate_permission/common.get_login_creds'],
-      target: { namespace: 'android_app', package_name: 'it.bunkerplex.tv', sha256_cert_fingerprints: prints }
-    }]), { headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=3600' } });
-  }
-
   if (method === 'GET' || method === 'HEAD') {
     const asset = await pwaAsset(request, env, path);
     if (asset) return asset;
@@ -3426,7 +3081,7 @@ async function route(request, env) {
 
   if (path === '/' && method === 'GET') {
     const n = await env.DB.prepare('SELECT COUNT(*) n FROM users').first('n');
-    return json({ app: 'bunkerplex-account', version: 1, ready: n > 0, google: googleOn(env), reset: resetOn(env), certs: certOn(env), passkeys: true });
+    return json({ app: 'bunkerplex-account', version: 1, ready: n > 0, google: googleOn(env), reset: resetOn(env), certs: certOn(env) });
   }
 
   // Nuova release del server: la annuncia il giro «Pubblica la release» su GitHub
@@ -3570,8 +3225,8 @@ async function route(request, env) {
 
   const g = await googleRoutes(request, env, url, path, method);
   if (g) return g;
-  const pk = await passkeyRoutes(request, env, url, path, method);
-  if (pk) return pk;
+  const sec = await secRoutes(request, env, url, path, method);
+  if (sec) return sec;
   const tf = await totpRoutes(request, env, url, path, method);
   if (tf) return tf;
   const tp = await tvPublicRoutes(request, env, url, path, method);

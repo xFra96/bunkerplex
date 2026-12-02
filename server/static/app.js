@@ -1071,7 +1071,6 @@ async function cUsername(name) {
   return name.indexOf('@') > 0 ? (await cloud('POST', '/resolve', { email: name })).username : name;
 }
 
-// offer: dopo password, Google o link si propone una passkey (non dopo una passkey)
 function cEntered(r, offer) {
   // Verifica in due passaggi: la password andava bene, ora il codice (vedi c2faPage)
   if (r && r.need_2fa) {
@@ -1079,7 +1078,6 @@ function cEntered(r, offer) {
     C.error = '';
     return;
   }
-  if (offer !== false) cache.pkOffer = true;
   C.token = r.token;
   C.user = r.user;
   C.error = '';
@@ -1408,13 +1406,11 @@ function cLoginPage() {
   var L = cache.cLogin;
   var note = C.error ? '<p class="authnote">' + esc(C.error) + '</p>' : '';
   if (!L) {
-    setTimeout(pkConditional, 0);        // passkey proposte dal campo email
     return authShell('<h1>Accedi</h1><p class="authsub">' + (cTvPending() !== null ? 'con il tuo account BunkerPlex, poi colleghi la TV' : 'con il tuo account BunkerPlex') + '</p>' +
-      '<input class="field f" id="lname" data-key="lname" data-autofocus type="email" inputmode="email" autocomplete="username webauthn" autocapitalize="none" spellcheck="false" maxlength="120" data-enter="cnext" placeholder="Email" value="' + esc(fieldValue('lname')) + '">' +
+      '<input class="field f" id="lname" data-key="lname" data-autofocus type="email" inputmode="email" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="120" data-enter="cnext" placeholder="Email" value="' + esc(fieldValue('lname')) + '">' +
       '<button class="btn primary block f" data-act="cnext" data-key="cnext">Continua</button>' +
       '<div class="author"><span>oppure</span></div>' +
-      (pkOn() ? '<button class="btn block f pkbtn" data-act="pklogin" data-key="pklogin">' + pkIcon() + '<span>Entra con impronta o volto</span></button>' : '') +
-      '<button class="gbtn f" data-act="cgoogle" data-key="google"' + (pkOn() ? ' style="margin-top:.7rem"' : '') + '>' + GOOGLE_G + '<span>Continua con Google</span></button>' + note);
+      '<button class="gbtn f" data-act="cgoogle" data-key="google">' + GOOGLE_G + '<span>Continua con Google</span></button>' + note);
   }
   var who = '<p class="authsub"><b>' + esc(L.email) + '</b></p>';
   var back = '<button class="authlink f" data-act="cback" data-key="cback">Usa un\'altra email</button>';
@@ -1949,8 +1945,7 @@ async function cGate() {
   var cl = cClaimPending();
   if (cl !== null) { lockScreen(true); return cClaimPage(cl); }
   if (location.hash === '#/nuovo-server' && !TVLOGIN) { lockScreen(true); return cAddServerPage(); }
-  if ((location.hash === '#/passkey' || location.hash === '#/sicurezza') && !TVLOGIN) { lockScreen(true); return secPage(); }
-  if (await pkShouldOffer()) { lockScreen(true); return pkOfferPage(); }
+  if (location.hash === '#/sicurezza' && !TVLOGIN) { lockScreen(true); return secPage(); }
   // «Chi guarda?» subito dopo l'accesso, con i profili dell'account (come Netflix), poi il server
   await cProfiles(false);
   if (C.profiles) {
@@ -2199,7 +2194,7 @@ function cOffSheet(idx) {
   if (first) first.focus();
 }
 
-// ---- PWA centrale: «Continua con Google» e passkey (impronta, volto, PIN del dispositivo)
+// ---- PWA centrale: «Continua con Google»
 
 // «Continua con Google» qui: Google in una finestra nuova (o in questa, se il browser
 // blocca le finestre: al ritorno si riprende da sessionStorage). Intanto una pagina
@@ -2273,30 +2268,8 @@ function cGooglePage(g) {
     '<button class="authlink f" data-act="cgcancel" data-key="cgcancel">Annulla</button>');
 }
 
-// ---- Passkey (WebAuthn). Valgono solo qui (l'indirizzo del servizio account).
-
-function b64uEnc(buf) {
-  var s = '', b = new Uint8Array(buf);
-  for (var i = 0; i < b.length; i++) s += String.fromCharCode(b[i]);
-  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
-function b64uDec(str) {
-  var s = atob(String(str).replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((String(str).length + 3) % 4));
-  var b = new Uint8Array(s.length);
-  for (var i = 0; i < s.length; i++) b[i] = s.charCodeAt(i);
-  return b.buffer;
-}
-
-function pkOn() { return CENTRAL && !TV && !BROWSER_TV && !!(window.PublicKeyCredential && navigator.credentials && navigator.credentials.create); }
-
-function pkLocal(k, v) {
-  try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) { /* niente */ }
-  return null;
-}
-
-// Il nome della passkey nell'elenco: il dispositivo e il browser, in breve
-function pkLabel() {
+// Il nome del dispositivo nell'elenco dell'account: il dispositivo e il browser, in breve
+function devLabel() {
   var ua = navigator.userAgent || '';
   var dev = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) ? 'iPad'
     : /Android/.test(ua) ? 'Android' : /Macintosh/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows' : /CrOS/.test(ua) ? 'Chromebook' : /Linux/.test(ua) ? 'Linux' : 'Dispositivo';
@@ -2304,106 +2277,8 @@ function pkLabel() {
   return dev + (br ? ' · ' + br : '');
 }
 
-function pkIcon() {
-  return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 11v3a8 8 0 0 1-1.2 4.2M8.2 6.9A6 6 0 0 1 18 11v1.5M6 11a6 6 0 0 1 .4-2.2M6 14.5c0 1.6-.4 3-1 4.3M15 15.5a12 12 0 0 1-1 4.5M9 11a3 3 0 0 1 6 0v1.5"/></svg>';
-}
-
-// Una passkey nuova per l'account entrato (il dispositivo chiede impronta, volto o PIN)
-async function pkCreate() {
-  var o = await cloud('POST', '/passkeys/register/start', {});
-  var cred = await navigator.credentials.create({ publicKey: {
-    challenge: b64uDec(o.challenge), rp: o.rp,
-    user: { id: b64uDec(o.user.id), name: o.user.name, displayName: o.user.displayName },
-    pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
-    authenticatorSelection: { residentKey: 'required', requireResidentKey: true, userVerification: 'required' },
-    excludeCredentials: (o.exclude || []).map(function (id) { return { type: 'public-key', id: b64uDec(id) }; }),
-    timeout: o.timeout, attestation: 'none'
-  } });
-  await cloud('POST', '/passkeys/register/finish', { id: cred.id, label: pkLabel(),
-    clientDataJSON: b64uEnc(cred.response.clientDataJSON), attestationObject: b64uEnc(cred.response.attestationObject) });
-  pkLocal('bp-pk', '1');
-}
-
-// Entrare con una passkey. conditional: proposta dal campo email (riempimento automatico)
-async function pkLogin(conditional) {
-  if (cache.pkAbort) { try { cache.pkAbort.abort(); } catch (e) { /* niente */ } }
-  var o = await cloud('POST', '/passkeys/login/start', {});
-  var opts = { publicKey: { challenge: b64uDec(o.challenge), rpId: o.rpId, userVerification: 'required', timeout: o.timeout } };
-  if (window.AbortController) { cache.pkAbort = new AbortController(); opts.signal = cache.pkAbort.signal; }
-  if (conditional) opts.mediation = 'conditional';
-  var a = await navigator.credentials.get(opts);
-  cache.pkAbort = null;
-  if (!a) return;
-  var r = await cloud('POST', '/passkeys/login/finish', { id: a.id, device: pkLabel(), kind: 'pwa',
-    clientDataJSON: b64uEnc(a.response.clientDataJSON), authenticatorData: b64uEnc(a.response.authenticatorData),
-    signature: b64uEnc(a.response.signature) });
-  pkLocal('bp-pk', '1');
-  cEntered(r, false);
-  cache.cLogin = null;
-  location.replace('#/home');
-  render();
-}
-
-// La passkey proposta dal campo email, quando il browser lo sa fare (una sola richiesta per volta)
-function pkConditional() {
-  if (!pkOn() || cache.pkCond || !PublicKeyCredential.isConditionalMediationAvailable) return;
-  cache.pkCond = true;
-  PublicKeyCredential.isConditionalMediationAvailable().then(function (ok) {
-    if (!ok || C.token) { cache.pkCond = false; return; }
-    pkLogin(true).catch(function (e) {
-      if (e && e.name !== 'AbortError' && e.name !== 'NotAllowedError' && e.message) authErr(e.message);
-    }).then(function () { cache.pkCond = false; });
-  }, function () { cache.pkCond = false; });
-}
-
-// Dopo l'accesso con password, Google o link: «La prossima volta entra con impronta o volto?»
-// (una volta, se il dispositivo ha impronta, volto o PIN e qui non c'e' gia' una passkey)
-async function pkShouldOffer() {
-  if (!cache.pkOffer || !pkOn() || pkLocal('bp-pk') || pkLocal('bp-pk-no')) return false;
-  try {
-    return !!(PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable &&
-      await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable());
-  } catch (e) { return false; }
-}
-
-function pkOfferPage() {
-  return authShell('<div class="authico">' + pkIcon() + '</div><h1>Entra più in fretta</h1>' +
-    '<p class="authsub">La prossima volta su questo dispositivo entri con impronta, volto o PIN, senza password.</p>' +
-    '<button class="btn primary block f" data-autofocus data-act="pkadd" data-arg="offer" data-key="pkadd">Attiva</button>' +
-    '<button class="authlink f" data-act="pkskip" data-key="pkskip">Non ora</button>');
-}
-
-function cPkActions() {
+function cAuthActions() {
   return {
-    pklogin: function () {
-      return pkLogin(false).catch(function (e) {
-        if (e && (e.name === 'NotAllowedError' || e.name === 'AbortError')) {
-          authErr('Nessuna passkey scelta. Entra con email e password: poi puoi attivare impronta o volto.');
-        } else authErr((e && e.message) || 'Accesso non riuscito');
-      });
-    },
-    pkadd: function (arg) {
-      return pkCreate().then(function () {
-        toast('Fatto: la prossima volta entri con impronta o volto');
-        cache.pkOffer = false;
-        render();
-      }, function (e) {
-        if (e && e.name === 'InvalidStateError') {     // gia' una passkey di questo account qui
-          pkLocal('bp-pk', '1');
-          cache.pkOffer = false;
-          toast('Su questo dispositivo c\'è già');
-          render();
-          return;
-        }
-        if (e && (e.name === 'NotAllowedError' || e.name === 'AbortError')) return;   // annullato
-        authErr((e && e.message) || 'Non riuscito');
-      });
-    },
-    pkskip: function () {
-      pkLocal('bp-pk-no', String(Date.now()));
-      cache.pkOffer = false;
-      render();
-    },
     cgreopen: function () {
       var g = cache.cg;
       if (!g) return;
@@ -2416,7 +2291,7 @@ function cPkActions() {
       if (!f) return;
       if (!code) { authErr('Scrivi il codice dell\'app'); return; }
       try {
-        var r = await cloud('POST', '/login/2fa', { ticket: f.ticket, code: code, device: pkLabel(), kind: 'pwa', remember: rememberChecked() });
+        var r = await cloud('POST', '/login/2fa', { ticket: f.ticket, code: code, device: devLabel(), kind: 'pwa', remember: rememberChecked() });
         cache.c2fa = null;
         trustSave([f.user].concat(f.names || []), r.trust);
         cEntered(r, f.offer);
@@ -2438,12 +2313,11 @@ function cPkActions() {
   };
 }
 
-// ---- Sicurezza dell'accesso (Impostazioni → Account): passkey e verifica in due passaggi
+// ---- Sicurezza dell'accesso (Impostazioni → Account): verifica in due passaggi
 //
-// Vale nella PWA del servizio account (le passkey sono di quell'indirizzo). Ogni modifica
-// passa da «Conferma che sei tu» (password, passkey o codice dell'app) se la sessione non
-// l'ha fatto da poco: lo decide il servizio (risposta {reauth}). Togliere una passkey si
-// conferma con un codice via email; aggiunte e tolte arrivano anche via email.
+// Ogni modifica passa da «Conferma che sei tu» (password o codice dell'app) se la
+// sessione non l'ha fatto da poco: lo decide il servizio (risposta {reauth}). Ogni
+// cambio arriva anche via email.
 
 // QR (ISO 18004) per l'app di autenticazione: byte, correzione M, versioni 1-10.
 // Le righe di 0 e 1 (senza bordo), come il campo "qr" del server.
@@ -2623,7 +2497,7 @@ function qrSvgRows(rows) {
 }
 
 // Lo stato del pannello: dati dal servizio e il passo in corso
-// Dove stanno passkey e 2FA: il servizio account. Dalla PWA centrale ci si parla
+// Dove sta la 2FA: il servizio account. Dalla PWA centrale ci si parla
 // direttamente; dal server di casa (anche nell'app) si passa da /api/auth/sec.
 function secDirect() { return !!(CENTRAL && C.token); }
 
@@ -2640,12 +2514,10 @@ function secState() {
 async function secLoad() {
   var st = secState();
   try {
-    var r = await Promise.all([secApi('GET', '/passkeys'), secApi('GET', '/2fa')]);
-    st.pk = r[0].passkeys || [];
+    var r = await Promise.all([secApi('GET', '/sec'), secApi('GET', '/2fa')]);
     st.mail = !!r[0].mail;
     st.password = r[0].password !== false;
     st.tfa = r[1];
-    st.service = r[0].service || '';
     st.loadErr = '';
   } catch (e) { st.loadErr = e.message; }
   secDraw();
@@ -2667,9 +2539,7 @@ function secBox() {
   return '<div id="secbox" class="secbox">' + secWait() + '</div>';
 }
 
-function secWait() { return '<div class="secsec"><h2>Impronta e volto (passkey)</h2><p>Un attimo…</p></div>'; }
-
-function secWhen(t) { return t ? whenDate(t) : 'mai'; }
+function secWait() { return '<div class="secsec"><h2>Verifica in due passaggi</h2><p>Un attimo…</p></div>'; }
 
 function secHtml() {
   var st = secState();
@@ -2683,14 +2553,14 @@ function secHtml() {
   };
 
   if (st.mode === 'verify') {
-    var tfaOn = st.tfa && st.tfa.on, pks = (st.pk || []).length && pkOn();
-    return '<div class="secsec"><h2>Conferma che sei tu</h2><p>Per cambiare passkey e verifica in due passaggi, prima conferma che sei tu.</p>' + err +
+    var tfaOn = st.tfa && st.tfa.on;
+    return '<div class="secsec"><h2>Conferma che sei tu</h2><p>Per cambiare la verifica in due passaggi, prima conferma che sei tu.</p>' + err +
       (st.password ? '<input class="field f" id="secpw" data-key="secpw" data-autofocus type="password" autocomplete="current-password" ' +
         'data-enter="secverify" placeholder="La tua password">' : '') +
       (tfaOn ? '<p><small>Oppure il codice dell\'app di autenticazione:</small></p>' + code('seccode', 'secverify').replace(' data-autofocus', st.password ? '' : ' data-autofocus') : '') +
       '<div class="actions">' + (st.password || tfaOn ? '<button class="btn primary f" data-act="secverify" data-key="secverify">Conferma</button>' : '') +
-      (pks ? '<button class="btn f pkbtn" data-act="secverifypk" data-key="secverifypk">' + pkIcon() + '<span>Con impronta o volto</span></button>' : '') + cancel + '</div>' +
-      (!st.password && !tfaOn && !pks ? '<p><small>Il tuo account entra con Google: esci e rientra con Google, poi hai 10 minuti per le modifiche.</small></p>' : '') +
+      cancel + '</div>' +
+      (!st.password && !tfaOn ? '<p><small>Il tuo account entra con Google: esci e rientra con Google, poi hai 10 minuti per le modifiche.</small></p>' : '') +
       '</div>';
   }
   if (st.mode === 'setup' && st.setup) {
@@ -2719,42 +2589,15 @@ function secHtml() {
       '<div class="actions"><button class="btn ' + (st.mode === 'tfaoff' ? 'danger' : 'primary') + ' f" data-act="' + (st.mode === 'tfaoff' ? 'tfadisable' : 'tfarecovery') +
       '" data-key="secoffgo">' + (st.mode === 'tfaoff' ? 'Disattiva' : 'Crea i codici') + '</button>' + cancel + '</div></div>';
   }
-  if (st.mode === 'rm' && st.rm) {
-    return '<div class="secsec"><h2>Togli «' + esc(st.rm.label) + '»</h2>' +
-      '<p>Ti abbiamo scritto a <b>' + esc(st.rm.to) + '</b>: scrivi il codice a 6 cifre dell\'email (vale 15 minuti).</p>' + err +
-      code('secrmcode', 'secrmok') +
-      '<div class="actions"><button class="btn danger f" data-act="secrmok" data-key="secrmok">Togli la passkey</button>' +
-      '<button class="btn f" data-act="secrmagain" data-key="secrmagain">Mandalo di nuovo</button>' + cancel + '</div></div>';
-  }
-  if (st.mode === 'ren' && st.ren) {
-    return '<div class="secsec"><h2>Rinomina la passkey</h2>' + err +
-      '<input class="field f" id="secname" data-key="secname" data-autofocus maxlength="60" data-enter="secrenok" value="' + esc(st.ren.label) + '">' +
-      '<div class="actions"><button class="btn primary f" data-act="secrenok" data-key="secrenok">Salva</button>' + cancel + '</div></div>';
-  }
-
   // Il riepilogo
-  var rows = (st.pk || []).map(function (p, i) {
-    return '<div class="secline">' + pkIcon() + '<span><b>' + esc(p.label) + '</b><small>Aggiunta il ' + esc(secWhen(p.created)) +
-      ' · usata ' + (p.used ? 'il ' + esc(secWhen(p.used)) : 'mai') + '</small></span>' +
-      '<div class="actions"><button class="btn f" data-act="secren" data-arg="' + i + '" data-key="secren-' + i + '">Rinomina</button>' +
-      '<button class="btn danger f" data-act="secrm" data-arg="' + i + '" data-key="secrm-' + i + '">Togli</button></div></div>';
-  }).join('');
   var t = st.tfa;
-  return '<div class="secsec"><h2>Impronta e volto (passkey)</h2>' +
-    '<p>Entri con impronta, volto o il PIN del dispositivo, senza password. Aggiungerne una chiede di confermare che sei tu; ' +
-    (st.mail ? 'toglierla si conferma con un codice via email.' : 'anche toglierla.') + '</p>' + err +
-    (rows ? '<div class="seclist">' + rows + '</div>' : '<p><small>Ancora nessuna passkey.</small></p>') +
-    (pkOn() ? '<div class="actions"><button class="btn primary f" data-act="secadd" data-key="secadd">Aggiungi questo dispositivo</button></div>'
-      : st.service && window.PublicKeyCredential ? '<div class="actions"><button class="btn primary f" data-act="secaddthere" data-key="secadd">Aggiungi questo dispositivo</button></div>' +
-        '<p><small>Si apre la pagina del servizio account: le passkey valgono lì.</small></p>'
-      : '<p><small>Questo browser non le supporta.</small></p>') + '</div>' +
-    '<div class="secsec"><h2>Verifica in due passaggi</h2>' +
+  return '<div class="secsec"><h2>Verifica in due passaggi</h2>' +
     (t.on ? '<p>' + dot(true) + ' Attiva: dopo la password serve il codice dell\'app di autenticazione. Codici di recupero rimasti: <b>' + t.recovery_left + '</b>' +
         (t.trusted ? '. Dispositivi ricordati: <b>' + t.trusted + '</b>' : '') + '.</p>' +
         '<div class="actions"><button class="btn f" data-act="tfanewask" data-key="tfanewask">Nuovi codici di recupero</button>' +
         (t.trusted ? '<button class="btn f" data-act="tfaforget" data-key="tfaforget">Dimentica i dispositivi ricordati</button>' : '') +
         '<button class="btn danger f" data-act="tfaoffask" data-key="tfaoffask">Disattiva</button></div>'
-      : st.password ? '<p>L\'alternativa alle passkey: dopo la password serve anche un codice a 6 cifre da un\'app sul telefono. ' +
+      : st.password ? '<p>Dopo la password serve anche un codice a 6 cifre da un\'app sul telefono. ' +
         'Chi scopre la tua password non entra lo stesso.</p><div class="actions"><button class="btn primary f" data-act="tfaon" data-key="tfaon">Attiva</button></div>'
       : '<p>Il tuo account entra con Google, che ha già la sua verifica: qui non serve.</p>') +
     (st.mail ? '<p><small>Ogni modifica ti arriva anche via email.</small></p>' : '') + '</div>';
@@ -2768,7 +2611,6 @@ async function secRun(fn) {
     await fn();
   } catch (e) {
     if (e && e.data && e.data.reauth) { st.pending = fn; st.mode = 'verify'; st.err = ''; secDraw(); return; }
-    if (e && (e.name === 'NotAllowedError' || e.name === 'AbortError')) { secDraw(); return; }   // annullato sul dispositivo
     st.err = (e && e.message) || 'Non riuscito';
     secDraw();
   }
@@ -2789,83 +2631,11 @@ function secActions() {
       if (!pw && !code) { st.err = 'Scrivi la password' + (st.tfa && st.tfa.on ? ' o il codice' : ''); secDraw(); return; }
       return (async function () {
         try {
-          if (pw) await secApi('POST', '/passkeys/verify', secDirect() ? { verifier: await cVerifier(C.user.username, pw) } : { password: pw });
-          else await secApi('POST', '/passkeys/verify', { code: code });
+          if (pw) await secApi('POST', '/reauth', secDirect() ? { verifier: await cVerifier(C.user.username, pw) } : { password: pw });
+          else await secApi('POST', '/reauth', { code: code });
           await secAfterVerify();
         } catch (e) { st.err = e.message; secDraw(); }
       })();
-    },
-    secverifypk: function () {
-      var st = secState();
-      return (async function () {
-        try {
-          var o = await cloud('POST', '/passkeys/verify/start', {});
-          var a = await navigator.credentials.get({ publicKey: { challenge: b64uDec(o.challenge), rpId: o.rpId, userVerification: 'required',
-            timeout: o.timeout, allowCredentials: o.allow.map(function (id) { return { type: 'public-key', id: b64uDec(id) }; }) } });
-          await secApi('POST', '/passkeys/verify', { id: a.id, clientDataJSON: b64uEnc(a.response.clientDataJSON),
-            authenticatorData: b64uEnc(a.response.authenticatorData), signature: b64uEnc(a.response.signature) });
-          await secAfterVerify();
-        } catch (e) {
-          if (e && (e.name === 'NotAllowedError' || e.name === 'AbortError')) return;
-          st.err = e.message; secDraw();
-        }
-      })();
-    },
-    secadd: function () {
-      return secRun(async function () {
-        await pkCreate();
-        toast('Passkey aggiunta: la prossima volta entri con impronta o volto');
-        await secLoad();
-      });
-    },
-    secaddthere: function () {
-      var st = secState();
-      if (!st.service) return;
-      var url = st.service.replace(/\/+$/, '') + '/#/sicurezza';
-      if (APP) location.href = url; else window.open(url, '_blank', 'noopener');
-    },
-    secren: function (i) {
-      var st = secState(), p = (st.pk || [])[Number(i)];
-      if (!p) return;
-      st.ren = p; st.mode = 'ren'; st.err = ''; secDraw();
-    },
-    secrenok: function () {
-      var st = secState(), p = st.ren, name = fieldValue('secname').trim();
-      if (!p) return;
-      return secRun(async function () {
-        await secApi('PATCH', '/passkeys/' + encodeURIComponent(p.id), { label: name });
-        st.mode = ''; st.ren = null;
-        await secLoad();
-      });
-    },
-    secrm: function (i) {
-      var st = secState(), p = (st.pk || [])[Number(i)];
-      if (!p) return;
-      return secRun(async function () {
-        var r = await secApi('POST', '/passkeys/' + encodeURIComponent(p.id) + '/remove', {});
-        if (r.removed) { toast('Passkey tolta'); st.mode = ''; await secLoad(); return; }
-        st.rm = { id: p.id, label: p.label, to: r.to }; st.mode = 'rm'; secDraw();
-      });
-    },
-    secrmagain: function () {
-      var st = secState(), p = st.rm;
-      if (!p) return;
-      return secRun(async function () {
-        var r = await secApi('POST', '/passkeys/' + encodeURIComponent(p.id) + '/remove', {});
-        p.to = r.to || p.to;
-        toast('Codice mandato di nuovo');
-        secDraw();
-      });
-    },
-    secrmok: function () {
-      var st = secState(), p = st.rm, code = fieldValue('secrmcode');
-      if (!p) return;
-      return secRun(async function () {
-        await secApi('POST', '/passkeys/' + encodeURIComponent(p.id) + '/remove/confirm', { code: code });
-        toast('Passkey tolta');
-        st.mode = ''; st.rm = null;
-        await secLoad();
-      });
     },
     tfaon: function () {
       var st = secState();
@@ -2922,15 +2692,38 @@ function secActions() {
       a.click();
       setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
     },
+    bioset: function (arg) {
+      try { tvApp.bioSet(arg === '1' || arg === 1); } catch (e) { toast('Aggiorna l\'app per usare l\'impronta'); }
+    },
     secdone: function () { var st = secState(); st.codes = null; st.mode = ''; secLoad(); }
   };
 }
+
+// ---- Sblocco con impronta (solo nell'app Android del telefono)
+//
+// Lo fa l'app, non il servizio: l'accesso resta quello salvato (password o Google) e
+// all'apertura il telefono chiede impronta, volto o PIN. tvApp.bioState(): on, off o
+// none (il telefono non ha blocco schermo). Accenderlo chiede subito lo sblocco: la
+// risposta arriva in window.fpBio(stato).
+function bioPanel() {
+  if (!PHONE_APP || typeof tvApp.bioState !== 'function') return '';
+  var st = tvCall('bioState');
+  return '<h2 style="margin-top:1.2rem">Sblocco dell\'app</h2>' +
+    (st === 'none' ? '<p class="kvnote">Per usare impronta o volto, prima imposta un blocco schermo (impronta, volto o PIN) nelle impostazioni del telefono.</p>'
+      : swRow('Sblocca con impronta o volto', st === 'on', 'data-act="bioset" data-arg="' + (st === 'on' ? 0 : 1) + '" data-key="bioset"',
+        'All\'apertura di BunkerPlex il telefono chiede impronta, volto o PIN. Vale solo su questo telefono.'));
+}
+
+window.fpBio = function (st) {
+  if (st === 'on') toast('Fatto: all\'apertura il telefono chiede impronta o volto');
+  if (/^#\/settings\/account/.test(location.hash)) render();
+};
 
 // La pagina a se' (#/sicurezza, anche prima di scegliere un server)
 function secPage() {
   cache.sec = null;
   return authShell('<div class="authico">' + LOCK_ICON + '</div><h1>Sicurezza dell\'accesso</h1>' +
-    '<p class="authsub">Passkey e verifica in due passaggi del tuo account <b>' + esc(C.user ? C.user.username : '') + '</b></p>' +
+    '<p class="authsub">Verifica in due passaggi del tuo account <b>' + esc(C.user ? C.user.username : '') + '</b></p>' +
     '<div class="secpage panel">' + secBox() + '</div>' +
     '<a class="authlink f" href="#/home" data-key="secback">Indietro</a>', true);
 }
@@ -3144,8 +2937,8 @@ function cActions() {
       try {
         var L = cache.cLogin, typed = fieldValue('lname').trim();
         var hint = L && L.email.indexOf('@') > 0 ? L.email : typed.indexOf('@') > 0 ? typed : '';
-        var r = await cloud('POST', '/google/start', app ? { device: pkLabel(), kind: 'phone', hint: hint }
-          : { device: pkLabel(), kind: 'browser', hint: hint, back: location.origin + location.pathname + '#/home' });
+        var r = await cloud('POST', '/google/start', app ? { device: devLabel(), kind: 'phone', hint: hint }
+          : { device: devLabel(), kind: 'browser', hint: hint, back: location.origin + location.pathname + '#/home' });
         cgSet({ poll: r.poll, url: r.url, at: Date.now(), ttl: r.ttl || 600, seen: false, note: '' });
         C.error = '';
         if (app) tvApp.openUrl(r.url);
@@ -6664,7 +6457,7 @@ function accountArea(i) {
       '<p class="kvnote">Ogni dispositivo (browser, telefono, TV) entra con la sua password. Chiavi, preferenze, visti, La mia lista e raccolte ti seguono su ogni PC.</p>' +
       '<div class="actions">' +
         (TVLOGIN || !u.online ? '' : '<a class="btn f" href="#/password" data-key="pwchange">Cambia password</a>') +
-      '</div>' + emailPanel(u) + googlePanel(u) + (u.linked && !TVLOGIN ? secBox() : '') +
+      '</div>' + emailPanel(u) + googlePanel(u) + bioPanel() + (u.linked && !TVLOGIN ? secBox() : '') +
       (u.manager && !u.home ? '<h2 style="margin-top:1.2rem">Senza Internet</h2>' +
         swRow('Chi è in casa entra senza password', auth.home_offline !== false,
           'data-act="homeoff" data-arg="' + (auth.home_offline !== false ? 0 : 1) + '" data-key="homeoff"',
@@ -10530,8 +10323,8 @@ var routes = [
   [/^#\/(chi|profili)$/, function () { location.replace('#/home'); return ''; }],
   // Accesso e scelta del server: le mostra gate(); qui si arriva solo gia' fatto
   [/^#\/(login|server)$/, function () { location.replace('#/home'); return ''; }],
-  // Impronta e volto (passkey): la mostra gate() nella PWA centrale; altrove alla Home
-  [/^#\/(passkey|sicurezza)$/, function () { location.replace('#/home'); return ''; }],
+  // Sicurezza dell'accesso: la mostra gate() nella PWA centrale; altrove alla Home
+  [/^#\/sicurezza$/, function () { location.replace('#/home'); return ''; }],
   // Impostazioni dell'app: le mostra gate() nella PWA centrale dell'app; altrove alla Home
   [/^#\/app$/, function () { location.replace('#/home'); return ''; }],
   // I link delle email: li legge gate() (vedi cMailLink); qui si arriva solo gia' fatto
@@ -11835,7 +11628,7 @@ function pollActivity() {
   }).then(renderActivity, function () { /* server spento un attimo: si riprova */ });
 }
 
-if (CENTRAL) Object.assign(actions, cActions(), cPkActions());
+if (CENTRAL) Object.assign(actions, cActions(), cAuthActions());
 Object.assign(actions, secActions());
 loadAuth().then(function () {
   if (auth.user && !auth.user.must_change) return afterLogin([]).then(render);
