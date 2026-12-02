@@ -6190,8 +6190,8 @@ function getAppSteps(kind) {
   }
   if (kind === 'tv') {
     return ['Premi <b>Scarica l\'app per la TV</b>.',
-      'Apri <b>BunkerPlex.apk</b> dai download e scegli <b>Installa</b>. Se la TV lo blocca, nelle sue impostazioni ' +
-        'consenti a questo browser di installare le <b>app sconosciute</b> e riprova.',
+      'Scegli <b>Installa</b>. Se non si apre da solo: apri l\'app dei file della TV (<b>File</b> o <b>Gestione file</b>), entra in <b>Download</b> e scegli <b>BunkerPlex.apk</b>. ' +
+        'Se la TV lo blocca, nelle sue impostazioni consenti a quell\'app di installare le <b>app sconosciute</b> e riprova.',
       'Apri <b>BunkerPlex</b> sulla TV e collegala dal telefono: la TV entra da sola.'];
   }
   if (kind === 'ios') {
@@ -6234,7 +6234,8 @@ function getAppOnlyCard(kind) {
     '<a class="btn primary block f" data-autofocus href="' + gaApkHref(t) + '" download="' + t.file + '" data-apk data-key="gaapk">' + GA_DOWN + t.btn + '</a>' +
     note + getAppList(kind) +
     '<p class="gaafter">' + (kind === 'tv'
-      ? 'Se il browser non scarica, usa l\'app <b>Downloader</b> con l\'indirizzo <b class="num">' + esc(location.origin + gaApkHref(t)) + '</b>'
+      ? 'Se il browser non scarica (su Fire TV succede spesso), installa l\'app <b>Downloader</b> e scrivi l\'indirizzo <b class="num">' +
+        esc(CENTRAL ? location.host + '/app' : location.origin + gaApkHref(t)) + '</b>'
       : 'Hai già l\'app? Aprila dalle app del telefono: su Android BunkerPlex non si usa dal browser.') + '</p></div>';
 }
 
