@@ -101,6 +101,20 @@ CREATE TABLE IF NOT EXISTS server_creds(
 );
 CREATE INDEX IF NOT EXISTS server_creds_owner ON server_creds(owner_id);
 
+-- Cedere un server: richieste con il link mandato all'email del proprietario (24 ore)
+-- e server ceduti (alla prima chiamata il server riceve 410 e torna all'adozione)
+CREATE TABLE IF NOT EXISTS server_releases(
+  token_hash TEXT PRIMARY KEY,
+  sid TEXT NOT NULL,
+  user_id INTEGER NOT NULL,
+  exp REAL NOT NULL,
+  sent REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS server_released(
+  sid TEXT PRIMARY KEY,
+  at REAL NOT NULL
+);
+
 -- Collegamento di un server nuovo all'account con un codice (come plex.tv/claim): 15 minuti.
 -- Il server chiede il codice (poll_hash = impronta del suo segreto), il proprietario lo conferma
 -- (user_id, target = sid finale, anche quello di un server sostituito), il server prende la credenziale.

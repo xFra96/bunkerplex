@@ -1170,3 +1170,51 @@ test('collegamento dal QR del PC: il browser del PC riceve il suo segno; chiave 
   assert.equal((await t.call('GET', '/server/tmdb', undefined, done.credential)).body.key, 'f'.repeat(32));
   assert.equal((await t.call('GET', '/server/tmdb', undefined, anna)).status, 401);
 });
+
+test('cedere un server: email al proprietario, conferma dal link, il server riceve 410 e si riadotta', async () => {
+  const t = await twoFriends();
+  t.env.BREVO_API_KEY = 'x';
+  t.env.DB.raw.prepare("UPDATE users SET email = 'anna@example.com' WHERE username = 'anna'").run();
+  const cred = (await t.call('POST', `/servers/${SID}/claim`, {}, await t.login('anna', 'server'))).body.credential;
+  await t.call('POST', '/server/heartbeat', { name: 'PC', pin: PIN }, cred);
+  const anna = await t.login('anna', 'pwa');
+  // Bob non e' il proprietario
+  assert.equal((await t.call('POST', `/servers/${SID}/release`, {}, await t.login('bob', 'pwa'))).status, 404);
+  const mails = [];
+  const real = globalThis.fetch;
+  globalThis.fetch = async (u, o) => { mails.push(JSON.parse(o.body)); return new Response('{}'); };
+  let r;
+  try {
+    r = await t.call('POST', `/servers/${SID}/release`, {}, anna);
+  } finally {
+    globalThis.fetch = real;
+  }
+  assert.equal(r.status, 200);
+  assert.equal(mails.length, 1);
+  const link = /https:\/\/acc\.test\/cedi-server\?t=([0-9a-f]{64})/.exec(mails[0].textContent);
+  assert.ok(link);
+  // Prima della conferma il server resta suo
+  assert.equal((await t.call('GET', '/server/me', undefined, cred)).status, 200);
+  // GET mostra solo il pulsante (i programmi di posta aprono i link da soli)
+  const page = await worker.fetch(new Request('https://acc.test/cedi-server?t=' + link[1]), t.env);
+  assert.equal(page.status, 200);
+  assert.equal((await t.call('GET', '/server/me', undefined, cred)).status, 200);
+  const done = await worker.fetch(new Request('https://acc.test/cedi-server', { method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 't=' + link[1] }), t.env);
+  assert.equal(done.status, 200);
+  // Il server lo scopre (410) e non si riprende con il gettone del vecchio proprietario
+  const hb = await t.call('POST', '/server/heartbeat', { name: 'PC', pin: PIN }, cred);
+  assert.equal(hb.status, 410);
+  assert.equal(hb.body.released, true);
+  assert.equal((await t.call('POST', `/servers/${SID}/claim`, {}, await t.login('anna', 'server'))).status, 428);
+  assert.equal((await t.call('GET', '/servers', undefined, anna)).body.servers.length, 0);
+  // Il link vale una volta sola
+  const again = await worker.fetch(new Request('https://acc.test/cedi-server?t=' + link[1]), t.env);
+  assert.equal(again.status, 410);
+  // Bob lo adotta con il codice
+  const st = await t.call('POST', '/claim/start', { sid: SID, name: 'PC' });
+  assert.equal((await t.call('POST', `/claim/${st.body.code}`, { name: 'Di Bob' }, await t.login('bob', 'pwa'))).status, 200);
+  const c2 = (await t.call('POST', '/claim/poll', { code: st.body.code, poll: st.body.poll })).body;
+  assert.equal(c2.owner.username, 'bob');
+  assert.equal((await t.call('GET', '/server/me', undefined, c2.credential)).status, 200);
+});

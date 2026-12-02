@@ -5931,14 +5931,19 @@ def update_json(uid=None, request=None):
         u = CURRENT.get()
         uid = u["id"] if u is not None and not u.get("friend") else -1
     out["can_update"] = can_update(uid)
+    # Un amico (ospite) sulla pagina del server: «Aggiorna server», niente altro
+    u = CURRENT.get()
+    out["can_install"] = out["can_update"] or bool(u is not None and u.get("guest") and not u.get("kids"))
     # Da qui si puo' aggiornare? Solo dalla rete di casa (o dal PC del server)
     out["local"] = bool(request is not None and home_client(request))
     return out
 
 
-def update_owner_only(request):
+def update_owner_only(request, friends=False):
+    """friends: anche un amico entrato sulla pagina del server (ospite) lancia
+    l'aggiornamento manuale (Francesco 02/12); automatico e token solo il proprietario."""
     u = CURRENT.get()
-    if u is None or u.get("friend") or not can_update(u["id"]):
+    if u is None or u.get("friend") or u.get("kids") or not (can_update(u["id"]) or (friends and u.get("guest"))):
         raise HTTPException(403, "Solo il proprietario di questo server può aggiornarlo")
     if not home_client(request):
         raise HTTPException(403, "Il server si aggiorna dalle sue impostazioni aperte in casa, "
@@ -5958,7 +5963,7 @@ def update_check(request: Request):
 
 @app.post("/api/update/install")
 def update_install(request: Request):
-    update_owner_only(request)
+    update_owner_only(request, friends=True)
     if not updater.start_install():
         raise HTTPException(409, "C'è già un aggiornamento in corso")
     return update_json(request=request)
@@ -10944,6 +10949,37 @@ def drop_server_cred():
     set_server_cred(None)
 
 
+def release_local():
+    """Il proprietario ha ceduto il server (confermato dalla sua email): esce dall'account
+    e torna alla schermata di adozione. Restano video, raccolte e catalogo; vanno via gli
+    account di questo PC (proprietario, ospiti, profili) con visti, sessioni e gettoni.
+    Le raccolte le prende chi lo adotta dopo (vedi ensure_cred_owner)."""
+    set_server_cred(None)
+    con = db(raw=True)
+    try:
+        for table in ("user_items", "user_shows", "user_settings", "cloud_state", "user_sessions"):
+            con.execute(f"DELETE FROM {table}")
+        for p in con.execute("SELECT id FROM profiles").fetchall():
+            drop_profile_state(con, p["id"])
+        con.execute("DELETE FROM profiles")
+        con.execute("DELETE FROM users")
+        con.execute("DELETE FROM accounts")
+        con.execute("DELETE FROM share_sessions")
+        con.commit()
+    finally:
+        con.close()
+    with config_lock:
+        for lib in config.get("libraries") or []:
+            lib.pop("owner", None)
+            lib.pop("sync_id", None)
+            lib["synced"] = False
+        config["released_at"] = time.time()
+        save_config()
+    user_cache.clear()
+    claim_state.update(code="", poll="", exp=0.0, need=True, error="")
+    print("Server ceduto dal proprietario: torna alla schermata di adozione", flush=True)
+
+
 def heartbeat_body(uid):
     friends = bool(friends_shared(uid) and share_on())
     pin = share_tls["pin"] if share_tls["on"] else ""
@@ -11100,6 +11136,13 @@ def ensure_cred_owner():
         con.close()
     user_cache.clear()
     adopt_legacy(uid)
+    # Server ceduto e riadottato: le raccolte rimaste senza padrone le prende il nuovo
+    with config_lock:
+        orphans = [lib for lib in config.get("libraries") or [] if lib.get("owner") is None]
+        for lib in orphans:
+            lib.update(owner=uid, synced=False)
+        if orphans:
+            save_config()
     return uid
 
 
@@ -11161,6 +11204,26 @@ async def claim_confirm(request: Request):
     except accounts.CloudError as ex:
         raise HTTPException(ex.status if ex.status in (400, 403, 404, 409) else 502, ex.detail)
     return claim_info()
+
+
+@app.post("/api/server/release")
+async def release_request(request: Request):
+    """«Cedi il server» dalla pagina del server: il servizio manda all'email del
+    proprietario il link di conferma. Dopo la conferma il server esce dall'account
+    (alla presenza successiva il servizio risponde 410, vedi release_local)."""
+    u = CURRENT.get()
+    if u is None or u.get("friend") or u.get("guest") or u.get("kids") or u["id"] != server_owner():
+        raise HTTPException(403, "Solo il proprietario può cedere il server")
+    if not server_cred():
+        raise HTTPException(409, "Questo server non è collegato a un account")
+    token = claim_user_token()
+    try:
+        res = await asyncio.to_thread(accounts.call, "POST", f"/servers/{pc_id()}/release", {}, token, 10)
+    except accounts.CloudOffline:
+        raise HTTPException(503, "Serve Internet per cedere il server")
+    except accounts.CloudError as ex:
+        raise HTTPException(ex.status if ex.status in (400, 403, 404, 409, 429) else 502, ex.detail)
+    return {"ok": True, "to": str(res.get("to") or "")}
 
 
 CLAIM_PC_RE = re.compile(r"[0-9a-f]{32}")
@@ -11250,6 +11313,9 @@ def presence_v2(uid, token):
             heartbeat(body, cred)
         claim_state.update(need=False)
     except accounts.CloudError as ex:
+        if ex.status == 410:                         # il proprietario l'ha ceduto: si riadotta
+            release_local()
+            return True
         if ex.status == 428:                         # server nuovo: si collega con il codice
             claim_state.update(need=True)
             cloud_v2.update(on=True, error="")
