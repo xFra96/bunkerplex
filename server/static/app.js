@@ -6234,7 +6234,8 @@ function getAppOnlyCard(kind) {
     '<a class="btn primary block f" data-autofocus href="' + gaApkHref(t) + '" download="' + t.file + '" data-apk data-key="gaapk">' + GA_DOWN + t.btn + '</a>' +
     note + getAppList(kind) +
     '<p class="gaafter">' + (kind === 'tv'
-      ? 'Se il browser non scarica, usa l\'app <b>Downloader</b> con l\'indirizzo <b class="num">' + esc(location.origin + gaApkHref(t)) + '</b>'
+      ? 'Se il browser non scarica (su Fire TV succede spesso), installa l\'app <b>Downloader</b> e scrivi l\'indirizzo <b class="num">' +
+        esc(CENTRAL ? location.host + '/app' : location.origin + gaApkHref(t)) + '</b>'
       : 'Hai già l\'app? Aprila dalle app del telefono: su Android BunkerPlex non si usa dal browser.') + '</p></div>';
 }
 
