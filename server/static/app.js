@@ -10088,6 +10088,9 @@ function scrollBox(box, pos) {
 
 function scrollToEl(el) {
   if (el.closest('#activity')) return;
+  // Impostazioni a due colonne: scorre solo la colonna dell'elemento (elenco o area)
+  var pane = document.body.classList.contains('spane') && el.closest('.settings .scol, .settings .smain');
+  if (pane && pane.scrollHeight > pane.clientHeight) { paneScroll(pane, el); return; }
   if (rail.contains(el) || modal.contains(el)) {
     if (modal.contains(el)) el.scrollIntoView({ behavior: smooth, block: 'center' });
     return;
@@ -10109,6 +10112,18 @@ function scrollToEl(el) {
   if (grid && grid.id === 'grid' && grid.firstElementChild && el.offsetTop === grid.firstElementChild.offsetTop &&
       grid.getBoundingClientRect().top + window.pageYOffset < window.innerHeight * 0.5) { scrollBox(window, { top: 0 }); return; }
   el.scrollIntoView({ behavior: held ? 'auto' : smooth, block: 'center', inline: 'nearest' });
+}
+
+// Porta in vista un elemento nella sua colonna delle Impostazioni con un po' di margine;
+// finche' ci sta dall'inizio la colonna resta in cima (si vedono titolo e spiegazione)
+function paneScroll(pane, el) {
+  var pr = pane.getBoundingClientRect(), r = el.getBoundingClientRect();
+  var m = Math.min(pr.height * 0.18, 90), top = pane.scrollTop;
+  if (r.bottom - pr.top + top <= pr.height - 8) top = 0;
+  else if (r.top < pr.top + m) top += r.top - pr.top - m;
+  else if (r.bottom > pr.bottom - m) top += r.bottom - pr.bottom + m;
+  else return;
+  scrollBox(pane, { top: Math.max(0, top) });
 }
 
 // Misura quanto e' fluido lo scorrimento. Se il dispositivo perde troppi fotogrammi,
@@ -10875,15 +10890,22 @@ function claimConfirm() {
   }, function (e) { toast(e.message); });
 }
 
-// Sullo schermo stretto le aree delle impostazioni sono una fila di schede che
-// scorre: quella aperta va portata in vista (solo la fila, la pagina resta ferma)
+// Impostazioni a due colonne: la voce aperta dell'elenco resta in vista nella sua
+// colonna (scorre solo l'elenco, l'area a destra e la pagina restano ferme)
 function showActiveTab() {
   var on = view.querySelector('.scol .snav.on');
   if (!on) return;
-  var row = on.parentNode;
-  if (row.scrollWidth <= row.clientWidth) return;
-  var gap = on.getBoundingClientRect().left - row.getBoundingClientRect().left;
-  row.scrollLeft += gap - (row.clientWidth - on.offsetWidth) / 2;
+  var col = on.parentNode;
+  if (col.scrollHeight <= col.clientHeight) return;
+  var top = on.offsetTop - col.offsetTop, pad = on.offsetHeight;
+  if (top - pad < col.scrollTop) col.scrollTop = Math.max(0, top - pad);
+  else if (top + on.offsetHeight + pad > col.scrollTop + col.clientHeight) col.scrollTop = top + on.offsetHeight + pad - col.clientHeight;
+}
+
+// Dove erano scorsi l'elenco delle aree e l'area aperta, prima di ridisegnare
+function settingsScroll() {
+  var col = view.querySelector('.settings .scol'), main = view.querySelector('.settings .smain');
+  return col && main ? { col: col.scrollTop, main: main.scrollTop } : null;
 }
 
 // Sagome grigie al posto della pagina che sta arrivando
@@ -10924,6 +10946,7 @@ async function render() {
     var shape = skeleton(h);
     if (!shape) return;
     view.classList.remove('enter');
+    document.body.classList.remove('spane');
     view.innerHTML = shape;
     lastHtml = '';
   }, 180) : 0;
@@ -10959,6 +10982,7 @@ async function render() {
   if (samePage && out.html === lastHtml && view.firstChild) return;
   lastHtml = out.html;
   var keepScroll = window.pageYOffset;
+  var keepPanes = settingsScroll();
   var hadFocusInRail = rail.contains(document.activeElement);
   currentHash = h;
   press = null;
@@ -10966,6 +10990,14 @@ async function render() {
   stageKey = '';
   view.classList.remove('enter');
   view.innerHTML = out.html;
+  // Impostazioni a due colonne: la pagina sta ferma, scorrono per conto loro l'elenco
+  // delle aree (resta dov'era anche cambiando area) e l'area aperta (da capo se nuova)
+  var panes = settingsScroll();
+  document.body.classList.toggle('spane', !!panes);
+  if (panes && keepPanes) {
+    view.querySelector('.settings .scol').scrollTop = keepPanes.col;
+    if (samePage) view.querySelector('.settings .smain').scrollTop = keepPanes.main;
+  }
   markLoadedImages(view);            // gia' pronte (dalla cache): subito, senza dissolvenza
   popKeys.forEach(function (k) { var p = byKey(k); if (p && view.contains(p)) p.classList.add('popped'); });
   popKeys = [];
