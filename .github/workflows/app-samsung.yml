@@ -71,7 +71,7 @@ jobs:
           mkdir -p cert out
           echo "$P12_B64" | base64 -d > cert/author.p12
           chmod 755 cert && chmod 644 cert/author.p12 && chmod 777 out    # nel contenitore si e' un altro utente
-          docker run --rm -e PW="$P12_PW" -v "$PWD/tizen:/src:ro" -v "$PWD/cert:/cert:ro" -v "$PWD/out:/out" \
+          docker run --rm -e PW="$P12_PW" -v "$PWD/app/samsung:/src:ro" -v "$PWD/cert:/cert:ro" -v "$PWD/out:/out" \
             --entrypoint /bin/bash "$TIZEN_IMAGE" -c '
             set -e
             mkdir -p /tmp/b /tmp/o
@@ -172,7 +172,7 @@ jobs:
         run: |
           mkdir -p out-s
           chmod 777 out-s && chmod 755 "$RUNNER_TEMP/cert" && chmod 644 "$RUNNER_TEMP/cert/"*.p12
-          docker run --rm -e PW="$P12_PW" -v "$PWD/tizen:/src:ro" -v "$RUNNER_TEMP/cert:/cert:ro" -v "$PWD/out-s:/out" \
+          docker run --rm -e PW="$P12_PW" -v "$PWD/app/samsung:/src:ro" -v "$RUNNER_TEMP/cert:/cert:ro" -v "$PWD/out-s:/out" \
             --entrypoint /bin/bash "$TIZEN_IMAGE" -c '
             set -e
             mkdir -p /tmp/b /tmp/o
