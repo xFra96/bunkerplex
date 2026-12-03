@@ -519,6 +519,24 @@ test("notifiche: l'app Android con FCM riceve subito, ad alta priorita'", async 
   assert.equal(net.st.sent.length, 3);
 });
 
+test('notifiche: letto e segnalazioni viste valgono per tutto l\'account', async () => {
+  const t = await twoFriends();
+  const tok = await t.login('anna');
+  await t.call('POST', '/notices', { title: 'Nuovo film', body: 'Dune' }, tok);
+  let l = await t.call('GET', '/notices', undefined, tok);
+  assert.equal(l.body.unread, 1);
+  assert.deepEqual(l.body.seen, []);
+  const r = await t.call('POST', '/notices/read', { all: true, seen: ['upd', 'dup:2', 42, 'x'.repeat(300)] }, tok);
+  assert.equal(r.body.unread, 0);
+  assert.deepEqual(r.body.seen, ['upd', 'dup:2']);
+  // un altro dispositivo (altro accesso) vede lo stesso
+  l = await t.call('GET', '/notices', undefined, await t.login('anna'));
+  assert.equal(l.body.unread, 0);
+  assert.deepEqual(l.body.seen, ['upd', 'dup:2']);
+  await t.call('POST', '/notices/read', { seen: ['upd', 'tmdb'] }, tok);
+  assert.deepEqual((await t.call('GET', '/notices', undefined, tok)).body.seen, ['dup:2', 'upd', 'tmdb']);
+});
+
 test('notifiche: il gettone FCM che Google rifiuta (app tolta) si dimentica', async () => {
   const t = await twoFriends();
   const net = fakeFcm();

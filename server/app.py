@@ -5449,10 +5449,46 @@ def sync_notices(uid, token):
             con.close()
     try:
         res = accounts.call("GET", "/notices", token=token)
-        notices_cloud[uid] = {"at": time.time(), "notices": res.get("notices") or [], "supported": True}
+        notices_cloud[uid] = notices_entry(res)
     except accounts.CloudError as ex:
         if ex.status == 404:
             notices_cloud[uid] = {"at": time.time(), "notices": [], "supported": False}
+
+
+def notices_entry(res):
+    """Gli avvisi dell'account e le segnalazioni gia' viste, come li manda il servizio account."""
+    seen = [k for k in res.get("seen") or [] if isinstance(k, str)]
+    return {"at": time.time(), "notices": res.get("notices") or [], "seen": seen, "supported": True}
+
+
+notices_refreshing = set()
+
+
+def refresh_notices_soon(uid):
+    """La campanella resta uguale su ogni dispositivo: se gli avvisi qui hanno piu' di 30 secondi,
+    si rileggono dal servizio account (in sottofondo, la risposta non aspetta)."""
+    info = notices_cloud.get(uid)
+    if uid is None or uid in notices_refreshing or (info and (not info.get("supported")
+                                                              or time.time() - info.get("at", 0) < 30)):
+        return
+    con = db(raw=True)
+    try:
+        r = con.execute("SELECT token FROM users WHERE id=?", (uid,)).fetchone()
+    finally:
+        con.close()
+    if not r or not r["token"]:
+        return
+    notices_refreshing.add(uid)
+
+    def run(token=r["token"]):
+        try:
+            notices_cloud[uid] = notices_entry(accounts.call("GET", "/notices", token=token))
+        except Exception:
+            if uid in notices_cloud:
+                notices_cloud[uid]["at"] = time.time()
+        finally:
+            notices_refreshing.discard(uid)
+    threading.Thread(target=run, daemon=True).start()
 
 
 def recent_notices(uid):
@@ -5463,15 +5499,21 @@ def recent_notices(uid):
 
 @app.post("/api/notices/read")
 async def notices_read(request: Request):
-    """Segna letti alcuni avvisi ({"ids": [...]}) o tutti ({"all": true})."""
+    """Segna letti alcuni avvisi ({"ids": [...]}) o tutti ({"all": true}), e le segnalazioni
+    della campanella aperte ({"seen": [chiavi]}): valgono per l'account, su ogni dispositivo."""
     uid, token = profile_token()
     body = await read_json(request)
     ids = [int(i) for i in body.get("ids") or [] if isinstance(i, int) and not isinstance(i, bool)][:100]
     every = body.get("all") is True
-    res = await cloud("POST", "/notices/read", {"ids": ids, "all": every}, token)
-    for n in (notices_cloud.get(uid) or {}).get("notices") or []:
+    seen = [k for k in body.get("seen") or [] if isinstance(k, str) and 0 < len(k) <= 200][:100]
+    res = await cloud("POST", "/notices/read", {"ids": ids, "all": every, "seen": seen}, token)
+    info = notices_cloud.get(uid) or {}
+    for n in info.get("notices") or []:
         if every or n.get("id") in ids:
             n["read"] = True
+    if info:
+        info["seen"] = [k for k in res.get("seen") or [] if isinstance(k, str)] if isinstance(res, dict) and \
+            isinstance(res.get("seen"), list) else list(dict.fromkeys((info.get("seen") or []) + seen))
     return res
 
 
@@ -5485,7 +5527,7 @@ async def notices_get():
                                           cloud("GET", "/notices/devices", None, token))
     try:
         res = await cloud("GET", "/notices", None, token)
-        notices_cloud[uid] = {"at": time.time(), "notices": res.get("notices") or [], "supported": True}
+        notices_cloud[uid] = notices_entry(res)
     except HTTPException:
         pass
     owner_view = sees_updates(u)
@@ -6092,6 +6134,9 @@ def info():
                 "release": updater.release(), "commit": updater.current_commit()[:7],
                 "apk": APK_PATH.is_file(), "apk_version": apk_code, "apk_version_name": apk_name,
                 "addresses": other_addresses(), "cloud": accounts.cloud_url(), "sid": pc_id()}
+    me = CURRENT.get()
+    if me.get("linked") and not me.get("friend"):
+        refresh_notices_soon(me.get("id"))     # letti/non letti come sugli altri dispositivi
     con = db()
     owner_view = sees_updates()
     try:
@@ -6130,6 +6175,9 @@ def info():
             "notices": [] if (CURRENT.get() or {}).get("friend") else [
                 n for n in recent_notices((CURRENT.get() or {}).get("id"))
                 if owner_view or n.get("kind") != "update"],
+            # Le segnalazioni della campanella gia' aperte, da qualunque dispositivo dell'account
+            "notices_seen": [] if (CURRENT.get() or {}).get("friend") else
+                (notices_cloud.get((CURRENT.get() or {}).get("id")) or {}).get("seen") or [],
             # Richieste di condivisione degli amici ancora da approvare
             "share_requests": con.execute(
                 "SELECT COUNT(*) FROM accounts WHERE approved=0").fetchone()[0] if share_on() else 0,

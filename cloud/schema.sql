@@ -273,6 +273,12 @@ CREATE TABLE IF NOT EXISTS notice_prefs(
   v TEXT
 );
 
+-- Le segnalazioni della campanella gia' aperte (JSON: elenco di chiavi), per l'account
+CREATE TABLE IF NOT EXISTS notice_seen(
+  user_id INTEGER PRIMARY KEY,
+  v TEXT
+);
+
 -- Valori del servizio (chiavi VAPID delle web push, chiave dei gettoni d'accesso 'access',
 -- account presso Let's Encrypt 'acme').
 CREATE TABLE IF NOT EXISTS kv(

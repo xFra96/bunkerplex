@@ -2451,6 +2451,8 @@ async function ensureNotices(env) {
       'label TEXT, kind TEXT, open_url TEXT, endpoint TEXT, p256dh TEXT, auth TEXT, created REAL NOT NULL, last_seen REAL)'),
     env.DB.prepare('CREATE INDEX IF NOT EXISTS notice_devices_user ON notice_devices(user_id)'),
     env.DB.prepare('CREATE TABLE IF NOT EXISTS notice_prefs(user_id INTEGER PRIMARY KEY, v TEXT)'),
+    // Le segnalazioni della campanella gia' aperte (aggiornamenti, doppioni...): uguali su ogni dispositivo
+    env.DB.prepare('CREATE TABLE IF NOT EXISTS notice_seen(user_id INTEGER PRIMARY KEY, v TEXT)'),
     env.DB.prepare('CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT)')
   ]);
   // read: 1 = letto (dalla campanella, da Impostazioni → Notifiche o da BP Avvisi)
@@ -2460,6 +2462,21 @@ async function ensureNotices(env) {
   const dcols = (await env.DB.prepare('PRAGMA table_info(notice_devices)').all()).results.map((c) => c.name);
   if (!dcols.includes('fcm')) await env.DB.prepare('ALTER TABLE notice_devices ADD COLUMN fcm TEXT').run();
   noticeTables = true;
+}
+
+// Le chiavi delle segnalazioni gia' viste (le ultime 300), per l'account
+async function noticeSeen(env, uid) {
+  const v = await env.DB.prepare('SELECT v FROM notice_seen WHERE user_id = ?').bind(uid).first('v');
+  try { const a = JSON.parse(v || '[]'); return Array.isArray(a) ? a.filter((k) => typeof k === 'string') : []; } catch (e) { return []; }
+}
+
+async function addSeen(env, uid, keys) {
+  const add = (Array.isArray(keys) ? keys : []).filter((k) => typeof k === 'string' && k && k.length <= 200).slice(0, 100);
+  const old = await noticeSeen(env, uid);
+  if (!add.length) return old;
+  const all = old.filter((k) => add.indexOf(k) < 0).concat(add).slice(-300);
+  await env.DB.prepare('INSERT OR REPLACE INTO notice_seen(user_id, v) VALUES(?, ?)').bind(uid, JSON.stringify(all)).run();
+  return all;
 }
 
 // Segna letti alcuni avvisi (ids) o tutti quelli dell'account
@@ -3090,10 +3107,12 @@ async function noticeAccountRoutes(request, env, url, path, method, user) {
     const rows = (await env.DB.prepare('SELECT id, kind, title, body, t, read FROM notices WHERE user_id = ? ORDER BY id DESC LIMIT 50')
       .bind(user.id).all()).results;
     const unread = await env.DB.prepare('SELECT COUNT(*) n FROM notices WHERE user_id = ? AND read = 0').bind(user.id).first('n');
-    return json({ notices: rows.map(noticeJson), unread });
+    return json({ notices: rows.map(noticeJson), unread, seen: await noticeSeen(env, user.id) });
   }
   if (path === '/notices/read' && method === 'POST') {
-    return json({ unread: await markRead(env, user.id, await body(request)) });
+    const b = await body(request);
+    const seen = await addSeen(env, user.id, b.seen);
+    return json({ unread: await markRead(env, user.id, b), seen });
   }
   if (path === '/notices/prefs' && method === 'GET') return json({ prefs: await noticePrefs(env, user.id) });
   if (path === '/notices/prefs' && method === 'PUT') {
