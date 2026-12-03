@@ -3,7 +3,7 @@ setlocal
 title BunkerPlex - installazione sulla TV Samsung
 cd /d "%~dp0..\.."
 
-rem L'app BunkerPlex per le TV Samsung (tizen/). Non serve per usare BunkerPlex su una
+rem L'app BunkerPlex per le TV Samsung (app/samsung/). Non serve per usare BunkerPlex su una
 rem Samsung: basta il browser della TV. L'app aggiunge l'icona tra le App.
 rem Serve Docker Desktop: l'installazione gira nell'immagine con Tizen Studio.
 
@@ -24,18 +24,18 @@ set /p TVIP=Indirizzo IP della TV (es. 192.168.1.50):
 if "%TVIP%"=="" exit /b 1
 
 set "CERTPW="
-if not exist "tizen\certificati\author.p12" goto installa
-if not exist "tizen\certificati\distributor.p12" goto installa
+if not exist "app\samsung\certificati\author.p12" goto installa
+if not exist "app\samsung\certificati\distributor.p12" goto installa
 echo.
-echo C'e' il certificato Samsung in tizen\certificati: l'app si firma con quello.
+echo C'e' il certificato Samsung in app\samsung\certificati: l'app si firma con quello.
 set /p CERTPW=Password del certificato:
 
 :installa
 echo.
 if "%CERTPW%"=="" (
-  docker run --rm --ulimit nofile=1024:65536 -v "%CD%\tizen:/bp:ro" --entrypoint /bin/bash ghcr.io/georift/install-jellyfin-tizen /bp/installa.sh %TVIP%
+  docker run --rm --ulimit nofile=1024:65536 -v "%CD%\app\samsung:/bp:ro" --entrypoint /bin/bash ghcr.io/georift/install-jellyfin-tizen /bp/installa.sh %TVIP%
 ) else (
-  docker run --rm --ulimit nofile=1024:65536 -v "%CD%\tizen:/bp:ro" -v "%CD%\tizen\certificati:/certificates:ro" --entrypoint /bin/bash ghcr.io/georift/install-jellyfin-tizen /bp/installa.sh %TVIP% "%CERTPW%"
+  docker run --rm --ulimit nofile=1024:65536 -v "%CD%\app\samsung:/bp:ro" -v "%CD%\app\samsung\certificati:/certificates:ro" --entrypoint /bin/bash ghcr.io/georift/install-jellyfin-tizen /bp/installa.sh %TVIP% "%CERTPW%"
 )
 echo.
 pause

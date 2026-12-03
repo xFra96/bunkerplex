@@ -64,7 +64,7 @@ Say "Programma pubblicato su $repo." Green
 # ------------------------------------------------------------ 2. app per la TV
 
 if ($ci) {
-    Say 'La release (BunkerPlex.zip e, se e'' cambiato android\, l''app per la TV) la aggiorna GitHub da sola'
+    Say 'La release (BunkerPlex.zip e, se e'' cambiato app\android\, l''app per la TV) la aggiorna GitHub da sola'
     Say "in qualche minuto (avanzamento: https://github.com/$repo/actions)."
 } elseif (Test-Path -LiteralPath $apkFile) {
     $mine = (Get-FileHash -LiteralPath $apkFile -Algorithm SHA256).Hash

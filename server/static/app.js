@@ -996,7 +996,6 @@ if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
 // in cambio del gettone d'accesso (/api/auth/access, intestazione X-BP-Session);
 // video e immagini portano una chiave nel percorso (/k/<chiave>/api/...).
 // I server degli amici si aprono dal proprio server, come prima (src = f<n>).
-// Vedi docs/architettura.md.
 var CENTRAL = !!document.querySelector('meta[name="bp-central"]');
 // profiles: i profili dell'account (GET /profiles, null = non ancora letti o servizio
 // irraggiungibile); pid: il profilo scelto in «Chi guarda?» su questo dispositivo

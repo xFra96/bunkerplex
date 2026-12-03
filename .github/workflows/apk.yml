@@ -1,6 +1,6 @@
 # A ogni push su main pubblica una versione nuova del server BunkerPlex:
 #   - la release v1.0, v1.1, v1.1.1, v2.0... (numero del server, scelto da
-#     .github/versione.py in base a quanto e' cambiato), che resta per sempre:
+#     .github/scripts/versione.py in base a quanto e' cambiato), che resta per sempre:
 #     lo storico di tutti gli aggiornamenti, con le novita' divise per parte e lo zip;
 #   - la release "app-tv", ricreata sull'ultima versione: da li' i server BunkerPlex
 #     prendono gli aggiornamenti e da li' si scarica la prima volta (indirizzi fissi).
@@ -41,24 +41,24 @@ jobs:
           fetch-depth: 0
 
       # Una volta sola: le release vecchie (a data) prendono i numeri nuovi
-      # (tabella in .github/versioni-storiche.json)
+      # (tabella in .github/scripts/versioni-storiche.json)
       - name: Rinumera le versioni vecchie
         env:
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          python3 .github/rinumera.py
+          python3 .github/scripts/rinumera.py
 
       # Numero di versione del server (1.0, 1.1, 1.1.1, 2.0...): sale in base a
       # quanto e' cambiato dall'ultima, o come chiesto con un'etichetta sulla PR
-      # (major/minor/patch; regole in .github/versione.py). Un nuovo giro sullo
+      # (major/minor/patch; regole in .github/scripts/versione.py). Un nuovo giro sullo
       # stesso commit (Run workflow) riusa il suo numero.
       - name: Numero di versione
         id: ver
         run: |
-          python3 .github/versione.py --test > /dev/null
-          ver=$(python3 .github/versione.py server)
+          python3 .github/scripts/versione.py --test > /dev/null
+          ver=$(python3 .github/scripts/versione.py server)
           echo "ver=$ver" >> "$GITHUB_OUTPUT"
           echo "Server: $ver"
 
@@ -131,7 +131,8 @@ jobs:
           rng = [f"{base}..HEAD"] if base else ["-1"]
           shas = git("log", "--no-merges", "--format=%H", *rng).split() or git("log", "-1", "--format=%H").split()
           # Parte del programma toccata da ogni commit (dai file cambiati)
-          areas = [("android/", "TV"), ("server/", "server"), ("cloud/", "account"),
+          areas = [("app/android/", "app Android"), ("app/ios/", "app iOS"), ("app/samsung/", "TV Samsung"),
+                   ("server/", "server"), ("cloud/", "account"),
                    (("Windows/", "macOS/", "strumenti/", "docker-compose", ".env"), "installazione"),
                    (".github/", "pubblicazione")]
           lines = []
