@@ -864,6 +864,17 @@ async function serversPage() {
       '<button class="btn f" data-act="srvdecline" data-arg="' + f.id + '" data-key="srvdec-' + f.id + '">Rifiuta</button>' +
       '<button class="btn primary f" data-act="srvaccept" data-arg="' + f.id + '" data-key="srvacc-' + f.id + '">Accetta</button></div>';
   }).join('');
+  // In locale con un server: il suo indirizzo di casa apre la pagina del server
+  // (di chi e', aggiornamento, cedi il server)
+  var canOpen = !APP || IOS_APP || typeof tvApp.openUrl === 'function';
+  var pages = !canOpen || kids || cache.cEdit ? [] : list.filter(function (s) {
+    return s.online !== false && /^(pc|lan)$/.test(cReach(s)) && cServerPageUrl(s);
+  });
+  var pageLinks = pages.length ? '<div class="srvfoot srvpages">' + pages.map(function (s) {
+    var u = cServerPageUrl(s);
+    return '<button class="authlink f" data-act="csrvpage" data-arg="' + esc(u) + '" data-key="cpage-' + esc(s.sid) + '"' +
+      ' title="' + esc(u.replace(/\/$/, '')) + '">Pagina del server ' + esc(s.name || 'PC') + '</button>';
+  }).join('') + '</div>' : '';
   return { html: authShell('<h1>Cosa guardi oggi?</h1><p class="authsub">Scegli il server' + (u.guest ? '' : ': il tuo e quelli dei tuoi amici') + '</p>' +
     reachLegend(kinds) + req + srvGrid([{ title: u.guest ? 'Server' : 'I tuoi server', cards: mine },
       { title: 'Amici', cards: friends, extra: add }], mine.length + friends.length) +
@@ -1220,9 +1231,10 @@ function cProbe(base, sid, wait) {
 function cLocalCandidates(s) {
   var out = [], a = s.addresses || {};
   if (a.secure_lan) out.push(lanUrl(a.secure_lan));
-  // Indirizzo di casa in http: va nell'app Android (che lo permette); un browser lo blocca subito
+  // Indirizzo di casa in http: nelle app passa dall'app; Chrome lo permette con il
+  // permesso «Accesso alla rete locale» (un browser senza quel permesso lo blocca, e si va online)
   var lan = /^https:\/\/([\d.]+):\d+$/.exec(a.lan || '');
-  if (lan && (APP || LAN_VIA_APP)) out.push(lanUrl('http://' + lan[1] + ':32500'));
+  if (lan) out.push(lanUrl('http://' + lan[1] + ':32500'));
   // Il server su questo stesso PC: solo da un computer (su telefono e TV non c'e')
   if (s.role === 'owner' && !APP && !MOBILE_UA) out.push('http://localhost:32500');
   return out;
@@ -1260,9 +1272,26 @@ function lnaState() {
 function cLocalTry(s, wait) {
   var c = cLocalCandidates(s);
   if (!c.length) return Promise.reject(new Error('nessun indirizzo locale'));
-  return Promise.race([anyOf(c.map(function (b) { return cProbe(b, s.sid, wait); })),
+  var probes = c.map(function (b) { return cProbe(b, s.sid, wait); });
+  var pc = c.indexOf('http://localhost:32500');
+  return Promise.race([anyOf(probes),
     new Promise(function (ok, ko) { setTimeout(function () { ko(new Error('locale non raggiungibile')); }, wait); })])
+    .then(function (base) {
+      // Sul PC del server risponde anche l'IP di casa: si preferisce localhost
+      if (pc < 0 || base === c[pc]) return base;
+      return Promise.race([probes[pc], new Promise(function (ok, ko) { setTimeout(ko, 800); })])
+        .then(function (b) { return b; }, function () { return base; });
+    })
     .then(function (base) { s.local = true; s.localBase = base; s.reach = reachOf(base); return base; });
+}
+
+// La pagina del server (proprieta', aggiornamento, cedi): http://localhost:<porta> dal
+// PC del server, http://<IP di casa>:<porta> dagli altri dispositivi della rete di casa
+function cServerPageUrl(s) {
+  var b = s.localBase || '';
+  if (LAN_VIA_APP && b.indexOf(LAN_VIA_APP) === 0) b = 'http://' + b.slice(LAN_VIA_APP.length);
+  var m = /^http:\/\/([^\/]+)/.exec(b);
+  return m && /^(pc|lan)$/.test(reachOf(b)) ? 'http://' + m[1] + '/' : '';
 }
 
 // Quanto aspettare il locale: con il permesso gia' dato basta poco (o risponde subito
@@ -1433,7 +1462,8 @@ function cSort(list) {
 }
 
 function cLocalProbe(list) {
-  var mine = list.filter(function (s) { return s.role === 'owner' && s.online !== false; });
+  // I tuoi server, e quelli degli amici quando sei nella loro rete (a casa loro)
+  var mine = list.filter(function (s) { return (s.role === 'owner' || s.netLocal) && s.online !== false; });
   return lnaState().then(function (st) {
     cache.lna = st;
     return Promise.all(mine.map(function (s) {
@@ -1694,7 +1724,7 @@ async function cServersPage() {
     (C.error ? '<p class="authnote">' + esc(C.error) + '</p>' : '') + lnaNote + req + welcome +
     srvGrid(ownNone ? [friendsSec] : mineSecs.concat([friendsSec]),
       mine.length + theirs.length + same.reduce(function (n, g) { return n + g.cards.length; }, 0)) +
-    (sent.length ? '<p class="authnote">In attesa di risposta: ' + sent.join(', ') + '</p>' : '') + share +
+    (sent.length ? '<p class="authnote">In attesa di risposta: ' + sent.join(', ') + '</p>' : '') + share + pageLinks +
     '<div class="srvfoot"><button class="authlink f" data-act="crefresh" data-key="crefresh">Aggiorna l\'elenco</button>' +
     (TVLOGIN ? '' : '<a class="authlink f" href="#/tv" data-key="ctvlink">Collega una TV</a>') +
     (TVLOGIN || kids ? '' : '<a class="authlink f" href="#/nuovo-server" data-key="cnewsrv">Aggiungi il tuo server</a>') +
@@ -3085,6 +3115,11 @@ function cActions() {
         cSave();
         render();
       } catch (e) { toast(e.message); }
+    },
+    csrvpage: function (arg) {
+      if (!/^http:\/\/[^\/]+\/$/.test(arg || '')) return;
+      if (APP || IOS_APP) openOutside(arg);
+      else window.open(arg, '_blank', 'noopener');
     },
     cpick: async function (arg) {
       var s = (C.list || [])[Number(arg)];
