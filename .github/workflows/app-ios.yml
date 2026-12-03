@@ -1,16 +1,11 @@
 # App per iPhone e iPad (app/ios/): release e versione sue (tag ios-v1.0, ios-v1.1...),
-# indipendenti da server e app Android. A ogni push su main che tocca app/ios/ compila
+# indipendenti da server e app Android. Avviato a mano quando serve, compila
 # su un Mac di GitHub e pubblica BunkerPlex.ipa. L'IPA non e' firmato: lo firma chi
 # lo installa (Sideloadly o AltStore con un Apple ID).
 
 name: Pubblica l'app iOS
 
 on:
-  push:
-    branches: [main]
-    paths: ["app/ios/**", ".github/workflows/app-ios.yml"]
-  pull_request:
-    paths: ["app/ios/**", ".github/workflows/app-ios.yml"]
   workflow_dispatch:
 
 permissions:

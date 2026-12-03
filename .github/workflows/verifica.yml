@@ -1,13 +1,12 @@
-# Su ogni pull request che tocca l'app Android: controlla che compili, prima
-# di unirla in main (dove la compilazione vera pubblica la release).
+# Avviato a mano sul branch di una pull request che tocca l'app Android: controlla
+# che compili, prima di unirla in main (dove la compilazione vera pubblica la release).
 # Compila la versione di prova (debug), firmata con una chiave usa e getta: non
 # serve la chiave vera e non si pubblica niente.
 
 name: Verifica app Android
 
 on:
-  pull_request:
-    paths: ["app/android/**", ".github/workflows/verifica.yml"]
+  workflow_dispatch:
 
 permissions:
   contents: read
