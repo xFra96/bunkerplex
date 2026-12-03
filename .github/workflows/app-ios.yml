@@ -59,7 +59,8 @@ jobs:
           path: app/ios/BunkerPlex.ipa
 
       - name: Pubblica la release
-        if: github.event_name != 'pull_request' && steps.ver.outputs.ver != ''
+        # Solo da main: avviato su un altro ramo compila e basta (per provare)
+        if: github.ref == 'refs/heads/main' && steps.ver.outputs.ver != ''
         run: |
           ver=${{ steps.ver.outputs.ver }}
           # Il tag prima, con git (come l'app Android): creato da gh release l'API lo rifiuta

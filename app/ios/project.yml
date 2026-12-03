@@ -23,6 +23,7 @@ targets:
     dependencies:
       - sdk: SafariServices.framework
       - sdk: WebKit.framework
+      - sdk: LocalAuthentication.framework
     info:
       path: BunkerPlex/Info.plist
       properties:
@@ -45,6 +46,7 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         UIBackgroundModes: [audio]
+        NSFaceIDUsageDescription: Sblocca BunkerPlex con Face ID.
         NSLocalNetworkUsageDescription: BunkerPlex si collega al PC con i tuoi film sulla rete di casa.
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true

@@ -2,17 +2,18 @@ import SafariServices
 import UIKit
 import WebKit
 
-/// La PWA di BunkerPlex (servita dal servizio account) dentro l'app: accesso con
-/// l'account, scelta del server, video in HLS col player di iOS (AirPlay e
-/// picture-in-picture). Google e i collegamenti esterni si aprono in Safari:
-/// Google non accetta l'accesso dentro un'app. La pagina parla con l'app con
-/// window.webkit.messageHandlers.bpios ({open: url}).
+/// La PWA di BunkerPlex dentro l'app, come l'app Android: accesso con l'account,
+/// scelta del server, in casa il server in http (vedi AppScheme), video in HLS col
+/// player di iOS (AirPlay e picture-in-picture), sblocco con Face ID. Google e i
+/// collegamenti esterni si aprono in Safari: Google non accetta l'accesso dentro un'app.
+/// La pagina parla con l'app con window.BunkerPlexIOS (Bridge.js qui sotto), sopra
+/// window.webkit.messageHandlers.bpios.
 final class MainController: UIViewController, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate {
-
-    static let cloud = URL(string: "https://bunkerplex-account.bunkerplex.workers.dev/")!
 
     private var web: WKWebView!
     private var failed = false
+    private lazy var bio = BioLock(host: self)
+    private let scheme = AppScheme()
 
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
 
@@ -31,7 +32,10 @@ final class MainController: UIViewController, WKScriptMessageHandler, WKNavigati
         if #available(iOS 15.4, *) {
             cfg.preferences.isElementFullscreenEnabled = true
         }
+        cfg.setURLSchemeHandler(scheme, forURLScheme: AppUrl.scheme)
         cfg.userContentController.add(WeakHandler(self), name: "bpios")
+        cfg.userContentController.addUserScript(WKUserScript(source: Self.bridgeJS, injectionTime: .atDocumentStart,
+                                                             forMainFrameOnly: true))
 
         web = WKWebView(frame: .zero, configuration: cfg)
         web.isOpaque = false
@@ -52,25 +56,84 @@ final class MainController: UIViewController, WKScriptMessageHandler, WKNavigati
 
         NotificationCenter.default.addObserver(self, selector: #selector(foreground),
                                                name: UIApplication.willEnterForegroundNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(background),
+                                               name: UIApplication.didEnterBackgroundNotification, object: nil)
         home()
+    }
+
+    private var shown = false
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if !shown {
+            shown = true
+            bio.appeared()
+        }
     }
 
     private func home() {
         failed = false
-        web.load(URLRequest(url: Self.cloud))
+        web.load(URLRequest(url: URL(string: AppUrl.root)!))
     }
 
     /// Tornando nell'app dopo un errore di rete (es. si era senza Internet) si riprova.
     @objc private func foreground() {
+        bio.foreground()
         if failed { home() }
     }
+
+    @objc private func background() { bio.background() }
+
+    /// window.BunkerPlexIOS: solo sulle pagine dell'app (bunkerplex://app), mai su un sito esterno.
+    private static let bridgeJS = """
+    (function () {
+      if (location.protocol !== 'bunkerplex:') return;
+      var post = function (m) { window.webkit.messageHandlers.bpios.postMessage(m); };
+      window.BunkerPlexIOS = {
+        openUrl: function (u) { post({ open: String(u) }); },
+        lanFetchAsync: function (id, method, url, headers, body) {
+          post({ fetch: { id: String(id), method: String(method), url: String(url),
+            headers: String(headers || ''), body: body == null ? null : String(body) } });
+        },
+        bioState: function () { return window.__bpBio || 'none'; },
+        bioSet: function (on) { post({ bio: !!on }); }
+      };
+    })();
+    """
+
+    private func js(_ code: String) {
+        web.evaluateJavaScript(code, completionHandler: nil)
+    }
+
+    private func quote(_ s: String) -> String {
+        let d = (try? JSONSerialization.data(withJSONObject: [s])) ?? Data("[\"\"]".utf8)
+        let a = String(data: d, encoding: .utf8) ?? "[\"\"]"
+        return String(a.dropFirst().dropLast())
+    }
+
+    /// Lo stato dello sblocco, letto dalla pagina in modo sincrono come su Android.
+    private func pushBio() { js("window.__bpBio=\(quote(bio.state))") }
 
     // ---- Messaggi dalla pagina
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let body = message.body as? [String: Any] else { return }
-        if let s = body["open"] as? String, let url = URL(string: s) { openOutside(url) }
-        if body["retry"] != nil { home() }
+        if body["retry"] != nil { return home() }
+        // Il resto solo dalle pagine dell'app
+        guard message.frameInfo.isMainFrame, message.frameInfo.securityOrigin.protocol == AppUrl.scheme else { return }
+        if let s = body["open"] as? String, let url = URL(string: s), url.scheme == "https" { openOutside(url) }
+        if let f = body["fetch"] as? [String: Any], let id = Int64(f["id"] as? String ?? "") {
+            Bridge.fetch(method: f["method"] as? String ?? "GET", url: f["url"] as? String ?? "",
+                         headers: f["headers"] as? String ?? "", body: f["body"] as? String) { out in
+                DispatchQueue.main.async { self.js("window.bpLanDone&&bpLanDone(\(id),\(self.quote(out)))") }
+            }
+        }
+        if let on = body["bio"] as? Bool {
+            bio.set(on) { st in
+                self.pushBio()
+                self.js("window.fpBio&&fpBio(\(self.quote(st)))")
+            }
+        }
     }
 
     /// Fuori dall'app: le pagine web in Safari (dentro l'app, si torna con «Fine»),
@@ -90,11 +153,8 @@ final class MainController: UIViewController, WKScriptMessageHandler, WKNavigati
 
     // ---- Navigazione
 
-    /// Google non vuole l'accesso dentro le app: se la pagina ci va, si apre Safari.
-    private func isExternal(_ url: URL) -> Bool {
-        guard let host = url.host?.lowercased() else { return false }
-        return host == "google.com" || host.hasSuffix(".google.com") || host.hasSuffix(".googleusercontent.com")
-            || host == "apple.com" || host.hasSuffix(".apple.com")
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        pushBio()
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
@@ -102,12 +162,13 @@ final class MainController: UIViewController, WKScriptMessageHandler, WKNavigati
         guard let url = action.request.url, let scheme = url.scheme?.lowercased() else {
             return decisionHandler(.allow)
         }
-        if ["about", "data", "blob"].contains(scheme) { return decisionHandler(.allow) }
+        if ["about", "data", "blob", AppUrl.scheme].contains(scheme) { return decisionHandler(.allow) }
         if scheme != "http" && scheme != "https" {
             openOutside(url)
             return decisionHandler(.cancel)
         }
-        if action.targetFrame?.isMainFrame != false && isExternal(url) {
+        // La pagina vive su bunkerplex://app: un sito in http(s) aperto al posto suo va in Safari
+        if action.targetFrame?.isMainFrame != false {
             openOutside(url)
             return decisionHandler(.cancel)
         }

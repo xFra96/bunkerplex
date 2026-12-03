@@ -16,16 +16,28 @@ var APP = !!tvApp;                   // dentro l'app Android (TV o telefono): vi
 // L'app sa dire se gira su un televisore. Una versione vecchia non lo sa: allora vale come TV.
 var PHONE_APP = APP && typeof tvApp.isTv === 'function' && !callSafe(function () { return tvApp.isTv(); });
 var TV = APP && !PHONE_APP;          // true dentro l'app su Android TV
+// L'app per iPhone e iPad (app/ios): la pagina gira dentro l'app all'indirizzo
+// bunkerplex://app/ (il servizio passa dall'app), e l'app le da' window.BunkerPlexIOS.
+// Il video resta quello del browser (HLS): niente player nativo, a differenza di Android.
+var iosApp = !APP && window.BunkerPlexIOS || null;
+var IOS_APP = !!iosApp;
 // Dentro l'app Android la pagina https dell'account non puo' chiedere niente in http al
 // server di casa (i WebView recenti lo bloccano come contenuto misto): chiede allora
 // <questa pagina>/__lan/<ip:porta>/..., e l'app lo gira in http al server (LanProxy.kt).
 // Le GET le prende l'app da sola; le altre passano dal ponte lanFetchAsync (lanFetch nelle
 // app di prima: e' sincrono, la pagina resta ferma finche' il server non risponde).
-var LAN_VIA_APP = APP && typeof tvApp.lanFetch === 'function' && location.protocol === 'https:'
-  ? location.origin + '/__lan/' : '';
+// Sull'iPhone e' lo stesso, con l'app iOS al posto di LanProxy.kt.
+var lanBridge = IOS_APP ? iosApp : tvApp;
+var LAN_VIA_APP = (APP && typeof tvApp.lanFetch === 'function' && location.protocol === 'https:') ||
+  (IOS_APP && location.protocol === 'bunkerplex:')
+  ? location.protocol + '//' + location.host + '/__lan/' : '';
 function lanUrl(u) {
   var m = LAN_VIA_APP && /^http:\/\/((?:10|127|192\.168|172\.(?:1[6-9]|2\d|3[01]))(?:\.\d{1,3}){2,3}:\d{2,5}(?:\/.*)?)$/.exec(u || '');
-  return m ? LAN_VIA_APP + m[1] : u;
+  if (m) return LAN_VIA_APP + m[1];
+  // Sull'iPhone anche i server in https passano dall'app (<pagina>/__net/<host>/...):
+  // stessa origine della pagina, quindi niente CORS e il video arriva come il resto
+  var n = IOS_APP && LAN_VIA_APP && /^https:\/\/([^\/?#]+(?:[\/?#].*)?)$/.exec(u || '');
+  return n ? LAN_VIA_APP.replace(/__lan\/$/, '__net/') + n[1] : u;
 }
 if (LAN_VIA_APP) {
   (function () {
@@ -38,7 +50,10 @@ if (LAN_VIA_APP) {
     window.fetch = function (input, opt) {
       var url = typeof input === 'string' ? input : '';
       var method = ((opt && opt.method) || 'GET').toUpperCase();
-      if (url.indexOf(LAN_VIA_APP) !== 0 || method === 'GET' || method === 'HEAD') return real(input, opt);
+      // Sull'iPhone anche le richieste al servizio con un corpo (POST...) passano dall'app
+      if (IOS_APP && /^\/[^\/]/.test(url)) url = location.protocol + '//' + location.host + url;
+      var mine = url.indexOf(LAN_VIA_APP) === 0 || (IOS_APP && url.indexOf(location.protocol + '//' + location.host + '/') === 0);
+      if (!mine || method === 'GET' || method === 'HEAD') return real(input, opt);
       var h = {};
       var src = opt && opt.headers;
       if (src && typeof src.forEach === 'function' && !Array.isArray(src)) src.forEach(function (v, k) { h[k] = v; });
@@ -52,10 +67,10 @@ if (LAN_VIA_APP) {
           var empty = r.status === 204 || r.status === 304;
           ok(new Response(empty ? null : (r.body || ''), { status: r.status, headers: r.headers || {} }));
         }
-        if (typeof tvApp.lanFetchAsync === 'function') {
+        if (typeof lanBridge.lanFetchAsync === 'function') {
           var id = Math.floor(Math.random() * 1e8);
           waiting[id] = done;
-          try { tvApp.lanFetchAsync(String(id), method, url, JSON.stringify(h), body); }
+          try { lanBridge.lanFetchAsync(String(id), method, url, JSON.stringify(h), body); }
           catch (e) { delete waiting[id]; ko(new TypeError('Failed to fetch')); }
           return;
         }
@@ -75,11 +90,9 @@ var SMART_TV = !APP && (/Tizen|Web0S|webOS|NetCast|HbbTV|VIDAA|SmartTV|SMART-TV/
 // Dentro l'app per le TV Samsung (tizen/): la pagina sta in una cornice dell'app, che le
 // passa i tasti arrivati a lei e si chiude quando qui si preme Indietro dalla Home
 var TV_WRAP = window.parent !== window && SMART_TV;
-// Dentro l'app per iPhone e iPad (ios/): la pagina e' quella del browser, video in HLS
-// compresi; l'app apre fuori (Safari) solo Google e i collegamenti esterni
-var IOS_APP = !APP && !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.bpios);
+// Fuori dall'app (Google non accetta l'accesso dentro le app): browser del telefono
 function openOutside(url) {
-  if (IOS_APP) window.webkit.messageHandlers.bpios.postMessage({ open: String(url) });
+  if (IOS_APP) iosApp.openUrl(String(url));
   else tvApp.openUrl(url);
 }
 var kb = TV;                         // l'ultimo comando e' arrivato da tasti/telecomando
@@ -570,6 +583,8 @@ function reachOf(url) {
   var host = '';
   if (!url) return '';            // PWA centrale prima di aprire un server
   if (LAN_VIA_APP && url.indexOf(LAN_VIA_APP) === 0) url = 'http://' + url.slice(LAN_VIA_APP.length);
+  var net = LAN_VIA_APP.replace(/__lan\/$/, '__net/');
+  if (LAN_VIA_APP && url.indexOf(net) === 0) url = 'https://' + url.slice(net.length);
   try { host = new URL(url, location.href).hostname.toLowerCase().replace(/^\[|\]$/g, ''); } catch (e) { return ''; }
   if (!host) return '';
   if (host === 'localhost' || /\.localhost$/.test(host) || /^127\./.test(host) || host === '::1') return 'pc';
@@ -1204,10 +1219,10 @@ function cProbe(base, sid, wait) {
 // poi Internet. In locale e' piu' veloce e va anche senza Internet.
 function cLocalCandidates(s) {
   var out = [], a = s.addresses || {};
-  if (a.secure_lan) out.push(a.secure_lan);
+  if (a.secure_lan) out.push(lanUrl(a.secure_lan));
   // Indirizzo di casa in http: va nell'app Android (che lo permette); un browser lo blocca subito
   var lan = /^https:\/\/([\d.]+):\d+$/.exec(a.lan || '');
-  if (lan && APP) out.push(lanUrl('http://' + lan[1] + ':32500'));
+  if (lan && (APP || LAN_VIA_APP)) out.push(lanUrl('http://' + lan[1] + ':32500'));
   // Il server su questo stesso PC: solo da un computer (su telefono e TV non c'e')
   if (s.role === 'owner' && !APP && !MOBILE_UA) out.push('http://localhost:32500');
   return out;
@@ -1215,7 +1230,7 @@ function cLocalCandidates(s) {
 
 function cCandidates(s) {
   var out = cLocalCandidates(s);
-  if (s.addresses && s.addresses.public) out.push(s.addresses.public);
+  if (s.addresses && s.addresses.public) out.push(lanUrl(s.addresses.public));
   return out;
 }
 
@@ -1332,7 +1347,7 @@ async function cOpen(s) {
   }
   try {
     if (!base) {
-      var pub = host.addresses && host.addresses.public;
+      var pub = lanUrl(host.addresses && host.addresses.public);
       if (!pub) throw new Error('nessun indirizzo');
       base = await cProbe(pub, host.sid);
     }
@@ -2768,7 +2783,7 @@ function secActions() {
       setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
     },
     bioset: function (arg) {
-      try { tvApp.bioSet(arg === '1' || arg === 1); } catch (e) { toast('Aggiorna l\'app per usare l\'impronta'); }
+      try { (IOS_APP ? iosApp : tvApp).bioSet(arg === '1' || arg === 1); } catch (e) { toast('Aggiorna l\'app per usare l\'impronta'); }
     },
     secdone: function () { var st = secState(); st.codes = null; st.mode = ''; secLoad(); }
   };
@@ -2781,12 +2796,23 @@ function secActions() {
 // none (il telefono non ha blocco schermo). Accenderlo chiede subito lo sblocco: la
 // risposta arriva in window.fpBio(stato).
 function bioPanel() {
+  if (IOS_APP) return iosBioPanel();
   if (!PHONE_APP || typeof tvApp.bioState !== 'function') return '';
   var st = tvCall('bioState');
   return '<h2 style="margin-top:1.2rem">Sblocco dell\'app</h2>' +
     (st === 'none' ? '<p class="kvnote">Per usare impronta o volto, prima imposta un blocco schermo (impronta, volto o PIN) nelle impostazioni del telefono.</p>'
       : swRow('Sblocca con impronta o volto', st === 'on', 'data-act="bioset" data-arg="' + (st === 'on' ? 0 : 1) + '" data-key="bioset"',
         'All\'apertura di BunkerPlex il telefono chiede impronta, volto o PIN. Vale solo su questo telefono.'));
+}
+
+// Sull'iPhone e iPad: Face ID, Touch ID o il codice
+function iosBioPanel() {
+  var st = String(callSafe(function () { return iosApp.bioState(); }) || 'none');
+  var what = /iPad/.test(navigator.userAgent) ? 'iPad' : 'iPhone';
+  return '<h2 style="margin-top:1.2rem">Sblocco dell\'app</h2>' +
+    (st === 'none' ? '<p class="kvnote">Per usare Face ID o Touch ID, prima imposta un codice nelle impostazioni dell\'' + what + '.</p>'
+      : swRow('Sblocca con Face ID o Touch ID', st === 'on', 'data-act="bioset" data-arg="' + (st === 'on' ? 0 : 1) + '" data-key="bioset"',
+        'All\'apertura di BunkerPlex l\'' + what + ' chiede Face ID, Touch ID o il codice. Vale solo su questo ' + what + '.'));
 }
 
 window.fpBio = function (st) {
