@@ -11592,13 +11592,13 @@ function activityRows(st) {
   var notes = noteRows(unseenNotes(st), 'note-');
   var news = noticeRows(st.news.filter(function (n) { return !n.read; }), 'actn-');
   var todo = notes || news;
-  return '<div class="sheet actsheet" role="dialog" aria-label="Attività e notifiche"><h3>Attività</h3>' +
+  return '<div class="sheet actsheet" role="dialog" aria-label="Attività e notifiche"><h3>Attività</h3><div class="actbody">' +
     (ops ? '<div class="actgroup"><h4>In corso</h4>' + ops + '</div>' : '') +
     '<div class="actgroup"><h4>Da leggere</h4>' +
       (todo ? '<button class="actrow f allread" data-act="noticeall" data-key="nall"><span class="acttxt"><b>Segna tutte come lette</b></span></button>' + notes + news
         : '<p class="actempty">Niente da leggere.</p>') + '</div>' +
     '<div class="actgroup"><button class="actrow f" data-act="actgo" data-arg="#/notifiche" data-key="nallpage"><span class="acttxt"><b>Vedi tutte</b>' +
-      '<small>Le notifiche lette e non lette</small></span>' + CHEVRON + '</button></div></div>';
+      '<small>Le notifiche lette e non lette</small></span>' + CHEVRON + '</button></div></div></div>';
 }
 
 // I doppioni: lo stesso film o episodio in piu' file. Una copia si sposta nel
@@ -11704,12 +11704,12 @@ function friendsNowRows() {
         now + (libsHtml || (fr.quiet ? '' : '<p class="actempty">Nessuna raccolta condivisa.</p>')) + '</div>';
     }).join('');
   }
-  return '<div class="sheet actsheet" role="dialog" aria-label="Amici"><h3>Amici</h3>' +
+  return '<div class="sheet actsheet" role="dialog" aria-label="Amici"><h3>Amici</h3><div class="actbody">' +
     (on.length ? '<div class="actgroup"><h4>Online</h4>' + rows(on, false) + '</div>' : '') +
     (off.length ? '<div class="actgroup"><h4>Offline</h4>' + rows(off, true) + '</div>' : '') +
     (on.length || off.length ? '' : '<p class="actempty">Nessun amico, per ora. Aggiungine uno per vedere le sue raccolte.</p>') +
     '<div class="actgroup"><button class="actrow f" data-act="actgo" data-arg="#/settings/friends" data-key="frnow-add">' +
-    '<span class="acttxt"><b>Aggiungi un amico</b><small>Con il nome del suo account, in Impostazioni → Amici</small></span>' + CHEVRON + '</button></div></div>';
+    '<span class="acttxt"><b>Aggiungi un amico</b><small>Con il nome del suo account, in Impostazioni → Amici</small></span>' + CHEVRON + '</button></div></div></div>';
 }
 
 // Il server su cui stai guardando: un pulsante a se', accanto agli amici, che porta alla scelta

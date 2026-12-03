@@ -1025,7 +1025,9 @@ html.tv #activity { right: calc(var(--pad) + 5.4rem); top: 1.05rem; }
 
 #modal.corner { align-items: flex-start; justify-content: flex-end; padding: 3.7rem var(--pad) 0; background: #03050466; }
 html.tv #modal.corner { padding-right: calc(var(--pad) + 5.4rem); }
-.actsheet { width: 27rem; padding-bottom: .7rem; }
+.actsheet { width: 27rem; padding-bottom: .7rem; max-height: calc(100vh - 4.6rem); max-height: calc(100dvh - 4.6rem); }
+/* Tante notifiche: il titolo resta fermo, l'elenco sotto scorre (rotella, dito, telecomando) */
+.actbody { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-y; }
 .actsheet h3 { padding-bottom: .5rem; }
 .actgroup h4 { margin: .4rem 1.7rem .3rem; color: var(--ink2); font-size: .9rem; font-weight: 600; }
 .actrow { display: flex; align-items: flex-start; gap: .8rem; width: calc(100% - 1.4rem); margin: 0 .7rem; padding: .75rem 1rem; border-radius: var(--r); text-align: left; }
