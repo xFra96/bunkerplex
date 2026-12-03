@@ -1,0 +1,196 @@
+"""Telecomando di «Guarda su»: lingue, sottotitoli, volume, episodio dopo.
+Avvio (da server/): python -m unittest tests.test_cast"""
+import asyncio
+import os
+import tempfile
+import unittest
+
+os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
+import cast  # noqa: E402
+
+
+class FakeTv:
+    kind = "dlna"
+
+    def __init__(self):
+        self.id, self.name, self.model, self.ip, self.udn = "dlna-1", "TV", "", "", ""
+        self.loads, self.vol = [], 30
+
+    def label(self):
+        return "TV"
+
+    def load(self, url, media, start):
+        self.loads.append((url, dict(media), start))
+
+    def status(self):
+        return "playing", 10.0, 100.0
+
+    def volume(self, delta):
+        self.vol += delta
+        return self.vol
+
+    def stop(self):
+        pass
+
+    def close(self):
+        pass
+
+
+def media(user, item, kind, audio=0, hint=None):
+    plan = {"mode": "direct"} if not audio else {"mode": "transcode", "vcopy": 1, "aout": "ac3", "audio": audio}
+    return {"title": f"T{item}", "duration": 100, "mime": "video/mp4", "ext": ".mkv", "seekable": not audio,
+            "plan": plan, "resume": 0, "audios": ["Italiano", "English"],
+            "subs": ["English", "Italiano"] if item == 2 else ["Italiano", "English"]}
+
+
+class Telecomando(unittest.TestCase):
+    def setUp(self):
+        cast.setup(lambda: "192.168.1.5", media, lambda *a: False, lambda u, i: 2)
+        cast._sessions.clear()
+        self.tv = FakeTv()
+        cast._devices.clear()
+        cast._devices[self.tv.id] = self.tv
+        self.user = {"id": 1}
+
+    def tearDown(self):
+        for s in list(cast._sessions.values()):
+            s.ended = True
+            s.wake.set()
+        cast._sessions.clear()
+
+    def test_lingue_e_sottotitoli(self):
+        s = cast.start(self.user, self.tv.id, 1, at=0)
+        self.assertEqual(s["audios"], ["Italiano", "English"])
+        self.assertEqual(s["sub"], -1)
+        # Sottotitoli: il video riparte con la traccia di testo (SRT per le TV DLNA)
+        r = cast.control(1, self.tv.id, "sub", 0)
+        self.assertEqual(r["sub"], 0)
+        self.assertTrue(self.tv.loads[-1][1]["sub_url"].endswith("/sub/0/0/sub.srt"))
+        # Seconda lingua: si converte l'audio, dal punto in cui era
+        cast._sessions[self.tv.id].position = 42
+        r = cast.control(1, self.tv.id, "audio", 1)
+        self.assertEqual(r["audio"], 1)
+        url = self.tv.loads[-1][0]
+        self.assertIn("/42/video", url)
+        self.assertTrue(self.tv.loads[-1][1]["sub_url"].endswith("/sub/0/42/sub.srt"))
+        self.assertEqual(cast.ticket(cast._sessions[self.tv.id].ticket)["plan"]["audio"], 1)
+
+    def test_volume(self):
+        cast.start(self.user, self.tv.id, 1, at=0)
+        self.assertEqual(cast.control(1, self.tv.id, "volume", 10)["volume"], 40)
+
+    def test_episodio_dopo_tiene_le_scelte(self):
+        cast.start(self.user, self.tv.id, 1, at=0)
+        cast.control(1, self.tv.id, "sub", 0)          # Italiano
+        r = cast.control(1, self.tv.id, "next")
+        self.assertEqual(r["item"], 2)
+        self.assertEqual(r["sub"], 1)                   # Italiano, che qui e' il secondo
+
+    def test_tv_con_app(self):
+        tv = cast.AppTv("abc", "Salotto")
+        tv.seen = __import__("time").time()
+        cast._devices[tv.id] = tv
+        asyncio.run(cast.app_poll({"id": "abc", "name": "Salotto", "source": "player", "state": "playing",
+                                   "item": 1, "audios": ["ITA", "ENG"], "audio": 1, "subs": ["ITA"], "sub": -1,
+                                   "volume": 7, "wait": 0}))
+        cast.start(self.user, tv.id, 1, at=0)
+        r = cast.control(1, tv.id, "sub", 0)
+        self.assertEqual(r["audios"], ["ITA", "ENG"])
+        self.assertEqual(r["volume"], 7)
+        cast.control(1, tv.id, "volume", -5)
+        self.assertEqual([c["cmd"] for c in tv.queue], ["load", "sub", "volume"])
+
+
+class SempreApp(unittest.TestCase):
+    """La TV con l'app: una voce sola, si usa l'app (aperta da qui se chiusa), ci si aggancia."""
+
+    def setUp(self):
+        cast._devices.clear()
+        cast._sessions.clear()
+        cast._app_ips.clear()
+        self.cc = FakeTv()
+        self.cc.id, self.cc.kind, self.cc.ip, self.cc.name = "cast-9", "chromecast", "192.168.1.9", "Salotto"
+        cast._devices[self.cc.id] = self.cc
+        self.launched = []
+        cast.setup(lambda: "192.168.1.5", media, lambda *a: False, lambda u, i: 0, self.launch)
+        self.user = {"id": 1}
+
+    def tearDown(self):
+        for s in list(cast._sessions.values()):
+            s.ended = True
+            s.wake.set()
+        cast._sessions.clear()
+
+    def poll(self, **kw):
+        body = {"id": "tv1", "name": "TV", "source": "player", "wait": 0}
+        body.update(kw)
+        asyncio.run(cast.app_poll(body, ip="192.168.1.9"))
+
+    def launch(self, ip):
+        self.launched.append(ip)
+        self.poll(source="web", state="idle")
+        return True
+
+    def test_una_voce_sola(self):
+        self.poll(source="web", state="idle")
+        devs = cast.devices()
+        self.assertEqual([(d["id"], d["name"], d["kind"]) for d in devs], [("app-tv1", "Salotto", "app")])
+
+    def test_app_chiusa_si_apre(self):
+        cast._app_ips.add("192.168.1.9")
+        self.assertEqual(cast.devices()[0]["label"], "App BunkerPlex · si apre da sola")
+        r = cast.start(self.user, "cast-9", 1, at=0)
+        self.assertEqual(self.launched, ["192.168.1.9"])
+        self.assertEqual(r["device"], "app-tv1")
+        self.assertEqual(self.cc.loads, [])           # niente cast classico
+
+    def test_senza_app_cast_classico(self):
+        r = cast.start(self.user, "cast-9", 1, at=0)
+        self.assertEqual(r["device"], "cast-9")
+        self.assertEqual(self.launched, [])
+
+    def test_aggancio(self):
+        self.poll(state="paused", item=7, position=300, duration=1000, title="Dune")
+        r = cast.attach(self.user, "cast-9")
+        self.assertEqual((r["device"], r["item"], r["state"], r["position"]), ("app-tv1", 7, "paused", 300))
+        self.assertEqual(cast.attach(self.user, "app-tv1")["device"], "app-tv1")     # gia' agganciato
+        self.assertEqual(cast.control(1, "app-tv1", "play")["device"], "app-tv1")
+
+    def test_collegandosi_si_apre(self):
+        cast._app_ips.add("192.168.1.9")
+        self.assertIsNone(cast.attach(self.user, "cast-9", wake=True))
+        self.assertEqual(self.launched, ["192.168.1.9"])
+        self.assertEqual(cast.device_for("cast-9")["id"], "app-tv1")
+
+    def test_in_secondo_piano(self):
+        self.poll(source="web", state="idle")
+        self.assertTrue(cast._devices["app-tv1"].online)
+        self.poll(source="web", state="gone")
+        self.assertFalse(cast._devices["app-tv1"].online)
+        self.assertEqual(cast.devices()[0]["id"], "cast-9")
+
+    def test_icona_solo_con_tv(self):
+        cast._scan["at"], cast._scan["running"] = __import__("time").time(), False
+        self.assertTrue(cast.available())             # il Chromecast del salotto
+        cast._devices.clear()
+        self.assertFalse(cast.available())
+
+    def test_telefoni_collegati(self):
+        self.poll(source="web", state="idle")
+        cast.note_remote("cast-9", "tel-a")           # dal Chromecast: conta sulla TV con l'app
+        cast.note_remote("app-tv1", "tel-b")
+        cast.note_remote("app-tv1", "tel-b")
+        self.assertEqual(cast.remotes("app-tv1"), 2)
+        cast.note_remote("app-tv1", "tel-a", bye=True)
+        self.assertEqual(cast.remotes("app-tv1"), 1)
+        cast._remotes["app-tv1"]["tel-b"] -= cast.REMOTE_TTL + 1
+        self.assertEqual(cast.remotes("app-tv1"), 0)
+
+    def test_rete_di_docker(self):
+        self.assertFalse(cast.same_lan("172.19.0.1", "192.168.1.72"))
+        self.assertFalse(cast.same_lan("192.168.1.72", "192.168.1.72"))
+        self.assertTrue(cast.same_lan("192.168.1.41", "192.168.1.72"))
+
+
+if __name__ == "__main__":
+    unittest.main()

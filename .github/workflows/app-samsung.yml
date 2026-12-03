@@ -1,11 +1,11 @@
-# App per le TV Samsung (tizen/): compila e firma BunkerPlex.wgt e lo mette nella
+# App per le TV Samsung (app/samsung/): compila e firma BunkerPlex.wgt e lo mette nella
 # release fissa «samsung-tv» (sempre la stessa: l'app e' una cornice attorno alla PWA
 # centrale, cambia di rado; i contenuti arrivano sempre nuovi dal servizio).
 #
 # Firma: certificato d'autore di BunkerPlex + distributore generico di Tizen, quello
 # che le TV in Modalita' sviluppatore accettano (fino ai modelli 2023 circa). Le TV piu'
 # nuove vogliono un certificato Samsung legato alla TV: lo si aggiunge al momento di
-# installare (vedi tizen/LEGGIMI.md e strumenti/sviluppo/Installa su TV Samsung.bat).
+# installare (vedi app/samsung/LEGGIMI.md e strumenti/sviluppo/Installa su TV Samsung.bat).
 #
 # Gli strumenti Tizen sono quelli dell'immagine Docker di install-jellyfin-tizen, la
 # stessa dell'installazione (bloccata a una versione provata). Tizen Studio 5.6 sul
@@ -16,11 +16,11 @@
 #   TIZEN_AUTHOR_P12_B64  (il file .p12 in base64)
 #   TIZEN_AUTHOR_PASSWORD (la sua password)
 # Il certificato vale fino al 2027-01-01, come la «Tizen Developers CA» che lo firma:
-# poi va rifatto (vedi tizen/LEGGIMI.md).
+# poi va rifatto (vedi app/samsung/LEGGIMI.md).
 #
 # Le TV che rifiutano il certificato generico (le piu' nuove) vogliono autore e
 # distributore firmati da Samsung, col distributore che elenca le TV (DUID). Il lavoro
-# «samsung» li chiede a Samsung (tizen/certificato_samsung.py) e pubblica
+# «samsung» li chiede a Samsung (app/samsung/certificato_samsung.py) e pubblica
 # BunkerPlex-samsung-cert.wgt nella stessa release:
 #   - il telefono che installa manda il DUID della TV al servizio account;
 #   - chi amministra entra una volta nell'account Samsung dal telefono (il gettone
@@ -35,7 +35,7 @@ name: Pubblica l'app per TV Samsung
 on:
   push:
     branches: [main]
-    paths: ["tizen/**", ".github/workflows/app-samsung.yml"]
+    paths: ["app/samsung/**", ".github/workflows/app-samsung.yml"]
   workflow_dispatch:
   schedule:
     - cron: "*/5 * * * *"
@@ -90,12 +90,12 @@ jobs:
 
       - name: Pubblica
         run: |
-          ver=$(python3 -c "import xml.etree.ElementTree as E; print(E.parse('tizen/config.xml').getroot().get('version'))")
+          ver=$(python3 -c "import xml.etree.ElementTree as E; print(E.parse('app/samsung/config.xml').getroot().get('version'))")
           printf '{"version": "%s", "commit": "%s"}\n' "$ver" "${GITHUB_SHA::7}" > out/BunkerPlex-samsung.json
           {
             echo "**BunkerPlex per TV Samsung** ($ver, ${GITHUB_SHA::7})"
             echo
-            echo "BunkerPlex.wgt si installa con la TV in Modalità sviluppatore: vedi tizen/LEGGIMI.md."
+            echo "BunkerPlex.wgt si installa con la TV in Modalità sviluppatore: vedi app/samsung/LEGGIMI.md."
             echo "Non serve per usare BunkerPlex su Samsung: basta il browser della TV (Internet)."
           } > notes.md
           if gh release view samsung-tv > /dev/null 2>&1; then
@@ -155,7 +155,7 @@ jobs:
         run: |
           umask 077
           set +e
-          python3 tizen/certificato_samsung.py "$MODE" "$RUNNER_TEMP/job.json" "$RUNNER_TEMP/cert"
+          python3 app/samsung/certificato_samsung.py "$MODE" "$RUNNER_TEMP/job.json" "$RUNNER_TEMP/cert"
           code=$?
           set -e
           if [ "$code" != 0 ]; then
@@ -192,7 +192,7 @@ jobs:
           URL: ${{ steps.job.outputs.url }}
         run: |
           umask 077
-          ver=$(python3 -c "import xml.etree.ElementTree as E; print(E.parse('tizen/config.xml').getroot().get('version'))")
+          ver=$(python3 -c "import xml.etree.ElementTree as E; print(E.parse('app/samsung/config.xml').getroot().get('version'))")
           python3 - "$RUNNER_TEMP/cert/result.json" "$ver" "${GITHUB_SHA::7}" > out-s/BunkerPlex-samsung-cert.json <<'EOF'
           import json, sys
           r = json.load(open(sys.argv[1]))

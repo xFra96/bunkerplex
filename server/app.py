@@ -59,7 +59,7 @@ from accounts import CURRENT
 VERSION = "1.2"
 # Livello delle API che le app usano (/api/info "api"). Le app si aggiornano da
 # sole dalle loro release e sanno qual e' il livello minimo che serve a loro
-# (Releases.MIN_SERVER_API in android/comune): se il server e' piu' vecchio
+# (Releases.MIN_SERVER_API in app/android/comune): se il server e' piu' vecchio
 # avvisano di aggiornarlo. Va alzato solo quando le API cambiano in un modo che
 # le app vecchie o nuove devono sapere; aggiungere campi o rotte non conta.
 API_LEVEL = 1
@@ -10895,7 +10895,6 @@ def lan_url():
 # indirizzi a ogni giro di sincronizzazione (POST /server/heartbeat) e fa verificare
 # i gettoni d'accesso (vedi access_claims). Con il servizio account di prima (404)
 # resta tutto come prima: PUT /servers con il gettone del proprietario.
-# Vedi docs/architettura.md.
 
 CRED_KEY = "server_cred"
 cloud_v2 = {"on": None, "error": ""}      # on: None = non si sa ancora, False = servizio di prima

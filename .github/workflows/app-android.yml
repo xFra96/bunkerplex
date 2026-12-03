@@ -1,15 +1,15 @@
-# App Android per telefoni, tablet e TV (android/): ha release e
+# App Android per telefoni, tablet e TV (app/android/): ha release e
 # versione sue, indipendenti dal server. A ogni push su main
 # che la tocca pubblica la release app-vX.Y con:
 #   - BunkerPlex.apk: l'app;
 #   - BunkerPlex.json: numero di versione (code) e livello minimo delle API del
-#     server (Releases.MIN_SERVER_API in android/comune): l'app lo legge da sola per
+#     server (Releases.MIN_SERVER_API in app/android/comune): l'app lo legge da sola per
 #     sapere se c'e' un aggiornamento, senza passare dal server.
-# Il numero lo calcola .github/versione.py dai tag app-v precedenti.
+# Il numero lo calcola .github/scripts/versione.py dai tag app-v precedenti.
 # Firmata con la chiave di sempre (segreto ANDROID_KEYSTORE_B64), se no la TV e il
 # telefono rifiutano l'aggiornamento: senza segreto il giro si ferma.
 # Notifiche istantanee (Firebase Cloud Messaging): il segreto GOOGLE_SERVICES_JSON e'
-# il file google-services.json del progetto Firebase (vedi docs/notifiche-firebase.md).
+# il file google-services.json del progetto Firebase.
 # Senza segreto l'APK si fa lo stesso: le notifiche arrivano col controllo ogni 15 minuti.
 # Dopo la pubblicazione il servizio account avvisa tutti i telefoni (POST /app-update).
 
@@ -18,7 +18,7 @@ name: Pubblica l'app Android
 on:
   push:
     branches: [main]
-    paths: ["android/**"]
+    paths: ["app/android/**"]
   workflow_dispatch:
 
 permissions:
@@ -43,16 +43,17 @@ jobs:
       - name: Numero di versione
         id: ver
         run: |
-          python3 .github/versione.py --test > /dev/null
-          ver=$(python3 .github/versione.py app)
-          min=$(grep -oP 'const val MIN_SERVER_API = \K\d+' android/comune/java/it/bunkerplex/tv/Releases.kt)
+          python3 .github/scripts/versione.py --test > /dev/null
+          ver=$(python3 .github/scripts/versione.py app)
+          min=$(grep -oP 'const val MIN_SERVER_API = \K\d+' app/android/comune/java/it/bunkerplex/tv/Releases.kt)
           echo "ver=$ver" >> "$GITHUB_OUTPUT"
           echo "name=${ver#app-v}" >> "$GITHUB_OUTPUT"
           echo "code=$(( $(date +%s) / 60 ))" >> "$GITHUB_OUTPUT"
           echo "min=${min:-1}" >> "$GITHUB_OUTPUT"
-          echo "Versione: $ver · server minimo: API ${min:-1}"
+          echo "Versione: ${ver:-nessuna (chiesto nel commit: niente release)} · server minimo: API ${min:-1}"
 
       - name: Chiave di firma
+        if: steps.ver.outputs.ver != ''
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
         run: |
@@ -60,22 +61,25 @@ jobs:
             echo "::error::Manca il segreto ANDROID_KEYSTORE_B64 (la chiave di firma)."
             exit 1
           fi
-          mkdir -p android/keystore
-          echo "$KEYSTORE_B64" | base64 -d > android/keystore/bunkerplex.jks
-          keytool -list -keystore android/keystore/bunkerplex.jks -storepass bunkerplex -alias bunkerplex > /dev/null
+          mkdir -p app/android/keystore
+          echo "$KEYSTORE_B64" | base64 -d > app/android/keystore/bunkerplex.jks
+          keytool -list -keystore app/android/keystore/bunkerplex.jks -storepass bunkerplex -alias bunkerplex > /dev/null
 
       # Stessi strumenti del Dockerfile di strumenti/sviluppo/"Compila APK.bat"
       - uses: actions/setup-java@v6
+        if: steps.ver.outputs.ver != ''
         with:
           distribution: temurin
           java-version: "17"
 
       - uses: gradle/actions/setup-gradle@v6
+        if: steps.ver.outputs.ver != ''
         with:
           gradle-version: "8.11.1"
           cache-provider: basic
 
       - name: Configurazione Firebase (notifiche)
+        if: steps.ver.outputs.ver != ''
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
@@ -84,10 +88,11 @@ jobs:
             exit 0
           fi
           # Il plugin google-services ferma la compilazione se il file non e' per it.bunkerplex.tv
-          printf '%s' "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
+          printf '%s' "$GOOGLE_SERVICES_JSON" > app/android/app/google-services.json
 
       - name: Compila l'APK
-        working-directory: android
+        if: steps.ver.outputs.ver != ''
+        working-directory: app/android
         env:
           BUNKERPLEX_VERSION: ${{ steps.ver.outputs.name }}
           BUNKERPLEX_CODE: ${{ steps.ver.outputs.code }}
@@ -100,6 +105,7 @@ jobs:
 
       # Release a parte, mai «latest»: quella resta del server (app-tv)
       - name: Pubblica
+        if: steps.ver.outputs.ver != ''
         env:
           VER: ${{ steps.ver.outputs.ver }}
           NAME: ${{ steps.ver.outputs.name }}
@@ -116,7 +122,7 @@ jobs:
           {
             echo "**Novità**"
             git log --no-merges --format='- %s ([%h](https://github.com/${{ github.repository }}/commit/%H))' \
-              ${prev:+$prev..}HEAD -- android | head -50
+              ${prev:+$prev..}HEAD -- app/android android | head -50
             echo
             echo "---"
             echo "BunkerPlex.apk: l'app per telefoni e tablet Android, Android TV, Google TV e Fire TV."
@@ -135,6 +141,7 @@ jobs:
       # pubblicata e manda a tutti la notifica «Aggiornamento di BunkerPlex
       # disponibile» (FCM, topic app-update). Se qui non va, ci riprova il suo cron orario.
       - name: Avvisa i telefoni
+        if: steps.ver.outputs.ver != ''
         continue-on-error: true
         run: |
           sleep 10
