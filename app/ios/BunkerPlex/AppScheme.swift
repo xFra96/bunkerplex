@@ -40,7 +40,7 @@ enum AppUrl {
         guard let m = re.firstMatch(in: s, range: range),
               let host = Range(m.range(at: 1), in: s) else { return nil }
         let path = Range(m.range(at: 2), in: s).map { String(s[$0]) } ?? "/"
-        return URL(string: prefix + s[host] + path)
+        return URL(string: prefix + String(s[host]) + path)
     }
 
     /// Intestazioni della pagina da non girare (le mette URLSession).
