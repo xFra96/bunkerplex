@@ -45,9 +45,10 @@ LINES = {
     # prefisso del tag, codice che conta, percorsi dei commit (None = tutti), etichette, riga nel messaggio
     "server": {"prefix": "v", "code": ("server/", "cloud/"), "paths": None, "label": "",
                "trailer": re.compile(r"^\s*versione\s*:\s*(\w+)\s*$", re.I | re.M)},
-    "app": {"prefix": "app-v", "code": ("app/android/",), "paths": ["app/android"], "label": "app-",
+    # Con le cartelle di prima del riordino (#169): i commit di allora contano ancora
+    "app": {"prefix": "app-v", "code": ("app/android/", "android/"), "paths": ["app/android", "android"], "label": "app-",
             "trailer": re.compile(r"^\s*versione\s+app\s*:\s*(\w+)\s*$", re.I | re.M)},
-    "ios": {"prefix": "ios-v", "code": ("app/ios/",), "paths": ["app/ios"], "label": "ios-",
+    "ios": {"prefix": "ios-v", "code": ("app/ios/", "ios/"), "paths": ["app/ios", "ios"], "label": "ios-",
             "trailer": re.compile(r"^\s*versione\s+ios\s*:\s*(\w+)\s*$", re.I | re.M)},
 }
 line = LINES["server"]
