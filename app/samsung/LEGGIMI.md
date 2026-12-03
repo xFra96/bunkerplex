@@ -26,7 +26,7 @@ Tizen li blocca (sulla TV si vedeva solo un riquadro vuoto in alto a sinistra). 
 - **Indietro** dalla Home chiude l'app;
 - i tasti play/pausa, avanti e indietro del telecomando arrivano al player.
 
-GitHub la compila e la firma a ogni modifica di `app/samsung/` (`.github/workflows/app-samsung.yml`)
+GitHub la compila e la firma quando si avvia a mano (`.github/workflows/app-samsung.yml`)
 e la mette nella release `samsung-tv` (`BunkerPlex.wgt`).
 
 ### Installare
@@ -76,7 +76,7 @@ distributore che elenca le TV (DUID, fino a 50). Si fa da solo:
    richiesta della TV invece non chiede l'account (poche TV nuove al giorno per rete). Il gettone dura un po': finché vale, le TV nuove passano senza
    toccare niente. Quando serve rifarlo, a chi amministra arriva un avviso
    («TV Samsung in attesa» / «Serve un accesso a Samsung»).
-3. **GitHub** (`.github/workflows/app-samsung.yml`, lavoro `samsung`, ogni 5 minuti) chiede
+3. **GitHub** (`.github/workflows/app-samsung.yml`, lavoro `samsung`, quando il servizio lo avvia o a mano) chiede
    al servizio se c'è una TV nuova (`GET /samsung/job`, con `RELEASE_KEY`). Se sì:
    `certificato_samsung.py` chiede a Samsung il distributore con tutte le TV (l'autore
    resta lo stesso finché vale, un anno), firma l'app, la mette nella release

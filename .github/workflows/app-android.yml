@@ -1,6 +1,6 @@
 # App Android per telefoni, tablet e TV (app/android/): ha release e
-# versione sue, indipendenti dal server. A ogni push su main
-# che la tocca pubblica la release app-vX.Y con:
+# versione sue, indipendenti dal server. Avviato a mano quando
+# l'app cambia, pubblica la release app-vX.Y con:
 #   - BunkerPlex.apk: l'app;
 #   - BunkerPlex.json: numero di versione (code) e livello minimo delle API del
 #     server (Releases.MIN_SERVER_API in app/android/comune): l'app lo legge da sola per
@@ -16,9 +16,6 @@
 name: Pubblica l'app Android
 
 on:
-  push:
-    branches: [main]
-    paths: ["app/android/**"]
   workflow_dispatch:
 
 permissions:
