@@ -493,7 +493,7 @@ test("notifiche: l'app Android con FCM riceve subito, ad alta priorita'", async 
   await withNet(net, async () => {
     const r = await t.call('POST', '/notices', { title: 'Nuovo film', body: 'Dune' }, await t.login('anna', 'server'));
     assert.equal(r.body.sent, 1);
-    const r2 = await t.call('POST', '/notices', { kind: 'update', title: 'Aggiornamento', body: 'v2' }, await t.login('anna', 'server'));
+    const r2 = await t.call('POST', '/notices', { title: 'Altro film', body: 'Alien' }, await t.login('anna', 'server'));
     assert.equal(r2.body.sent, 1);
   });
   assert.equal(net.st.oauth, 1, 'il gettone di Google si riusa');
@@ -517,6 +517,18 @@ test("notifiche: l'app Android con FCM riceve subito, ad alta priorita'", async 
   // Prova dalla pagina: passa da FCM
   await withNet(net, async () => assert.equal((await t.call('POST', `/avvisi/${anna.dev}/test`)).status, 200));
   assert.equal(net.st.sent.length, 3);
+});
+
+test('notifiche: gli aggiornamenti del server solo nella campanella, niente notifica sui telefoni', async () => {
+  const t = await twoFriends();
+  const net = fakeFcm();
+  t.env.FCM_SERVICE_ACCOUNT = JSON.stringify(net.sa);
+  const anna = await noticeDev(t, 'anna');
+  await withNet(net, () => t.call('POST', `/avvisi/${anna.dev}/fcm`, { token: FCM_TOK }));
+  await withNet(net, () => t.call('POST', '/notices', { kind: 'update', title: 'Aggiornamento', body: 'v2' }, anna.acc));
+  assert.equal(net.st.sent.length, 0, 'nessuna notifica push');
+  assert.equal((await t.call('GET', '/notices', undefined, anna.acc)).body.notices.length, 1, 'nella campanella si');
+  assert.equal((await t.call('GET', `/avvisi/${anna.dev}/list`)).body.notices.length, 0, 'sul telefono no');
 });
 
 test('notifiche: letto e segnalazioni viste valgono per tutto l\'account', async () => {
@@ -1075,10 +1087,15 @@ test('il server collegato con il codice manda gli avvisi al telefono del proprie
   await t.call('POST', `/avvisi/${anna.dev}/fcm`, { token: FCM_TOK });
 
   const r = await withNet(net, () => t.call('POST', '/notices',
-    { kind: 'update', title: 'BunkerPlex aggiornato', body: 'PC Anna è passato alla versione 3.42.4.' }, cred));
+    { title: 'Nuovi titoli', body: 'Dune' }, cred));
   assert.deepEqual([r.status, r.body.sent], [200, 1]);
   const m = net.st.sent[net.st.sent.length - 1];
-  assert.deepEqual([m.token, m.data.title], [FCM_TOK, 'BunkerPlex aggiornato']);
+  assert.deepEqual([m.token, m.data.title], [FCM_TOK, 'Nuovi titoli']);
+  // L'aggiornamento del server finisce solo nella campanella
+  const pushed = net.st.sent.length;
+  await withNet(net, () => t.call('POST', '/notices',
+    { kind: 'update', title: 'BunkerPlex aggiornato', body: 'PC Anna è passato alla versione 3.42.4.' }, cred));
+  assert.equal(net.st.sent.length, pushed);
   const list = await t.call('GET', '/notices', undefined, cred);
   assert.equal(list.status, 200);
   assert.equal(list.body.notices[0].title, 'BunkerPlex aggiornato');

@@ -8624,7 +8624,6 @@ window.fpUpdate = function (state, value) {
 // l'avviso, si controlla a mano e si lancia l'installazione: il server scarica
 // i file nuovi e si riavvia. Le app si aggiornano per conto loro (release su GitHub).
 
-var serverUpdateLater = '';          // aggiornamento per cui si e' risposto "Più tardi"
 var serverUpdating = false;
 
 function updateWhat(u) {
@@ -8824,6 +8823,8 @@ function startServerUpdate() {
   post('/update/install').then(watchServerUpdate, function (e) { toast(e.message); });
 }
 
+// Solo per seguire un aggiornamento gia' partito (da un altro dispositivo, o il server si e'
+// appena riacceso a meta' lavoro). Quelli disponibili si vedono nella campanella.
 function checkServerUpdate() {
   if (serverUpdating) return;
   api('/update').then(function (u) {
@@ -8831,17 +8832,7 @@ function checkServerUpdate() {
     // e' appena riacceso a meta' lavoro): si segue fino alla fine
     if (!serverUpdatesHere(u) || u.can_update === false) return;     // da fuori casa no
     if (u.phase === 'pc' && !player && modal.hidden && !/^#\/play/.test(location.hash)) { watchServerUpdate(); return; }
-    if (!u.enabled || !u.available || u.phase) return;
-    if (serverPageOnly()) return;           // la pagina del server ha gia' l'avviso con «Aggiorna server»
-    var sig = u.remote;
-    if (serverUpdateLater === sig) return;
-    // Non si sovrappone a un film o a un'altra finestra: riprova tra poco
-    if (player || !modal.hidden || /^#\/play/.test(location.hash)) { setTimeout(checkServerUpdate, 60000); return; }
-    openPicker('È disponibile un aggiornamento del server BunkerPlex' + (auth && auth.pc ? ' «' + auth.pc + '»' : '') + updateWhat(u) + '. Vuoi installarlo adesso?',
-      [{ value: 'yes', label: 'Aggiorna ora' }, { value: 'no', label: 'Più tardi' }], 'yes', function (answer) {
-        if (answer === 'yes') startServerUpdate();
-        else { serverUpdateLater = sig; toast('Puoi aggiornare il server quando vuoi da Impostazioni → Aggiorna server'); }
-      });
+    // Un aggiornamento disponibile non apre finestre: sta nella campanella
   }).catch(function () {});
 }
 
@@ -11808,7 +11799,7 @@ function announceUpdate(u) {
   try { seen = localStorage.getItem('fpNews') || ''; } catch (e) { /* niente */ }
   if (seen === u.to) return;
   try { localStorage.setItem('fpNews', u.to); } catch (e) { /* niente */ }
-  toast('Il server BunkerPlex è stato aggiornato: le novità sono nella campanella in alto');
+  // niente avviso a comparsa: le novita' sono nella campanella in alto
 }
 
 // La pagina delle novita' dell'ultimo aggiornamento
