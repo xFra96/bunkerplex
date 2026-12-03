@@ -1412,6 +1412,9 @@ async function cOpen(s) {
   C.role = s.role;
   await cSyncProfile();
   if (auth.user && !auth.user.must_change) await afterLogin([]);
+  // Notifiche e stato del server appena aperto: subito, non al prossimo giro
+  act.info = null; act.upd = null;
+  pollActivity();
 }
 
 // L'elenco dei server: prima quello in casa (stessa rete), poi gli accesi, i tuoi
@@ -3448,7 +3451,9 @@ async function loadLibs(force) {
     railSignature = html;
     document.getElementById('navlibs').innerHTML = html;
   }
-  renderServerButton(document.querySelector('#activity .srvbtn'));   // il nome del server dell'amico arriva con gli amici
+  // Server e amici in alto a destra: si mostrano appena arrivano gli amici, senza
+  // aspettare il giro delle notifiche (che parte dopo e prima arrivava fino a 20 s dopo)
+  renderActivity();
 }
 
 function markRail(h) {
@@ -11816,7 +11821,7 @@ function renderActivity() {
     document.body.appendChild(box);
   }
   var locked = document.body.classList.contains('locked') || (auth && !auth.user);
-  box.hidden = !act.info || !!act.info.login || locked;
+  box.hidden = !!(act.info && act.info.login) || !(auth && auth.user) || locked;
   if (box.hidden) return;
   var st = activityState();
   var op = st.ops[0];
@@ -11867,10 +11872,12 @@ function pollActivity() {
 if (CENTRAL) Object.assign(actions, cActions(), cAuthActions());
 Object.assign(actions, secActions());
 loadAuth().then(function () {
+  // Il riquadro in alto a destra parte insieme alla pagina, non dopo
+  if (!CENTRAL) pollActivity();
   if (auth.user && !auth.user.must_change) return afterLogin([]).then(render);
   render();
 }).then(function () {
-  setTimeout(pollActivity, 600);
+  if (!act.timer) pollActivity();
   // Nell'app Android (telefono e TV dal browser dell'app): a ogni apertura si controlla
   // se c'e' una versione nuova e la si propone (l'app chiede a GitHub, vedi Releases.check)
   if (APP) setTimeout(checkUpdate, 2500);
