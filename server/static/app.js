@@ -75,8 +75,13 @@ var SMART_TV = !APP && (/Tizen|Web0S|webOS|NetCast|HbbTV|VIDAA|SmartTV|SMART-TV/
 // Dentro l'app per le TV Samsung (tizen/): la pagina sta in una cornice dell'app, che le
 // passa i tasti arrivati a lei e si chiude quando qui si preme Indietro dalla Home
 var TV_WRAP = window.parent !== window && SMART_TV;
-// Dentro l'app per iPhone e iPad: la pagina e' quella del browser (video in HLS), l'app
-// aggiunge solo il cambio di server e Tailscale per fuori casa
+// Dentro l'app per iPhone e iPad (ios/): la pagina e' quella del browser, video in HLS
+// compresi; l'app apre fuori (Safari) solo Google e i collegamenti esterni
+var IOS_APP = !APP && !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.bpios);
+function openOutside(url) {
+  if (IOS_APP) window.webkit.messageHandlers.bpios.postMessage({ open: String(url) });
+  else tvApp.openUrl(url);
+}
 var kb = TV;                         // l'ultimo comando e' arrivato da tasti/telecomando
 var focusMemory = {};                // pagina -> ultimo elemento selezionato
 var scrollMemory = {};
@@ -2319,7 +2324,7 @@ function cgPoll() {
 }
 
 // L'app Android (telefono o TV) apre Google nel browser del dispositivo
-function gInBrowser() { return APP && typeof tvApp.openUrl === 'function'; }
+function gInBrowser() { return IOS_APP || (APP && typeof tvApp.openUrl === 'function'); }
 
 function cgStatus(g) {
   var el = document.getElementById('gstatus');
@@ -2353,7 +2358,7 @@ function cAuthActions() {
     cgreopen: function () {
       var g = cache.cg;
       if (!g) return;
-      if (gInBrowser()) { tvApp.openUrl(g.url); return; }
+      if (gInBrowser()) { openOutside(g.url); return; }
       var w = window.open(g.url, '_blank');
       if (!w) location.href = g.url;
     },
@@ -3012,7 +3017,7 @@ function cActions() {
           : { device: devLabel(), kind: 'browser', hint: hint, back: location.origin + location.pathname + '#/home' });
         cgSet({ poll: r.poll, url: r.url, at: Date.now(), ttl: r.ttl || 600, seen: false, note: '' });
         C.error = '';
-        if (app) tvApp.openUrl(r.url);
+        if (app) openOutside(r.url);
         else if (win) win.location.href = r.url;
         else { location.href = r.url; return; }        // finestre bloccate: Google qui, poi si torna
         render();
@@ -5962,7 +5967,7 @@ async function publicPanel() {
 }
 
 function installPanel() {
-  if (APP || TVLOOK || STANDALONE) return '';
+  if (APP || IOS_APP || TVLOOK || STANDALONE) return '';
   var body;
   if (installEvt) {
     body = '<p>Mettila sulla schermata Home: si apre a tutto schermo, come un\'app, con tutte le funzioni.</p>' +
@@ -9235,7 +9240,7 @@ var actions = {
   },
   gnew: function () { cache.gflow = null; render(); },
   gopen: function (url) {
-    if (APP && tvApp.openUrl) tvApp.openUrl(url);
+    if (IOS_APP || (APP && tvApp.openUrl)) openOutside(url);
     else window.open(url, '_blank', 'noopener');
   },
   emailsave: function () {
