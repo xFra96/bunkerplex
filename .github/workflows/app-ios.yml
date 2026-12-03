@@ -62,10 +62,15 @@ jobs:
         if: github.event_name != 'pull_request' && steps.ver.outputs.ver != ''
         run: |
           ver=${{ steps.ver.outputs.ver }}
+          # Il tag prima, con git (come l'app Android): creato da gh release l'API lo rifiuta
+          if ! git rev-parse -q --verify "refs/tags/$ver" > /dev/null; then
+            git tag "$ver" HEAD
+            git push origin "refs/tags/$ver"
+          fi
           if gh release view "$ver" > /dev/null 2>&1; then
             gh release upload "$ver" app/ios/BunkerPlex.ipa --clobber
           else
-            gh release create "$ver" app/ios/BunkerPlex.ipa --target "$GITHUB_SHA" --latest=false \
+            gh release create "$ver" app/ios/BunkerPlex.ipa --verify-tag --latest=false \
               --title "App iOS ${ver#ios-v}" \
               --notes "App BunkerPlex per iPhone e iPad. Non firmata: si installa con Sideloadly (o AltStore) e un Apple ID."
           fi
