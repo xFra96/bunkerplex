@@ -12,7 +12,7 @@ if errorlevel 1 (
 echo Compilo l'app Android (telefono e TV) dentro Docker.
 echo La prima volta scarica gli strumenti Android: 5-10 minuti.
 echo.
-docker build --output "type=local,dest=android/out" android
+docker build --output "type=local,dest=app/android/out" app/android
 if errorlevel 1 (
   echo.
   echo Compilazione non riuscita: leggi il messaggio qui sopra.
@@ -21,14 +21,14 @@ if errorlevel 1 (
 )
 
 if not exist apk mkdir apk
-copy /y "android\out\BunkerPlex.apk" "apk\BunkerPlex.apk" >nul
+copy /y "app\android\out\BunkerPlex.apk" "apk\BunkerPlex.apk" >nul
 rem La vecchia app TV nativa non c'e' piu': le TV usano la stessa app del telefono
 if exist "apk\BunkerPlexTV.apk" del "apk\BunkerPlexTV.apk"
 
 rem La chiave di firma va conservata: serve per installare gli aggiornamenti
 rem sopra la versione gia' presente sulla TV.
-if not exist "android\keystore" mkdir "android\keystore"
-if not exist "android\keystore\bunkerplex.jks" copy "android\out\keystore\bunkerplex.jks" "android\keystore\bunkerplex.jks" >nul
+if not exist "app\android\keystore" mkdir "app\android\keystore"
+if not exist "app\android\keystore\bunkerplex.jks" copy "app\android\out\keystore\bunkerplex.jks" "app\android\keystore\bunkerplex.jks" >nul
 
 echo.
 echo Fatto: apk\BunkerPlex.apk

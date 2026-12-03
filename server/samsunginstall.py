@@ -19,7 +19,7 @@ accesa e quale IP ha scritto: cosi' si spiega cosa manca prima di provare sdb.
 Le TV piu' nuove rifiutano il certificato generico: allora si legge il codice della
 TV («0 getduid»), lo si manda al servizio account con la credenziale del server e si
 aspetta che GitHub prepari l'app firmata Samsung con quella TV
-(BunkerPlex-samsung-cert.wgt, vedi tizen/certificato_samsung.py). Serve un accesso
+(BunkerPlex-samsung-cert.wgt, vedi app/samsung/certificato_samsung.py). Serve un accesso
 all'account Samsung di chi amministra BunkerPlex, dal suo telefono.
 """
 
@@ -41,7 +41,7 @@ import accounts
 
 SDB_PORT = 26101
 API_PORT = 8001
-PACKAGE = "BnkrPlex01"                 # tizen/config.xml: <tizen:application package=...>
+PACKAGE = "BnkrPlex01"                 # app/samsung/config.xml: <tizen:application package=...>
 APP_ID = PACKAGE + ".BunkerPlex"       # ...e id=...
 WGT_URL = "https://github.com/xFra96/bunkerplex/releases/download/samsung-tv/BunkerPlex.wgt"
 SIGNED_URL = "https://github.com/xFra96/bunkerplex/releases/download/samsung-tv/BunkerPlex-samsung-cert.wgt"

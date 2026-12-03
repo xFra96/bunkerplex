@@ -22,10 +22,10 @@
 // «0 6 * * 1»): tiene viva la chiave Brevo (vedi scheduled).
 // Notifiche su telefoni e tablet: tabelle e chiavi VAPID (PWA) nel database, da sole.
 // FCM_SERVICE_ACCOUNT (facoltativo): chiave JSON dell'account di servizio Firebase,
-// per le notifiche istantanee dell'app Android (vedi docs/notifiche-firebase.md e
+// per le notifiche istantanee dell'app Android (vedi
 // «Notifiche sui telefoni e tablet», /notices e /avvisi).
 // Server come risorsa (credenziale propria, presenza, GET /servers, gettoni d'accesso
-// firmati, chiave in kv): vedi «Server come risorsa» e docs/architettura.md.
+// firmati, chiave in kv): vedi «Server come risorsa».
 // Nomi e certificati dei server (SERVER_DOMAIN, CF_ZONE_ID, CF_API_TOKEN, ACME_AGREE,
 // ACME_EMAIL, ACME_DIRECTORY): vedi «Nomi e certificati dei server».
 // GITHUB_TOKEN: token di sola lettura (Contents: Read-only) sul repository degli
@@ -105,7 +105,7 @@ async function ensureServerCols(env) {
 // non puo' dirottare gli amici verso un indirizzo falso. Passa anche una sessione
 // nuova dello stesso PC (stesso nome di dispositivo, dopo un nuovo accesso) o quando
 // la sessione di prima non c'e' piu' (password cambiata, uscita).
-// Provvisorio: poi il server avra' una credenziale sua (docs/architettura.md).
+// Provvisorio: poi il server avra' una credenziale sua.
 async function serverWriter(env, user, sid) {
   const cur = await env.DB.prepare('SELECT s.token_hash, ss.device FROM servers s ' +
     'LEFT JOIN sessions ss ON ss.token_hash = s.token_hash WHERE s.user_id = ? AND s.sid = ?').bind(user.id, sid).first();
@@ -122,7 +122,7 @@ async function serverWriter(env, user, sid) {
 // indirizzi (POST /server/heartbeat). Chi vuole entrare in un server chiede qui un
 // gettone firmato (POST /servers/:sid/access, ES256, 12 ore) che il server
 // verifica da solo con la chiave pubblica (GET /keys) o, se non sa farlo, qui
-// (POST /server/verify). Vedi docs/architettura.md.
+// (POST /server/verify).
 
 const SESSION_KINDS = ['server', 'pwa', 'tv', 'app', 'browser'];
 const SESSION_IDLE = 180 * 86400;   // una sessione non usata per 180 giorni scade
@@ -3977,7 +3977,7 @@ async function updates(request, env, url) {
 // POST /app-update (e ogni ora il cron riprova, se quella chiamata e' andata persa):
 // qui si manda un messaggio FCM al topic "app-update", a cui ogni app per telefono e
 // tablet si iscrive da sola. L'app confronta il numero con quello installato e mostra
-// «Aggiornamento di BunkerPlex disponibile» (android/app/.../AppUpdates.kt).
+// «Aggiornamento di BunkerPlex disponibile» (app/android/app/.../AppUpdates.kt).
 // Il topic e' uguale per tutti e la versione la dice GitHub, non chi chiama: per
 // questo la chiamata non chiede credenziali. Una volta per versione (kv 'app_update').
 

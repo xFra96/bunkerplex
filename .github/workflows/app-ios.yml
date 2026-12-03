@@ -1,5 +1,5 @@
-# App per iPhone e iPad (ios/): release e versione sue (tag ios-v1.0, ios-v1.1...),
-# indipendenti da server e app Android. A ogni push su main che tocca ios/ compila
+# App per iPhone e iPad (app/ios/): release e versione sue (tag ios-v1.0, ios-v1.1...),
+# indipendenti da server e app Android. A ogni push su main che tocca app/ios/ compila
 # su un Mac di GitHub e pubblica BunkerPlex.ipa. L'IPA non e' firmato: lo firma chi
 # lo installa (Sideloadly o AltStore con un Apple ID).
 
@@ -8,9 +8,9 @@ name: Pubblica l'app iOS
 on:
   push:
     branches: [main]
-    paths: ["ios/**", ".github/workflows/app-ios.yml"]
+    paths: ["app/ios/**", ".github/workflows/app-ios.yml"]
   pull_request:
-    paths: ["ios/**", ".github/workflows/app-ios.yml"]
+    paths: ["app/ios/**", ".github/workflows/app-ios.yml"]
   workflow_dispatch:
 
 permissions:
@@ -35,19 +35,20 @@ jobs:
       - name: Numero di versione
         id: ver
         run: |
-          ver=$(python3 .github/versione.py ios)
+          ver=$(python3 .github/scripts/versione.py ios)
           echo "ver=$ver" >> "$GITHUB_OUTPUT"
-          echo "num=${ver#ios-v}" >> "$GITHUB_OUTPUT"
-          echo "Versione: $ver"
+          num=${ver#ios-v}
+          echo "num=${num:-0}" >> "$GITHUB_OUTPUT"
+          echo "Versione: ${ver:-nessuna (chiesto nel commit: solo compilazione, niente release)}"
 
       - name: Progetto Xcode
         run: |
           brew install xcodegen
-          cd ios && xcodegen generate
+          cd app/ios && xcodegen generate
 
       - name: Compila
         run: |
-          cd ios
+          cd app/ios
           xcodebuild -project BunkerPlex.xcodeproj -scheme BunkerPlex -configuration Release \
             -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
             MARKETING_VERSION="${{ steps.ver.outputs.num }}" CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
@@ -60,16 +61,16 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: BunkerPlex-ipa
-          path: ios/BunkerPlex.ipa
+          path: app/ios/BunkerPlex.ipa
 
       - name: Pubblica la release
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && steps.ver.outputs.ver != ''
         run: |
           ver=${{ steps.ver.outputs.ver }}
           if gh release view "$ver" > /dev/null 2>&1; then
-            gh release upload "$ver" ios/BunkerPlex.ipa --clobber
+            gh release upload "$ver" app/ios/BunkerPlex.ipa --clobber
           else
-            gh release create "$ver" ios/BunkerPlex.ipa --target "$GITHUB_SHA" --latest=false \
+            gh release create "$ver" app/ios/BunkerPlex.ipa --target "$GITHUB_SHA" --latest=false \
               --title "App iOS ${ver#ios-v}" \
               --notes "App BunkerPlex per iPhone e iPad. Non firmata: si installa con Sideloadly (o AltStore) e un Apple ID."
           fi

@@ -59,7 +59,8 @@ except ValueError:
     CHECK_HOURS = 12.0
 
 # I percorsi in versione.json sono scritti alla Windows (li legge anche Aggiorna.ps1)
-PROTECTED_DIRS = ("data", "apk", ".git", "android\\out", "android\\keystore")
+PROTECTED_DIRS = ("data", "apk", ".git", "app\\android\\out", "app\\android\\keystore",
+                  "android\\out", "android\\keystore")      # dove stavano prima
 PROTECTED_FILES = {".env", "docker-compose.override.yml",
                    "strumenti\\github-token.txt", "strumenti\\versione.json",
                    "strumenti\\agente.json", "strumenti\\richiesta-aggiornamento.json",

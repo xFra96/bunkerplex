@@ -7,7 +7,7 @@ name: Verifica app Android
 
 on:
   pull_request:
-    paths: ["android/**", ".github/workflows/verifica.yml"]
+    paths: ["app/android/**", ".github/workflows/verifica.yml"]
 
 permissions:
   contents: read
@@ -27,13 +27,13 @@ jobs:
           gradle-version: "8.11.1"
           cache-provider: basic
       - name: Compila
-        working-directory: android
+        working-directory: app/android
         run: gradle --no-daemon assembleDebug
 
       # App del telefono con Firebase (notifiche istantanee), con una configurazione finta:
       # la vera arriva solo nella release dal segreto GOOGLE_SERVICES_JSON
       - name: Compila l'app del telefono con Firebase
-        working-directory: android
+        working-directory: app/android
         run: |
           cat > app/google-services.json <<'EOF'
           {
