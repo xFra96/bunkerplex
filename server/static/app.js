@@ -7512,12 +7512,32 @@ function startPlayer(p) {
 
   function tracks() {
     Array.prototype.slice.call(v.querySelectorAll('track')).forEach(function (t) { v.removeChild(t); });
+    (st.blobs || []).forEach(function (u) { URL.revokeObjectURL(u); });
+    st.blobs = [];
     p.subs.forEach(function (s, i) {
       var t = document.createElement('track');
       t.kind = 'subtitles'; t.label = s.label; if (s.lang) t.srclang = s.lang;
-      t.src = s.url + (st.transcoding ? '?offset=' + st.offset.toFixed(1) : '');
+      var src = s.url + (st.transcoding ? '?offset=' + st.offset.toFixed(1) : '');
       if (i === st.sub) t.default = true;
       v.appendChild(t);
+      // App web: il server sta su un altro indirizzo e il browser rifiuta i sottotitoli
+      // di un altro sito («Unsafe attempt to load URL»). Si scaricano a parte e il
+      // <track> li legge da una copia locale (blob:), che e' dello stesso sito.
+      if (CENTRAL && /^https?:/.test(src) && src.indexOf(location.origin + '/') !== 0) {
+        var load = st.loadId;
+        fetch(src, apiOpt({ cache: 'no-store' })).then(function (r) {
+          if (!r.ok) throw new Error(r.status);
+          return r.blob();
+        }).then(function (b) {
+          if (player !== st || load !== st.loadId || !t.parentNode) return;
+          var u = URL.createObjectURL(new Blob([b], { type: 'text/vtt' }));
+          st.blobs.push(u);
+          t.src = u;
+          showSubs();
+        }).catch(function () {});
+      } else {
+        t.src = src;
+      }
     });
     setTimeout(showSubs, 0);
   }
