@@ -1,5 +1,5 @@
-# A ogni push su main che tocca il servizio account (cloud/) o la PWA che serve
-# (server/static/) pubblica il Worker su Cloudflare, da solo.
+# Avviato a mano quando cambia il servizio account (cloud/) o la PWA che serve
+# (server/static/): pubblica il Worker su Cloudflare.
 # Serve il segreto del repo CLOUDFLARE_API_TOKEN (token Cloudflare col modello
 # «Edit Cloudflare Workers» sull'account di bunkerplex@outlook.it, piu' D1: Edit).
 # Senza segreto il giro si ferma senza errori.
@@ -7,9 +7,6 @@
 name: Pubblica il Worker
 
 on:
-  push:
-    branches: [main]
-    paths: ["cloud/**", "server/static/**", ".github/workflows/worker.yml"]
   workflow_dispatch:
 
 permissions:

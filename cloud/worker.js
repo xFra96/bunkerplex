@@ -2661,7 +2661,7 @@ async function noticePrefs(env, uid) {
 //  - la richiesta della TV non chiede l'account (dal server di casa il telefono non
 //    ha il gettone del servizio): poche TV nuove al giorno per indirizzo. Dura un po': finche' vale, le TV nuove passano
 //    da sole. Quando serve di nuovo, chi amministra riceve un avviso;
-//  - GitHub (.github/workflows/app-samsung.yml, ogni 5 minuti) chiede qui cosa fare
+//  - GitHub (.github/workflows/app-samsung.yml, avviato dal servizio o a mano) chiede qui cosa fare
 //    (GET /samsung/job, con RELEASE_KEY), chiede il certificato a Samsung con tutte le
 //    TV, firma BunkerPlex-samsung-cert.wgt e dice com'e' andata (POST /samsung/job).
 //    I .p12 restano qui, cifrati con una password che sta solo su GitHub;
@@ -2701,7 +2701,7 @@ async function samsungTvs(env) {
 }
 
 // GitHub fa il giro subito, se il gettone GitHub del servizio puo' anche avviare i
-// giri (Actions: Read and write); se no ci pensa il giro ogni 5 minuti
+// giri (Actions: Read and write); se no va avviato a mano
 async function samsungKick(env) {
   if (!env.GITHUB_TOKEN) return;
   const last = Number(await kvGet(env, 'samsung_kick')) || 0;

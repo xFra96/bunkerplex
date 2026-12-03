@@ -25,7 +25,7 @@
 #   - il telefono che installa manda il DUID della TV al servizio account;
 #   - chi amministra entra una volta nell'account Samsung dal telefono (il gettone
 #     dura un po'): il servizio lo tiene e lo passa qui;
-#   - ogni 5 minuti (o subito, se il servizio riesce ad avviare questo giro) si chiede
+#   - quando il servizio avvia questo giro (o a mano) si chiede
 #     al servizio se c'e' una TV nuova (GET /samsung/job, con RELEASE_KEY): se si',
 #     certificato nuovo con tutte le TV, app firmata, risultato al servizio
 #     (POST /samsung/job). I .p12 li tiene il servizio, cifrati con TIZEN_AUTHOR_PASSWORD.
@@ -33,12 +33,7 @@
 name: Pubblica l'app per TV Samsung
 
 on:
-  push:
-    branches: [main]
-    paths: ["app/samsung/**", ".github/workflows/app-samsung.yml"]
   workflow_dispatch:
-  schedule:
-    - cron: "*/5 * * * *"
 
 permissions:
   contents: write

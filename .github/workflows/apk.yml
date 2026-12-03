@@ -1,4 +1,5 @@
-# A ogni push su main pubblica una versione nuova del server BunkerPlex:
+# Si avvia solo a mano (Actions → Run workflow), quando serve.
+# Pubblica una versione nuova del server BunkerPlex:
 #   - la release v1.0, v1.1, v1.1.1, v2.0... (numero del server, scelto da
 #     .github/scripts/versione.py in base a quanto e' cambiato), che resta per sempre:
 #     lo storico di tutti gli aggiornamenti, con le novita' divise per parte e lo zip;
@@ -16,8 +17,6 @@
 name: Pubblica la release
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
