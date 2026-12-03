@@ -4771,10 +4771,9 @@ async function sagasPage() {
       '<p>Qui compaiono da sole le collezioni: quando in catalogo hai almeno due film della stessa serie ' +
       '(Harry Potter, Il Signore degli Anelli, Ritorno al futuro…) vengono riuniti e messi in ordine di uscita.</p>' +
       (i.tmdb ? '<p>Per ora nessuna collezione ha due film in catalogo. Dopo un aggiornamento ci vuole qualche minuto perché vengano riconosciute.</p>'
-              : '<p>Serve la chiave TMDB: inseriscila in <b>Impostazioni</b>.</p>') +
+              : '<p>Le schede non sono ancora attive: arrivano da sole appena il server è collegato al tuo account e a Internet.</p>') +
       '<p id="scanmsg"></p><div class="actions">' +
-      (i.tmdb ? '<button class="btn f" data-act="scan" data-key="scan">Aggiorna adesso</button>'
-              : '<a class="btn primary f" href="#/settings" data-key="to-settings">Apri Impostazioni</a>') +
+      '<button class="btn f" data-act="scan" data-key="scan">Aggiorna adesso</button>' +
       '</div></div></div>';
   }
   return '<div class="page"><div class="toolbar"><h1>Collezioni</h1>' +
@@ -5799,7 +5798,7 @@ async function settingsArea(area) {
   if (area === 'catalog') {
     return settingsShell('catalog', 'Schede e sottotitoli', i.tmdb
       ? dot(true) + ' Locandine, trame, cast, generi e voti si scaricano da soli' + (i.tmdb_shared ? ' (chiave comune di BunkerPlex)' : i.tmdb_hint ? ' (chiave ' + esc(i.tmdb_hint) + ')' : '') + '.'
-      : dot(false) + ' Schede non attive: i film compaiono con un fotogramma, senza trama né cast.',
+      : dot(false) + ' Schede non ancora attive: arrivano da sole appena il server è collegato al tuo account e a Internet.',
       '<div class="panel"><div class="stats">' +
         '<div class="stat"><b class="num">' + i.movies + '</b><span>film</span></div>' +
         '<div class="stat"><b class="num">' + i.shows + '</b><span>serie TV</span></div>' +
@@ -5811,14 +5810,6 @@ async function settingsArea(area) {
         '<button class="btn f" data-act="scan" data-key="scan">Cerca file nuovi</button>' +
         '<button class="btn f" data-act="refreshall" data-key="refreshall">Riscarica tutte le schede</button>' +
       '</div></div>' + (i.tmdb ? refreshPanel(i) : '') +
-      '<div class="panel"><h2>Chiave TMDB</h2>' +
-      (i.tmdb_shared ? '<p>Funziona già con la chiave comune di BunkerPlex: non serve fare niente. Se vuoi usarne una tua (gratuita, da <b>themoviedb.org</b> → Impostazioni → API), incollala qui.'
-        : '<p>Serve una chiave gratuita di <b>themoviedb.org</b>: crea un account, poi Impostazioni → API → copia la «Chiave API» e incollala qui.') +
-        (inAccount ? ' Resta nel tuo account: sugli altri PC dove entri non va rimessa.' : '') +
-        (TV ? ' È più comodo farlo dal PC: apri <b>http://' + esc(location.host) + '</b> nel browser.' : '') + '</p>' +
-      '<div class="inline"><input class="field f" id="tmdbkey" data-key="tmdbkey" data-enter="savekey" autocomplete="off" placeholder="' +
-        (i.tmdb ? 'Nuova chiave API (per cambiarla)' : 'Chiave API TMDB') + '">' +
-      '<button class="btn f" data-act="savekey" data-key="savekey">Salva</button></div></div>' +
       subsPanel(i, inAccount));
   }
 
@@ -8649,8 +8640,10 @@ function changelogPanel(u) {
 // del server o di un dispositivo nella stessa rete. Mai dalle app (Android, TV, Samsung),
 // dalla PWA dell'account o da fuori casa: li' si vede solo lo stato, e per il resto
 // il server si aggiorna da solo (aggiornamento automatico).
+// Collegati in locale (questo PC o rete di casa) il proprietario gestisce tutto, anche
+// gli aggiornamenti, da qualsiasi app (browser, PWA, Android, iPhone, TV). Fuori casa
+// (indirizzo pubblico) no: il server lo controlla comunque da se' (home_client).
 function serverUpdatesHere(u) {
-  if (APP || TV_WRAP || TVLOOK || CENTRAL) return false;
   var k = hereReach();
   return (k === 'pc' || k === 'lan') && !(u && u.local === false);
 }
@@ -8816,7 +8809,7 @@ function checkServerUpdate() {
   api('/update').then(function (u) {
     // Aggiornamento gia' in corso (partito da un altro dispositivo, o il server si
     // e' appena riacceso a meta' lavoro): si segue fino alla fine
-    if (!serverUpdatesHere(u) || u.can_update === false) return;     // dalle app e da fuori casa no
+    if (!serverUpdatesHere(u) || u.can_update === false) return;     // da fuori casa no
     if (u.phase === 'pc' && !player && modal.hidden && !/^#\/play/.test(location.hash)) { watchServerUpdate(); return; }
     if (!u.enabled || !u.available || u.phase) return;
     if (serverPageOnly()) return;           // la pagina del server ha gia' l'avviso con «Aggiorna server»
@@ -9710,16 +9703,6 @@ var actions = {
   },
   scan: function () {
     post('/scan').then(function () { toast('Controllo le cartelle…'); scanWatch = true; setTimeout(pollActivity, 400); });
-  },
-  savekey: function () {
-    var input = document.getElementById('tmdbkey');
-    if (!input || !input.value.trim()) { toast('Incolla prima la chiave'); return; }
-    toast('Verifico la chiave…');
-    post('/settings', { tmdb_key: input.value.trim() }).then(function () {
-      toast('Chiave salvata: scarico le schede');
-      scanWatch = true;
-      render();
-    }, function (e) { toast(e.message); });
   },
   saveos: function (arg) {
     function val(id) { var el = document.getElementById(id); return el ? el.value : ''; }
@@ -11534,7 +11517,7 @@ function activityState() {
     }
   });
   if (!i.scanning && i.message) notes.push({ key: 'scanmsg:' + i.message, title: 'Lettura dei titoli', text: i.message, href: '#/settings/catalog' });
-  if (!i.tmdb && libs.length) notes.push({ key: 'tmdb', title: 'Locandine e schede non attive', text: 'Serve la chiave TMDB', href: '#/settings/catalog' });
+  if (!i.tmdb && libs.length) notes.push({ key: 'tmdb', title: 'Locandine e schede non attive', text: 'Arrivano da sole appena il server è collegato a Internet', href: '#/settings/catalog' });
   var s = syncState();
   if (s && s.state === 'warn') notes.push({ key: 'sync:' + s.text, title: 'Account', text: s.text, href: '#/settings/account' });
   if (appOld(i)) {
