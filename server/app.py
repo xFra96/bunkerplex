@@ -52,6 +52,7 @@ import sigle
 import samsunginstall
 import tvinstall
 import updater
+import migrazioni
 from accounts import CURRENT
 
 # Entrato offline senza account (PC dove nessun account e' mai entrato): tutto come prima degli account
@@ -2748,6 +2749,11 @@ async def need_data(request: Request, call_next):
 
 @app.on_event("startup")
 def startup():
+    # Lavori una tantum dopo un aggiornamento (es. cartelle spostate): vedi migrazioni.py
+    try:
+        migrazioni.run()
+    except Exception as ex:
+        print("Migrazioni non riuscite:", repr(ex), flush=True)
     if DATA_PROBLEM:
         print("ATTENZIONE:", DATA_PROBLEM, flush=True)
         return

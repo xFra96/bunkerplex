@@ -226,7 +226,7 @@ function Is-Protected($rel) {
     if ($r -match '^(data|apk|\.git|(app\\)?android\\(out|keystore))(\\|$)') { return $true }
     return $r -in '.env', 'docker-compose.override.yml', 'strumenti\github-token.txt', 'strumenti\versione.json',
         'strumenti\agente.json', 'strumenti\richiesta-aggiornamento.json', 'strumenti\esito-aggiornamento.json',
-        'strumenti\aggiornamento.log'
+        'strumenti\aggiornamento.log', 'strumenti\migrazioni.json'
 }
 
 function Same-File($a, $b) {
