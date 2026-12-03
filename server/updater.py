@@ -183,7 +183,7 @@ def agent():
 
 
 def _git_commits(branch):
-    """Copia di sviluppo: i commit di HEAD e di origin/<branch>, letti dalla
+    """Copia di sviluppo: il commit in uso (HEAD) e quelli gia' usati, letti dalla
     cartella .git senza bisogno di git (il server non ce l'ha)."""
     g = PROGRAM / ".git"
 
@@ -207,11 +207,13 @@ def _git_commits(branch):
         return set()
     if head.startswith("ref: "):
         head = resolve(head[5:].strip())
-    known = {c for c in (head, resolve(f"refs/remotes/origin/{branch}")) if c}
-    # Anche i commit su cui questa copia e' gia' passata (storia di HEAD e di
-    # origin): GitHub per un minuto dopo un push puo' rispondere col commit di
-    # prima, che qui e' gia' vecchio e non e' un aggiornamento.
-    for log in (g / "logs" / "HEAD", g / "logs" / "refs" / "remotes" / "origin" / branch):
+    # Solo cio' che e' davvero in uso (HEAD) e i commit su cui HEAD e' gia' passato:
+    # GitHub per un minuto dopo un push puo' rispondere col commit di prima, che qui
+    # e' gia' vecchio e non e' un aggiornamento. NON origin/<branch>: un commit solo
+    # scaricato (git fetch, GitHub Desktop, un aggiornamento fermato a meta') non e'
+    # installato, e contarlo lasciava la copia ferma per sempre su una versione vecchia.
+    known = {head} if head else set()
+    for log in (g / "logs" / "HEAD",):
         try:
             for line in log.read_text("utf-8", "replace").splitlines():
                 parts = line.split(" ", 2)
