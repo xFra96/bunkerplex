@@ -23,6 +23,7 @@ targets:
     dependencies:
       - sdk: SafariServices.framework
       - sdk: WebKit.framework
+      - sdk: LocalAuthentication.framework
     info:
       path: BunkerPlex/Info.plist
       properties:
@@ -45,6 +46,7 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         UIBackgroundModes: [audio]
+        NSFaceIDUsageDescription: Sblocca BunkerPlex con Face ID.
         NSLocalNetworkUsageDescription: BunkerPlex si collega al PC con i tuoi film sulla rete di casa.
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
@@ -54,3 +56,26 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: it.bunkerplex.ios
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+  # Prova sul simulatore (giro app-ios.yml fuori da main): la pagina gira davvero su
+  # bunkerplex://app, e' un contesto sicuro (il login usa crypto.subtle) e il ponte risponde.
+  BunkerPlexTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: BunkerPlexTests
+    dependencies:
+      - target: BunkerPlex
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: it.bunkerplex.ios.tests
+        GENERATE_INFOPLIST_FILE: "YES"
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/BunkerPlex.app/BunkerPlex
+        BUNDLE_LOADER: $(TEST_HOST)
+schemes:
+  BunkerPlex:
+    build:
+      targets:
+        BunkerPlex: all
+    test:
+      targets:
+        - BunkerPlexTests
