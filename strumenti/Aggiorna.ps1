@@ -331,6 +331,18 @@ function Update-Git {
         Say "Il branch $cur e' gia' tutto su GitHub: torno su $branch."
     }
     if ((Git-Quiet merge --ff-only -q $remote) -ne 0) {
+        # Storia di GitHub riscritta (stessi cambiamenti, commit diversi): se ogni
+        # commit di qui c'e' gia' su GitHub con lo stesso contenuto, non c'e' niente
+        # da perdere. Si tiene una copia di sicurezza e si va sulla versione di GitHub.
+        $own = @(Git cherry $remote HEAD 2>$null | Where-Object { "$_" -like '+*' })
+        if (-not $dirty -and $LASTEXITCODE -eq 0 -and $own.Count -eq 0) {
+            $backup = 'backup/prima-del-riallineamento-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
+            Git branch $backup HEAD 2>$null | Out-Null
+            if ((Git-Quiet reset --hard -q $remote) -eq 0) {
+                Say "La storia su GitHub e' stata riscritta: questa copia ora e' uguale a GitHub (copia di prima nel branch $backup)."
+                return $true
+            }
+        }
         if ($dirty) {
             Say 'Ci sono file modificati a mano che l''aggiornamento cambierebbe: salvali o annullali, poi riprova.' Yellow
         } else {
