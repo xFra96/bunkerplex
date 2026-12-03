@@ -53,6 +53,18 @@ jobs:
           zip -qry BunkerPlex.ipa Payload
           ls -l BunkerPlex.ipa
 
+      # Fuori da main: prova sul simulatore che la pagina giri su bunkerplex://app
+      # (contesto sicuro, ponte, richieste girate dall'app). Vedi BunkerPlexTests.
+      - name: Prova sul simulatore
+        if: github.ref != 'refs/heads/main'
+        run: |
+          cd app/ios
+          sim=$(xcrun simctl list devices available | grep -m1 -oE 'iPhone [0-9]+[^(]*' | sed 's/ *$//')
+          echo "Simulatore: $sim"
+          xcodebuild test -project BunkerPlex.xcodeproj -scheme BunkerPlex \
+            -destination "platform=iOS Simulator,name=$sim" -derivedDataPath build-test \
+            CODE_SIGNING_ALLOWED=NO
+
       - uses: actions/upload-artifact@v4
         with:
           name: BunkerPlex-ipa

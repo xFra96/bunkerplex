@@ -10,7 +10,7 @@ import WebKit
 /// window.webkit.messageHandlers.bpios.
 final class MainController: UIViewController, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate {
 
-    private var web: WKWebView!
+    private(set) var web: WKWebView!
     private var failed = false
     private lazy var bio = BioLock(host: self)
     private let scheme = AppScheme()
