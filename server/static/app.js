@@ -9227,12 +9227,14 @@ var actions = {
     var list = (act.info && act.info.notices) || [];
     var unread = list.some(function (n) { return !n.read; });
     list.forEach(function (n) { n.read = true; });
-    activityState().notes.forEach(function (n) { act.seen[n.key] = 1; });
-    try { localStorage.setItem('fpSeen', JSON.stringify(act.seen)); } catch (e) { /* niente */ }
+    var seen = markSeen(activityState().notes.map(function (n) { return n.key; }));
     renderActivity();
     document.querySelectorAll('.nlist .unread').forEach(function (el) { el.classList.replace('unread', 'read'); });
     toast('Tutto segnato come letto');
-    if (unread || !act.info) post('/notices/read', { all: true }).catch(function (e) { toast(e.message); pollActivity(); });
+    if (unread || seen.length || !act.info) {
+      post('/notices/read', { all: true, seen: seen }).then(function () { seen.forEach(function (k) { act.seenAcct[k] = 1; }); },
+        function (e) { toast(e.message); pollActivity(); });
+    }
   },
   duptrash: function (arg) {
     var id = +arg, x = null;
@@ -9250,9 +9252,11 @@ var actions = {
   },
   noteopen: function (key) {
     var n = activityState().notes.filter(function (x) { return x.key === key; })[0];
-    act.seen[key] = 1;
-    try { localStorage.setItem('fpSeen', JSON.stringify(act.seen)); } catch (e) { /* niente */ }
+    var seen = markSeen([key]);
     renderActivity();
+    if (seen.length && auth && auth.user && auth.user.linked) {
+      post('/notices/read', { seen: seen }).then(function () { act.seenAcct[key] = 1; }, function () {});
+    }
     if (n) actions.actgo(n.href);
   },
   noticeoff: function () {
@@ -11468,8 +11472,32 @@ window.addEventListener('hashchange', function () { if (uiStamp.stale) setTimeou
 // notifiche (richieste degli amici, cartelle non raggiungibili, account offline...).
 // Ogni notifica porta all'area delle impostazioni che la risolve.
 
-var act = { info: null, upd: null, lastUpd: 0, timer: 0, seen: {} };
+var act = { info: null, upd: null, lastUpd: 0, timer: 0, seen: {}, seenAcct: {} };
 try { act.seen = JSON.parse(localStorage.getItem('fpSeen')) || {}; } catch (e) { act.seen = {}; }
+
+// Segnalazioni aperte: valgono per l'account (le tiene il servizio account, ogni dispositivo
+// le vede uguali); qui restano anche in locale, per chi non e' collegato a un account.
+function markSeen(keys) {
+  keys = keys.filter(function (k) { return !act.seen[k] || !act.seenAcct[k]; });
+  keys.forEach(function (k) { act.seen[k] = 1; });
+  try { localStorage.setItem('fpSeen', JSON.stringify(act.seen)); } catch (e) { /* niente */ }
+  return keys;
+}
+
+// Quello che arriva dal server: le viste dagli altri dispositivi, e le nostre ancora da mandare
+function syncSeen(i) {
+  if (!i || !Array.isArray(i.notices_seen) || !(auth && auth.user && auth.user.linked)) return;
+  act.seenAcct = {};
+  i.notices_seen.forEach(function (k) { act.seen[k] = 1; act.seenAcct[k] = 1; });
+  var mine = activityState().notes.filter(function (n) { return act.seen[n.key] && !act.seenAcct[n.key]; })
+    .map(function (n) { return n.key; });
+  if (mine.length && !act.seenSending && !act.seenOff) {
+    act.seenSending = true;
+    post('/notices/read', { seen: mine }).then(function () { mine.forEach(function (k) { act.seenAcct[k] = 1; }); },
+      function () { act.seenOff = true; })        // niente account raggiungibile: restano solo qui
+      .then(function () { act.seenSending = false; });
+  }
+}
 
 function activityState() {
   var i = act.info, u = act.upd, ops = [], notes = [];
@@ -11616,6 +11644,7 @@ async function duplicatesPage() {
 async function allNoticesPage() {
   var i = await api('/info');
   act.info = i;
+  syncSeen(i);
   var st = activityState();
   var ops = opRows(st.ops), notes = noteRows(st.notes, 'pgnote-'), news = noticeRows(st.news, 'pgn-');
   var unread = unseenNotes(st).length + unreadNotices(st.news);
@@ -11844,6 +11873,7 @@ function pollActivity() {
   api('/info').then(function (i) {
     var wasScanning = act.info && act.info.scanning;
     act.info = i;
+    syncSeen(i);
     if (i.devices_full && !act.devAsked && modal.hidden) { act.devAsked = true; openDevicesPopup(); }
     if (wasScanning && !i.scanning) libsLoadedAt = 0;      // finita la lettura: raccolte e menu da rileggere
     announceUpdate(i.updated);
