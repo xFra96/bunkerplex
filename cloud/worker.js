@@ -2888,6 +2888,8 @@ async function notify(env, uid, kind, title, text, from) {
     .bind(uid, kind, title, text, t, from || null).run()).meta.last_row_id;
   await env.DB.prepare('DELETE FROM notices WHERE user_id = ? AND (t < ? OR id <= (SELECT id FROM notices WHERE user_id = ? ' +
     'ORDER BY id DESC LIMIT 1 OFFSET ?))').bind(uid, t - NOTICE_DAYS * 86400, uid, NOTICE_KEEP).run();
+  // Gli aggiornamenti del server restano nella campanella: niente notifica sui telefoni
+  if (kind === 'update') return id;
   const fcm = !!fcmAccount(env);
   const devs = (await env.DB.prepare('SELECT token_hash, endpoint, p256dh, auth, fcm FROM notice_devices ' +
     'WHERE user_id = ? AND (endpoint IS NOT NULL OR fcm IS NOT NULL)').bind(uid).all()).results;
@@ -3034,7 +3036,7 @@ async function noticeDeviceCall(request, env, url, m, method) {
   if (m[2] === '/list' && method === 'GET') {
     const since = Math.max(0, Number(url.searchParams.get('since') || 0) || 0);
     const rows = (await env.DB.prepare('SELECT id, kind, title, body, t, read FROM notices WHERE user_id = ? AND id > ? AND t >= ? ' +
-      'ORDER BY id DESC LIMIT 30').bind(dev.user_id, since, dev.created - 60).all()).results;
+      "AND kind != 'update' ORDER BY id DESC LIMIT 30").bind(dev.user_id, since, dev.created - 60).all()).results;
     return json({ notices: rows.map(noticeJson), push: !!dev.endpoint, fcm: !!(dev.fcm && fcmAccount(env)) });
   }
   if (m[2] === '/push' && method === 'POST') {
