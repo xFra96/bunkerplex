@@ -1403,6 +1403,7 @@ async function cServers(force) {
   if (!C.list || force) {
     var r = await cloud('GET', '/servers');
     var list = r.servers || [];
+    list.forEach(function (s) { s.netLocal = !!s.local; });     // stessa rete secondo il servizio
     C.friends = r.friends || [];
     var sorted = C.list = cSort(list);
     // Il servizio riconosce la stessa rete dall'indirizzo pubblico; se non basta
@@ -1682,7 +1683,8 @@ async function cServersPage() {
   // Il tuo server e' acceso ma non si arriva in locale perche' Chrome non ha ancora
   // il permesso per la rete locale: si spiega come darlo (sullo stesso PC o in casa)
   var lnaNote = '';
-  var notLocal = list.some(function (s) { return s.role === 'owner' && s.online !== false && !cReach(s).match(/pc|lan/); });
+  // Solo se il servizio dice che sei nella stessa rete del server (fuori casa niente avviso)
+  var notLocal = list.some(function (s) { return s.role === 'owner' && s.online !== false && s.netLocal && !cReach(s).match(/pc|lan/); });
   if (notLocal && !kids && cache.lna === 'prompt') {
     lnaNote = '<p class="authnote">Sei in casa o sul PC del server? <button class="authlink inline f" data-act="clna" data-key="clna">Collegati in locale</button>: più veloce, e va anche senza Internet. Chrome ti chiede il permesso per la rete locale: tocca «Consenti».</p>';
   } else if (notLocal && !kids && cache.lna === 'denied') {
@@ -8619,8 +8621,11 @@ function serverUpdatesHere(u) {
 // una versione nuova con «Aggiorna server» (se l'aggiornamento e' manuale, solo in casa)
 // e «Cedi il server». Tutto il resto sta nell'app. Restano com'erano: le app Android e
 // Samsung, le smart TV e l'ingresso senza Internet (auth.home).
+// Solo aperta da casa: http://localhost:<porta> sul PC del server o http://<IP di casa>:<porta>.
+// Dall'indirizzo pubblico (fuori casa) il server si apre come sempre.
 function serverPageOnly() {
-  return !CENTRAL && !APP && !TV_WRAP && !SMART_TV && !!(auth && auth.cloud && !auth.setup) &&
+  var k = reachOf(location.href);
+  return (k === 'pc' || k === 'lan') && !CENTRAL && !APP && !TV_WRAP && !SMART_TV && !!(auth && auth.cloud && !auth.setup) &&
     !(auth.user && auth.user.home);
 }
 
