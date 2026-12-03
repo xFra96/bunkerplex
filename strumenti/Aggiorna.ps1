@@ -275,10 +275,6 @@ function Update-Files {
             }
         }
 
-        if (-not (Test-Path -LiteralPath '.env') -and (Test-Path -LiteralPath '.env.example')) {
-            Copy-Item -LiteralPath '.env.example' -Destination '.env'
-        }
-
         $new = [ordered]@{ commit = $remoteSha; date = (Get-Date).ToString('s'); files = $files }
         [System.IO.File]::WriteAllText($stateFile, ($new | ConvertTo-Json -Depth 3))
         Say "Programma aggiornato: $changed file nuovi o cambiati, $removed tolti." Green
