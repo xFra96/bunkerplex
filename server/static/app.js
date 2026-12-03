@@ -864,17 +864,6 @@ async function serversPage() {
       '<button class="btn f" data-act="srvdecline" data-arg="' + f.id + '" data-key="srvdec-' + f.id + '">Rifiuta</button>' +
       '<button class="btn primary f" data-act="srvaccept" data-arg="' + f.id + '" data-key="srvacc-' + f.id + '">Accetta</button></div>';
   }).join('');
-  // In locale con un server: il suo indirizzo di casa apre la pagina del server
-  // (di chi e', aggiornamento, cedi il server)
-  var canOpen = !APP || IOS_APP || typeof tvApp.openUrl === 'function';
-  var pages = !canOpen || kids || cache.cEdit ? [] : list.filter(function (s) {
-    return s.online !== false && /^(pc|lan)$/.test(cReach(s)) && cServerPageUrl(s);
-  });
-  var pageLinks = pages.length ? '<div class="srvfoot srvpages">' + pages.map(function (s) {
-    var u = cServerPageUrl(s);
-    return '<button class="authlink f" data-act="csrvpage" data-arg="' + esc(u) + '" data-key="cpage-' + esc(s.sid) + '"' +
-      ' title="' + esc(u.replace(/\/$/, '')) + '">Pagina del server ' + esc(s.name || 'PC') + '</button>';
-  }).join('') + '</div>' : '';
   return { html: authShell('<h1>Cosa guardi oggi?</h1><p class="authsub">Scegli il server' + (u.guest ? '' : ': il tuo e quelli dei tuoi amici') + '</p>' +
     reachLegend(kinds) + req + srvGrid([{ title: u.guest ? 'Server' : 'I tuoi server', cards: mine },
       { title: 'Amici', cards: friends, extra: add }], mine.length + friends.length) +
@@ -1720,6 +1709,17 @@ async function cServersPage() {
   } else if (notLocal && !kids && cache.lna === 'denied') {
     lnaNote = '<p class="authnote">Per collegarti in locale quando sei in casa (più veloce, e va anche senza Internet) permetti a BunkerPlex la <b>rete locale</b>: tocca l\'icona a sinistra dell\'indirizzo, poi <b>Impostazioni sito</b> e metti <b>Consenti</b> su «Accesso alla rete locale» (e su «App su questo dispositivo»). Poi <button class="authlink inline f" data-act="crefresh" data-key="clnare">aggiorna l\'elenco</button>.</p>';
   }
+  // In locale con un server: il suo indirizzo di casa apre la pagina del server
+  // (di chi e', aggiornamento, cedi il server)
+  var canOpen = !APP || IOS_APP || typeof tvApp.openUrl === 'function';
+  var pages = !canOpen || kids || cache.cEdit ? [] : list.filter(function (s) {
+    return s.online !== false && /^(pc|lan)$/.test(cReach(s)) && cServerPageUrl(s);
+  });
+  var pageLinks = pages.length ? '<div class="srvfoot srvpages">' + pages.map(function (s) {
+    var u = cServerPageUrl(s);
+    return '<button class="authlink f" data-act="csrvpage" data-arg="' + esc(u) + '" data-key="cpage-' + esc(s.sid) + '"' +
+      ' title="' + esc(u.replace(/\/$/, '')) + '">Pagina del server ' + esc(s.name || 'PC') + '</button>';
+  }).join('') + '</div>' : '';
   return { html: authShell('<h1>Cosa guardi oggi?</h1><p class="authsub">' + (ownNone ? 'I server dei tuoi amici' : 'Scegli il server: i tuoi e quelli dei tuoi amici') + '</p>' + reachLegend(kinds) +
     (C.error ? '<p class="authnote">' + esc(C.error) + '</p>' : '') + lnaNote + req + welcome +
     srvGrid(ownNone ? [friendsSec] : mineSecs.concat([friendsSec]),
