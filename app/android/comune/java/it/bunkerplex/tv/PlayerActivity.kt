@@ -659,10 +659,15 @@ class PlayerActivity : AppCompatActivity() {
         floatWrap = LinearLayout(this)
         floatWrap.orientation = LinearLayout.VERTICAL
         floatWrap.gravity = Gravity.END
-        nextInfo = label(16f, false)
-        nextInfo.setTextColor(Color.rgb(225, 228, 235))
+        // Il titolo del prossimo episodio va a capo (al massimo due righe) e non e' mai
+        // piu' largo di cosi': con titoli lunghi i bottoni restano interi sotto
+        nextInfo = label(18f, true)
+        nextInfo.setTextColor(Color.rgb(235, 238, 244))
+        nextInfo.maxLines = 2
+        nextInfo.maxWidth = dp(if (touch) 320 else 560)
+        nextInfo.gravity = Gravity.END
         nextInfo.visibility = View.GONE
-        floatWrap.addView(nextInfo, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dp(8) })
+        floatWrap.addView(nextInfo, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dp(10) })
         val floatRow = LinearLayout(this)
         floatRow.orientation = LinearLayout.HORIZONTAL
         creditsBtn = Pill("Guarda i titoli di coda", 18f)
@@ -672,7 +677,9 @@ class PlayerActivity : AppCompatActivity() {
             b.visibility = View.GONE
             floatRow.addView(b, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(12) })
         }
-        floatWrap.addView(floatRow)
+        // Larga quanto i suoi bottoni: a tutta larghezza (default) la colonna prenderebbe
+        // la larghezza del solo titolo e i bottoni resterebbero schiacciati
+        floatWrap.addView(floatRow, LinearLayout.LayoutParams(-2, -2))
         root.addView(floatWrap, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply {
             rightMargin = dp(side())
             bottomMargin = dp(44)
