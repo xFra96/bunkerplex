@@ -95,10 +95,10 @@ jobs:
           BUNKERPLEX_CODE: ${{ steps.ver.outputs.code }}
         run: |
           gradle --no-daemon :app:assembleRelease
-          mkdir -p ../out
-          cp app/build/outputs/apk/release/app-release.apk ../out/BunkerPlex.apk
+          mkdir -p ../../out
+          cp app/build/outputs/apk/release/app-release.apk ../../out/BunkerPlex.apk
           rm -f keystore/bunkerplex.jks app/google-services.json
-          ls -l ../out/BunkerPlex.apk
+          ls -l ../../out/BunkerPlex.apk
 
       # Release a parte, mai «latest»: quella resta del server (app-tv)
       - name: Pubblica
