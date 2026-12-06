@@ -13,20 +13,28 @@ class FrcIndex(unittest.TestCase):
     def test_musical_romantico_alto(self):
         v, parts = app.frc_index([10749, 10402, 35], ["musical", "love", "wedding", "singing"],
                                  [F, F, M, F, M, F], ["PG-13"])
-        self.assertGreaterEqual(v, 85)
+        self.assertGreaterEqual(v, 80)
         self.assertEqual(parts["musical"], 10)
         self.assertEqual(parts["amore"], 10)
 
     def test_azione_violenta_basso(self):
         v, parts = app.frc_index([28, 53, 80], ["hitman", "revenge", "gun", "martial arts", "murder",
                                                 "nudity", "buddy"], [M, M, M, M, F, M], ["R"])
-        self.assertLessEqual(v, 20)
+        self.assertLessEqual(v, 5)
         self.assertLessEqual(parts["poca_azione"], 2)
         self.assertLessEqual(parts["niente_violenza"], 1)
 
-    def test_dramma_neutro_a_meta(self):
+    def test_western_tutto_maschile_basso(self):
+        v, _ = app.frc_index([37], ["revenge", "gunfight"], [M, M, M, M, M, F], ["R"])
+        self.assertLessEqual(v, 20)
+
+    def test_guerra_basso(self):
+        v, _ = app.frc_index([18, 53, 10752], ["world war ii", "nazi"], [M, M, F, M, M, M], ["R"])
+        self.assertLessEqual(v, 15)
+
+    def test_dramma_senza_amore_sotto_meta(self):
         v, _ = app.frc_index([18], [], [M, F, M, F], [])
-        self.assertTrue(40 <= v <= 75, v)
+        self.assertTrue(25 <= v <= 50, v)
 
     def test_vietato_adulti(self):
         _, parts = app.frc_index([18], [], [], [], adult=True)
@@ -49,7 +57,7 @@ class FrcIndex(unittest.TestCase):
                 "content_ratings": {"results": [{"iso_3166_1": "US", "rating": "TV-MA"}]}}
         v, parts = app.frc_from_tmdb(show, "show")
         self.assertEqual(parts["niente_erotismo"], 9)
-        self.assertLess(v, 60)
+        self.assertLess(v, 40)
 
 
 if __name__ == "__main__":
