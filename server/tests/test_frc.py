@@ -51,6 +51,11 @@ class FrcIndex(unittest.TestCase):
         self.assertEqual(parts["valori"], 10)
         self.assertGreaterEqual(con, senza + 20)
 
+    def test_animazione_alza(self):
+        a, _ = app.frc_index([12, 35], [], [M, F], [])
+        b, _ = app.frc_index([12, 35, 16], [], [M, F], [])
+        self.assertEqual(b, a + 10)
+
     def test_vietato_adulti(self):
         _, parts = app.frc_index([18], [], [], [], adult=True)
         self.assertEqual(parts["niente_erotismo"], 0)

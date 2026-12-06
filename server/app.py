@@ -966,7 +966,7 @@ def cast_people(credits):
 # Cosi' un film senza amore e senza donne resta basso anche se non e' violento.
 FRC_PLUS = {"amore": 25, "donne": 20, "musical": 15, "poca_azione": 15, "valori": 10, "non_capolavoro": 15}
 FRC_MINUS = {"niente_erotismo": 40, "niente_violenza": 40, "niente_bromance": 20}
-FRC_VERSION = 4       # sale quando cambia il calcolo: i voti si rifanno da soli
+FRC_VERSION = 5       # sale quando cambia il calcolo: i voti si rifanno da soli
 
 _G_ACTION, _G_ADVENTURE, _G_CRIME, _G_HORROR = 28, 12, 80, 27
 _G_MUSIC, _G_ROMANCE, _G_THRILLER, _G_WAR, _G_WESTERN = 10402, 10749, 53, 10752, 37
@@ -1086,6 +1086,8 @@ def frc_index(genre_ids, keywords, cast, certs=(), adult=False, rating=None, vot
     # I grandi classici scendono ancora: fino a -16 punti per un capolavoro famoso
     total -= 4 * max(0.0, 10 - parts["non_capolavoro"] - 6)
     total += 2.5 * parts["valori"]      # ambiente, antirazzismo, diritti: fino a +25
+    if 16 in g:                          # animazione: alza un po'
+        total += 10
     return int(round(max(0.0, min(100.0, total)))), parts
 
 
