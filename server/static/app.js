@@ -3496,7 +3496,7 @@ function imdbLink(x) {
 // dei singoli criteri.
 var FRC_NAMES = {amore: 'Amore', poca_azione: 'Poca azione', donne: 'Donne protagoniste', musical: 'Musical',
   niente_erotismo: 'Niente erotismo', niente_bromance: 'Niente bromance', niente_violenza: 'Niente violenza',
-  non_capolavoro: 'Lontano dal capolavoro'};
+  valori: 'Valori (ambiente, diritti)', non_capolavoro: 'Lontano dal capolavoro'};
 var FRC_WORDS = ['Per niente', 'Poco', 'Così così', 'Parecchio', 'Al massimo'];
 function frcMeter(x) {
   var f = x.frc;
