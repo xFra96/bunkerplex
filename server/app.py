@@ -966,7 +966,7 @@ def cast_people(credits):
 # Cosi' un film senza amore e senza donne resta basso anche se non e' violento.
 FRC_PLUS = {"amore": 25, "donne": 20, "musical": 15, "poca_azione": 15, "valori": 10, "non_capolavoro": 15}
 FRC_MINUS = {"niente_erotismo": 40, "niente_violenza": 40, "niente_bromance": 20}
-FRC_VERSION = 5       # sale quando cambia il calcolo: i voti si rifanno da soli
+FRC_VERSION = 6       # sale quando cambia il calcolo: i voti si rifanno da soli
 
 _G_ACTION, _G_ADVENTURE, _G_CRIME, _G_HORROR = 28, 12, 80, 27
 _G_MUSIC, _G_ROMANCE, _G_THRILLER, _G_WAR, _G_WESTERN = 10402, 10749, 53, 10752, 37
@@ -998,7 +998,11 @@ FRC_VALUES = _frc_re(["environmentalism", "environmental", "environment", "ecolo
                       "culture clash", "civil rights", "equality", "tolerance", "feminism", "feminist",
                       "women's rights", "lgbt", "gay", "lesbian", "transgender", "pacifism", "pacifist",
                       "anti war", "peace", "animal rights", "social justice", "immigration", "refugee",
-                      "slavery", "inclusion", "diversity", "acceptance", "empathy"])
+                      "slavery", "inclusion", "diversity", "acceptance", "empathy",
+                      # sensibilita': poesia, arte, crescita, scuola e insegnanti
+                      "poetry", "poet", "poem", "poems", "art", "artist", "painter", "theater", "theatre",
+                      "coming of age", "inspirational", "individuality", "nonconformity", "self discovery",
+                      "teacher", "student", "boarding school", "education", "sensitivity", "carpe diem"])
 FRC_BROMANCE = _frc_re(["bromance", "buddy", "buddy cop", "buddy comedy", "male friendship",
                         "brotherhood", "brothers in arms", "male bonding", "bro"])
 FRC_VIOLENCE = _frc_re(["murder", "gun", "guns", "shootout", "gunfight", "shooting", "violence",
