@@ -608,7 +608,11 @@ def init_db():
                           ("profiles", "state_rev INT DEFAULT 0"),
                           # Il profilo principale dell'account (id 0): nome, avatar, colore, PIN
                           ("users", "p_name TEXT"), ("users", "p_avatar TEXT"), ("users", "p_color TEXT"),
-                          ("users", "p_pin INT DEFAULT 0")):
+                          ("users", "p_pin INT DEFAULT 0"),
+                          # FRC Index 0-100 (vedi frc_index), NULL = non ancora calcolato;
+                          # frc_parts = i voti 0-10 dei singoli criteri (JSON)
+                          ("items", "frc INT"), ("items", "frc_parts TEXT"),
+                          ("shows", "frc INT"), ("shows", "frc_parts TEXT")):
         if column.split()[0] not in {r[1] for r in con.execute(f"PRAGMA table_info({table})")}:
             con.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
     con.execute("CREATE INDEX IF NOT EXISTS items_collection ON items(collection_id)")
@@ -950,6 +954,159 @@ def cast_people(credits):
     return json.dumps(out, ensure_ascii=False)
 
 
+# --------------------------------------------------------------------------
+# FRC Index: quanto un film o una serie e' "romantico/leggero", da 0 a 100
+# --------------------------------------------------------------------------
+# Sette criteri, ognuno da 0 a 10, letti dai dati TMDB (generi, parole chiave,
+# sesso dei primi interpreti, divieto d'eta'); poi media pesata -> 0-100.
+# Le parole chiave TMDB sono sempre in inglese, i generi si leggono per id.
+
+FRC_WEIGHTS = {"amore": 20, "poca_azione": 15, "donne": 15, "musical": 10,
+               "niente_erotismo": 15, "niente_bromance": 10, "niente_violenza": 15}
+
+_G_ACTION, _G_ADVENTURE, _G_CRIME, _G_HORROR = 28, 12, 80, 27
+_G_MUSIC, _G_ROMANCE, _G_THRILLER, _G_WAR, _G_WESTERN = 10402, 10749, 53, 10752, 37
+_G_TV_ACTION, _G_TV_SOAP, _G_TV_WAR = 10759, 10766, 10768
+
+
+def _frc_re(words):
+    return re.compile(r"\b(?:" + "|".join(words) + r")\b", re.I)
+
+
+FRC_LOVE = _frc_re(["love", "romance", "romantic", "romcom", "wedding", "marriage", "lovers?",
+                    "dating", "first love", "love triangle", "boyfriend", "girlfriend", "kiss",
+                    "marriage proposal", "honeymoon", "soulmates?", "couple", "relationship"])
+FRC_ACTION = _frc_re(["martial arts", "fight", "fighting", "car chase", "chase", "explosion",
+                      "superhero", "battle", "fistfight", "hand to hand combat", "action hero",
+                      "one man army", "special forces", "mercenary", "heist"])
+FRC_MUSICAL = _frc_re(["musical"])
+FRC_MUSIC = _frc_re(["singing", "singer", "song", "dance", "dancing", "dancer", "band",
+                     "concert", "broadway", "choir", "ballet", "jukebox musical"])
+FRC_EROTIC = _frc_re(["erotic", "erotica", "erotic thriller", "sex", "sex scene", "sexuality",
+                      "nudity", "female nudity", "male nudity", "full frontal", "striptease",
+                      "stripper", "prostitution", "prostitute", "softcore", "lust", "seduction",
+                      "sexual obsession", "brothel", "orgy"])
+FRC_BROMANCE = _frc_re(["bromance", "buddy", "buddy cop", "buddy comedy", "male friendship",
+                        "brotherhood", "brothers in arms", "male bonding", "bro"])
+FRC_VIOLENCE = _frc_re(["murder", "gun", "guns", "shootout", "gunfight", "shooting", "violence",
+                        "brutality", "blood", "gore", "splatter", "gangster", "mafia", "mob",
+                        "drug", "drugs", "drug cartel", "cartel", "serial killer", "killer",
+                        "assassin", "hitman", "revenge", "torture", "crime", "massacre",
+                        "kidnapping", "organized crime", "criminal", "police", "war", "terrorism"])
+
+
+def _frc_hits(rx, keywords, cap):
+    return min(cap, sum(1 for k in keywords if rx.search(k)))
+
+
+def frc_index(genre_ids, keywords, cast, certs=(), adult=False):
+    """FRC Index di un titolo. genre_ids = id dei generi TMDB, keywords = nomi delle
+    parole chiave, cast = interpreti in ordine (col campo 'gender' TMDB: 1 donna,
+    2 uomo, 3 non binario, 0 non noto), certs = divieti d'eta' (es. 'R', 'TV-MA').
+    Torna (indice 0-100, {criterio: voto 0-10})."""
+    g = set(genre_ids or ())
+    kw = [str(k).lower() for k in keywords or () if k]
+    certs = {str(c).strip().upper() for c in certs or () if c}
+    clamp = lambda v: max(0.0, min(10.0, v))
+
+    amore = (6 if _G_ROMANCE in g else 0) + (4 if _G_TV_SOAP in g else 0)
+    amore += 2 * _frc_hits(FRC_LOVE, kw, 3)
+
+    azione = 10 - (5 if _G_ACTION in g else 0) - (6 if _G_TV_ACTION in g else 0) \
+        - (2 if _G_ADVENTURE in g else 0) - (3 if _G_WAR in g or _G_TV_WAR in g else 0) \
+        - (2 if _G_THRILLER in g else 0) - (2 if _G_WESTERN in g else 0) \
+        - _frc_hits(FRC_ACTION, kw, 3)
+
+    # Quota di donne tra i primi 6 interpreti (chi e' piu' in alto pesa di piu')
+    num = den = 0.0
+    males = []
+    for i, c in enumerate([c for c in cast or () if (c.get("gender") or 0) in (1, 2, 3)][:6]):
+        w = 6 - i
+        sex = c.get("gender")
+        num += w * (1 if sex == 1 else 0.5 if sex == 3 else 0)
+        den += w
+        males.append(sex == 2)
+    donne = 10 * num / den if den else 5
+
+    musical = (7 if _G_MUSIC in g else 0) + (6 if _frc_hits(FRC_MUSICAL, kw, 1) else 0) \
+        + 2 * _frc_hits(FRC_MUSIC, kw, 2)
+
+    erotismo = 10 - 3 * _frc_hits(FRC_EROTIC, kw, 3)
+    if certs & {"NC-17", "X"}:
+        erotismo -= 4
+    elif certs & {"R", "TV-MA"}:
+        erotismo -= 1
+    if adult:
+        erotismo = 0
+
+    bromance = 10 - 3 * _frc_hits(FRC_BROMANCE, kw, 3)
+    if len(males) >= 4 and all(males[:4]):     # i primi quattro tutti uomini
+        bromance -= 3
+    if any(k == "friendship" for k in kw) and len(males) >= 2 and males[0] and males[1]:
+        bromance -= 2
+
+    violenza = 10 - (3 if _G_CRIME in g else 0) - (3 if _G_WAR in g else 0) \
+        - (2 if _G_TV_WAR in g else 0) - (3 if _G_HORROR in g else 0) \
+        - (1 if _G_THRILLER in g else 0) - (1 if _G_ACTION in g or _G_TV_ACTION in g else 0) \
+        - _frc_hits(FRC_VIOLENCE, kw, 5)
+
+    parts = {"amore": amore, "poca_azione": azione, "donne": donne, "musical": musical,
+             "niente_erotismo": erotismo, "niente_bromance": bromance, "niente_violenza": violenza}
+    parts = {k: round(clamp(v), 1) for k, v in parts.items()}
+    total = sum(parts[k] * w for k, w in FRC_WEIGHTS.items()) / sum(FRC_WEIGHTS.values())
+    return int(round(total * 10)), parts
+
+
+def frc_from_tmdb(m, kind):
+    """FRC Index da una scheda TMDB scaricata con keywords, credits e (film)
+    release_dates o (serie) content_ratings."""
+    k = m.get("keywords") or {}
+    keywords = [x.get("name") for x in (k.get("keywords") or k.get("results") or [])]
+    if kind == "movie":
+        certs = [d.get("certification") for r in (m.get("release_dates") or {}).get("results", [])
+                 if r.get("iso_3166_1") == "US" for d in r.get("release_dates", [])]
+    else:     # divieti statunitensi: gli unici che TMDB ha per quasi tutti i titoli
+        certs = [r.get("rating") for r in (m.get("content_ratings") or {}).get("results", [])
+                 if r.get("iso_3166_1") == "US"]
+    return frc_index([x.get("id") for x in m.get("genres") or []], keywords,
+                     (m.get("credits") or {}).get("cast") or [], certs, bool(m.get("adult")))
+
+
+def frc_save(con, table, row_id, m, kind):
+    try:
+        val, parts = frc_from_tmdb(m, kind)
+    except Exception as ex:
+        print("FRC Index non calcolato:", repr(ex), flush=True)
+        return
+    con.execute(f"UPDATE {table} SET frc=?, frc_parts=? WHERE id=?",
+                (val, json.dumps(parts), row_id))
+
+
+def frc_fill(limit=120):
+    """Calcola l'FRC Index dei titoli che ancora non l'hanno (quelli gia' in catalogo
+    prima che esistesse): qualche decina per giro di scansione, senza fretta."""
+    con = db()
+    try:
+        todo = [("items", "movie", r["id"], r["tmdb_id"]) for r in con.execute(
+            "SELECT id, tmdb_id FROM items WHERE kind='movie' AND tmdb_id IS NOT NULL AND frc IS NULL "
+            "LIMIT ?", (limit,))]
+        todo += [("shows", "tv", r["id"], r["tmdb_id"]) for r in con.execute(
+            "SELECT id, tmdb_id FROM shows WHERE tmdb_id IS NOT NULL AND frc IS NULL LIMIT ?", (limit,))]
+        for table, kind, row_id, tmdb_id in todo[:limit]:
+            extra = "release_dates" if kind == "movie" else "content_ratings"
+            try:
+                m = tmdb(f"/{kind}/{tmdb_id}", append_to_response="keywords,credits," + extra)
+            except urllib.error.HTTPError as ex:
+                if ex.code == 404:     # non piu' su TMDB: non si riprova a ogni giro
+                    con.execute(f"UPDATE {table} SET frc=-1 WHERE id=?", (row_id,))
+                continue
+            frc_save(con, table, row_id, m, "movie" if kind == "movie" else "show")
+            con.commit()
+            time.sleep(0.1)
+    finally:
+        con.close()
+
+
 def people_json(text):
     return [{"name": p.get("name") or "", "role": p.get("role") or "", "photo": img_url(p.get("photo"))}
             for p in jlist(text) if isinstance(p, dict)]
@@ -1002,7 +1159,7 @@ def set_collection(con, item_id, movie):
 
 def apply_movie(con, item_id, tmdb_id):
     """Scarica la scheda completa di un film e la salva."""
-    m = tmdb(f"/movie/{tmdb_id}", append_to_response="credits")
+    m = tmdb(f"/movie/{tmdb_id}", append_to_response="credits,keywords,release_dates")
     overview = m.get("overview") or ""
     if not overview:
         try:
@@ -1030,6 +1187,7 @@ def apply_movie(con, item_id, tmdb_id):
          ", ".join(directors), json.dumps(actors, ensure_ascii=False),
          round(m.get("vote_average") or 0, 1), cast_people(credits), time.time(),
          m.get("release_date") or None, m.get("imdb_id") or "", m.get("imdb_id") or "", item_id))
+    frc_save(con, "items", item_id, m, "movie")
     con.commit()                  # la saga puo' voler scaricare: il database non resta bloccato intanto
     set_collection(con, item_id, m)
 
@@ -1057,7 +1215,7 @@ def show_poster(m):
 
 
 def apply_show(con, show_id, tmdb_id):
-    m = tmdb(f"/tv/{tmdb_id}", append_to_response="credits,external_ids,images",
+    m = tmdb(f"/tv/{tmdb_id}", append_to_response="credits,external_ids,images,keywords,content_ratings",
              include_image_language=TMDB_LANG[:2] + ",en,null")
     overview = m.get("overview") or ""
     if not overview:
@@ -1087,6 +1245,7 @@ def apply_show(con, show_id, tmdb_id):
          m.get("status") or None, (m.get("next_episode_to_air") or {}).get("air_date") or None,
          m.get("last_air_date") or None, (m.get("external_ids") or {}).get("imdb_id") or "",
          (m.get("external_ids") or {}).get("imdb_id") or "", show_id))
+    frc_save(con, "shows", show_id, m, "show")
     con.execute("UPDATE items SET meta_done=0 WHERE show_id=?", (show_id,))
 
 
@@ -2031,7 +2190,7 @@ def reclassify_catalog():
             con.execute(
                 "UPDATE items SET kind='episode', show_id=?, season=?, episode=?, title=?, "
                 "original_title=NULL, year=NULL, overview=NULL, tagline=NULL, poster=NULL, backdrop=NULL, "
-                "tmdb_id=NULL, imdb_id=NULL, imdb_rating=NULL, poster_pick=NULL, genres=NULL, director=NULL, actors=NULL, people=NULL, rating=NULL, "
+                "tmdb_id=NULL, imdb_id=NULL, imdb_rating=NULL, frc=NULL, frc_parts=NULL, poster_pick=NULL, genres=NULL, director=NULL, actors=NULL, people=NULL, rating=NULL, "
                 "collection_id=NULL, meta_done=0 WHERE id=?",
                 (show_ids[key], season, number, ep_title, it["id"]))
             (IMG / f"thumb_{it['id']}.jpg").unlink(missing_ok=True)
@@ -2232,6 +2391,10 @@ def scan_loop():
             imdb_ratings()
         except Exception as ex:   # IMDb non raggiungibile: si riprova al prossimo giro
             print("Voti IMDb non scaricati:", repr(ex), flush=True)
+        try:
+            frc_fill()
+        except Exception as ex:   # TMDB non raggiungibile: si riprova al prossimo giro
+            print("FRC Index non calcolati:", repr(ex), flush=True)
         time.sleep(max(1, SCAN_INTERVAL_MIN) * 60)
 
 
@@ -2261,6 +2424,19 @@ def quality(r):
     return "SD" if (w or h) else ""
 
 
+def frc_json(r):
+    """FRC Index per le app: {"value": 0-100, "parts": {criterio: 0-10}} o None."""
+    v = r["frc"] if "frc" in r.keys() else None
+    if v is None or v < 0:
+        return None
+    parts = r["frc_parts"] if "frc_parts" in r.keys() else None
+    try:
+        parts = json.loads(parts) if parts else {}
+    except ValueError:
+        parts = {}
+    return {"value": v, "parts": parts}
+
+
 def item_json(r, show=None):
     d = {k: r[k] for k in ("id", "kind", "title", "original_title", "year", "overview",
                            "tagline", "duration", "position", "watched", "season",
@@ -2277,6 +2453,7 @@ def item_json(r, show=None):
     d["matched"] = bool(r["tmdb_id"])
     d["imdb"] = (r["imdb_id"] if "imdb_id" in r.keys() else None) or None
     d["imdb_rating"] = (r["imdb_rating"] if "imdb_rating" in r.keys() else None) or None
+    d["frc"] = frc_json(r)
     # Su un disco scollegato: la scheda resta, con il posto dove dovrebbe trovarsi il file
     path = r["path"] if "path" in r.keys() else None
     if path and is_offline(path):
@@ -2299,6 +2476,7 @@ def show_json(con, r):
     d["kind"] = "show"
     d["imdb"] = (r["imdb_id"] if "imdb_id" in r.keys() else None) or None
     d["imdb_rating"] = (r["imdb_rating"] if "imdb_rating" in r.keys() else None) or None
+    d["frc"] = frc_json(r)
     d["fav"] = bool(r["fav"])
     d["genres"] = jlist(r["genres"])
     d["actors"] = jlist(r["actors"])

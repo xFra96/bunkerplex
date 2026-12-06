@@ -142,6 +142,8 @@ html.tv .rows .card.wide { width: 46vh; }
 .meta .lead { color: var(--ink); font-weight: 700; }
 .meta .star { color: var(--ink); font-weight: 700; }
 .tag { border-radius: .25rem; padding: 0 .4rem; font-size: .8rem; font-weight: 700; background: var(--surface2); color: var(--ink); }
+/* FRC Index: tinta dal grigio-azzurro (0) al rosa (100) */
+.tag.frc { background: hsl(calc(210 + var(--frc) * 1.2) calc(15% + var(--frc) * .55%) 42%); color: #fff; }
 .overview { margin-top: .9rem; font-size: 1.05rem; line-height: 1.55; color: var(--ink); display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
 .overview.full { -webkit-line-clamp: 7; }
 .okdot { color: var(--ok); } .nodot { color: var(--warn); }
