@@ -958,11 +958,15 @@ def cast_people(credits):
 # FRC Index: quanto un film o una serie e' "romantico/leggero", da 0 a 100
 # --------------------------------------------------------------------------
 # Sette criteri, ognuno da 0 a 10, letti dai dati TMDB (generi, parole chiave,
-# sesso dei primi interpreti, divieto d'eta'); poi media pesata -> 0-100.
+# sesso dei primi interpreti, divieto d'eta'); poi i positivi danno il voto e i negativi lo abbassano.
 # Le parole chiave TMDB sono sempre in inglese, i generi si leggono per id.
 
-FRC_WEIGHTS = {"amore": 20, "poca_azione": 15, "donne": 15, "musical": 10,
-               "niente_erotismo": 15, "niente_bromance": 10, "niente_violenza": 15}
+# Il voto nasce solo dai criteri "positivi" (amore, donne, musical, poca azione);
+# quelli "negativi" (erotismo, bromance, violenza) lo possono solo abbassare.
+# Cosi' un film senza amore e senza donne resta basso anche se non e' violento.
+FRC_PLUS = {"amore": 35, "donne": 25, "musical": 15, "poca_azione": 25}
+FRC_MINUS = {"niente_erotismo": 40, "niente_violenza": 40, "niente_bromance": 20}
+FRC_VERSION = 2       # sale quando cambia il calcolo: i voti si rifanno da soli
 
 _G_ACTION, _G_ADVENTURE, _G_CRIME, _G_HORROR = 28, 12, 80, 27
 _G_MUSIC, _G_ROMANCE, _G_THRILLER, _G_WAR, _G_WESTERN = 10402, 10749, 53, 10752, 37
@@ -1045,15 +1049,17 @@ def frc_index(genre_ids, keywords, cast, certs=(), adult=False):
     if any(k == "friendship" for k in kw) and len(males) >= 2 and males[0] and males[1]:
         bromance -= 2
 
-    violenza = 10 - (3 if _G_CRIME in g else 0) - (3 if _G_WAR in g else 0) \
-        - (2 if _G_TV_WAR in g else 0) - (3 if _G_HORROR in g else 0) \
+    violenza = 10 - (3 if _G_CRIME in g else 0) - (4 if _G_WAR in g else 0) \
+        - (3 if _G_TV_WAR in g else 0) - (3 if _G_HORROR in g else 0) - (3 if _G_WESTERN in g else 0) \
         - (1 if _G_THRILLER in g else 0) - (1 if _G_ACTION in g or _G_TV_ACTION in g else 0) \
         - _frc_hits(FRC_VIOLENCE, kw, 5)
 
     parts = {"amore": amore, "poca_azione": azione, "donne": donne, "musical": musical,
              "niente_erotismo": erotismo, "niente_bromance": bromance, "niente_violenza": violenza}
     parts = {k: round(clamp(v), 1) for k, v in parts.items()}
-    total = sum(parts[k] * w for k, w in FRC_WEIGHTS.items()) / sum(FRC_WEIGHTS.values())
+    plus = sum(parts[k] * w for k, w in FRC_PLUS.items()) / sum(FRC_PLUS.values())
+    minus = sum(parts[k] * w for k, w in FRC_MINUS.items()) / sum(FRC_MINUS.values())
+    total = plus * (0.3 + 0.7 * minus / 10)
     return int(round(total * 10)), parts
 
 
@@ -1082,11 +1088,18 @@ def frc_save(con, table, row_id, m, kind):
                 (val, json.dumps(parts), row_id))
 
 
-def frc_fill(limit=120):
+def frc_fill(limit=400):
     """Calcola l'FRC Index dei titoli che ancora non l'hanno (quelli gia' in catalogo
     prima che esistesse): qualche decina per giro di scansione, senza fretta."""
     con = db()
     try:
+        if (config.get("frc_version") or 0) < FRC_VERSION:   # calcolo cambiato: si rifanno tutti
+            con.execute("UPDATE items SET frc=NULL, frc_parts=NULL WHERE frc IS NOT NULL")
+            con.execute("UPDATE shows SET frc=NULL, frc_parts=NULL WHERE frc IS NOT NULL")
+            con.commit()
+            with config_lock:
+                config["frc_version"] = FRC_VERSION
+                save_config()
         todo = [("items", "movie", r["id"], r["tmdb_id"]) for r in con.execute(
             "SELECT id, tmdb_id FROM items WHERE kind='movie' AND tmdb_id IS NOT NULL AND frc IS NULL "
             "LIMIT ?", (limit,))]
