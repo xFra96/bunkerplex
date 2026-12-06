@@ -3492,12 +3492,11 @@ function imdbLink(x) {
 }
 
 // FRC Meter (0-100): un tachimetro a mezzaluna che si riempie, con la lancetta,
-// la percentuale e una parola. Tenendoci sopra il dito/mouse si vedono i voti
+// e la percentuale. Tenendoci sopra il dito/mouse si vedono i voti
 // dei singoli criteri.
 var FRC_NAMES = {amore: 'Amore', poca_azione: 'Poca azione', donne: 'Donne protagoniste', musical: 'Musical',
   niente_erotismo: 'Niente erotismo', niente_bromance: 'Niente bromance', niente_violenza: 'Niente violenza',
   valori: 'Valori (ambiente, diritti)', non_capolavoro: 'Lontano dal capolavoro'};
-var FRC_WORDS = ['Per niente', 'Poco', 'Così così', 'Parecchio', 'Al massimo'];
 function frcMeter(x) {
   var f = x.frc;
   if (!f || typeof f.value !== 'number') return '';
@@ -3514,7 +3513,7 @@ function frcMeter(x) {
       '<path class="val" d="' + arc + '" pathLength="100" stroke-dasharray="' + v + ' 100"/>' +
       '<g class="ndl"><line x1="46" y1="46" x2="46" y2="14"/></g><circle cx="46" cy="46" r="4"/>' +
     '</svg>' +
-    '<div class="frcm-t"><small>FRC Meter</small><b>' + v + '%</b><span>' + FRC_WORDS[Math.min(4, Math.floor(v / 20))] + '</span></div>' +
+    '<div class="frcm-t"><small>FRC Meter</small><b>' + v + '%</b></div>' +
   '</div>';
 }
 

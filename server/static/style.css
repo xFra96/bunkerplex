@@ -155,7 +155,6 @@ html.tv .rows .card.wide { width: 46vh; }
 .frcm-t { display: flex; flex-direction: column; line-height: 1.05; }
 .frcm-t small { font-size: .68rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: rgba(255,255,255,.7); }
 .frcm-t b { font-size: 1.45rem; font-weight: 800; color: #fff; font-variant-numeric: tabular-nums; }
-.frcm-t span { font-size: .78rem; color: hsl(calc(210 + var(--v) * 1.2) 90% 78%); font-weight: 600; }
 @keyframes frcfill { from { stroke-dasharray: 0 100; } }
 @keyframes frcndl { from { transform: rotate(-90deg); } }
 @media (prefers-reduced-motion: reduce) { .frcm .val, .frcm .ndl { animation: none; } }
