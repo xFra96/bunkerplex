@@ -1,0 +1,56 @@
+"""FRC Index. Avvio (da server/): python -m unittest tests.test_frc"""
+import os
+import tempfile
+import unittest
+
+os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
+import app  # noqa: E402
+
+F, M = {"gender": 1}, {"gender": 2}
+
+
+class FrcIndex(unittest.TestCase):
+    def test_musical_romantico_alto(self):
+        v, parts = app.frc_index([10749, 10402, 35], ["musical", "love", "wedding", "singing"],
+                                 [F, F, M, F, M, F], ["PG-13"])
+        self.assertGreaterEqual(v, 85)
+        self.assertEqual(parts["musical"], 10)
+        self.assertEqual(parts["amore"], 10)
+
+    def test_azione_violenta_basso(self):
+        v, parts = app.frc_index([28, 53, 80], ["hitman", "revenge", "gun", "martial arts", "murder",
+                                                "nudity", "buddy"], [M, M, M, M, F, M], ["R"])
+        self.assertLessEqual(v, 20)
+        self.assertLessEqual(parts["poca_azione"], 2)
+        self.assertLessEqual(parts["niente_violenza"], 1)
+
+    def test_dramma_neutro_a_meta(self):
+        v, _ = app.frc_index([18], [], [M, F, M, F], [])
+        self.assertTrue(40 <= v <= 75, v)
+
+    def test_vietato_adulti(self):
+        _, parts = app.frc_index([18], [], [], [], adult=True)
+        self.assertEqual(parts["niente_erotismo"], 0)
+
+    def test_parole_intere(self):
+        # "glove" non e' "love", "gunther" non e' "gun"
+        _, parts = app.frc_index([], ["glove", "gunther"], [], [])
+        self.assertEqual(parts["amore"], 0)
+        self.assertEqual(parts["niente_violenza"], 10)
+
+    def test_da_scheda_tmdb(self):
+        movie = {"genres": [{"id": 10749}], "keywords": {"keywords": [{"name": "first love"}]},
+                 "credits": {"cast": [F, M]},
+                 "release_dates": {"results": [{"iso_3166_1": "DE", "release_dates": [{"certification": "18"}]},
+                                               {"iso_3166_1": "US", "release_dates": [{"certification": "NC-17"}]}]}}
+        _, parts = app.frc_from_tmdb(movie, "movie")
+        self.assertEqual(parts["niente_erotismo"], 6)
+        show = {"genres": [{"id": 10759}], "keywords": {"results": [{"name": "gangster"}]},
+                "content_ratings": {"results": [{"iso_3166_1": "US", "rating": "TV-MA"}]}}
+        v, parts = app.frc_from_tmdb(show, "show")
+        self.assertEqual(parts["niente_erotismo"], 9)
+        self.assertLess(v, 60)
+
+
+if __name__ == "__main__":
+    unittest.main()
