@@ -56,6 +56,13 @@ class FrcIndex(unittest.TestCase):
         b, _ = app.frc_index([12, 35, 16], [], [M, F], [])
         self.assertEqual(b, a + 10)
 
+    def test_cinecomic_moderni(self):
+        args = ([28, 12, 878], ["superhero", "high school"], [M, F, M, M], ["PG-13"], False, 7.4, 750000)
+        vecchio, _ = app.frc_index(*args, year=2002)
+        nuovo, _ = app.frc_index(*args, year=2017)
+        self.assertGreaterEqual(nuovo, 50)
+        self.assertLess(vecchio, 25)
+
     def test_vietato_adulti(self):
         _, parts = app.frc_index([18], [], [], [], adult=True)
         self.assertEqual(parts["niente_erotismo"], 0)

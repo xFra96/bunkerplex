@@ -966,7 +966,7 @@ def cast_people(credits):
 # Cosi' un film senza amore e senza donne resta basso anche se non e' violento.
 FRC_PLUS = {"amore": 25, "donne": 20, "musical": 15, "poca_azione": 15, "valori": 10, "non_capolavoro": 15}
 FRC_MINUS = {"niente_erotismo": 40, "niente_violenza": 40, "niente_bromance": 20}
-FRC_VERSION = 6       # sale quando cambia il calcolo: i voti si rifanno da soli
+FRC_VERSION = 7       # sale quando cambia il calcolo: i voti si rifanno da soli
 
 _G_ACTION, _G_ADVENTURE, _G_CRIME, _G_HORROR = 28, 12, 80, 27
 _G_MUSIC, _G_ROMANCE, _G_THRILLER, _G_WAR, _G_WESTERN = 10402, 10749, 53, 10752, 37
@@ -1026,7 +1026,11 @@ def frc_top(rating, votes):
     return 10 * (0.65 * q + 0.35 * imp)
 
 
-def frc_index(genre_ids, keywords, cast, certs=(), adult=False, rating=None, votes=None):
+FRC_SUPERHERO = _frc_re(["superhero", "superheroes", "marvel cinematic universe", "mcu",
+                         "dc extended universe", "dceu", "shared universe", "superhero team"])
+
+
+def frc_index(genre_ids, keywords, cast, certs=(), adult=False, rating=None, votes=None, year=None):
     """FRC Meter di un titolo. genre_ids = id dei generi TMDB, keywords = nomi delle
     parole chiave, cast = interpreti in ordine (col campo 'gender' TMDB: 1 donna,
     2 uomo, 3 non binario, 0 non noto), certs = divieti d'eta' (es. 'R', 'TV-MA').
@@ -1092,6 +1096,8 @@ def frc_index(genre_ids, keywords, cast, certs=(), adult=False, rating=None, vot
     total += 2.5 * parts["valori"]      # ambiente, antirazzismo, diritti: fino a +25
     if 16 in g:                          # animazione: alza un po'
         total += 10
+    if year and year >= 2012 and _frc_hits(FRC_SUPERHERO, kw, 1):
+        total += 40                      # cinecomic moderni (non quelli dei primi anni 2000)
     return int(round(max(0.0, min(100.0, total)))), parts
 
 
@@ -1107,9 +1113,10 @@ def frc_from_tmdb(m, kind, imdb=None):
         certs = [r.get("rating") for r in (m.get("content_ratings") or {}).get("results", [])
                  if r.get("iso_3166_1") == "US"]
     rating, votes = imdb if imdb and imdb[0] else (m.get("vote_average"), m.get("vote_count"))
+    date = m.get("release_date") or m.get("first_air_date") or ""
     return frc_index([x.get("id") for x in m.get("genres") or []], keywords,
                      (m.get("credits") or {}).get("cast") or [], certs, bool(m.get("adult")),
-                     rating, votes)
+                     rating, votes, int(date[:4]) if date[:4].isdigit() else None)
 
 
 def frc_save(con, table, row_id, m, kind):
