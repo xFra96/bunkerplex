@@ -56,6 +56,8 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -497,7 +499,16 @@ class PlayerActivity : AppCompatActivity() {
         // per l'audio che la TV non conosce subentra quello interno all'app.
         // "Audio compatibile": l'audio lo decodifica sempre l'app, per le TV la cui
         // uscita audio si inceppa dopo una pausa o un salto.
+        // "Dolby Vision: No": i video DV (profilo 8, con base HDR10) vanno al normale
+        // decodificatore HEVC. Su alcune TV il DV di un film 2,40:1 mostra strisce
+        // velate/strappate sotto la banda nera (Seven, 06/12/2026): in HDR10 no.
+        val noDv = prefs.getBoolean("p_no_dv", false)
+        val selector = MediaCodecSelector { mime, secure, tunneling ->
+            if (noDv && mime == MimeTypes.VIDEO_DOLBY_VISION) emptyList()
+            else MediaCodecUtil.getDecoderInfos(mime, secure, tunneling)
+        }
         val renderers = DefaultRenderersFactory(this)
+            .setMediaCodecSelector(selector)
             .setEnableDecoderFallback(true)
             .setExtensionRendererMode(
                 if (audioCompat) DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
@@ -2128,6 +2139,26 @@ class PlayerActivity : AppCompatActivity() {
                     prefs.edit().putBoolean("p_audio_compat", !savedCompat).apply()
                     audioCompat = !savedCompat
                     rebuildPlayer()
+                }
+                .setNegativeButton("Annulla", null)
+                .show()
+        })
+
+        // Solo per i video Dolby Vision (o se l'hai gia' spento)
+        val vf = p.videoFormat
+        val isDv = vf != null && (vf.sampleMimeType == MimeTypes.VIDEO_DOLBY_VISION ||
+            (vf.codecs ?: "").startsWith("dv"))
+        val noDv = prefs.getBoolean("p_no_dv", false)
+        if (isDv || noDv) items.add("Dolby Vision:  " + (if (noDv) "No (HDR10)" else "Sì") to {
+            AlertDialog.Builder(this).setTitle("Dolby Vision")
+                .setMessage(
+                    "Spegnilo se l'immagine mostra strisce velate o strappate, di solito sotto le bande nere: " +
+                        "il video passa in HDR10, che quasi non si distingue. Vale per tutti i video su questa TV."
+                )
+                .setPositiveButton(if (noDv) "Riaccendi" else "Spegni") { _, _ ->
+                    prefs.edit().putBoolean("p_no_dv", !noDv).apply()
+                    rebuildPlayer()
+                    showOsd(if (noDv) "Dolby Vision acceso" else "Dolby Vision spento: video in HDR10", 3000)
                 }
                 .setNegativeButton("Annulla", null)
                 .show()
