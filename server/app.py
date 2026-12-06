@@ -609,7 +609,7 @@ def init_db():
                           # Il profilo principale dell'account (id 0): nome, avatar, colore, PIN
                           ("users", "p_name TEXT"), ("users", "p_avatar TEXT"), ("users", "p_color TEXT"),
                           ("users", "p_pin INT DEFAULT 0"),
-                          # FRC Index 0-100 (vedi frc_index), NULL = non ancora calcolato;
+                          # FRC Meter 0-100 (vedi frc_index), NULL = non ancora calcolato;
                           # frc_parts = i voti 0-10 dei singoli criteri (JSON)
                           ("items", "frc INT"), ("items", "frc_parts TEXT"),
                           ("shows", "frc INT"), ("shows", "frc_parts TEXT")):
@@ -955,7 +955,7 @@ def cast_people(credits):
 
 
 # --------------------------------------------------------------------------
-# FRC Index: quanto un film o una serie e' "romantico/leggero", da 0 a 100
+# FRC Meter: quanto un film o una serie e' "romantico/leggero", da 0 a 100
 # --------------------------------------------------------------------------
 # Sette criteri, ognuno da 0 a 10, letti dai dati TMDB (generi, parole chiave,
 # sesso dei primi interpreti, divieto d'eta'); poi i positivi danno il voto e i negativi lo abbassano.
@@ -964,9 +964,9 @@ def cast_people(credits):
 # Il voto nasce solo dai criteri "positivi" (amore, donne, musical, poca azione);
 # quelli "negativi" (erotismo, bromance, violenza) lo possono solo abbassare.
 # Cosi' un film senza amore e senza donne resta basso anche se non e' violento.
-FRC_PLUS = {"amore": 35, "donne": 25, "musical": 15, "poca_azione": 25}
+FRC_PLUS = {"amore": 30, "donne": 20, "musical": 15, "poca_azione": 20, "non_capolavoro": 15}
 FRC_MINUS = {"niente_erotismo": 40, "niente_violenza": 40, "niente_bromance": 20}
-FRC_VERSION = 2       # sale quando cambia il calcolo: i voti si rifanno da soli
+FRC_VERSION = 3       # sale quando cambia il calcolo: i voti si rifanno da soli
 
 _G_ACTION, _G_ADVENTURE, _G_CRIME, _G_HORROR = 28, 12, 80, 27
 _G_MUSIC, _G_ROMANCE, _G_THRILLER, _G_WAR, _G_WESTERN = 10402, 10749, 53, 10752, 37
@@ -1003,10 +1003,22 @@ def _frc_hits(rx, keywords, cap):
     return min(cap, sum(1 for k in keywords if rx.search(k)))
 
 
-def frc_index(genre_ids, keywords, cast, certs=(), adult=False):
-    """FRC Index di un titolo. genre_ids = id dei generi TMDB, keywords = nomi delle
+def frc_top(rating, votes):
+    """Quanto un titolo e' un "capolavoro", 0-10: per 2/3 il voto (6 -> 0, 9 -> 1),
+    per 1/3 l'importanza, cioe' quante persone l'hanno votato (10 mila -> 0, 2 milioni -> 1)."""
+    if not rating:
+        return 5.0
+    q = max(0.0, min(1.0, (rating - 6) / 3))
+    imp = max(0.0, min(1.0, (math.log10(votes) - 4) / 2.3)) if votes and votes > 1 else 0.5
+    return 10 * (0.65 * q + 0.35 * imp)
+
+
+def frc_index(genre_ids, keywords, cast, certs=(), adult=False, rating=None, votes=None):
+    """FRC Meter di un titolo. genre_ids = id dei generi TMDB, keywords = nomi delle
     parole chiave, cast = interpreti in ordine (col campo 'gender' TMDB: 1 donna,
     2 uomo, 3 non binario, 0 non noto), certs = divieti d'eta' (es. 'R', 'TV-MA').
+    rating/votes = voto (IMDb, se no TMDB) e numero di voti: piu' il titolo e' un
+    capolavoro importante, piu' l'indice scende.
     Torna (indice 0-100, {criterio: voto 0-10})."""
     g = set(genre_ids or ())
     kw = [str(k).lower() for k in keywords or () if k]
@@ -1017,7 +1029,7 @@ def frc_index(genre_ids, keywords, cast, certs=(), adult=False):
     amore += 2 * _frc_hits(FRC_LOVE, kw, 3)
 
     azione = 10 - (5 if _G_ACTION in g else 0) - (6 if _G_TV_ACTION in g else 0) \
-        - (2 if _G_ADVENTURE in g else 0) - (3 if _G_WAR in g or _G_TV_WAR in g else 0) \
+        - (2 if _G_ADVENTURE in g else 0) - (6 if _G_WAR in g else 0) - (4 if _G_TV_WAR in g else 0) \
         - (2 if _G_THRILLER in g else 0) - (2 if _G_WESTERN in g else 0) \
         - _frc_hits(FRC_ACTION, kw, 3)
 
@@ -1055,16 +1067,19 @@ def frc_index(genre_ids, keywords, cast, certs=(), adult=False):
         - _frc_hits(FRC_VIOLENCE, kw, 5)
 
     parts = {"amore": amore, "poca_azione": azione, "donne": donne, "musical": musical,
-             "niente_erotismo": erotismo, "niente_bromance": bromance, "niente_violenza": violenza}
+             "niente_erotismo": erotismo, "niente_bromance": bromance, "niente_violenza": violenza,
+             "non_capolavoro": 10 - frc_top(rating, votes)}
     parts = {k: round(clamp(v), 1) for k, v in parts.items()}
     plus = sum(parts[k] * w for k, w in FRC_PLUS.items()) / sum(FRC_PLUS.values())
     minus = sum(parts[k] * w for k, w in FRC_MINUS.items()) / sum(FRC_MINUS.values())
-    total = plus * (0.3 + 0.7 * minus / 10)
-    return int(round(total * 10)), parts
+    total = 12 * plus * (0.3 + 0.7 * minus / 10) * (0.45 + 0.055 * parts["non_capolavoro"])
+    # I grandi classici scendono ancora: fino a -16 punti per un capolavoro famoso
+    total -= 4 * max(0.0, 10 - parts["non_capolavoro"] - 6)
+    return int(round(max(0.0, min(100.0, total)))), parts
 
 
-def frc_from_tmdb(m, kind):
-    """FRC Index da una scheda TMDB scaricata con keywords, credits e (film)
+def frc_from_tmdb(m, kind, imdb=None):
+    """FRC Meter da una scheda TMDB scaricata con keywords, credits e (film)
     release_dates o (serie) content_ratings."""
     k = m.get("keywords") or {}
     keywords = [x.get("name") for x in (k.get("keywords") or k.get("results") or [])]
@@ -1074,22 +1089,25 @@ def frc_from_tmdb(m, kind):
     else:     # divieti statunitensi: gli unici che TMDB ha per quasi tutti i titoli
         certs = [r.get("rating") for r in (m.get("content_ratings") or {}).get("results", [])
                  if r.get("iso_3166_1") == "US"]
+    rating, votes = imdb if imdb and imdb[0] else (m.get("vote_average"), m.get("vote_count"))
     return frc_index([x.get("id") for x in m.get("genres") or []], keywords,
-                     (m.get("credits") or {}).get("cast") or [], certs, bool(m.get("adult")))
+                     (m.get("credits") or {}).get("cast") or [], certs, bool(m.get("adult")),
+                     rating, votes)
 
 
 def frc_save(con, table, row_id, m, kind):
     try:
-        val, parts = frc_from_tmdb(m, kind)
+        row = con.execute(f"SELECT imdb_rating, imdb_votes FROM {table} WHERE id=?", (row_id,)).fetchone()
+        val, parts = frc_from_tmdb(m, kind, (row["imdb_rating"], row["imdb_votes"]) if row else None)
     except Exception as ex:
-        print("FRC Index non calcolato:", repr(ex), flush=True)
+        print("FRC Meter non calcolato:", repr(ex), flush=True)
         return
     con.execute(f"UPDATE {table} SET frc=?, frc_parts=? WHERE id=?",
                 (val, json.dumps(parts), row_id))
 
 
 def frc_fill(limit=400):
-    """Calcola l'FRC Index dei titoli che ancora non l'hanno (quelli gia' in catalogo
+    """Calcola l'FRC Meter dei titoli che ancora non l'hanno (quelli gia' in catalogo
     prima che esistesse): qualche decina per giro di scansione, senza fretta."""
     con = db()
     try:
@@ -2407,7 +2425,7 @@ def scan_loop():
         try:
             frc_fill()
         except Exception as ex:   # TMDB non raggiungibile: si riprova al prossimo giro
-            print("FRC Index non calcolati:", repr(ex), flush=True)
+            print("FRC Meter non calcolati:", repr(ex), flush=True)
         time.sleep(max(1, SCAN_INTERVAL_MIN) * 60)
 
 
@@ -2438,7 +2456,7 @@ def quality(r):
 
 
 def frc_json(r):
-    """FRC Index per le app: {"value": 0-100, "parts": {criterio: 0-10}} o None."""
+    """FRC Meter per le app: {"value": 0-100, "parts": {criterio: 0-10}} o None."""
     v = r["frc"] if "frc" in r.keys() else None
     if v is None or v < 0:
         return None

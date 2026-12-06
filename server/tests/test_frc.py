@@ -1,4 +1,4 @@
-"""FRC Index. Avvio (da server/): python -m unittest tests.test_frc"""
+"""FRC Meter. Avvio (da server/): python -m unittest tests.test_frc"""
 import os
 import tempfile
 import unittest
@@ -13,14 +13,14 @@ class FrcIndex(unittest.TestCase):
     def test_musical_romantico_alto(self):
         v, parts = app.frc_index([10749, 10402, 35], ["musical", "love", "wedding", "singing"],
                                  [F, F, M, F, M, F], ["PG-13"])
-        self.assertGreaterEqual(v, 80)
+        self.assertGreaterEqual(v, 75)
         self.assertEqual(parts["musical"], 10)
         self.assertEqual(parts["amore"], 10)
 
     def test_azione_violenta_basso(self):
         v, parts = app.frc_index([28, 53, 80], ["hitman", "revenge", "gun", "martial arts", "murder",
                                                 "nudity", "buddy"], [M, M, M, M, F, M], ["R"])
-        self.assertLessEqual(v, 5)
+        self.assertLessEqual(v, 8)
         self.assertLessEqual(parts["poca_azione"], 2)
         self.assertLessEqual(parts["niente_violenza"], 1)
 
@@ -34,7 +34,14 @@ class FrcIndex(unittest.TestCase):
 
     def test_dramma_senza_amore_sotto_meta(self):
         v, _ = app.frc_index([18], [], [M, F, M, F], [])
-        self.assertTrue(25 <= v <= 50, v)
+        self.assertTrue(20 <= v <= 40, v)
+
+    def test_capolavoro_scende(self):
+        base = dict(genre_ids=[18, 10749], keywords=["love"], cast=[F, M, F, M])
+        mediocre, _ = app.frc_index(**base, rating=6.0, votes=20000)
+        top, parts = app.frc_index(**base, rating=8.6, votes=1500000)
+        self.assertLess(top, mediocre)
+        self.assertLess(parts["non_capolavoro"], 2)
 
     def test_vietato_adulti(self):
         _, parts = app.frc_index([18], [], [], [], adult=True)

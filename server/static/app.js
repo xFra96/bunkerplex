@@ -3491,17 +3491,31 @@ function imdbLink(x) {
   return '<span class="tag">IMDb' + v + '</span>';
 }
 
-// FRC Index (0-100): etichetta colorata, dal grigio-azzurro (basso) al rosa (alto).
-// Tenendoci sopra il dito/mouse si vedono i voti dei singoli criteri.
+// FRC Meter (0-100): un tachimetro a mezzaluna che si riempie, con la lancetta,
+// la percentuale e una parola. Tenendoci sopra il dito/mouse si vedono i voti
+// dei singoli criteri.
 var FRC_NAMES = {amore: 'Amore', poca_azione: 'Poca azione', donne: 'Donne protagoniste', musical: 'Musical',
-  niente_erotismo: 'Niente erotismo', niente_bromance: 'Niente bromance', niente_violenza: 'Niente violenza'};
-function frcTag(x) {
+  niente_erotismo: 'Niente erotismo', niente_bromance: 'Niente bromance', niente_violenza: 'Niente violenza',
+  non_capolavoro: 'Lontano dal capolavoro'};
+var FRC_WORDS = ['Per niente', 'Poco', 'Così così', 'Parecchio', 'Al massimo'];
+function frcMeter(x) {
   var f = x.frc;
   if (!f || typeof f.value !== 'number') return '';
+  var v = Math.max(0, Math.min(100, Math.round(f.value)));
   var tip = Object.keys(FRC_NAMES).filter(function (k) { return f.parts && f.parts[k] != null; })
     .map(function (k) { return FRC_NAMES[k] + ' ' + String(f.parts[k]).replace('.', ',') + '/10'; }).join(' · ');
-  return '<span class="tag frc" style="--frc:' + f.value + '" title="FRC Index ' + f.value + '/100' +
-    (tip ? ': ' + esc(tip) : '') + '">FRC ' + f.value + '</span>';
+  var arc = 'M6 46 A40 40 0 0 1 86 46';
+  return '<div class="frcm" style="--v:' + v + ';--a:' + (v * 1.8 - 90) + 'deg" title="FRC Meter ' + v + '%' +
+      (tip ? ': ' + esc(tip) : '') + '">' +
+    '<svg viewBox="0 0 92 52" aria-hidden="true">' +
+      '<defs><linearGradient id="frcg" x1="0" x2="1"><stop offset="0" stop-color="#5b7fa6"/>' +
+        '<stop offset=".55" stop-color="#b267c9"/><stop offset="1" stop-color="#ff4f9a"/></linearGradient></defs>' +
+      '<path class="trk" d="' + arc + '" pathLength="100"/>' +
+      '<path class="val" d="' + arc + '" pathLength="100" stroke-dasharray="' + v + ' 100"/>' +
+      '<g class="ndl"><line x1="46" y1="46" x2="46" y2="14"/></g><circle cx="46" cy="46" r="4"/>' +
+    '</svg>' +
+    '<div class="frcm-t"><small>FRC Meter</small><b>' + v + '%</b><span>' + FRC_WORDS[Math.min(4, Math.floor(v / 20))] + '</span></div>' +
+  '</div>';
 }
 
 // Badge della qualita' (4K, 1080p, 720p) in alto a sinistra sulla copertina
@@ -4051,11 +4065,12 @@ async function item(id) {
       metaLine([
         isEp ? '<b class="lead">' + esc(x.show_title || '') + ' · Stagione ' + x.season + ' · Episodio ' + x.episode + '</b>' : '',
         x.friend ? '<b class="lead">' + (x.friend_self ? 'Su ' : 'Di ') + esc(x.friend) + '</b>' : '',
-        x.year, fmtDur(x.duration), stars(x), imdbLink(x), isEp ? '' : frcTag(x),
+        x.year, fmtDur(x.duration), stars(x), imdbLink(x),
         x.quality ? '<span class="tag">' + x.quality + '</span>' : '',
         x.watched ? '<span class="okdot">' + IC.check + ' Visto</span>' : '',
         resume ? 'mancano ' + fmtDur(x.duration - x.position) : ''
       ]) +
+      (isEp ? '' : frcMeter(x)) +
       '<p class="overview full">' + esc(x.overview || (x.matched || isEp || x.friend ? '' : 'Nessuna scheda trovata per questo file: prova «Correggi scheda».')) + '</p>' +
       offlineNote(x) +
       '<div class="actions">' +
@@ -4748,9 +4763,10 @@ async function show(id) {
       metaLine([
         s.friend ? '<b class="lead">' + (s.friend_self ? 'Su ' : 'Di ') + esc(s.friend) + '</b>' : '',
         s.year, s.seasons_count + (s.seasons_count === 1 ? ' stagione' : ' stagioni'),
-        s.episodes + ' episodi', stars(s), imdbLink(s), frcTag(s),
+        s.episodes + ' episodi', stars(s), imdbLink(s),
         s.unwatched ? s.unwatched + ' da vedere' : '<span class="okdot">' + IC.check + ' Vista</span>'
       ]) +
+      frcMeter(s) +
       '<p class="overview">' + esc(s.overview || '') + '</p>' +
       '<div class="actions">' +
         (up ? '<button class="btn primary f" data-act="play" data-arg="' + up.id + '" data-key="play">' + IC.play +
