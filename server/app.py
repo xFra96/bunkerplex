@@ -964,9 +964,9 @@ def cast_people(credits):
 # Il voto nasce solo dai criteri "positivi" (amore, donne, musical, poca azione);
 # quelli "negativi" (erotismo, bromance, violenza) lo possono solo abbassare.
 # Cosi' un film senza amore e senza donne resta basso anche se non e' violento.
-FRC_PLUS = {"amore": 30, "donne": 20, "musical": 15, "poca_azione": 20, "non_capolavoro": 15}
+FRC_PLUS = {"amore": 25, "donne": 20, "musical": 15, "poca_azione": 15, "valori": 10, "non_capolavoro": 15}
 FRC_MINUS = {"niente_erotismo": 40, "niente_violenza": 40, "niente_bromance": 20}
-FRC_VERSION = 3       # sale quando cambia il calcolo: i voti si rifanno da soli
+FRC_VERSION = 4       # sale quando cambia il calcolo: i voti si rifanno da soli
 
 _G_ACTION, _G_ADVENTURE, _G_CRIME, _G_HORROR = 28, 12, 80, 27
 _G_MUSIC, _G_ROMANCE, _G_THRILLER, _G_WAR, _G_WESTERN = 10402, 10749, 53, 10752, 37
@@ -977,7 +977,7 @@ def _frc_re(words):
     return re.compile(r"\b(?:" + "|".join(words) + r")\b", re.I)
 
 
-FRC_LOVE = _frc_re(["love", "romance", "romantic", "romcom", "wedding", "marriage", "lovers?",
+FRC_LOVE = _frc_re(["love", "love affair", "romance", "interspecies romance", "romantic", "romcom", "wedding", "marriage", "lovers?",
                     "dating", "first love", "love triangle", "boyfriend", "girlfriend", "kiss",
                     "marriage proposal", "honeymoon", "soulmates?", "couple", "relationship"])
 FRC_ACTION = _frc_re(["martial arts", "fight", "fighting", "car chase", "chase", "explosion",
@@ -990,6 +990,15 @@ FRC_EROTIC = _frc_re(["erotic", "erotica", "erotic thriller", "sex", "sex scene"
                       "nudity", "female nudity", "male nudity", "full frontal", "striptease",
                       "stripper", "prostitution", "prostitute", "softcore", "lust", "seduction",
                       "sexual obsession", "brothel", "orgy"])
+# Valori: ambiente, antirazzismo, diritti, temi sociali (alzano il meter)
+FRC_VALUES = _frc_re(["environmentalism", "environmental", "environment", "ecology", "ecological", "nature",
+                      "deforestation", "pollution", "climate change", "global warming", "racism",
+                      "anti racism", "racial", "racial segregation", "discrimination", "prejudice",
+                      "colonialism", "colonization", "indigenous", "native", "natives", "tribe",
+                      "culture clash", "civil rights", "equality", "tolerance", "feminism", "feminist",
+                      "women's rights", "lgbt", "gay", "lesbian", "transgender", "pacifism", "pacifist",
+                      "anti war", "peace", "animal rights", "social justice", "immigration", "refugee",
+                      "slavery", "inclusion", "diversity", "acceptance", "empathy"])
 FRC_BROMANCE = _frc_re(["bromance", "buddy", "buddy cop", "buddy comedy", "male friendship",
                         "brotherhood", "brothers in arms", "male bonding", "bro"])
 FRC_VIOLENCE = _frc_re(["murder", "gun", "guns", "shootout", "gunfight", "shooting", "violence",
@@ -1068,13 +1077,15 @@ def frc_index(genre_ids, keywords, cast, certs=(), adult=False, rating=None, vot
 
     parts = {"amore": amore, "poca_azione": azione, "donne": donne, "musical": musical,
              "niente_erotismo": erotismo, "niente_bromance": bromance, "niente_violenza": violenza,
+             "valori": 2.5 * _frc_hits(FRC_VALUES, kw, 4),
              "non_capolavoro": 10 - frc_top(rating, votes)}
     parts = {k: round(clamp(v), 1) for k, v in parts.items()}
     plus = sum(parts[k] * w for k, w in FRC_PLUS.items()) / sum(FRC_PLUS.values())
     minus = sum(parts[k] * w for k, w in FRC_MINUS.items()) / sum(FRC_MINUS.values())
-    total = 12 * plus * (0.3 + 0.7 * minus / 10) * (0.45 + 0.055 * parts["non_capolavoro"])
+    total = 13.5 * plus * (0.3 + 0.7 * minus / 10) * (0.45 + 0.055 * parts["non_capolavoro"])
     # I grandi classici scendono ancora: fino a -16 punti per un capolavoro famoso
     total -= 4 * max(0.0, 10 - parts["non_capolavoro"] - 6)
+    total += 2.5 * parts["valori"]      # ambiente, antirazzismo, diritti: fino a +25
     return int(round(max(0.0, min(100.0, total)))), parts
 
 
@@ -1106,7 +1117,7 @@ def frc_save(con, table, row_id, m, kind):
                 (val, json.dumps(parts), row_id))
 
 
-def frc_fill(limit=400):
+def frc_fill(limit=600):
     """Calcola l'FRC Meter dei titoli che ancora non l'hanno (quelli gia' in catalogo
     prima che esistesse): qualche decina per giro di scansione, senza fretta."""
     con = db()
@@ -1118,11 +1129,11 @@ def frc_fill(limit=400):
             with config_lock:
                 config["frc_version"] = FRC_VERSION
                 save_config()
-        todo = [("items", "movie", r["id"], r["tmdb_id"]) for r in con.execute(
+        todo = [("shows", "tv", r["id"], r["tmdb_id"]) for r in con.execute(
+            "SELECT id, tmdb_id FROM shows WHERE tmdb_id IS NOT NULL AND frc IS NULL LIMIT ?", (limit,))]
+        todo += [("items", "movie", r["id"], r["tmdb_id"]) for r in con.execute(
             "SELECT id, tmdb_id FROM items WHERE kind='movie' AND tmdb_id IS NOT NULL AND frc IS NULL "
             "LIMIT ?", (limit,))]
-        todo += [("shows", "tv", r["id"], r["tmdb_id"]) for r in con.execute(
-            "SELECT id, tmdb_id FROM shows WHERE tmdb_id IS NOT NULL AND frc IS NULL LIMIT ?", (limit,))]
         for table, kind, row_id, tmdb_id in todo[:limit]:
             extra = "release_dates" if kind == "movie" else "content_ratings"
             try:

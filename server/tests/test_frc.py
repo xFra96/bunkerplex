@@ -43,6 +43,14 @@ class FrcIndex(unittest.TestCase):
         self.assertLess(top, mediocre)
         self.assertLess(parts["non_capolavoro"], 2)
 
+    def test_valori_alzano(self):
+        base = dict(genre_ids=[28, 12, 878], cast=[M, F, M, F], rating=7.9, votes=1500000)
+        senza, _ = app.frc_index(keywords=["love affair", "marine"], **base)
+        con, parts = app.frc_index(keywords=["love affair", "environmentalism", "culture clash",
+                                             "indigenous", "racism"], **base)
+        self.assertEqual(parts["valori"], 10)
+        self.assertGreaterEqual(con, senza + 20)
+
     def test_vietato_adulti(self):
         _, parts = app.frc_index([18], [], [], [], adult=True)
         self.assertEqual(parts["niente_erotismo"], 0)
