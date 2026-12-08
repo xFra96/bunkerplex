@@ -2092,3 +2092,4 @@ html.avplay .player video { visibility: hidden; }
 .player.subs-s .avsub { font-size: 3.2vh; }
 .player.subs-l .avsub { font-size: 6.5vh; }
 .player.subs-xl .avsub { font-size: 8.5vh; }
+.avsurf { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }

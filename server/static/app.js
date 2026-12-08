@@ -5166,9 +5166,9 @@ function settingsAreas() {
       ['pcs', 'PC e dispositivi', 'server'], ['updates', updatesLabel(), 'server']);
   }
   out.push(['device', 'Collegamento e visione', 'device']);
-  if (APP) out.push(['app', appLabel(), 'device']);
-  if (noticesLinked() && !TV) out.push(['notices', 'Notifiche', 'device']);
-  if (!APP) out.push(['apps', 'App per TV e telefono', 'others']);
+  if (APP || TIZEN_APP) out.push(['app', appLabel(), 'device']);
+  if (noticesLinked() && !TV && !TIZEN_APP) out.push(['notices', 'Notifiche', 'device']);
+  if (!APP && !TIZEN_APP) out.push(['apps', 'App per TV e telefono', 'others']);
   return out;
 }
 
@@ -5191,7 +5191,7 @@ function deviceTitle() {
 // La PWA (browser o app sulla schermata Home) no: arriva sempre nuova dal server o dal servizio.
 // inText: dentro una frase («l'app Android»), se no come nome della voce («App Android»)
 function appLabel(inText) {
-  var s = TV ? 'App TV' : 'App Android';
+  var s = TV || TIZEN_APP ? 'App TV' : 'App Android';
   return inText ? 'a' + s.slice(1) : s;
 }
 
@@ -5407,7 +5407,11 @@ function settingsRows(i, u, sh) {
     rows.push({ area: 'app', label: appLabel(), desc: 'L\'app installata qui · versione ' + appVer(),
       value: tvOld ? 'Da aggiornare' : (appLatest(i).code ? 'Aggiornata' : ''), state: tvOld ? 'warn' : '' });
   }
-  if (!APP) {
+  if (TIZEN_APP) {
+    rows.push({ area: 'app', label: appLabel(), desc: 'L\'app installata qui · versione ' + tzVersion(),
+      value: tzOld() ? 'Da aggiornare' : (tzLatest.version ? 'Aggiornata' : ''), state: tzOld() ? 'warn' : '' });
+  }
+  if (!APP && !TIZEN_APP) {
     rows.push({ area: 'apps', label: 'App per TV e telefono',
       desc: 'Da questo server: installa sulla TV, app sul telefono', value: '', state: '' });
   }
@@ -5638,7 +5642,7 @@ function ssBody(t) {
     '<ol><li>Sulla TV apri <b>App</b>, scrivi <b>1 2 3 4 5</b> col telecomando e accendi <b>Modalità sviluppatore</b>. ' +
       'Come <b>IP del PC host</b> scrivi <b class="num">' + esc(pc || 'l\'IP di questo PC') + '</b>, poi spegni e riaccendi la TV.</li>' +
     '<li>Cerca la TV qui sotto e premi <b>Installa l\'app</b>.</li></ol>' +
-    '<p class="kvnote">Lascia sulla TV questo IP del PC host: così l\'app si aggiorna anche dalla TV stessa (Impostazioni → Collegamento e visione → Aggiorna l\'app).</p>';
+    '<p class="kvnote">Lascia sulla TV questo IP del PC host: così l\'app si aggiorna anche dalla TV stessa (Impostazioni → App TV → Aggiorna l\'app).</p>';
   if (t.phase && !t.target) html += '<p class="nodot">' + esc(t.message || 'Cerco…') + '</p>';
   else if (t.error) html += '<p class="nodot">' + esc(t.error) + '</p>';
   else if (t.step === 'done') html += '<p class="okdot">' + esc((t.log || []).slice(-1)[0] ? t.log.slice(-1)[0].text : 'Fatto') + '</p>';
@@ -5907,6 +5911,9 @@ async function settingsArea(area) {
   }
 
   // L'app Android installata qui (APK): versione e aggiornamento
+  if (area === 'app' && TIZEN_APP) {
+    return settingsShell('app', appLabel(), 'L\'app BunkerPlex installata su questa TV Samsung.', await samsungAppPanel());
+  }
   if (area === 'app') {
     return settingsShell('app', appLabel(), 'L\'app BunkerPlex installata su ' + (TV ? 'questa TV' : 'questo dispositivo') + '.',
       appUpdatePanel(i));
@@ -5921,7 +5928,7 @@ async function settingsArea(area) {
   // Questo dispositivo: come arriva al server (locale / online) e preferenze di visione
   // (l'app Android ha la sua area; sulla TV anche il QR per il telefono)
   return settingsShell('device', 'Collegamento e visione', '',
-    connectionPanel(i) + devicePanel() + await samsungAppPanel() +
+    connectionPanel(i) + devicePanel() +
     (TV ? await apkPanel('App sul telefono') : '') + phoneTvPanel() + await samsungCertPanel());
 }
 
@@ -5952,6 +5959,7 @@ function tzCheck(force) {
     .then(function (j) { tzLatest.version = String(j.version || ''); }, function () { /* si riprova piu' tardi */ })
     .then(function () { tzLatest.busy = false; tzLatest.at = Date.now(); return tzLatest; });
 }
+if (TIZEN_APP) setTimeout(function () { tzCheck(false); }, 4000);
 function tzOld() {
   return TIZEN_APP && !!tzLatest.version && verNewer(tzLatest.version, tzVersion());
 }
@@ -6105,17 +6113,17 @@ var IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 
 // Safari (e ogni browser su iPhone, che sotto e' Safari): la conversione arriva in HLS
 var HLS = !APP && (IOS || (/Safari\//.test(navigator.userAgent) && !/Chrome|Chromium|CriOS|Android|Edg|OPR|Firefox/.test(navigator.userAgent))) &&
   !!document.createElement('video').canPlayType('application/vnd.apple.mpegurl');
-// Smart TV (Samsung): anche il suo lettore legge l'HLS. Le Samsung fino al 2022 (Tizen 6.x)
-// restavano per sempre su «Conversione in corso» con il flusso MP4 senza lunghezza: per
-// loro la conversione arriva in HLS. Le altre lo usano se l'MP4 non parte (TV_HLS_KEY).
+// Smart TV (Samsung) nel browser: anche il suo lettore legge l'HLS. Si usa se l'MP4
+// convertito non parte entro 8 s o da' errore, e la TV lo ricorda (TV_HLS_KEY).
+// Nell'app Samsung i video li legge il lettore della TV (avVideo).
 var TIZEN_VER = parseFloat((/Tizen (\d+(?:\.\d+)?)/.exec(navigator.userAgent) || [])[1]) || 0;
 var TV_HLS = SMART_TV && !HLS && (function () {
   try { return !!document.createElement('video').canPlayType('application/vnd.apple.mpegurl'); } catch (e) { return false; }
 })();
 var TV_HLS_KEY = 'bpTvHls';
-if (TV_HLS && ((TIZEN_VER > 0 && TIZEN_VER < 7) || (function () {
+if (TV_HLS && (function () {
   try { return localStorage.getItem(TV_HLS_KEY) === '1'; } catch (e) { return false; }
-})())) HLS = true;
+})()) HLS = true;
 window.addEventListener('beforeinstallprompt', function (e) {
   e.preventDefault();
   installEvt = e;
@@ -7492,6 +7500,9 @@ async function playRoute(id) {
 }
 
 function canDecode(v, codec, bits) {
+  // Browser delle Samsung fino al 2022: dice di saper leggere l'H.265 ma con il video copiato
+  // restava per sempre su «Conversione in corso» (Dr House, H.265 10 bit): il PC lo converte
+  if (TIZEN_VER > 0 && TIZEN_VER < 7) return false;
   var type = codec === 'hevc' ? (bits === 10 ? 'hvc1.2.4.L153.B0' : 'hvc1.1.6.L123.B0') : '';
   if (!type) return false;
   type = 'video/mp4; codecs="' + type + '"';
@@ -7509,6 +7520,7 @@ function canDecode(v, codec, bits) {
 // AVPlay come se fosse un <video> (tempo, play/pausa, eventi), e i sottotitoli li
 // disegna lui leggendo il WebVTT. Si spegne da Collegamento e visione (bpAvplay = 'off').
 var AV_KEY = 'bpAvplay';
+var avplayLog = [];                  // cosa ha provato il lettore della TV (si vede se il video non parte)
 function avplayOn() {
   if (!TIZEN_APP) return false;
   try { if (localStorage.getItem(AV_KEY) === 'off') return false; } catch (e) { /* niente */ }
@@ -7529,6 +7541,11 @@ function avVideo(el, root) {
     ready: 0, err: null, want: false, seekTo: -1, w: 0, h: 0, vol: 1, muted: false, cues: [], gen: 0, lastTick: 0 };
   subBox.className = 'avsub';
   root.appendChild(subBox);
+  // La superficie del lettore: senza questo <object> AVPlay non ha dove disegnare
+  var surf = document.createElement('object');
+  surf.type = 'application/avplayer';
+  surf.className = 'avsurf';
+  root.insertBefore(surf, root.firstChild);
   document.documentElement.classList.add('avplay');
 
   function emit(type) {
@@ -7554,10 +7571,11 @@ function avVideo(el, root) {
     } catch (e) { /* niente */ }
   }
   function startPlay() {
-    try { av.play(); s.state = 'playing'; s.paused = false; emit('play'); emit('playing'); } catch (e) { fail(4); }
+    try { av.play(); s.state = 'playing'; s.paused = false; emit('play'); emit('playing'); } catch (e) { fail(4, 'play ' + (e && (e.name || e.message) || e)); }
   }
-  function fail(code) {
-    s.err = { code: code };
+  function fail(code, why) {
+    s.err = { code: code, message: String(why || '') };
+    avplayLog.push('errore ' + (why || code));
     emit('error');
   }
   function showSub() {
@@ -7574,6 +7592,7 @@ function avVideo(el, root) {
     var gen = s.gen;
     s.src = url; s.err = null; s.ended = false; s.t = 0; s.dur = NaN; s.seekTo = -1;
     if (!url) return;
+    avplayLog.push((/\/api\/hls\//.test(url) ? 'conversione' : 'originale') + (/vcopy=1/.test(url) ? ' (video copiato)' : ''));
     try {
       av.open(url);
       rect();
@@ -7596,7 +7615,7 @@ function avVideo(el, root) {
           try { av.stop(); } catch (e) { /* niente */ }
           emit('pause'); emit('ended');
         },
-        onerror: function (type) { if (gen === s.gen) fail(/NETWORK|CONNECTION/i.test(String(type)) ? 2 : 4); },
+        onerror: function (type) { if (gen === s.gen) fail(/NETWORK|CONNECTION/i.test(String(type)) ? 2 : 4, type); },
         onevent: function () {}, onsubtitlechange: function () {}, ondrmevent: function () {}
       });
       s.state = 'preparing';
@@ -7614,8 +7633,8 @@ function avVideo(el, root) {
           var at = s.seekTo; s.seekTo = -1;
           av.seekTo(Math.round(at * 1000), go, go);
         } else go();
-      }, function () { if (gen === s.gen) fail(4); });
-    } catch (e) { fail(4); }
+      }, function (e) { if (gen === s.gen) fail(4, 'prepare ' + (e && (e.name || e.message) || e)); });
+    } catch (e) { fail(4, 'open ' + (e && (e.name || e.message) || e)); }
   }
 
   var o = {
@@ -7666,7 +7685,10 @@ function avVideo(el, root) {
         showSub();
       }).catch(function () {});
     },
-    destroy: function () { stop(); s.src = ''; if (subBox.parentNode) subBox.parentNode.removeChild(subBox); document.documentElement.classList.remove('avplay'); }
+    destroy: function () {
+      stop(); s.src = '';
+      if (surf.parentNode) surf.parentNode.removeChild(surf);
+      if (subBox.parentNode) subBox.parentNode.removeChild(subBox); document.documentElement.classList.remove('avplay'); }
   };
   Object.defineProperty(o, 'src', { get: function () { return s.src; }, set: function (u) { open(String(u || '')); } });
   Object.defineProperty(o, 'currentTime', {
@@ -8476,9 +8498,22 @@ function startPlayer(p) {
       load(st.at);
     } else if (useTvHls()) {          // smart TV: l'MP4 convertito non va, si passa all'HLS
       load(st.at);
+    } else if (TV_HLS && HLS && !st.mp4Tried) {   // ...e se neanche l'HLS va, di nuovo l'MP4
+      st.mp4Tried = true;
+      HLS = false;
+      try { localStorage.removeItem(TV_HLS_KEY); } catch (e) { /* niente */ }
+      load(st.at);
     } else {
       st.fatal = true;
       setNote('Impossibile riprodurre questo video.');
+      // Sulle smart TV: cosa si e' provato, per capire il perche' (anche da una foto)
+      if (SMART_TV) {
+        var why = (v.isAvplay ? 'Lettore della TV: ' + avplayLog.slice(-8).join(' · ')
+          : 'Browser' + (TIZEN_APP ? ' (lettore TV ' + (window.webapis ? (webapis.avplay ? 'spento' : 'assente') : 'non caricato') + ')' : '') +
+            ' · ' + (HLS ? 'HLS' : 'MP4') + ' · errore ' + (v.error ? v.error.code + (v.error.message ? ' ' + v.error.message : '') : '?')) +
+          ' · ' + (p.vcodec || '?') + ' ' + (p.bits || '') + ' bit / ' + (p.acodec || '?') + (TIZEN_VER ? ' · Tizen ' + TIZEN_VER : '');
+        note.insertAdjacentHTML('beforeend', '<small style="display:block;margin-top:.6rem;opacity:.75;font-size:.8em">' + esc(why) + '</small>');
+      }
     }
   });
   v.addEventListener('playing', function () { st.waiting = false; setNote(''); setToggle(false); wake(); });
@@ -9119,7 +9154,7 @@ async function serverTvPage() {
     '<p class="authsub">Da qui il server installa e aggiorna l\'app BunkerPlex sulle TV nella sua stessa rete; i telefoni Android la scaricano dal QR.</p>' +
     '<p class="authnote"><b>TV Samsung:</b> nella Modalità sviluppatore della TV (App → <b>1 2 3 4 5</b>) come <b>IP del PC host</b> ' +
       'scrivi quello di questo PC' + (location.hostname && location.hostname !== 'localhost' ? ' (<b class="num">' + esc(location.hostname) + '</b>)' : '') +
-      ' e spegni e riaccendi la TV. Così poi l\'app si aggiorna anche dalla TV stessa (Impostazioni → Collegamento e visione).</p>' +
+      ' e spegni e riaccendi la TV. Così poi l\'app si aggiorna anche dalla TV stessa (Impostazioni → App TV).</p>' +
     await samsungPanel() + await tvPanel() + await apkPanel('App Android per telefoni e tablet'), true);
 }
 
@@ -11672,6 +11707,54 @@ function skeleton(h) {
   return '';
 }
 
+// Browser vecchi delle smart TV (Samsung fino al 2021, Chromium < 84): il 'gap' dei flex
+// non esiste e testi e icone restavano attaccati. Si rifa' con i margini, a ogni pagina.
+var FLEX_GAP = (function () {
+  try {
+    var d = document.createElement('div');
+    d.style.cssText = 'display:flex;flex-direction:column;row-gap:1px;position:absolute;visibility:hidden';
+    d.appendChild(document.createElement('div')); d.appendChild(document.createElement('div'));
+    document.documentElement.appendChild(d);
+    var ok = d.scrollHeight === 1;
+    d.parentNode.removeChild(d);
+    return ok;
+  } catch (e) { return true; }
+})();
+function fixGaps(root) {
+  if (FLEX_GAP || !root || !root.querySelectorAll) return;
+  var all = [root].concat(Array.prototype.slice.call(root.querySelectorAll('*')));
+  all.forEach(function (el) {
+    if (el.__gap) return;
+    el.__gap = true;
+    var cs = getComputedStyle(el);
+    if (cs.display !== 'flex' && cs.display !== 'inline-flex') return;
+    var cg = parseFloat(cs.columnGap) || 0, rg = parseFloat(cs.rowGap) || 0;
+    if (!cg && !rg) return;
+    var col = /column/.test(cs.flexDirection), wrap = cs.flexWrap !== 'nowrap';
+    var kids = Array.prototype.filter.call(el.children, function (k) {
+      var ks = getComputedStyle(k);
+      return ks.display !== 'none' && ks.position !== 'absolute' && ks.position !== 'fixed';
+    });
+    kids.forEach(function (k, n) {
+      if (wrap) {           // a capo: spazio a destra e sotto di ognuno
+        if (cg && !col) k.style.marginRight = cg + 'px';
+        if (rg) k.style.marginBottom = rg + 'px';
+        return;
+      }
+      if (!n) return;
+      if (col) { if (rg && !parseFloat(getComputedStyle(k).marginTop)) k.style.marginTop = rg + 'px'; }
+      else if (cg && !parseFloat(getComputedStyle(k).marginLeft)) k.style.marginLeft = cg + 'px';
+    });
+  });
+}
+if (!FLEX_GAP && window.MutationObserver) {
+  var gapTimer = 0;
+  new MutationObserver(function () {
+    if (gapTimer) return;
+    gapTimer = requestAnimationFrame(function () { gapTimer = 0; fixGaps(document.body); });
+  }).observe(document.documentElement, { childList: true, subtree: true });
+}
+
 async function render() {
   var token = ++renderToken;
   ssPending();
@@ -11987,7 +12070,7 @@ function activityState() {
   if (s && s.state === 'warn') notes.push({ key: 'sync:' + s.text, title: 'Account', text: s.text, href: '#/settings/account' });
   if (tzOld()) {
     notes.push({ key: 'tzapp:' + tzLatest.version, title: 'App per TV Samsung: aggiornamento disponibile',
-      text: 'Versione ' + tzLatest.version + ': aggiornala da Impostazioni → Collegamento e visione', href: '#/settings/device' });
+      text: 'Versione ' + tzLatest.version + ': aggiornala da Impostazioni → App TV', href: '#/settings/app' });
   }
   if (appOld(i)) {
     notes.push({ key: 'tvapp:' + appLatest(i).code, title: appLabel() + ' BunkerPlex: aggiornamento disponibile', text: (appLatest(i).name ? 'Versione ' + appLatest(i).name + ' per ' : 'Per ') + (TV ? 'questa TV' : 'questo dispositivo') + ': aggiornala da Impostazioni → ' + appLabel(), href: '#/settings/app' });
