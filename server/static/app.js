@@ -83,10 +83,34 @@ if (LAN_VIA_APP) {
     };
   })();
 }
+// Dentro l'app per le TV Samsung (app/samsung) la pagina non sta in una cornice https:
+// l'app la scarica dal servizio account e la apre dentro di se' (indirizzo file://),
+// dandole l'indirizzo del servizio con <meta name="bp-tizen-app">. Cosi' la TV parla in
+// http con il server di casa (da una pagina https il browser lo blocca) e lo usa in locale.
+var TIZEN_HOME = (function () {
+  var m = document.querySelector('meta[name="bp-tizen-app"]');
+  return m && location.protocol === 'file:' ? String(m.getAttribute('content') || '').replace(/\/+$/, '') : '';
+})();
+var TIZEN_APP = !!TIZEN_HOME;
+// L'indirizzo del sito (per i link che escono dalla TV: Google, email...)
+var SITE = TIZEN_APP ? TIZEN_HOME : location.origin;
+if (TIZEN_APP) {
+  (function () {
+    // Le chiamate al servizio account sono scritte come '/login', '/tv/...': qui vanno al servizio
+    var real = window.fetch.bind(window);
+    window.fetch = function (input, opt) {
+      if (typeof input === 'string' && /^\/(?!\/)/.test(input)) input = TIZEN_HOME + input;
+      return real(input, opt);
+    };
+  })();
+}
+function appExit() {
+  try { tizen.application.getCurrentApplication().exit(); } catch (e) { window.close(); }
+}
 // Il browser di una smart TV senza Android (Samsung con Tizen, LG con webOS, Hisense con
 // VIDAA...): niente app da installare, ma aspetto da TV e accesso dal telefono come nell'app
 var SMART_TV = !APP && (/Tizen|Web0S|webOS|NetCast|HbbTV|VIDAA|SmartTV|SMART-TV/i.test(navigator.userAgent) ||
-  /[?&]app=tizen/.test(location.search));
+  /[?&]app=tizen/.test(location.search) || TIZEN_APP);
 // Dentro l'app per le TV Samsung (tizen/): la pagina sta in una cornice dell'app, che le
 // passa i tasti arrivati a lei e si chiude quando qui si preme Indietro dalla Home
 var TV_WRAP = window.parent !== window && SMART_TV;
@@ -436,7 +460,7 @@ async function googlePage(link) {
   if (!g || g.link !== link || Date.now() - g.at > (g.ttl - 60) * 1000) {
     // hint: l'email gia' scritta (Google propone quell'account); back: dove tornare dopo
     g = await post('/auth/google', { link: link, device: devName(), hint: cache.gHint || '',
-      back: location.origin + location.pathname + '#/home' });
+      back: (TIZEN_APP ? SITE + '/' : location.origin + location.pathname) + '#/home' });
     g.at = Date.now();
     g.link = link;
     cache.gflow = g;
@@ -3074,7 +3098,7 @@ function cActions() {
         var L = cache.cLogin, typed = fieldValue('lname').trim();
         var hint = L && L.email.indexOf('@') > 0 ? L.email : typed.indexOf('@') > 0 ? typed : '';
         var r = await cloud('POST', '/google/start', app ? { device: devLabel(), kind: 'phone', hint: hint }
-          : { device: devLabel(), kind: 'browser', hint: hint, back: location.origin + location.pathname + '#/home' });
+          : { device: devLabel(), kind: 'browser', hint: hint, back: (TIZEN_APP ? SITE + '/' : location.origin + location.pathname) + '#/home' });
         cgSet({ poll: r.poll, url: r.url, at: Date.now(), ttl: r.ttl || 600, seen: false, note: '' });
         C.error = '';
         if (app) openOutside(r.url);
@@ -6010,6 +6034,17 @@ var IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 
 // Safari (e ogni browser su iPhone, che sotto e' Safari): la conversione arriva in HLS
 var HLS = !APP && (IOS || (/Safari\//.test(navigator.userAgent) && !/Chrome|Chromium|CriOS|Android|Edg|OPR|Firefox/.test(navigator.userAgent))) &&
   !!document.createElement('video').canPlayType('application/vnd.apple.mpegurl');
+// Smart TV (Samsung): anche il suo lettore legge l'HLS. Le Samsung fino al 2022 (Tizen 6.x)
+// restavano per sempre su «Conversione in corso» con il flusso MP4 senza lunghezza: per
+// loro la conversione arriva in HLS. Le altre lo usano se l'MP4 non parte (TV_HLS_KEY).
+var TIZEN_VER = parseFloat((/Tizen (\d+(?:\.\d+)?)/.exec(navigator.userAgent) || [])[1]) || 0;
+var TV_HLS = SMART_TV && !HLS && (function () {
+  try { return !!document.createElement('video').canPlayType('application/vnd.apple.mpegurl'); } catch (e) { return false; }
+})();
+var TV_HLS_KEY = 'bpTvHls';
+if (TV_HLS && ((TIZEN_VER > 0 && TIZEN_VER < 7) || (function () {
+  try { return localStorage.getItem(TV_HLS_KEY) === '1'; } catch (e) { return false; }
+})())) HLS = true;
 window.addEventListener('beforeinstallprompt', function (e) {
   e.preventDefault();
   installEvt = e;
@@ -7395,6 +7430,14 @@ function canDecode(v, codec, bits) {
   } catch (e) { return false; }
 }
 
+// La smart TV passa all'HLS per la conversione (vedi TV_HLS), da ora in poi
+function useTvHls() {
+  if (!TV_HLS || HLS) return false;
+  HLS = true;
+  try { localStorage.setItem(TV_HLS_KEY, '1'); } catch (e) { /* vale fino alla chiusura */ }
+  return true;
+}
+
 function startPlayer(p) {
   var root = document.getElementById('player');
   var v = root.querySelector('video'), seek = root.querySelector('.seek'), vol = root.querySelector('.vol');
@@ -7589,6 +7632,12 @@ function startPlayer(p) {
         : p.transcode + q;
       tracks();
       setNote(CONVERTING);
+      // Smart TV: se il flusso MP4 non parte entro 25 s si riprova in HLS (e la TV lo ricorda)
+      if (TV_HLS && !HLS) {
+        setTimeout(function () {
+          if (player === st && id === st.loadId && !st.fatal && v.readyState < 2 && useTvHls()) load(st.at);
+        }, 25000);
+      }
     } else if (!st.loaded) {
       v.src = p.url;
       tracks();
@@ -8118,6 +8167,8 @@ function startPlayer(p) {
       load(st.at);
     } else if (st.vcopy) {            // la copia del video non va: conversione completa
       st.vcopy = false;
+      load(st.at);
+    } else if (useTvHls()) {          // smart TV: l'MP4 convertito non va, si passa all'HLS
       load(st.at);
     } else {
       st.fatal = true;
@@ -10467,7 +10518,9 @@ document.addEventListener('keydown', function (e) {
     if (settingsBack()) return;
     if (rail.contains(document.activeElement) || (document.activeElement && document.activeElement.closest && document.activeElement.closest('#activity'))) { focusView(); return; }
     // Nell'app Samsung, dalla Home o dall'accesso (scelta del server compresa) l'app si chiude
-    if (TV_WRAP && (currentHash === '#/home' || currentHash === '#/login')) window.parent.postMessage({ bp: 'exit' }, '*');
+    if ((TV_WRAP || TIZEN_APP) && (currentHash === '#/home' || currentHash === '#/login')) {
+      if (TIZEN_APP) appExit(); else window.parent.postMessage({ bp: 'exit' }, '*');
+    }
     else if (currentHash !== '#/home') history.back();
   }
 });

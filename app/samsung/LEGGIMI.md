@@ -19,12 +19,21 @@ un film alla TV, senza aprire niente sulla TV.
 
 ## 2. L'app (icona tra le App della TV)
 
-L'app (`config.xml`, `index.html`, `main.js`, `main.css`) è una cornice a tutto schermo
-attorno alla stessa pagina del punto 1. Niente script o stili dentro `index.html`: la CSP di
-Tizen li blocca (sulla TV si vedeva solo un riquadro vuoto in alto a sinistra). In più:
+L'app (`config.xml`, `index.html`, `main.js`, `main.css`) scarica la pagina del punto 1
+dal servizio account e la apre **dentro di sé** (indirizzo `file://` dell'app, con
+`<meta name="bp-tizen-app">`, vedi `TIZEN_APP` in `server/static/app.js`). Così la TV parla
+in http con il server di casa e, nella stessa rete, lo usa in **locale** come l'app Android
+e il PC. Fino all'app 1.0.2 era una cornice https attorno alla pagina: il browser della TV
+bloccava ogni richiesta http al server di casa e restava solo la strada online. Se una TV
+non lascia leggere il servizio dall'app, `main.js` torna alla cornice. In più:
 - l'icona tra le App;
 - **Indietro** dalla Home chiude l'app;
 - i tasti play/pausa, avanti e indietro del telecomando arrivano al player.
+
+Video convertiti: le Samsung fino al 2022 (Tizen 6.x) restavano per sempre su «Conversione
+in corso» con il flusso MP4 di `/api/transcode`. Per loro (e per ogni smart TV dove l'MP4
+non parte entro 25 s, che poi lo ricorda) la conversione arriva in HLS (`/api/hls/`, come
+Safari): vedi `TV_HLS` in `app.js`.
 
 GitHub la compila e la firma quando si avvia a mano (`.github/workflows/app-samsung.yml`)
 e la mette nella release `samsung-tv` (`BunkerPlex.wgt`).
