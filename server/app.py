@@ -2710,6 +2710,8 @@ def play_info(con, r):
             "group": group,
             "url": f"/api/stream/{r['id']}", "transcode": f"/api/transcode/{r['id']}",
             "browser_direct": direct, "vcodec": vcodec, "bits": 10 if "10" in pix else 8,
+            # Audio del file: l'app Samsung (lettore della TV) legge l'originale se non e' DTS/TrueHD
+            "acodec": r["acodec"] or "",
             "start": 0 if r["watched"] else (r["position"] or 0),
             "duration": r["duration"] or 0, "subs": subs,
             # Si possono cercare sottotitoli su internet (chiave OpenSubtitles impostata)

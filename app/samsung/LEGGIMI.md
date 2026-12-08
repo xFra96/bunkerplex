@@ -30,9 +30,23 @@ non lascia leggere il servizio dall'app, `main.js` torna alla cornice. In più:
 - **Indietro** dalla Home chiude l'app;
 - i tasti play/pausa, avanti e indietro del telecomando arrivano al player.
 
-Video convertiti: le Samsung fino al 2022 (Tizen 6.x) restavano per sempre su «Conversione
+**Lettore della TV (AVPlay, dall'app 1.2):** i video li legge il lettore della Samsung
+(`avVideo` in `app.js`, come ExoPlayer nell'app Android): MKV, H.265/HDR, AC3/E-AC3 partono
+dal file originale senza conversione; DTS/TrueHD e i video degli amici passano dalla
+conversione in HLS. Il video sta sotto la pagina, che durante la visione è trasparente; i
+sottotitoli WebVTT li disegna la pagina. Si spegne da Impostazioni → Collegamento e visione.
+
+**Aggiornamenti dalla TV:** l'app confronta la sua versione con `BunkerPlex-samsung.json`
+della release `samsung-tv`, lo segnala tra le attività e in Collegamento e visione, e con
+«Aggiorna l'app» chiede al server di casa (collegato in locale) di installarla con sdb
+(`POST /api/tv/samsung/install` con l'IP della TV). Serve che nella Modalità sviluppatore
+della TV l'IP del PC host sia quello del server. Dalla pagina del server
+(`localhost:32500`, «Installa l'app su TV e telefoni di casa») si installano anche
+Android TV e Samsung e c'è il QR dell'APK per i telefoni.
+
+Video convertiti nel browser: le Samsung fino al 2022 (Tizen 6.x) restavano per sempre su «Conversione
 in corso» con il flusso MP4 di `/api/transcode`. Per loro (e per ogni smart TV dove l'MP4
-non parte entro 25 s, che poi lo ricorda) la conversione arriva in HLS (`/api/hls/`, come
+non parte entro 8 s, che poi lo ricorda) la conversione arriva in HLS (`/api/hls/`, come
 Safari): vedi `TV_HLS` in `app.js`.
 
 GitHub la compila e la firma quando si avvia a mano (`.github/workflows/app-samsung.yml`)
