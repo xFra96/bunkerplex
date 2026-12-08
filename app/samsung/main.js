@@ -5,7 +5,8 @@
 // una cornice https (come fino all'app 1.0.2) il browser della TV bloccava ogni
 // richiesta http al server di casa e restava solo la strada online.
 // La pagina sa di essere qui da <meta name="bp-tizen-app"> (vedi TIZEN_APP in app.js):
-// le chiamate al servizio vanno a CENTRAL, Indietro dalla Home chiude l'app.
+// le chiamate al servizio vanno a CENTRAL, Indietro dalla Home chiude l'app, i video li
+// legge il lettore della TV (AVPlay, vedi avVideo in app.js).
 // Se la TV non lascia leggere il servizio da qui, si torna alla cornice di prima.
 (function () {
   var CENTRAL = 'https://bunkerplex-account.bunkerplex.workers.dev';
@@ -31,7 +32,9 @@
   function page(html) {
     html = html.replace(/(<(?:link|script)\b[^>]*?\s(?:href|src)=")(?![a-z]+:|\/\/|#)\/?([^"]*")/gi,
       function (all, head, rest) { return head + CENTRAL + '/' + rest; });
-    return html.replace(/<head>/i, '<head>\n<meta name="bp-tizen-app" content="' + CENTRAL + '">');
+    // webapis: il lettore della TV (AVPlay) e l'indirizzo della TV, per app.js
+    return html.replace(/<head>/i, '<head>\n<meta name="bp-tizen-app" content="' + CENTRAL + '">\n' +
+      '<script src="$WEBAPIS/webapis/webapis.js"></script>');
   }
 
   // Tutto dentro l'app: la pagina prende il posto di questa
