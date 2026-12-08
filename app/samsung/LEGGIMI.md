@@ -34,10 +34,10 @@ non lascia leggere il servizio dall'app, `main.js` torna alla cornice. In più:
 (`avVideo` in `app.js`, come ExoPlayer nell'app Android): MKV, H.265/HDR, AC3/E-AC3 partono
 dal file originale senza conversione; DTS/TrueHD e i video degli amici passano dalla
 conversione in HLS. Il video sta sotto la pagina, che durante la visione è trasparente; i
-sottotitoli WebVTT li disegna la pagina. Si spegne da Impostazioni → Collegamento e visione.
+sottotitoli WebVTT li disegna la pagina. Si spegne da Impostazioni → App TV.
 
 **Aggiornamenti dalla TV:** l'app confronta la sua versione con `BunkerPlex-samsung.json`
-della release `samsung-tv`, lo segnala tra le attività e in Collegamento e visione, e con
+della release `samsung-tv`, lo segnala tra le attività e in Impostazioni → App TV, e con
 «Aggiorna l'app» chiede al server di casa (collegato in locale) di installarla con sdb
 (`POST /api/tv/samsung/install` con l'IP della TV). Serve che nella Modalità sviluppatore
 della TV l'IP del PC host sia quello del server. Dalla pagina del server
