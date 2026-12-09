@@ -1126,6 +1126,7 @@ function cEntered(r, offer) {
   C.user = r.user;
   C.error = '';
   cSave();
+  if (PHONE_APP) setTimeout(noticeAuto, 2000);   // notifiche del telefono accese da sole
 }
 
 // Via dal server scelto (non dall'account)
@@ -6807,6 +6808,32 @@ function noticeDropChrome() {
   }).catch(function () { /* resta nell'elenco: si toglie a mano */ });
 }
 
+// App Android sul telefono e sul tablet: le notifiche dell'account si accendono da sole
+// appena si e' entrati. Prima andava toccato «Attiva le notifiche» su ogni telefono, e dopo
+// una reinstallazione (o con dati dell'app cancellati) restavano spente senza che nessuno
+// se ne accorgesse: una richiesta di amicizia si vedeva solo aprendo l'app.
+// Chi le spegne con «Spegni su questo dispositivo» resta spento (bpNoticeOff).
+function noticeAutoOff(v) {
+  try { if (v == null) return localStorage.getItem('bpNoticeOff') === '1'; if (v) localStorage.setItem('bpNoticeOff', '1'); else localStorage.removeItem('bpNoticeOff'); } catch (e) { /* niente */ }
+  return false;
+}
+function noticeAuto() {
+  if (!PHONE_APP || typeof tvApp.noticesSet !== 'function' || !noticesLinked() || noticeAutoOff()) return;
+  if (tvCall('noticesState') !== 'off' || noticeAuto.busy) return;
+  noticeAuto.busy = true;
+  var label = noticeLabel('android');
+  noticesData().then(function (d) {
+    // Lo stesso telefono con l'installazione di prima: si toglie, se no resta un doppione muto
+    var old = label === 'Telefono Android' ? [] : (d.devices || []).filter(function (v) { return v.kind === 'android' && v.label === label; });
+    return Promise.all(old.map(function (v) { return noticeApi('DELETE', '/notices/devices/' + v.id).catch(function () {}); }));
+  }).then(function () {
+    return noticeApi('POST', '/notices/devices', { kind: 'android', label: label, open: location.origin + '/' });
+  }).then(function (r) {
+    if (r && r.url && tvCall('noticesState') === 'off' && !noticeAutoOff()) tvApp.noticesSet(r.url);
+  }).catch(function () { /* si riprova alla prossima apertura */ }).then(function () { noticeAuto.busy = false; });
+}
+if (PHONE_APP) setTimeout(noticeAuto, 4000);
+
 // L'app Android avvisa quando cambia lo stato (permesso dato, Firebase pronto) o com'e' andata la prova
 window.fpNoticePerm = function () { if (/^#\/(app|settings\/notices)/.test(location.hash)) render(); };
 window.fpNoticeTest = function (err) { toast(err || 'Prova partita: tra poco arriva la notifica'); };
@@ -9820,6 +9847,7 @@ var actions = {
       return;
     }
     // App Android: il dispositivo nell'account, poi l'app chiede il permesso e collega Firebase
+    noticeAutoOff(false);
     noticeApi('POST', '/notices/devices', { kind: 'android', label: noticeLabel('android'), open: location.origin + '/' }).then(function (r) {
       tvApp.noticesSet(r.url);
       toast('Notifiche attive su questo dispositivo');
@@ -9886,6 +9914,7 @@ var actions = {
   noticeoff: function () {
     var done = function () { toast('Notifiche spente su questo dispositivo'); render(); };
     if (APP) {
+      noticeAutoOff(true);                   // spente apposta: non si riaccendono da sole
       if (typeof tvApp.noticesSet === 'function') tvApp.noticesSet('');
       done();
       return;
