@@ -592,14 +592,14 @@ function srvHue(text) {
 // locale e' meglio (piu' veloce, e va anche senza Internet).
 //   'pc'  = localhost: il server e' su questo stesso PC
 //   'lan' = stessa rete (IP privato, nome di casa con certificato): niente Internet
-//   'net' = via Internet: Tailscale (ts.net, 100.x) o indirizzo pubblico
+//   'net' = via Internet: indirizzo pubblico del server (ts.net) o rete Tailscale (100.x)
 var REACH = {
   pc: { tag: 'Locale', cls: 'local', how: 'su questo PC', card: 'Server su questo PC',
     note: 'Il server è su questo stesso PC: niente rete e niente Internet.' },
   lan: { tag: 'Locale', cls: 'local', how: 'nella stessa rete', card: 'Server sulla rete locale',
     note: 'Stessa rete del server, senza passare da Internet: più veloce, e funziona anche quando Internet non va.' },
   net: { tag: 'Online', cls: 'net', how: 'via Internet', card: 'Accesso remoto disponibile',
-    note: 'Arrivi al server via Internet (Tailscale): funziona da ovunque. Nella stessa rete del server sarebbe locale, e più veloce.' }
+    note: 'Arrivi al server via Internet, dal suo indirizzo pubblico: funziona da ovunque. Nella stessa rete del server sarebbe locale, e più veloce.' }
 };
 var PRIVATE_IP = /^(10|127|192\.168|172\.(1[6-9]|2\d|3[01])|169\.254)\.\d+\.\d+/;
 
@@ -7274,9 +7274,9 @@ function devicesPanel(dv) {
 // Fuori casa: cosa serve, in breve
 function awayPanel() {
   return '<div class="panel"><h2>Fuori casa</h2>' +
-    '<p><b>Con l\'app</b> (telefono, tablet, TV in un\'altra casa): se in casa non c\'è un server BunkerPlex, l\'app propone gli amici e i tuoi PC accesi. ' +
-    'Entri con il tuo account e non serve installare altro: occupa uno dei tuoi posti tra i dispositivi finché è aperta.</p>' +
-    '<p><b>Dal browser</b>: serve Tailscale acceso sul dispositivo, con lo stesso account del computer, e l\'indirizzo Tailscale del PC (qui sotto, «Indirizzi per fuori casa»).</p></div>';
+    '<p>Fuori casa l\'app (telefono, tablet, TV) e il browser usano da soli l\'<b>indirizzo pubblico</b> del server: ' +
+    'non serve installare niente e non c\'è niente da accendere. Si entra sempre con il proprio account.</p>' +
+    '<p>Gli amici ci arrivano solo se condividi con loro (Impostazioni → Amici).</p></div>';
 }
 
 // Popup quando questo PC non entra nella rete perche' l'account ha gia' 4 dispositivi

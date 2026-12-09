@@ -3567,7 +3567,7 @@ async function route(request, env) {
     const added = await env.DB.prepare('INSERT OR IGNORE INTO friends(a, b, status, t) VALUES(?,?,?,?)')
       .bind(user.id, other.id, 'pending', now()).run();
     if (added.meta.changes) {
-      await notifySafe(env, other.id, 'friends', 'Richiesta di amicizia', user.username + ' vuole essere tuo amico su BunkerPlex. Rispondi da Impostazioni → Amici.', user.id);
+      await notifySafe(env, other.id, 'friends', 'Richiesta di amicizia', user.username + ' vuole essere tuo amico su BunkerPlex. Rispondi dalla campanella o da «Cosa guardi oggi?».', user.id);
     }
     return json({ ok: true, status: 'sent', username: other.username });
   }
