@@ -4138,7 +4138,15 @@ async function item(id) {
 // Da amico (ospite sul server di un amico) le TV di quella casa non sono le tue: mai.
 // Il server lo controlla anche lui (cast_here): se dice here:false l'icona sparisce.
 function castPlace() { return !TV && !TVLOOK && !(CENTRAL && C.role === 'friend') && !guestHere() && hereReach() !== 'net'; }
-function canCast() { return castPlace() && castState.here !== false; }
+// Le TV le trova e le comanda il server (quelle della sua casa)...
+function castServer() { return castPlace() && castState.here !== false; }
+// ...o, dove il server non c'entra (server di un amico, fuori casa), il telefono:
+// l'app Android cerca le TV della sua Wi-Fi e le comanda lei (PhoneCast.kt); dal server
+// solo il video, con un biglietto (/api/cast/phone). Ognuno vede sempre le sue TV.
+function castViaPhone() {
+  return PHONE_APP && !TVLOOK && typeof tvApp.pcCall === 'function' && !castServer();
+}
+function canCast() { return castServer() || castViaPhone(); }
 
 function castBtn(id) {
   return canCast() && !castOn() && id ? '<button class="btn f" data-act="cast" data-arg="' + id + '" data-key="cast">' + IC.cast + 'Guarda su…</button>' : '';
@@ -4147,11 +4155,12 @@ function castBtn(id) {
 var castState = { sessions: [], timer: 0, dragging: false, had: false, target: null, avail: false, here: null };
 try { castState.target = JSON.parse(localStorage.getItem('bp_cast_target')) || null; } catch (e) { /* niente */ }
 
-// La TV a cui il telefono e' collegato (null: nessuna, i video partono qui)
-function castOn() { return canCast() && !!castState.target; }
+// La TV a cui il telefono e' collegato (null: nessuna, i video partono qui). Una TV
+// scelta col telefono vale solo finche' si trasmette col telefono, e viceversa.
+function castOn() { return canCast() && !!castState.target && !!castState.target.phone === castViaPhone(); }
 
 function setCastTarget(d) {
-  castState.target = d ? { id: d.id, name: d.name, kind: d.kind, wake: /si apre/.test(d.label || '') } : null;
+  castState.target = d ? { id: d.id, name: d.name, kind: d.kind, wake: /si apre/.test(d.label || ''), phone: castViaPhone() } : null;
   try {
     if (d) localStorage.setItem('bp_cast_target', JSON.stringify(castState.target));
     else localStorage.removeItem('bp_cast_target');
@@ -4181,17 +4190,23 @@ function renderCastButton() {
 function castAvail() {
   clearTimeout(castAvail.t);
   castAvail.t = setTimeout(castAvail, 30000);
-  if (!castPlace() || !auth || !auth.user || document.visibilityState !== 'visible') return;
-  api('/cast/available').then(function (r) {
-    var here = r.here !== false;
-    if (here !== (castState.here !== false)) { castState.here = here; castState.avail = !!r.any; renderCastButton(); renderCastBar(); }
-    return !!r.any;
+  if (!auth || !auth.user || document.visibilityState !== 'visible') return;
+  var wasServer = castServer();
+  // null: le TV non sono del server, le cerca il telefono
+  var srv = castPlace() ? api('/cast/available').then(function (r) {
+    castState.here = r.here !== false;
+    return castState.here ? !!r.any : null;
   }, function (e) {
     return !/404|non trovat/i.test(e.message || '') && castState.avail;   // server vecchio: niente icona
+  }) : Promise.resolve(null);
+  srv.then(function (any) {
+    if (any !== null) return any;
+    return castViaPhone() ? pcDo('available').then(function (r) { return !!r.any; }, function () { return false; }) : false;
   }).then(function (any) {
-    if (any === castState.avail) return;
+    if (any === castState.avail && wasServer === castServer()) return;
     castState.avail = any;
     renderCastButton();
+    renderCastBar();
   });
 }
 setTimeout(castAvail, 1500);
@@ -4217,7 +4232,7 @@ function castDisconnect() {
   var s = castSession();
   var name = castState.target ? castState.target.name : 'la TV';
   clearTimeout(castState.timer);
-  if (castState.target) api('/cast/status' + castWho() + '&bye=1').catch(function () {});   // la TV non lo conta piu'
+  if (castState.target && !castState.target.phone) api('/cast/status' + castWho() + '&bye=1').catch(function () {});   // la TV non lo conta piu'
   setCastTarget(null);
   castState.sessions = [];
   castNotify();
@@ -4227,7 +4242,7 @@ function castDisconnect() {
   castState.sessions = [];
   castState.had = false;
   renderCastBar();
-  post('/cast/control', { device: s.device, action: 'stop' }).then(function () {
+  castCtl({ device: s.device, action: 'stop' }).then(function () {
     toast('Trasmissione interrotta');
   }, function (e) { toast(e.message); }).then(function () { castState.had = false; });
 }
@@ -4236,8 +4251,8 @@ function castDisconnect() {
 // ripresa; senza, il telefono si collega e basta: partira' col prossimo Play.
 function castPick(id, at, done) {
   var first = !castPick.known;
-  if (first) toast('Cerco le TV nella rete di casa…');
-  api('/cast/devices').then(function (r) {
+  if (first) toast(castViaPhone() ? 'Cerco le TV nella Wi-Fi del telefono…' : 'Cerco le TV nella rete di casa…');
+  castDevices(false).then(function (r) {
     castPick.known = true;
     castDevicePicker(id, at, done, r);
   }, function (e) { toast(e.message); });
@@ -4256,8 +4271,8 @@ function castDevicePicker(id, at, done, r) {
   var title = devs.length ? 'Trasmetti su' : (r.error || 'Nessuna TV trovata: accendila e controlla che sia nella rete di casa');
   openPicker(title, opts, cur, function (dev) {
     if (dev === '__scan') {
-      toast('Cerco le TV nella rete di casa…');
-      api('/cast/devices?refresh=1').then(function (r2) { castDevicePicker(id, at, done, r2); }, function (e) { toast(e.message); });
+      toast(castViaPhone() ? 'Cerco le TV nella Wi-Fi del telefono…' : 'Cerco le TV nella rete di casa…');
+      castDevices(true).then(function (r2) { castDevicePicker(id, at, done, r2); }, function (e) { toast(e.message); });
       return;
     }
     if (dev === '__off') { castDisconnect(); return; }
@@ -4268,10 +4283,11 @@ function castDevicePicker(id, at, done, r) {
     castAudioStart();
     // Stava trasmettendo su un'altra TV: quella si ferma, il video passa a questa
     if (old && old.device !== d.id) {
-      post('/cast/control', { device: old.device, action: 'stop' }).catch(function () {});
+      castCtl({ device: old.device, action: 'stop' }).catch(function () {});
       if (!id) { id = old.item; at = old.position; }
     }
     if (id) { castSend(id, at, done); return; }
+    if (castViaPhone()) { toast('Collegato a ' + d.name + ': scegli cosa guardare'); castPoll(); return; }
     // Collegandosi l'app si apre sulla TV (se c'e'); se sta gia' guardando qualcosa
     // il telefono si aggancia e fa da telecomando
     if (d.kind === 'app' && !d.busy) toast('Apro BunkerPlex su ' + d.name + '…');
@@ -4296,6 +4312,20 @@ async function castSend(id, at, done) {
   castSend.at = Date.now();
   castAudioStart();          // comandi sulla schermata di blocco (iPhone) e nei media del browser
   toast(castState.target.wake ? 'Apro BunkerPlex su ' + t.name + '…' : 'Mando il video a ' + t.name + '…');
+  if (t.phone) {
+    pcStart(t, +id, at, 0, -1).then(function () {
+      castState.had = true;
+      renderCastBar();
+      castPoll();
+      if (done) done();
+      if (location.hash !== '#/cast') location.hash = '#/cast';
+    }, function (e) {
+      castSend.at = 0;
+      toast(e.message);
+      if (/non trovata/i.test(e.message)) { setCastTarget(null); castPick(id, at, done); }
+    });
+    return;
+  }
   var body = { device: t.id, item: +id, at: at === null || at === undefined ? null : at };
   if (t.kind === 'app') {
     // La TV con l'app apre anche i titoli degli amici: titolo e locandina li dice il telefono
@@ -4322,6 +4352,7 @@ async function castSend(id, at, done) {
 function castPoll() {
   clearTimeout(castState.timer);
   if (!canCast()) return;
+  if (castViaPhone()) { pcPoll(); return; }
   // Collegato a una TV che non trasmette per te: se intanto ci si mette a guardare
   // qualcosa (dal telecomando della TV o da un altro telefono) ti agganci da solo
   var t = castState.target;
@@ -4452,6 +4483,130 @@ window.fpCastAction = function (a) {
   else if (a === 'open') location.hash = '#/cast';
 };
 
+// ---- Trasmetti dal telefono (app Android): le TV della Wi-Fi dove sta il telefono
+var pcWait = {}, pcSeq = 0;
+window.bpPcDone = function (n, txt) {
+  var w = pcWait[n];
+  delete pcWait[n];
+  if (!w) return;
+  var j;
+  try { j = JSON.parse(txt); } catch (e) { j = { error: 'La TV non risponde' }; }
+  if (j.error) w[1](new Error(j.error)); else w[0](j);
+};
+function pcDo(cmd, body) {
+  return new Promise(function (ok, ko) {
+    var n = ++pcSeq;
+    pcWait[n] = [ok, ko];
+    try { tvApp.pcCall(String(n), cmd, JSON.stringify(body || {})); } catch (e) { delete pcWait[n]; ko(e); }
+  });
+}
+
+function castDevices(refresh) {
+  if (castViaPhone()) return pcDo('devices', { refresh: !!refresh }).then(function (r) { return { devices: r.devices || [], error: r.why || '' }; });
+  return api('/cast/devices' + (refresh ? '?refresh=1' : ''));
+}
+
+function castCtl(body) { return castViaPhone() ? pcControl(body) : post('/cast/control', body); }
+
+// Il server che si sta guardando, come lo apre la TV (non attraverso l'app)
+function castBase() {
+  var b = CENTRAL ? C.base : location.origin;
+  if (LAN_VIA_APP && b.indexOf(LAN_VIA_APP) === 0) b = 'http://' + b.slice(LAN_VIA_APP.length);
+  var net = LAN_VIA_APP.replace(/__lan\/$/, '__net/');
+  if (LAN_VIA_APP && b.indexOf(net) === 0) b = 'https://' + b.slice(net.length);
+  return b.replace(/\/+$/, '');
+}
+function pcUrl(p, start, sub) {
+  p = String(p || '');
+  return castBase() + p.slice(p.indexOf('/api/cast/media/')).replace('{start}', Math.floor(start || 0)).replace('{sub}', sub);
+}
+
+// Manda alla TV il titolo 'item' da 'at' secondi (null: dalla ripresa), con lingua e sottotitoli
+async function pcStart(t, item, at, audio, sub) {
+  var m = await post('/cast/phone', { item: item, audio: audio || 0, kind: t.kind === 'dlna' ? 'dlna' : 'chromecast' });
+  var start = at === null || at === undefined ? (m.resume || 0) : Math.max(0, +at);
+  var off = m.seekable ? 0 : start;        // in conversione il video parte gia' da li'
+  sub = sub === undefined || sub === null ? -1 : +sub;
+  await pcDo('load', { device: t.id, url: pcUrl(m.video, off), mime: m.mime, seekable: !!m.seekable,
+    title: m.title, subtitle: m.subtitle || '', poster: /^https?:/.test(m.poster || '') ? m.poster : '',
+    sub_url: sub >= 0 ? pcUrl(m.sub, off, sub) : '', start: m.seekable ? start : 0, size: m.size || 0, duration: m.duration || 0 });
+  var old = castState.phone;
+  castState.phone = { device: t.id, name: t.name, kind: t.kind, media: m, offset: off, audio: m.audio || 0, sub: sub,
+    state: 'loading', position: start, duration: m.duration || 0, volume: old && old.device === t.id ? old.volume : null,
+    saved: Date.now(), playing: false, at: Date.now() };
+  castState.sessions = [pcSession()];
+}
+
+function pcSession() {
+  var p = castState.phone;
+  if (!p) return null;
+  var m = p.media;
+  return { device: p.device, device_name: p.name, kind: p.kind, item: m.item, title: m.title, subtitle: m.subtitle || '',
+    poster: m.poster_path || '', state: p.state, position: p.position, duration: p.duration, seekable: true, error: '',
+    next: m.next_title || '', next_item: m.next_item || 0, audios: m.audios || [], audio: p.audio, subs: m.subs || [],
+    sub: p.sub, volume: p.volume, remotes: 1 };
+}
+
+function pcControl(b) {
+  var p = castState.phone;
+  if (!p || p.device !== b.device) return b.action === 'stop' ? pcDo('stop', b) : Promise.reject(new Error('Niente in onda su questa TV'));
+  var t = { id: p.device, name: p.name, kind: p.kind };
+  // In conversione (e per lingua e sottotitoli) il video riparte da li' con un indirizzo nuovo
+  if (b.action === 'seek' && !p.media.seekable) return pcStart(t, p.media.item, b.to, p.audio, p.sub);
+  if (b.action === 'audio') return pcStart(t, p.media.item, p.position, b.to, p.sub);
+  if (b.action === 'sub') return pcStart(t, p.media.item, p.position, p.audio, b.to);
+  if (b.action === 'next') return p.media.next_item ? pcStart(t, p.media.next_item, 0, 0, p.sub) : Promise.resolve({});
+  if (b.action === 'stop') { pcSave(p, false); castState.phone = null; castState.sessions = []; }
+  if (b.action === 'volume') return pcDo('volume', { device: b.device, by: b.to });
+  if (b.action === 'seek') return pcDo('seek', { device: b.device, to: b.to - p.offset });
+  return pcDo(b.action, { device: b.device });
+}
+
+// La ripresa la salva il telefono, come fa il player
+function pcSave(p, ended) {
+  if (!p || !p.playing) return;
+  p.saved = Date.now();
+  post('/progress/' + p.media.item, { position: p.position, duration: p.duration, ended: !!ended }).catch(function () {});
+}
+
+function pcPoll() {
+  clearTimeout(castState.timer);
+  var p = castState.phone;
+  function show() {
+    castState.sessions = castState.phone ? [pcSession()] : [];
+    castState.had = !!castState.phone;
+    renderCastBar();
+    renderCastRemote();
+    castNotify();
+    castMedia();
+  }
+  if (!p) { show(); return; }
+  pcDo('status', { device: p.device }).then(function (r) {
+    if (castState.phone !== p) return;
+    if (r.state === 'playing') p.playing = true;
+    if (r.state !== 'loading' || r.position > 0) p.position = p.offset + (r.position || 0);
+    if (r.duration > 0 && p.media.seekable) p.duration = r.duration;
+    p.state = r.state === 'stopped' && !p.playing ? 'loading' : r.state;
+    var ended = r.state === 'stopped' && p.playing;
+    if (!ended && !p.playing && Date.now() - p.at > 45000) {
+      castState.phone = null;
+      toast('La TV non riesce ad aprire il video');
+    } else if (ended) {
+      var last = p.duration > 0 && p.duration - p.position < 90;
+      pcSave(p, last);
+      castState.phone = null;
+      if (last && p.media.next_item) {
+        toast('Episodio successivo…');
+        pcStart({ id: p.device, name: p.name, kind: p.kind }, p.media.next_item, 0, 0, p.sub).then(function () { castPoll(); }, function (e) { toast(e.message); });
+      } else toast('Trasmissione finita');
+    } else if (p.playing && Date.now() - p.saved > 15000) pcSave(p, false);
+    show();
+    if (castState.phone) castState.timer = setTimeout(castPoll, location.hash === '#/cast' ? 1000 : 2000);
+  }, function () {
+    if (castState.phone === p) castState.timer = setTimeout(castPoll, 5000);
+  });
+}
+
 function castSession() {
   var t = castState.target;
   return castState.sessions.filter(function (x) { return t && x.device === t.id; })[0] || castState.sessions[0];
@@ -4535,6 +4690,16 @@ function castControl(what, to) {
   if (what === 'next') toast('Episodio successivo…');
   renderCastBar();
   renderCastRemote();
+  if (castViaPhone()) {
+    pcControl(body).then(function (r) {
+      if (body.action === 'volume' && r && typeof r.volume === 'number') {
+        if (castState.phone) castState.phone.volume = r.volume;
+        toast('Volume ' + r.volume + '%');
+      }
+      castPoll();
+    }, function (e) { toast(e.message); castPoll(); });
+    return;
+  }
   post('/cast/control', body).then(function (r) {
     if (r && r.device) {
       castState.sessions = castState.sessions.map(function (x) { return x.device === r.device ? r : x; });

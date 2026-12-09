@@ -11,6 +11,9 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- Trasmetti: la notifica con i comandi della TV tiene viva l'app in tasca (CastService) -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <!-- Trasmetti dal telefono: cerca le TV della Wi-Fi (SSDP), vedi PhoneCast -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
 
     <!-- Funziona sia su Android TV / Google TV sia su telefoni e tablet -->

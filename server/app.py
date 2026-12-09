@@ -12307,6 +12307,38 @@ def cast_status(request: Request, device: str = "", client: str = "", bye: int =
     return {"sessions": cast.status(u["id"])}
 
 
+@app.post("/api/cast/phone")
+async def cast_phone(request: Request):
+    """Trasmetti dal telefono (app Android) alle TV della SUA rete: quando il server non
+    e' quello di casa (server di un amico, fuori casa) le TV le trova e le comanda il
+    telefono; da qui servono solo il video e i sottotitoli, con un biglietto, e i dati
+    del titolo. kind: 'chromecast' (MP4/H.264/AAC, sottotitoli VTT) o 'dlna' (SRT).
+    Vale per chiunque guardi questo server, ospiti compresi."""
+    u = CURRENT.get()
+    if not u:
+        raise HTTPException(401, "Scegli chi guarda per continuare")
+    body = await read_json(request)
+    kind = "dlna" if body.get("kind") == "dlna" else "chromecast"
+    try:
+        item = int(body.get("item") or 0)
+        audio = int(body.get("audio") or 0)
+    except (TypeError, ValueError):
+        raise HTTPException(400, "Titolo non valido")
+    if item <= 0 or item >= FRIEND_BASE:
+        raise HTTPException(400, "Apri il server dell'amico per mandare i suoi titoli alla TV")
+    try:
+        media = await in_thread(cast_media, u, item, kind, audio, None)
+    except cast.CastError as ex:
+        raise HTTPException(400, str(ex))
+    t = cast._new_ticket(u, item, media["plan"])
+    base = f"/api/cast/media/{t}/"
+    media.pop("plan", None)
+    media.update(item=item, audio=audio if 0 <= audio < len(media.get("audios") or []) else 0,
+                 video=base + ("video" + media["ext"] if media["seekable"] else "{start}/video.mp4"),
+                 sub=base + "sub/{sub}/{start}/sub." + ("srt" if kind == "dlna" else "vtt"))
+    return media
+
+
 @app.api_route("/api/cast/media/{ticket}/{rest:path}", methods=["GET", "HEAD"])
 def cast_media_file(ticket: str, rest: str, request: Request):
     """Il video per la TV di «Guarda su»: aperto, ma solo con il biglietto giusto."""
@@ -12332,6 +12364,7 @@ def cast_media_file(ticket: str, rest: str, request: Request):
     finally:
         CURRENT.reset(tok)
     resp.headers.update(dlna)
+    resp.headers["Access-Control-Allow-Origin"] = "*"      # il Chromecast legge anche da altri siti
     return resp
 
 

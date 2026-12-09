@@ -568,6 +568,18 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun bioSet(on: Boolean) = runOnUiThread { bio.set(on) }
 
+        /** Trasmetti dal telefono alle TV della sua rete (vedi PhoneCast): la risposta arriva
+         *  in window.bpPcDone(id, json). Solo sul telefono e sul tablet. */
+        @JavascriptInterface
+        fun pcCall(id: String, cmd: String, body: String) {
+            val n = id.toLongOrNull() ?: return
+            if (isTelevision) return
+            lanPool.execute {
+                val out = PhoneCast.call(this@MainActivity, cmd, body)
+                js("window.bpPcDone&&bpPcDone($n,${JSONObject.quote(out)})")
+            }
+        }
+
         /** Richieste non GET della pagina al server di casa (vedi LanProxy). */
         @JavascriptInterface
         fun lanFetch(method: String, url: String, headers: String, body: String?): String =
