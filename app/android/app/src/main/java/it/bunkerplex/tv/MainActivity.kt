@@ -282,7 +282,8 @@ class MainActivity : AppCompatActivity() {
 
     private val isTelevision by lazy {
         (getSystemService(UI_MODE_SERVICE) as? UiModeManager)?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION ||
-            packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+            packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
+            packageManager.hasSystemFeature("amazon.hardware.fire_tv")
     }
 
     /** true se il dispositivo e' su Wi-Fi o cavo: solo li' un server di casa si puo' cercare. */
