@@ -3250,12 +3250,10 @@ def session_user(token):
         return None
     linked = r["cloud_id"] is not None
     guest = bool(r["guest"])
-    kids = bool(r["pid"] and r["kids"])
+    # Niente profili bambini (Francesco 09/12: non e' un'app per famiglie): i profili
+    # segnati cosi' prima sono profili normali
+    kids = False
     libs = guest_libs() if guest else visible_libs(r["id"])
-    if kids:                     # profilo bambini: solo le raccolte per bambini
-        with config_lock:
-            ok = {lib["id"] for lib in config.get("libraries") or [] if lib.get("kids")}
-        libs = [x for x in libs if x in ok]
     # sid: di chi sono visti, ripresa e lista (l'account, o -id del profilo scelto)
     return {"id": r["id"], "name": r["name"], "admin": linked and bool(r["admin"]) and not guest and not kids,
             "linked": linked, "guest": guest, "must_change": linked and bool(r["must_change"]),

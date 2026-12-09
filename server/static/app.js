@@ -3778,11 +3778,6 @@ async function home() {
       '<p>Questo server non condivide titoli o non risponde in questo momento.</p>' +
       '<div class="actions"><a class="btn primary f" href="#/server" data-key="to-server">Cambia server</a></div></div></div>';
   }
-  if (!d.continue.length && !d.nextup.length && !recent.length && auth.user && auth.user.guest && kidsNow()) {
-    return '<div class="page"><div class="empty center"><h2>Niente per bambini qui</h2>' +
-      '<p>' + esc(auth.owner) + ' non condivide raccolte segnate «Per bambini». Prova il server di un altro amico, o cambia profilo.</p>' +
-      '<div class="actions"><a class="btn primary f" href="#/server" data-key="to-server">Cambia server</a></div></div></div>';
-  }
   if (!d.continue.length && !d.nextup.length && !recent.length && auth.user && auth.user.guest) {
     return '<div class="page"><div class="empty center"><h2>' + esc(auth.owner) + ' non condivide ancora titoli</h2>' +
       '<p>Quando accende la condivisione con gli amici, i suoi film e le sue serie compaiono qui.</p></div></div>';
@@ -6094,9 +6089,6 @@ async function settingsArea(area) {
         '<button class="btn f" data-act="refreshmenu" data-arg="' + l.id + '" data-key="' + k + '-upd">Aggiorna</button>' +
         '<a class="btn f" href="#/rename/' + l.id + '" data-key="' + k + '-ren">Rinomina</a>' +
         '<button class="btn danger f" data-act="dellib" data-arg="' + l.id + '" data-key="' + k + '-del">Elimina</button></div>' +
-        // Per bambini: la vedono anche i profili bambini (che vedono solo queste)
-        '<div class="libkids">' + swRow('Per bambini', !!l.kids, 'data-act="libkids" data-arg="' + l.id + ':' + (l.kids ? 0 : 1) + '" data-key="' + k + '-kids"',
-          l.kids ? 'La vedono anche i profili bambini' : 'I profili bambini non la vedono') + '</div>' +
         (l.folders.length ? l.folders.map(function (f, n) {
           return '<div class="folder"><div class="where"><b>' + esc(f.display) + '</b><small>' +
             (f.online ? dot(true) + ' ' + f.count + ' video'
@@ -11435,9 +11427,7 @@ function curProfile() { return profById(profCur()); }
 
 // Sta guardando un profilo bambini?
 function kidsNow() {
-  if (auth && auth.user && auth.user.kids) return true;
-  var p = CENTRAL && C.profiles ? curProfile() : null;
-  return !!(p && p.kids);
+  return false;           // niente profili bambini (Francesco 09/12)
 }
 
 function hasWatchers() { return profList().length > 1; }
@@ -11477,9 +11467,9 @@ function whoPage() {
     var me = chosen && String(p.id) === String(cur);
     return '<button class="profile f' + (me ? ' on' : '') + '"' + (me || (!chosen && n === 0) ? ' data-autofocus' : '') +
       ' data-act="watcher" data-arg="' + p.id + '" data-key="watch-' + p.id + '"' +
-      ' aria-label="' + esc(p.name + (p.pin ? ', con PIN' : '') + (p.kids ? ', bambini' : '')) + '">' +
+      ' aria-label="' + esc(p.name + (p.pin ? ', con PIN' : '') + '') + '">' +
       '<i class="pfwrap">' + pface(p, 'big') + (p.pin ? '<i class="plock">' + LOCK_ICON + '</i>' : '') + '</i>' +
-      '<span>' + esc(p.name) + '</span>' + (p.kids ? '<em class="pkids">Bambini</em>' : '') + '</button>';
+      '<span>' + esc(p.name) + '</span></button>';
   }).join('');
   var need = CENTRAL && C.profiles ? cNeedWho() : needWatcher();
   // Nella PWA centrale il server si sceglie dopo il profilo; servita dal server, prima
@@ -11561,7 +11551,7 @@ function profilesManagePage() {
     return '<button class="profile f"' + (n === 0 ? ' data-autofocus' : '') + ' data-act="pedit" data-arg="' + p.id + '" data-key="pman-' + p.id + '"' +
       ' aria-label="Modifica ' + esc(p.name) + '">' +
       '<i class="pfwrap">' + pface(p, 'big') + '<i class="ppen">' + PEN_ICON + '</i>' + (p.pin ? '<i class="plock">' + LOCK_ICON + '</i>' : '') + '</i>' +
-      '<span>' + esc(p.name) + '</span>' + (p.kids ? '<em class="pkids">Bambini</em>' : p.main ? '<em class="pmain">Principale</em>' : '') + '</button>';
+      '<span>' + esc(p.name) + '</span>' + (p.main ? '<em class="pmain">Principale</em>' : '') + '</button>';
   }).join('');
   if (list.length < MAX_PROFILES) {
     cards += '<button class="profile addp f" data-act="pnew" data-key="pman-new"><i class="pfwrap"><i class="uface big">' + PLUS_ICON + '</i></i>' +
@@ -11608,8 +11598,7 @@ function profileEditPage(ed) {
     '<input class="field f" id="pfname" data-key="pfname"' + (ed.id === null ? ' data-autofocus' : '') + ' maxlength="24" autocomplete="off" data-enter="psave" value="' + esc(ed.name) + '">' +
     '<p class="flabel">Avatar</p><div class="pavatars">' + avatars + '</div>' +
     '<p class="flabel">Colore</p><div class="pcolors">' + colors + '</div>' +
-    (ed.main ? '<p class="pnote">Profilo principale: è l\'account, non si toglie e non può essere per bambini.</p>'
-      : swRow('Profilo per bambini', ed.kids, 'data-act="pkids" data-key="pkids"', ed.kids ? 'Solo le raccolte per bambini, niente impostazioni' : 'Vede tutte le raccolte')) +
+    (ed.main ? '<p class="pnote">Profilo principale: è l\'account, non si toglie.</p>' : '') +
     pin +
     '<div class="actions pactions"><button class="btn primary f" data-act="psave" data-key="psave">Salva</button>' +
       '<button class="btn f" data-act="pcancel" data-key="pcancel">Annulla</button>' +
@@ -11633,7 +11622,7 @@ async function profileSave() {
   var name = String(ed.name || '').trim();
   if (!name) { toast('Scrivi il nome del profilo'); return; }
   var body = { name: name, avatar: ed.avatar || '', color: ed.color || '' };
-  if (!ed.main) body.kids = !!ed.kids;
+  if (!ed.main) body.kids = false;
   if (ed.pinOp === 'set') {
     if (!/^\d{4}$/.test(ed.pin1 || '')) { toast('Il PIN è di 4 cifre'); return; }
     if (ed.pin1 !== ed.pin2) { toast('I due PIN non sono uguali'); return; }
@@ -11689,7 +11678,6 @@ function watchersPanel(u) {
   var faces = profList().map(function (p) {
     return '<span class="pmini">' + pface(p, 'mid') + '<b>' + esc(p.name) + '</b>' +
       (p.pin ? '<i class="plock sm" title="Con il PIN">' + LOCK_ICON + '</i>' : '') +
-      (p.kids ? '<em class="pkids">Bambini</em>' : '') +
       (cur !== null && cur !== undefined && String(p.id) === String(cur) ? '<small>in uso qui</small>' : '') + '</span>';
   }).join('');
   var linked = (CENTRAL && C.profiles) || u.linked;
