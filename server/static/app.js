@@ -7843,8 +7843,12 @@ var PIC = {
   opts: '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h8M16 8h4M4 16h3M11 16h9"/><circle cx="14" cy="8" r="2"/><circle cx="9" cy="16" r="2"/></svg>',
   fsOn: '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg>',
   fsOff: '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4v5H4M15 4v5h5M15 20v-5h5M9 20v-5H4"/></svg>',
-  pip: '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M12.5 12H18v4h-5.5z"/></svg>'
+  pip: '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M12.5 12H18v4h-5.5z"/></svg>',
+  airplay: '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 17H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-1.5"/><path d="M12 14.5 17 20H7z"/></svg>'
 };
+// Apple TV: dall'iPhone, dall'iPad o dal Mac (Safari) il video va all'Apple TV con AirPlay.
+// Il bottone compare solo se c'e' un'Apple TV sulla rete (vedi startPlayer).
+var AIRPLAY = HLS && !!window.WebKitPlaybackTargetAvailabilityEvent;
 var SUBS_BTN = '<button class="pbtn" data-p="subs" data-tip="Sottotitoli (S)" aria-label="Sottotitoli">' + PIC.subs + '</button>';
 function skipIcon(kind) { return '<span class="sk">' + PIC[kind] + '<b></b></span>'; }
 
@@ -7856,7 +7860,7 @@ async function playRoute(id) {
     // Sulla TV i salti si fanno con ← → del telecomando e il volume con i suoi tasti:
     // quei bottoni ('pc') restano solo su PC e telefono. Sul telefono Play e salti
     // stanno al centro, a portata di pollice (.pmid).
-    html: '<div class="player" id="player"><video playsinline></video>' +
+    html: '<div class="player" id="player"><video playsinline' + (AIRPLAY ? ' x-webkit-airplay="allow"' : '') + '></video>' +
       '<div class="pspin" aria-hidden="true"></div><div class="note" role="status"></div>' +
       '<div class="skipfx" aria-hidden="true"></div><div class="pflash" aria-hidden="true"></div>' +
       '<div class="top"><button class="pbtn" data-p="exit" data-tip="Indietro (Esc)" aria-label="Indietro">' + IC.back + '</button>' +
@@ -7889,6 +7893,7 @@ async function playRoute(id) {
           (p.subs.length ? SUBS_BTN : '') +
           '<button class="pbtn" data-p="menu" data-tip="Opzioni (O)" aria-label="Opzioni">' + PIC.opts + '</button>' +
           (canCast() ? '<button class="pbtn" data-p="cast" data-tip="Trasmetti su una TV" aria-label="Trasmetti su una TV">' + IC.cast + '</button>' : '') +
+          (AIRPLAY ? '<button class="pbtn" data-p="airplay" data-tip="Guarda su Apple TV (AirPlay)" aria-label="Guarda su Apple TV" hidden>' + PIC.airplay + '</button>' : '') +
           (pip ? '<button class="pbtn pc" data-p="pip" data-tip="Finestra sopra le altre" aria-label="Finestra sopra le altre">' + PIC.pip + '</button>' : '') +
           '<button class="pbtn pc" data-p="fs" data-tip="Schermo intero (F)" aria-label="Schermo intero">' + PIC.fsOn + '</button>' +
         '</div></div></div>',
@@ -8162,6 +8167,14 @@ function startPlayer(p) {
   var cardFill = card && card.querySelector('.go i');
   var subsBtn = root.querySelector('.ctl [data-p=subs]'), muteBtn = root.querySelector('[data-p=mute]');
   var fsBtn = root.querySelector('[data-p=fs]');
+  var airBtn = root.querySelector('[data-p=airplay]');
+  if (airBtn) {
+    v.addEventListener('webkitplaybacktargetavailabilitychanged', function (e) { airBtn.hidden = e.availability !== 'available'; });
+    v.addEventListener('webkitcurrentplaybacktargetiswirelesschanged', function () {
+      airBtn.classList.toggle('on', !!v.webkitCurrentPlaybackTargetIsWireless);
+      if (v.webkitCurrentPlaybackTargetIsWireless) toast('Ora il video è sull\'Apple TV: comandi qui sul telefono');
+    });
+  }
   // App Samsung: il video lo legge il lettore della TV (vedi avVideo), dal file originale
   // quando lo sa leggere
   if (avplayOn()) {
@@ -8384,8 +8397,21 @@ function startPlayer(p) {
       var q = '?start=' + at.toFixed(1) + (st.vcopy ? '&vcopy=1' : '') + (st.audio ? '&audio=' + st.audio : '') +
         (st.height ? '&height=' + st.height : '');
       // Safari (iPhone, iPad, Mac) non legge un MP4 senza lunghezza: lo stesso flusso in HLS
-      v.src = HLS || v.isAvplay ? p.transcode.replace('/api/transcode/', '/api/hls/') + '/' + st.hlsId + '-' + id + '/index.m3u8' + q
+      var src = HLS || v.isAvplay ? p.transcode.replace('/api/transcode/', '/api/hls/') + '/' + st.hlsId + '-' + id + '/index.m3u8' + q
         : p.transcode + q;
+      if (HLS && !CENTRAL && v.webkitCurrentPlaybackTargetIsWireless) {
+        // Su Apple TV (AirPlay) i pezzi li chiede l'Apple TV, che non ha il cookie
+        // dell'accesso: la conversione la apre prima l'iPhone, poi basta l'indirizzo
+        st.waitSrc = id;
+        v.pause();
+        fetch(src, { credentials: 'same-origin' }).catch(function () {}).then(function () {
+          if (id !== st.loadId || player !== st) return;
+          st.waitSrc = 0;
+          v.src = src;
+          var pr2 = v.play();
+          if (pr2 && pr2.catch) pr2.catch(function () {});
+        });
+      } else v.src = src;
       tracks();
       setNote(CONVERTING);
       // Smart TV (browser): se il flusso MP4 non parte entro 8 s si riprova in HLS (e la TV lo ricorda)
@@ -8407,6 +8433,7 @@ function startPlayer(p) {
     st.loaded = true;
     v.defaultPlaybackRate = st.rate;
     v.playbackRate = st.rate;
+    if (st.waitSrc === id) return;
     var pr = v.play();
     if (pr && pr.catch) pr.catch(function () { if (id === st.loadId && v.paused) setNote('Premi Play per avviare'); });
   }
@@ -8895,6 +8922,7 @@ function startPlayer(p) {
     else if (name === 'menu') menu();
     else if (name === 'mute') { prefs.muted = !v.muted; savePlayerPrefs(prefs); applyLook(); }
     else if (name === 'pip') togglePip();
+    else if (name === 'airplay') { try { v.webkitShowPlaybackTargetPicker(); } catch (e) { toast('AirPlay non disponibile'); } }
     else if (name === 'cast') {
       // Dal punto in cui sei: il video passa sulla TV e qui il player si chiude
       v.pause();
