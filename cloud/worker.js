@@ -3353,7 +3353,7 @@ async function noticeAccountRoutes(request, env, url, path, method, user) {
 // collegamento diretto al server). GET / con Accept: application/json resta lo
 // stato del servizio (lo chiedono i server e le app).
 
-const PWA_FILES = /^\/(app\.js|style\.css|sw\.js|manifest\.json|icons\/[A-Za-z0-9._-]+)$/;
+const PWA_FILES = /^\/(app\.js|style\.css|sw\.js|manifest\.json|icons\/[A-Za-z0-9._-]+|vendor\/[A-Za-z0-9._-]+\.js)$/;
 
 async function pwaAsset(request, env, path) {
   if (!env.ASSETS) return null;
