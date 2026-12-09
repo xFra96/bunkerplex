@@ -24,6 +24,7 @@ import platform
 import re
 import secrets
 import shutil
+import signal
 import socket
 import sqlite3
 import ssl
@@ -2709,6 +2710,8 @@ def play_info(con, r):
             "show_id": r["show_id"] or 0,
             "group": group,
             "url": f"/api/stream/{r['id']}", "transcode": f"/api/transcode/{r['id']}",
+            # Qualita' adattiva online: + /<gettone del player>/master.m3u8?audio=N
+            "abr": f"/api/abr/{r['id']}" if abr_ok(r) else "",
             "browser_direct": direct, "vcodec": vcodec, "bits": 10 if "10" in pix else 8,
             # Audio del file: l'app Samsung (lettore della TV) legge l'originale se non e' DTS/TrueHD
             "acodec": r["acodec"] or "",
@@ -2906,10 +2909,10 @@ class SmallAndFast:
     """Comprime elenchi e pagine (l'elenco di una raccolta pesa centinaia di KB:
     compresso arriva alla TV in un quinto del tempo). Video e immagini passano
     cosi' come sono: sono gia' compressi e devono restare 'saltabili'."""
-    RAW = ("/api/stream", "/api/transcode", "/api/hls/", "/api/image", "/api/thumb", "/BunkerPlex.apk",
+    RAW = ("/api/stream", "/api/transcode", "/api/hls/", "/api/abr/", "/api/image", "/api/thumb", "/BunkerPlex.apk",
            "/api/share/stream", "/api/share/transcode", "/api/share/hls/",
            "/api/share/image", "/api/share/thumb", "/api/friend/")
-    PLAYING = ("/api/stream", "/api/transcode", "/api/hls/", "/api/progress", "/api/share/stream",
+    PLAYING = ("/api/stream", "/api/transcode", "/api/hls/", "/api/abr/", "/api/progress", "/api/share/stream",
                "/api/share/transcode", "/api/share/hls/")
 
     def __init__(self, inner):
@@ -3034,7 +3037,7 @@ def startup():
 SESSION_COOKIE = "bp_session"
 SETUP_FILE = DATA / "cloud-setup.json"       # chiave per creare il primo amministratore
 # /api/cast/media/: il video che apre una TV con «Guarda su» (vale solo col biglietto, vedi cast.py)
-OPEN_PATHS = ("/api/auth/", "/api/share/", "/api/info", "/api/cast/media/", "/api/hls/")
+OPEN_PATHS = ("/api/auth/", "/api/share/", "/api/info", "/api/cast/media/", "/api/hls/", "/api/abr/")
 user_cache = {}                  # impronta del gettone -> (dati dell'account, quando letti)
 settings_cache = {}              # (account, chiave) -> valore
 settings_lock = threading.Lock()
@@ -8469,6 +8472,232 @@ async def hls_serve(item_id, tok, name, start=0, vcopy=0, audio=0, make_src=None
     if not path.is_file():
         raise HTTPException(404)
     return FileResponse(path, media_type="video/mp4", headers={"Cache-Control": "no-store"})
+
+
+# ---- Qualita' adattiva per chi guarda online (Francesco 09/12) -------------------
+# Fuori casa il collo di bottiglia e' la linea: il player nativo (ExoPlayer nell'app
+# Android, il lettore di Safari, ...) riceve un elenco HLS con piu' qualita' e sceglie
+# da solo, pezzo per pezzo, quella che la connessione regge: niente attese, e cambia
+# senza fermare il video. Il PC converte solo la qualita' chiesta in quel momento,
+# a pezzi di ABR_SEG secondi allineati su una griglia fissa: un salto o un cambio di
+# qualita' riparte da quel pezzo. Tempi del file originali (-copyts): le qualita' si
+# danno il cambio senza scalini, e i sottotitoli non hanno bisogno di spostamenti.
+# Pezzi MPEG-TS e non fMP4: l'MP4 riporta ogni ripartenza a zero, il TS tiene i tempi veri.
+ABR_SEG = 4
+ABR_RUNGS = {1080: 8000, 720: 4000, 480: 1500}          # altezza -> kbit/s massimi del video
+ABR_AHEAD = 30                   # pezzi pronti oltre l'ultimo chiesto: poi la conversione si mette in pausa
+ABR_IDLE = 300                   # secondi senza richieste: conversione ferma e pezzi cancellati
+ABR_VARIANT = re.compile(r"^a(\d{1,2})-v(\d{3,4})$")
+ABR_FILE = re.compile(r"^(index\.m3u8|s(\d{5})\.ts)$")
+abr_tokens = {}                  # gettone del player -> {item, user, seen}
+abr_runs = {}                    # (item, gettone, audio, altezza) -> conversione in corso
+abr_janitor = None
+
+
+def abr_ok(r):
+    return bool(r and r["vcodec"] and (r["duration"] or 0) > 0)
+
+
+def abr_class(r):
+    """L'altezza «da 16:9» del file: un film 1920x800 (2,40:1) e' un 1080p."""
+    w, h = r["width"] or 0, r["height"] or 0
+    return max(h, w * 9 // 16) or 1080
+
+
+def abr_rungs(r, cap=0):
+    src = abr_class(r)
+    out = [h for h in sorted(ABR_RUNGS, reverse=True) if h <= src + 8 and (not cap or h <= cap)]
+    return out or [min(ABR_RUNGS)]
+
+
+def abr_size(r, h):
+    """Dentro un riquadro 16:9 alto h, con le proporzioni del file."""
+    w0, h0 = r["width"] or 16, r["height"] or 9
+    bw = int(round(h * 16 / 9 / 2.0)) * 2
+    f = min(bw / w0, h / h0)
+    return int(round(w0 * f / 2.0)) * 2, int(round(h0 * f / 2.0)) * 2
+
+
+def abr_master(r, audio, cap=0):
+    rungs = abr_rungs(r, cap)
+    # La prima e' quella da cui parte Safari: una di mezzo, poi sale o scende da solo
+    first = rungs[1] if len(rungs) > 1 else rungs[0]
+    lines = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-INDEPENDENT-SEGMENTS"]
+    for h in [first] + [x for x in rungs if x != first]:
+        w, hh = abr_size(r, h)
+        peak = (ABR_RUNGS[h] + 192) * 1000
+        lines += [f'#EXT-X-STREAM-INF:BANDWIDTH={peak},AVERAGE-BANDWIDTH={peak * 6 // 10},'
+                  f'RESOLUTION={w}x{hh},CODECS="avc1.640028,mp4a.40.2"', f"a{audio}-v{h}/index.m3u8"]
+    return "\n".join(lines) + "\n"
+
+
+def abr_playlist(r):
+    dur = float(r["duration"])
+    n = max(1, math.ceil(dur / ABR_SEG - 0.001))
+    lines = ["#EXTM3U", "#EXT-X-VERSION:3", f"#EXT-X-TARGETDURATION:{ABR_SEG + 1}", "#EXT-X-MEDIA-SEQUENCE:0",
+             "#EXT-X-PLAYLIST-TYPE:VOD", "#EXT-X-INDEPENDENT-SEGMENTS"]
+    for k in range(n):
+        lines += [f"#EXTINF:{min(ABR_SEG, dur - k * ABR_SEG):.3f},", f"s{k:05d}.ts"]
+    return "\n".join(lines + ["#EXT-X-ENDLIST"]) + "\n"
+
+
+def abr_cmd(r, d, k, h, audio):
+    t0 = k * ABR_SEG
+    pix = r["pix"] or ""
+    w, hh = abr_size(r, h)
+    chain = f"scale={w}:{hh}:flags=bicubic"
+    if "10" in pix and is_hdr(r["path"]) and not SLOW_PC:
+        chain += (",zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,"
+                  "tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv")
+    found = audio_tracks(r["path"])
+    track = found[audio] if audio < len(found) else {"codec": r["acodec"] or ""}
+    aargs = [a.replace("aresample=async=1:first_pts=0", "aresample=async=1") for a in stereo_args(track, 160)]
+    kb = ABR_RUNGS[h]
+    return (["nice", "-n", "10", "ffmpeg", "-v", "error", "-nostdin", "-ss", f"{t0:.3f}", "-i", r["path"],
+             "-copyts", "-start_at_zero", "-avoid_negative_ts", "disabled", "-map", "0:v:0", "-map", f"0:a:{audio}?", "-sn", "-dn", "-map_chapters", "-1",
+             "-c:v", "libx264", "-preset", "ultrafast" if SLOW_PC else "veryfast", "-profile:v", "high", "-level:v", "4.0",
+             "-crf", "23", "-maxrate", f"{kb}k", "-bufsize", f"{kb * 2}k", "-vf", chain + ",format=yuv420p",
+             "-force_key_frames", f"expr:gte(t,n_forced*{ABR_SEG})", "-sc_threshold", "0"] + aargs +
+            ["-f", "hls", "-hls_time", str(ABR_SEG), "-hls_list_size", "0", "-start_number", str(k),
+             "-hls_segment_type", "mpegts", "-hls_segment_filename", str(d / "s%05d.ts"),
+             "-hls_flags", "independent_segments+temp_file",
+             str(d / f"ff{k:05d}.m3u8")])
+
+
+def abr_stop(key, wipe=True):
+    run = abr_runs.pop(key, None)
+    if not run:
+        return
+    try:
+        run["proc"].kill()
+    except ProcessLookupError:
+        pass
+    if wipe:
+        shutil.rmtree(run["dir"], ignore_errors=True)
+
+
+def abr_made(run):
+    """L'ultimo pezzo pronto della conversione in corso (-1 se nessuno)."""
+    k = run["start"] - 1
+    while (run["dir"] / f"s{k + 1:05d}.ts").is_file():
+        k += 1
+    return k
+
+
+async def abr_loop():
+    """Ogni 2 s: ferma la conversione troppo avanti (riparte quando il player si avvicina),
+    chiude quelle che nessuno guarda piu'."""
+    while True:
+        await asyncio.sleep(2)
+        now = time.monotonic()
+        for key, run in list(abr_runs.items()):
+            if now - run["seen"] > ABR_IDLE:
+                abr_stop(key)
+                continue
+            if run["proc"].returncode is not None:
+                continue
+            ahead = await asyncio.to_thread(abr_made, run) - run["last"]
+            pause = ahead > ABR_AHEAD
+            if pause != run["paused"]:
+                try:
+                    run["proc"].send_signal(signal.SIGSTOP if pause else signal.SIGCONT)
+                    run["paused"] = pause
+                except ProcessLookupError:
+                    pass
+        for tok, t in list(abr_tokens.items()):
+            if now - t["seen"] > ABR_IDLE * 2:
+                abr_tokens.pop(tok, None)
+
+
+async def abr_start(key, r, k):
+    global abr_janitor
+    if abr_janitor is None:
+        abr_janitor = asyncio.get_running_loop().create_task(abr_loop())
+    item, tok, audio, h = key
+    old = abr_runs.get(key)
+    # Un solo lavoro per player: cambiando qualita' o lingua la conversione di prima si ferma
+    for other in [x for x in abr_runs if x[1] == tok and x != key]:
+        abr_stop(other)
+    d = HLS_DIR / f"abr-{item}-{tok}-a{audio}-{h}"
+    if old:
+        try:
+            old["proc"].kill()
+        except ProcessLookupError:
+            pass
+    d.mkdir(parents=True, exist_ok=True)
+    proc = await asyncio.create_subprocess_exec(*abr_cmd(r, d, k, h, audio), stdin=subprocess.DEVNULL,
+                                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    run = {"proc": proc, "dir": d, "start": k, "last": k, "seen": time.monotonic(), "paused": False}
+    abr_runs[key] = run
+    return run
+
+
+@app.get("/api/abr/{item_id}/{tok}/master.m3u8")
+def abr_master_get(item_id: int, tok: str, audio: int = 0):
+    u = CURRENT.get()
+    if u is None:
+        raise HTTPException(401, "Scegli chi guarda per continuare")
+    if item_id >= FRIEND_BASE or not HLS_TOK.match(tok):
+        raise HTTPException(404)
+    con = db()
+    try:
+        r = get_item(con, item_id)
+    finally:
+        con.close()
+    if not abr_ok(r):
+        raise HTTPException(404, "Qualità automatica non disponibile per questo titolo")
+    abr_tokens[tok] = {"item": item_id, "user": u, "seen": time.monotonic()}
+    return Response(abr_master(r, max(0, audio), guest_cap_height(u)), media_type="application/vnd.apple.mpegurl",
+                    headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/abr/{item_id}/{tok}/{variant}/{name}")
+async def abr_get(item_id: int, tok: str, variant: str, name: str):
+    t = abr_tokens.get(tok)
+    vm, fm = ABR_VARIANT.match(variant), ABR_FILE.match(name)
+    if not t or t["item"] != item_id or not vm or not fm:
+        raise HTTPException(404, "Sessione finita")
+    t["seen"] = time.monotonic()
+    audio, h = int(vm.group(1)), int(vm.group(2))
+    cap = guest_cap_height(t["user"])
+    if h not in ABR_RUNGS or (cap and h > cap):
+        raise HTTPException(403, "Qualità non disponibile")
+    con = db()
+    try:
+        r = get_item(con, item_id)
+    finally:
+        con.close()
+    if name == "index.m3u8":
+        return Response(abr_playlist(r), media_type="application/vnd.apple.mpegurl",
+                        headers={"Cache-Control": "no-store"})
+    key = (item_id, tok, audio, h)
+    run = abr_runs.get(key)
+    k = int(fm.group(2))
+    if run:
+        run["seen"] = time.monotonic()
+    path = (run["dir"] if run else HLS_DIR / "-") / name
+    if not path.is_file():
+        # Fuori dal tratto che si sta convertendo (salto, cambio di qualita'): si riparte da qui
+        made = await asyncio.to_thread(abr_made, run) if run else -2
+        if not run or k < run["start"] or k > made + 3 or run["proc"].returncode is not None:
+            run = await abr_start(key, r, k)
+        path = run["dir"] / name
+    run["last"] = max(k, run["last"])
+    if run["paused"]:
+        try:
+            run["proc"].send_signal(signal.SIGCONT)
+            run["paused"] = False
+        except ProcessLookupError:
+            pass
+    for _ in range(900):
+        if path.is_file():
+            break
+        if abr_runs.get(key) is not run or run["proc"].returncode not in (None, 0):
+            break
+        await asyncio.sleep(0.1)
+    if not path.is_file():
+        raise HTTPException(502, "Conversione non riuscita")
+    return FileResponse(path, media_type="video/mp2t", headers={"Cache-Control": "no-store"})
 
 
 # --------------------------------------------------------------------------

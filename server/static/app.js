@@ -7705,6 +7705,8 @@ async function play(id, fromStart, at) {
   // Il player dell'app TV si fa vivo col server con questo nome: dal telefono lo si comanda (Guarda su)
   if (TV && castId) { p.cast_id = castId; p.cast_name = tvName(); }
   p.can_cast = canCast() && !p.friend;      // «Trasmetti» nel player del telefono
+  // Online: qualita' adattiva nel player nativo (elenco HLS a piu' qualita', vedi abrOk)
+  p.abr_on = !!p.abr && !p.friend && hereReach() === 'net';
   if (APP) {
     if (CENTRAL) p.server_base = C.base;
     // Lingue scelte per questa serie o saga sugli altri dispositivi dell'account
@@ -8159,9 +8161,30 @@ function startPlayer(p) {
   // copia cosi' com'e' invece di ricodificarlo: quasi nessun lavoro per il processore.
   st.vcopy = v.isAvplay ? /^(h264|hevc|vp9|av1)$/.test(p.vcodec || '') : canDecode(v, p.vcodec, p.bits);
   st.hlsId = Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+  // Qualita' adattiva online: se il lettore del dispositivo legge l'HLS da se' (Safari,
+  // Chrome su Android, lettore delle TV Samsung) gli si da' l'elenco con piu' qualita' e
+  // sceglie lui, pezzo per pezzo, quella che la connessione regge: niente pause.
+  function abrOk() {
+    return !!p.abr && !p.friend && hereReach() === 'net' && !st.abrOff && qualityPref() === 'auto' &&
+      (v.isAvplay || HLS || !!v.canPlayType('application/vnd.apple.mpegurl'));
+  }
+  st.abr = false;
   document.body.classList.add('playing');
 
   function pos() { return st.transcoding ? st.offset + v.currentTime : v.currentTime; }
+  // Il simbolo della qualita' accanto al titolo: con l'automatica quella che arriva adesso
+  function showQuality() {
+    var el = root.querySelector('.ptitle .pq');
+    if (!el) return;
+    if (!st.abr) { el.textContent = p.quality || ''; el.classList.remove('auto'); return; }
+    var h = v.videoHeight ? Math.max(v.videoHeight, Math.round(v.videoWidth * 9 / 16)) : 0;
+    var q = h ? [480, 720, 1080].reduce(function (a, b) { return Math.abs(b - h) < Math.abs(a - h) ? b : a; }) : 0;
+    if (q && st.abrQ && q !== st.abrQ) toast(q > st.abrQ ? 'Qualità ' + q + 'p: la connessione regge di più' : 'Qualità ' + q + 'p: connessione più lenta, niente pause');
+    st.abrQ = q;
+    el.textContent = 'Auto' + (q ? ' · ' + q + 'p' : '');
+    el.classList.add('auto');
+  }
+  v.addEventListener('resize', function () { if (player === st) showQuality(); });
   function dur() { return p.duration || (isFinite(v.duration) ? v.duration : 0); }
   function shown() { return st.dragging ? +seek.value : (st.pending !== null ? st.pending : pos()); }
   function steps() { return SEEK_STEPS[prefs.step] || SEEK_STEPS.normal; }
@@ -8306,7 +8329,19 @@ function startPlayer(p) {
     st.lastMove = Date.now();
     var id = ++st.loadId;
     st.lastLoad = Date.now();
-    if (st.transcoding) {
+    if (st.abr && !st.loaded) {
+      st.offset = 0;
+      v.src = p.abr + '/' + st.hlsId + '-' + id + '/master.m3u8?audio=' + st.audio;
+      tracks();
+      setNote(LOADING);
+      v.addEventListener('loadedmetadata', function once() {
+        v.removeEventListener('loadedmetadata', once);
+        if (id === st.loadId && at > 1) v.currentTime = at;
+      });
+      showQuality();
+    } else if (st.abr) {
+      v.currentTime = at;
+    } else if (st.transcoding) {
       st.offset = at;
       var q = '?start=' + at.toFixed(1) + (st.vcopy ? '&vcopy=1' : '') + (st.audio ? '&audio=' + st.audio : '') +
         (st.height ? '&height=' + st.height : '');
@@ -8537,6 +8572,7 @@ function startPlayer(p) {
 
   function setAudio(index) {
     if (index === st.audio) return;
+    if (st.abr) { st.audio = index; st.loaded = false; load(st.at); return; }     // la lingua la sceglie il PC
     // Lettore della TV sul file originale: cambia traccia da se', niente conversione
     if (v.isAvplay && !st.transcoding && v.selectAudio(index)) { st.audio = index; return; }
     st.audio = index;
@@ -8603,6 +8639,13 @@ function startPlayer(p) {
   function setQuality(choice) {
     prefs.quality = choice;
     savePlayerPrefs(prefs);
+    if (choice === 'auto' && abrOk()) {
+      st.abr = true; st.transcoding = false; st.height = 0; st.loaded = false;
+      toast('Qualità automatica: segue la connessione');
+      load(st.at);
+      return;
+    }
+    if (st.abr) { st.abr = false; st.transcoding = !p.browser_direct || st.audio > 0 || st.forced; st.loaded = false; showQuality(); }
     if (choice === 'auto') {
       toast('Qualità: misuro la connessione…');
       measureBw().then(function (bw) {
@@ -8621,7 +8664,7 @@ function startPlayer(p) {
 
   // Auto: il video si ferma 3 volte in 40 secondi -> si misura di nuovo e si scende
   function noteStall() {
-    if (qualityPref() !== 'auto' || p.friend || v.paused || v.seeking || st.pending !== null) return;
+    if (st.abr || qualityPref() !== 'auto' || p.friend || v.paused || v.seeking || st.pending !== null) return;
     var now = Date.now();
     if (now - st.lastLoad < 10000) return;                  // appena (ri)aperto: normale che aspetti
     st.stalls = st.stalls.filter(function (t) { return now - t < 40000; });
@@ -8731,7 +8774,7 @@ function startPlayer(p) {
       choose('Velocità', SPEEDS.map(function (s) { return { value: s, label: s === 1 ? 'Normale' : s + '×' }; }), st.rate, setRate);
     });
     if (!p.friend) {
-      add('Qualità', qualityPref() === 'auto' ? 'Auto · ' + qualityLabel(st.height) : qualityLabel(st.height), function () {
+      add('Qualità', st.abr ? 'Auto · ' + (st.abrQ ? st.abrQ + 'p' : 'segue la connessione') : qualityPref() === 'auto' ? 'Auto · ' + qualityLabel(st.height) : qualityLabel(st.height), function () {
         choose('Qualità', QUALITIES_UI.map(function (x) { return { value: x[0], label: x[1] }; }), qualityPref(), setQuality);
       });
     }
@@ -8846,6 +8889,13 @@ function startPlayer(p) {
     if (code === 2 || (!early && st.recov < 2)) {
       // Collegamento caduto (o intoppo a meta' video): si riprova dallo stesso punto
       setTimeout(function () { if (player === st) recover(); }, 800);
+    } else if (st.abr) {              // l'elenco adattivo non va: il percorso di sempre
+      st.abr = false;
+      st.abrOff = true;
+      st.transcoding = !p.browser_direct || st.audio > 0;
+      st.loaded = false;
+      showQuality();
+      load(st.at);
     } else if (!st.transcoding) {     // il browser non legge il file: si passa alla conversione
       st.transcoding = true;
       st.forced = true;
@@ -9098,7 +9148,11 @@ function startPlayer(p) {
   applyLook();
   setToggle(false);
   drawMarks();
-  if (!p.friend && qualityPref() === 'auto') {
+  if (abrOk()) {
+    st.abr = true;
+    st.transcoding = false;
+    load(p.start || 0);
+  } else if (!p.friend && qualityPref() === 'auto') {
     // Auto: prima una misura veloce della banda, poi parte (al massimo 2,5 secondi di attesa)
     setNote(LOADING);
     measureBw().then(function (bw) {

@@ -72,6 +72,7 @@ android {
 dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.media3:media3-exoplayer:1.8.0")
+    implementation("androidx.media3:media3-exoplayer-hls:1.8.0")
     implementation("androidx.media3:media3-ui:1.8.0")
     // Decodificatore audio interno (AC3, E-AC3, DTS, TrueHD...): la TV legge da sola
     // anche l'audio che non conosce, cosi' il PC non deve mai convertire per l'audio.

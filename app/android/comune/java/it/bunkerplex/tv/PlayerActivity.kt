@@ -46,6 +46,7 @@ import androidx.media3.common.Format
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.VideoSize
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
@@ -102,6 +103,14 @@ class PlayerActivity : AppCompatActivity() {
     // Letto anche dal thread che scarica il video (vedi 'loadPolicy')
     @Volatile
     private var transcoding = false
+
+    // Qualita' adattiva online: il PC manda un elenco HLS con piu' qualita' ed ExoPlayer
+    // sceglie da solo, pezzo per pezzo, quella che la connessione regge (niente attese).
+    // La lingua la sceglie il PC (una sola traccia nel flusso), come in conversione.
+    private var abrMode = false
+    private var abrOff = false         // non e' andata: per questa visione il percorso di sempre
+    private val abrTok = java.util.UUID.randomUUID().toString().replace("-", "").take(16) + "-1"
+    private var abrHeight = 0
 
     // In conversione: true = il PC copia il video cosi' com'e' (la TV lo sa decodificare,
     // andava cambiato solo l'audio o il contenitore). Non impegna il processore del PC.
@@ -371,7 +380,7 @@ class PlayerActivity : AppCompatActivity() {
             .put("ip", lanIp)
         // Lingue, sottotitoli e volume: il telecomando sul telefono li mostra e li cambia
         try {
-            if (transcoding) {
+            if (transcoding || abrMode) {
                 out.put("audios", JSONArray(serverAudios)).put("audio", serverAudio)
             } else {
                 val audios = trackList(C.TRACK_TYPE_AUDIO)
@@ -400,11 +409,11 @@ class PlayerActivity : AppCompatActivity() {
     /** Lingua o sottotitoli scelti dal telefono (per posizione nell'elenco mandato). */
     private fun castTrack(audio: Boolean, i: Int) {
         if (audio) {
-            if (transcoding) {
+            if (transcoding || abrMode) {
                 if (i in serverAudios.indices && i != serverAudio) {
                     serverTracks.getOrNull(i)?.let { rememberAudio(it.optString("title"), it.optString("lang"), it.optInt("channels")) }
                     serverAudio = i
-                    open(data, realPosition(), true)
+                    open(data, realPosition(), transcoding)
                 }
             } else {
                 val audios = trackList(C.TRACK_TYPE_AUDIO)
@@ -868,7 +877,10 @@ class PlayerActivity : AppCompatActivity() {
         readMarks(d)
         d.optString("session").let { if (it.isNotEmpty() && it != Net.session) Net.session = it }
         finished = false
-        transcoding = useTranscode
+        // Online, con l'elenco a piu' qualita' disponibile: si usa quello (vedi abrMode)
+        val useAbr = d.optBoolean("abr_on") && d.optString("abr").isNotEmpty() && !abrOff
+        abrMode = useAbr
+        transcoding = useTranscode && !useAbr
         handler.removeCallbacks(applySeek)
         pendingSeek = -1
         lastMoveAt = SystemClock.elapsedRealtime()
@@ -879,7 +891,8 @@ class PlayerActivity : AppCompatActivity() {
         titleView.text = title
         episodeView.text = subtitle
         episodeView.visibility = if (subtitle.isBlank()) View.GONE else View.VISIBLE
-        val quality = d.optString("quality")
+        val quality = if (useAbr) "Auto" else d.optString("quality")
+        abrHeight = 0
         qualityView.text = quality
         qualityView.visibility = if (quality.isBlank()) View.GONE else View.VISIBLE
         (qualityView.layoutParams as LinearLayout.LayoutParams).marginStart = if (subtitle.isBlank()) 0 else dp(10)
@@ -887,7 +900,11 @@ class PlayerActivity : AppCompatActivity() {
         buildRow()
 
         val uri: String
-        if (useTranscode) {
+        if (useAbr) {
+            offsetMs = 0
+            uri = abs(d.optString("abr")) + "/$abrTok/master.m3u8?audio=$serverAudio"
+            if (serverAudios.isEmpty()) loadServerAudios(d.optInt("id"))
+        } else if (useTranscode) {
             offsetMs = start
             uri = abs(d.optString("transcode")) + "?start=" + String.format(Locale.US, "%.1f", start / 1000.0) +
                 (if (videoCopy) "&vcopy=1" else "") + (if (serverAudio > 0) "&audio=$serverAudio" else "") +
@@ -904,7 +921,7 @@ class PlayerActivity : AppCompatActivity() {
             for (i in 0 until list.length()) {
                 val s = list.getJSONObject(i)
                 var subUrl = abs(s.optString("url"))
-                if (useTranscode) subUrl += "?offset=" + String.format(Locale.US, "%.1f", start / 1000.0)
+                if (transcoding) subUrl += "?offset=" + String.format(Locale.US, "%.1f", start / 1000.0)
                 subs.add(
                     MediaItem.SubtitleConfiguration.Builder(Uri.parse(subUrl))
                         .setMimeType(MimeTypes.TEXT_VTT)
@@ -916,8 +933,9 @@ class PlayerActivity : AppCompatActivity() {
             }
         }
 
-        val item = MediaItem.Builder().setUri(uri).setSubtitleConfigurations(subs).build()
-        p.setMediaItem(item, if (useTranscode) 0L else start)
+        val item = MediaItem.Builder().setUri(uri).setSubtitleConfigurations(subs)
+            .apply { if (useAbr) setMimeType(MimeTypes.APPLICATION_M3U8) }.build()
+        p.setMediaItem(item, if (transcoding) 0L else start)
         p.prepare()
         p.playWhenReady = true
     }
@@ -935,14 +953,14 @@ class PlayerActivity : AppCompatActivity() {
                     serverTracks = found
                     // La traccia scelta per la serie, se non e' gia' quella che arriva
                     val saved = savedAudio()
-                    if (saved != null && serverAudio == 0 && transcoding) {
+                    if (saved != null && serverAudio == 0 && (transcoding || abrMode)) {
                         val scores = found.map {
                             audioScore(saved, it.optString("title"), it.optString("lang"), it.optInt("channels"))
                         }
                         val k = if ((scores.maxOrNull() ?: 0) > 0) scores.indexOf(scores.maxOrNull()) else -1
                         if (k > 0) {
                             serverAudio = k
-                            open(data, realPosition(), true)
+                            open(data, realPosition(), transcoding)
                         }
                     }
                 }
@@ -978,6 +996,11 @@ class PlayerActivity : AppCompatActivity() {
                         if (player != null && !isFinishing && data.optInt("id") == id) open(data, at, transcoding)
                     }, 1200L * recoveries)
                 }
+                // L'elenco adattivo non va (server vecchio, formato): il percorso di sempre
+                abrMode -> {
+                    abrOff = true
+                    open(data, at, false)
+                }
                 network || missing -> {
                     val message = if (missing) "Il PC non trova il file: controlla che il disco sia collegato"
                     else "Il PC non risponde: controlla che sia acceso e riprova"
@@ -1011,6 +1034,20 @@ class PlayerActivity : AppCompatActivity() {
                     finish()
                 }
             }
+        }
+
+        // Qualita' automatica: accanto al titolo quella che arriva adesso, e un avviso quando cambia
+        override fun onVideoSizeChanged(videoSize: VideoSize) {
+            if (!abrMode || videoSize.height <= 0) return
+            val cls = maxOf(videoSize.height, videoSize.width * 9 / 16)       // 1920x800 e' un 1080p
+            val h = listOf(480, 720, 1080).minByOrNull { kotlin.math.abs(it - cls) } ?: cls
+            if (h == abrHeight) return
+            val before = abrHeight
+            abrHeight = h
+            qualityView.text = "Auto · ${h}p"
+            qualityView.visibility = View.VISIBLE
+            subRow.visibility = View.VISIBLE
+            if (before > 0) showOsd(if (h > before) "Qualità ${h}p: la connessione regge di più" else "Qualità ${h}p: connessione più lenta, niente pause", 2500)
         }
 
         override fun onTracksChanged(tracks: Tracks) {
@@ -1542,6 +1579,8 @@ class PlayerActivity : AppCompatActivity() {
         thread {
             try {
                 val info = JSONObject(Net.get(api("/api/play/$next")))
+                // Online con la qualita' automatica anche l'episodio dopo
+                if (data.optBoolean("abr_on") && info.optString("abr").isNotEmpty()) info.put("abr_on", true)
                 runOnUiThread {
                     if (!isFinishing && player != null) {
                         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
@@ -1911,7 +1950,7 @@ class PlayerActivity : AppCompatActivity() {
         audioScore(saved, label, language, channels) > 0
 
     private fun restoreAudio(tracks: Tracks) {
-        if (audioRestored || transcoding || tracks.groups.none { it.type == C.TRACK_TYPE_AUDIO }) return
+        if (audioRestored || transcoding || abrMode || tracks.groups.none { it.type == C.TRACK_TYPE_AUDIO }) return
         audioRestored = true
         val saved = savedAudio() ?: return
         val p = player ?: return
@@ -2007,7 +2046,7 @@ class PlayerActivity : AppCompatActivity() {
 
     /** Lingua audio e sottotitoli: nelle Opzioni e nel bottone «Audio e sottotitoli». */
     private fun audioSubItems(items: MutableList<Pair<String, () -> Unit>>) {
-        if (transcoding) {
+        if (transcoding || abrMode) {
             if (serverAudios.size > 1) {
                 items.add("Lingua audio:  " + serverAudios.getOrElse(serverAudio) { "" } to {
                     pick("Lingua audio", serverAudios, serverAudio) { i ->
@@ -2016,7 +2055,7 @@ class PlayerActivity : AppCompatActivity() {
                         }
                         if (i != serverAudio) {
                             serverAudio = i
-                            open(data, realPosition(), true)
+                            open(data, realPosition(), transcoding)
                         }
                     }
                 })
@@ -2200,6 +2239,7 @@ class PlayerActivity : AppCompatActivity() {
         p.audioFormat?.let { lines.add("Audio: " + describe(it, 1, true)) }
         lines.add(
             when {
+                abrMode -> "Qualità automatica" + (if (abrHeight > 0) " (${abrHeight}p)" else "") + ": segue la connessione, convertita sul PC"
                 !transcoding -> "Riproduzione diretta del file"
                 videoCopy -> "Conversione leggera sul PC (video originale)"
                 else -> "Conversione completa sul PC"
