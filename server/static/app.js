@@ -4307,8 +4307,8 @@ function castAvail() {
     if (any !== null) return any;
     return castViaPhone() ? pcDo('available').then(function (r) { return !!r.any; }, function () { return false; }) : false;
   }).then(function (any) {
-    if (any || !castAcct()) return any;
-    return cloud('GET', '/cast/tvs').then(function (r) { return (r.tvs || []).length > 0; }, function () { return false; });
+    if (!castAcct()) return any;
+    return cloud('GET', '/cast/tvs').then(function (r) { tzOffer(r.tvs || []); return any || (r.tvs || []).length > 0; }, function () { return any; });
   }).then(function (any) {
     if (any === castState.avail && wasServer === castServer()) return;
     castState.avail = any;
@@ -5098,6 +5098,24 @@ function castListen() {
 }
 setTimeout(castListen, 2000);
 
+// TV Samsung dell'account con l'app vecchia: il telefono Android (che la installa) propone
+// di aggiornarla da qui, una volta per versione. Serve la TV accesa con BunkerPlex aperto
+// e, nella sua Modalita' sviluppatore, l'IP di questo telefono come IP del PC host.
+function tzOffer(tvs) {
+  if (!phoneTvOk() || typeof tvApp.ssInstall !== 'function' || modalState) return;
+  var tv = tvs.filter(function (x) { return x.tz && x.tz.ip && x.tz.latest && verNewer(x.tz.latest, x.tz.ver); })[0];
+  if (!tv) return;
+  var key = 'bpTzAsked:' + tv.id + ':' + tv.tz.latest;
+  if (localStorageGet(key)) return;
+  try { localStorage.setItem(key, '1'); } catch (e) { /* chiede di nuovo */ }
+  confirmBox('Sulla TV «' + tv.name + '» c\'è BunkerPlex ' + tv.tz.ver + ': è uscita la ' + tv.tz.latest + '. Aggiornarla da questo telefono?',
+    'Aggiorna la TV', function () {
+      if (C.token && typeof tvApp.ssAccount === 'function') callSafe(function () { tvApp.ssAccount(C.token); });
+      callSafe(function () { tvApp.ssInstall(tv.tz.ip); });
+      tvApp.openTvInstall();
+    });
+}
+
 // La TV con l'app, con l'account: si fa viva anche col servizio account, cosi' la
 // trovano i telefoni dello stesso account ovunque siano. Un titolo arrivato da li'
 // puo' essere di un altro server (quello che il telefono sta guardando): la TV lo apre.
@@ -5106,7 +5124,9 @@ function acctListen() {
   clearTimeout(acctListen.t);
   var later = function (ms) { acctListen.t = setTimeout(acctListen, ms); };
   if (!acctTvOk() || document.visibilityState !== 'visible' || player || !auth || !auth.user) { later(4000); return; }
-  cloud('POST', '/cast/tv', { id: castId, name: tvName(), source: 'web', state: 'idle', sid: C.sid || '' }).then(function (r) {
+  var me = { id: castId, name: tvName(), source: 'web', state: 'idle', sid: C.sid || '' };
+  if (TIZEN_APP) me.tz = { ver: tzVersion(), latest: tzLatest.version || '', ip: tzIp() };
+  cloud('POST', '/cast/tv', me).then(function (r) {
     (r.commands || []).forEach(acctLoad);
     later(4000);
   }, function () { later(15000); });
@@ -6412,7 +6432,9 @@ async function samsungAppPanel() {
   else if (t && t.error && t.target === tzIp()) html += '<p class="nodot">' + esc(t.error) + '</p>';
   if (!tzCanUpdate()) {
     html += '<p class="kvnote">Per aggiornare da qui la TV dev\'essere collegata <b>in locale</b> al tuo server. ' +
-      'Altrimenti: app BunkerPlex sul telefono → Impostazioni → Installa sulla TV → TV Samsung.</p>';
+      'Senza server: apri l\'app BunkerPlex sul telefono Android, nella stessa Wi-Fi, con la TV accesa su BunkerPlex: ' +
+      'quando esce una versione nuova ti propone lui di aggiornarla. Nella Modalità sviluppatore della TV, come IP del PC host, ' +
+      'deve esserci quello del telefono.</p>';
   }
   html += swRow('Lettore della TV', avplayOn() || (!localStorageGet(AV_KEY) && !!(window.webapis && webapis.avplay)), 'data-act="tzavplay" data-key="tzavplay"',
     'Legge i file originali (MKV, H.265, Dolby) senza conversione. Spegnilo solo se un video non parte.');
