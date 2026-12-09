@@ -46,5 +46,36 @@ class SoloInCasa(unittest.TestCase):
                 app.cast_devices(req)
 
 
+class DalTelefono(unittest.TestCase):
+    """Sul server di un amico le TV le comanda il telefono: qui solo il video col biglietto."""
+
+    def chiedi(self, body):
+        import asyncio
+        req = mock.Mock()
+        tok = app.CURRENT.set({"id": 5, "guest": 1})
+        try:
+            with mock.patch.object(app, "read_json", mock.AsyncMock(return_value=body)), \
+                    mock.patch.object(app, "cast_media", return_value={
+                        "title": "Film", "ext": ".mp4", "seekable": False, "plan": {"mode": "transcode"},
+                        "audios": ["Italiano", "Inglese"], "subs": []}) as cm:
+                out = asyncio.run(app.cast_phone(req))
+                return out, cm
+        finally:
+            app.CURRENT.reset(tok)
+
+    def test_ospite_ha_il_video(self):
+        out, cm = self.chiedi({"item": 7, "audio": 1, "kind": "dlna"})
+        self.assertEqual(cm.call_args[0][2], "dlna")
+        self.assertRegex(out["video"], r"^/api/cast/media/[^/]+/\{start\}/video\.mp4$")
+        self.assertTrue(out["sub"].endswith("/sub.srt"))
+        self.assertNotIn("plan", out)
+        self.assertEqual(out["audio"], 1)
+        self.assertIsNotNone(app.cast.ticket(out["video"].split("/")[4]))
+
+    def test_titoli_di_altri_server_no(self):
+        with self.assertRaises(HTTPException):
+            self.chiedi({"item": app.FRIEND_BASE + 3})
+
+
 if __name__ == "__main__":
     unittest.main()
