@@ -7612,7 +7612,9 @@ def save_progress(item_id, pos, dur, ended=False):
         show = get_show(con, r["show_id"]) if r["kind"] == "episode" and r["show_id"] else None
         note_playing({"id": r["id"], "kind": r["kind"], "title": r["title"] or "", "year": r["year"],
                       "show": show["title"] if show else "", "show_id": r["show_id"] if show else None,
-                      "season": r["season"], "episode": r["episode"], "lib": r["library_id"]},
+                      "season": r["season"], "episode": r["episode"], "lib": r["library_id"],
+                      # per le statistiche dell'account: id TMDB e generi (della serie, per gli episodi)
+                      "tmdb": (show or r)["tmdb_id"], "genres": jlist((show or r)["genres"])},
                      pos, dur, finished)
         return {"ok": True, "watched": finished}
     finally:
@@ -7667,9 +7669,11 @@ def activity_entries(uid):
         d = {"title": str(w.get("title") or "")[:120], "kind": w.get("kind") if w.get("kind") in ("movie", "episode") else "movie",
              "show": str(w.get("show") or "")[:120], "paused": v["paused"],
              "position": int(v["pos"]), "duration": int(v["dur"] or 0)}
-        for k in ("year", "season", "episode"):
+        for k in ("year", "season", "episode", "tmdb"):
             if isinstance(w.get(k), int):
                 d[k] = w[k]
+        if w.get("genres"):
+            d["genres"] = [str(g)[:40] for g in w["genres"][:6]]
         out.append(d)
     return out
 

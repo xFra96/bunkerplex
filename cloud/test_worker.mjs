@@ -1284,6 +1284,61 @@ test("sta guardando: il server lo dice, gli amici lo vedono; l'account lo spegne
   assert.equal(fr3.find((f) => f.username === 'bob').now.length, 0);
 });
 
+test('statistiche: il tempo guardato tra due notizie del server, tue e degli amici che le mostrano', async () => {
+  const t = await twoFriends();
+  const annaPc = await t.login('anna', 'server', 'PC di Anna');
+  const cred = (await t.call('POST', `/servers/${SID}/claim`, { name: 'PC Anna' }, annaPc)).body.credential;
+  const ep = (pos, extra = {}) => ({ title: 'Pilot', kind: 'episode', show: 'Lost', season: 1, episode: 1, paused: false,
+    position: pos, duration: 2600, tmdb: 4607, genres: ['Mistero', 'Dramma'], ...extra });
+  // Le notizie arrivano ogni 45 s: si porta indietro l'ora dell'ultima per simularlo
+  const back = (uid, s) => t.env.DB.raw.prepare('UPDATE activity SET t = t - ? WHERE user_id = ?').run(s, uid);
+  await t.call('POST', '/server/activity', { user: t.bob, now: [ep(100)] }, cred);
+  back(t.bob, 45);
+  await t.call('POST', '/server/activity', { user: t.bob, now: [ep(145)] }, cred);
+  // Un salto in avanti di 20 minuti conta solo il tempo passato davvero
+  back(t.bob, 45);
+  await t.call('POST', '/server/activity', { user: t.bob, now: [ep(1400)] }, cred);
+  // In pausa (prima e dopo) non conta
+  back(t.bob, 45);
+  await t.call('POST', '/server/activity', { user: t.bob, now: [ep(1400, { paused: true })] }, cred);
+  back(t.bob, 45);
+  await t.call('POST', '/server/activity', { user: t.bob, now: [ep(1400, { paused: true })] }, cred);
+  // Ripreso e arrivato quasi alla fine: poi il server smette di dirlo, l'episodio e' finito
+  back(t.bob, 45);
+  await t.call('POST', '/server/activity', { user: t.bob, now: [ep(2560)] }, cred);
+  back(t.bob, 30);
+  await t.call('POST', '/server/activity', { user: t.bob, now: [] }, cred);
+  const bt = await t.login('bob', 'app');
+  const st = (await t.call('GET', '/stats?days=7', undefined, bt)).body;
+  // 45 + 45 + 0 + 0 + 0 (1400 -> 2560 e' un salto: 45) + 30
+  assert.equal(st.total, 45 + 45 + 45 + 30);
+  assert.equal(st.episodes, 1);
+  assert.deepEqual(st.shows.map((s) => [s.title, s.episodes]), [['Lost', 1]]);
+  assert.deepEqual(st.genres.map((g) => g.name).sort(), ['Dramma', 'Mistero']);
+  assert.equal(st.series.length, 7);
+  assert.equal(st.series[6].secs, st.total);
+  assert.equal(st.hours.reduce((a, b) => a + b, 0), st.total);
+  assert.equal(st.user.me, true);
+  // Anna vede bob nella classifica e le sue statistiche
+  const at = await t.login('anna', 'app');
+  const board = (await t.call('GET', '/stats/friends?days=30', undefined, at)).body.people;
+  assert.deepEqual(board.map((p) => [p.username, p.secs, p.top]), [['bob', 165, 'Lost'], ['anna', 0, '']]);
+  assert.equal((await t.call('GET', `/stats?user=${t.bob}&days=30`, undefined, at)).body.total, 165);
+  // Chi non e' amico non le vede
+  const carla = t.addUser('carla');
+  t.known(carla);
+  assert.equal((await t.call('GET', `/stats?user=${t.bob}`, undefined, await t.login('carla', 'app'))).status, 404);
+  // bob nasconde cosa guarda: niente statistiche per gli amici
+  await t.call('PUT', '/me/activity', { on: false }, bt);
+  assert.equal((await t.call('GET', `/stats?user=${t.bob}`, undefined, at)).status, 403);
+  const board2 = (await t.call('GET', '/stats/friends', undefined, at)).body.people;
+  assert.deepEqual(board2.find((p) => p.username === 'bob'), { id: t.bob, username: 'bob', me: false, shared: false, secs: 0, movies: 0, episodes: 0, top: '' });
+  // ma lui le sue le vede sempre, e le puo' cancellare
+  assert.equal((await t.call('GET', '/stats?days=0', undefined, bt)).body.total, 165);
+  assert.equal((await t.call('DELETE', '/stats', undefined, bt)).status, 200);
+  assert.equal((await t.call('GET', '/stats?days=0', undefined, bt)).body.total, 0);
+});
+
 test("visti da ospite: il server dell'amico li scrive nell'account dell'ospite", async () => {
   const t = await twoFriends();
   const carla = t.addUser('carla');

@@ -2094,3 +2094,48 @@ html.avplay .player video { visibility: hidden; }
 .player.subs-l .avsub { font-size: 6.5vh; }
 .player.subs-xl .avsub { font-size: 8.5vh; }
 .avsurf { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+
+/* Statistiche di visione: riquadri con i numeri, barre semplici (un colore, l'accento) */
+.railitem[hidden] { display: none; }
+.wstats .toolbar { align-items: center; }
+.stperiods { display: flex; flex-wrap: wrap; }
+button.chip { line-height: 2.1; font-weight: 600; }
+.chip.on { background: var(--accent); color: var(--accent-ink); }
+.chip.on:focus { background: var(--ink); color: var(--bg); }
+.sttiles { display: flex; flex-wrap: wrap; margin: 1.4rem calc(var(--pad) - .5rem) 0; max-width: 61rem; }
+.sttile { flex: 1 1 11rem; margin: 0 .5rem 1rem; padding: 1.2rem 1.4rem; background: var(--surface); border-radius: .7rem; }
+.sttile b { display: block; font-size: 2rem; font-weight: 800; letter-spacing: -.02em; color: var(--ink); }
+.sttile span { color: var(--ink2); }
+.stgrid { display: flex; flex-wrap: wrap; padding: 0 calc(var(--pad) - .7rem); max-width: calc(60rem + 2 * var(--pad)); }
+.stgrid .panel { flex: 1 1 24rem; margin: 1.4rem .7rem 0; min-width: 0; }
+.wstats .panel h2 { margin-bottom: 1.1rem; }
+.stchart { display: flex; align-items: stretch; height: 11rem; margin-bottom: 1.2rem; }
+.stchart.hours { height: 7rem; }
+.stchart.week { height: 7rem; margin-bottom: 0; }
+.stcol { flex: 1 1 0; display: flex; flex-direction: column; min-width: 0; padding: 0 1px; }
+.stbarbox { flex: 1; display: flex; align-items: flex-end; border-bottom: 1px solid var(--surface2); }
+.stbarbox i { display: block; width: 100%; max-width: 2.4rem; margin: 0 auto; background: var(--accent); border-radius: .2rem .2rem 0 0; }
+.stcol:hover .stbarbox i { background: var(--accent-text); }
+.stcol small { display: block; height: 1.4rem; margin-top: .35rem; color: var(--ink3); font-size: .75rem; text-align: center; white-space: nowrap; overflow: visible; }
+.strank, .stboard { list-style: none; margin: 0; padding: 0; }
+.strank li { margin-bottom: .9rem; }
+.stline { display: flex; align-items: baseline; margin-bottom: .35rem; }
+.stline b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; margin-right: .8rem; }
+.stline span { color: var(--ink2); white-space: nowrap; font-size: .9rem; }
+.sttrack { height: .4rem; border-radius: .2rem; background: var(--surface2); }
+.sttrack i { display: block; height: 100%; border-radius: .2rem; background: var(--accent); }
+.stperson { display: flex; align-items: center; width: 100%; padding: .7rem .8rem; border-radius: var(--r); text-align: left; }
+.stperson .uface { margin-right: .9rem; flex: none; }
+.stwho { flex: 1; font-weight: 600; }
+.stval { text-align: right; }
+.stval b { display: block; }
+.stval small { color: var(--ink2); }
+button.stperson:hover { background: var(--surface2); }
+button.stperson:focus { background: var(--ink); color: var(--bg); }
+button.stperson:focus small { color: var(--bg); }
+@media (max-width: 720px) {
+  .stgrid .panel { flex-basis: 100%; }
+  .sttile { flex-basis: 40%; padding: 1rem; }
+  .sttile b { font-size: 1.5rem; }
+  .stchart { height: 8rem; }
+}
