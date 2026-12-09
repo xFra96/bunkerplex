@@ -18,7 +18,8 @@ CREATE TABLE IF NOT EXISTS users(
   disabled INTEGER NOT NULL DEFAULT 0, -- 1 = disattivato dall'amministratore: non entra da nessuna parte
   totp_secret TEXT,                  -- verifica in due passaggi: segreto dell'app (base32)
   totp_on INTEGER NOT NULL DEFAULT 0, -- 1 = dopo la password serve il codice dell'app
-  totp_step INTEGER NOT NULL DEFAULT 0 -- ultimo passo di 30 secondi usato (lo stesso codice non vale due volte)
+  totp_step INTEGER NOT NULL DEFAULT 0, -- ultimo passo di 30 secondi usato (lo stesso codice non vale due volte)
+  share_activity INTEGER NOT NULL DEFAULT 1 -- 0 = gli amici non vedono cosa sta guardando
 );
 CREATE UNIQUE INDEX IF NOT EXISTS users_google ON users(google_sub);
 
@@ -309,3 +310,12 @@ CREATE TABLE IF NOT EXISTS login_2fa(ticket_hash TEXT PRIMARY KEY, user_id INTEG
   exp REAL NOT NULL, tries INTEGER NOT NULL DEFAULT 0);
 -- «Ricorda questo dispositivo» dopo il codice: 30 giorni senza codice (si salva l'impronta)
 CREATE TABLE IF NOT EXISTS totp_trust(hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, label TEXT, created REAL NOT NULL, exp REAL NOT NULL);
+
+-- Cosa sta guardando adesso un account, su un server (lo scrive il server; lo leggono gli amici)
+CREATE TABLE IF NOT EXISTS activity(
+  user_id INTEGER NOT NULL,
+  sid TEXT NOT NULL,
+  data TEXT NOT NULL,                -- [{title, kind, show, season, episode, year, paused, position, duration}]
+  t REAL NOT NULL,
+  PRIMARY KEY(user_id, sid)
+);

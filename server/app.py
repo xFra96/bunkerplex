@@ -7310,9 +7310,47 @@ def play(item_id: int):
             return JSONResponse({"detail": gone["message"], "missing": gone}, status_code=404)
         if marks_missing(r):
             sigle_now(r)
-        return play_info(con, r)
+        return guest_cap(play_info(con, r), r)
     finally:
         con.close()
+
+
+# ---- Qualita' per gli amici (ospiti) -----------------------------------------------
+# La decide chi condivide (Francesco 09/12): i video viaggiano sulla sua linea di casa.
+# Sopra il tetto il video arriva convertito; sotto, il file com'e'. Vale per gli ospiti
+# su questo server, da qualsiasi app guardino.
+GUEST_QUALITIES = ("720", "1080", "orig")
+
+
+def guest_quality():
+    q = str(config.get("guest_quality") or "1080")
+    return q if q in GUEST_QUALITIES else "1080"
+
+
+def guest_cap_height(u=None):
+    """L'altezza massima per chi chiede (0 = nessun tetto)."""
+    u = CURRENT.get() if u is None else u
+    if u is None or not u.get("guest"):
+        return 0
+    q = guest_quality()
+    return 0 if q == "orig" else int(q)
+
+
+def guest_over_cap(r, cap):
+    rank = {"SD": 480, "720p": 720, "1080p": 1080, "4K": 2160}
+    return bool(cap) and rank.get(quality(r), 2160) > cap
+
+
+def guest_cap(out, r):
+    cap = guest_cap_height()
+    if not guest_over_cap(r, cap):
+        return out
+    out["quality"] = f"{cap}p"
+    out["guest_quality"] = str(cap)
+    # Come per gli amici di prima: il browser lo capisce da 'browser_direct', l'app TV
+    # prova 'url', trova un file che non e' un video e passa da sola alla conversione
+    out.update(browser_direct=False, url="/api/friend/convert", vcodec="h264", bits=8)
+    return out
 
 
 @app.get("/api/marks/{item_id}")
@@ -7381,13 +7419,63 @@ def note_playing(what, pos, dur, ended):
             del now_playing[k]
         if ended:
             now_playing.pop(key, None)
-            return
-        old = now_playing.get(key)
-        same = old and old["what"].get("id") == what.get("id") and old["what"].get("friend") == what.get("friend")
-        # In pausa: il punto di ripresa non si muove tra un giro e l'altro
-        paused = bool(same and abs(pos - old["pos"]) < 1)
-        now_playing[key] = {"what": what, "t": t, "pos": pos, "dur": dur, "paused": paused,
-                            "since": old["since"] if same else t}
+        else:
+            old = now_playing.get(key)
+            same = old and old["what"].get("id") == what.get("id") and old["what"].get("friend") == what.get("friend")
+            # In pausa: il punto di ripresa non si muove tra un giro e l'altro
+            paused = bool(same and abs(pos - old["pos"]) < 1)
+            now_playing[key] = {"what": what, "t": t, "pos": pos, "dur": dur, "paused": paused,
+                                "since": old["since"] if same else t}
+    if key[0] is not None:
+        activity_push(key[0])
+
+
+# «Cosa sta guardando» nel servizio account: lo vedono gli amici dell'account, su
+# qualsiasi server si guardi (anche gli ospiti qui). Se mostrarlo lo decide l'account
+# (Il tuo account → Amici), non questo server. Si manda quando cambia il titolo o la
+# pausa, e ogni ACTIVITY_EVERY secondi mentre si guarda (il servizio lo dimentica dopo 90).
+ACTIVITY_EVERY = 45
+activity_sent = {}               # account -> (firma, quando)
+
+
+def activity_entries(uid):
+    t = time.time()
+    with now_lock:
+        rows = [v for k, v in now_playing.items() if k[0] == uid and t - v["t"] <= NOW_SECONDS]
+    out = []
+    for v in sorted(rows, key=lambda v: v["since"]):
+        w = v["what"]
+        d = {"title": str(w.get("title") or "")[:120], "kind": w.get("kind") if w.get("kind") in ("movie", "episode") else "movie",
+             "show": str(w.get("show") or "")[:120], "paused": v["paused"],
+             "position": int(v["pos"]), "duration": int(v["dur"] or 0)}
+        for k in ("year", "season", "episode"):
+            if isinstance(w.get(k), int):
+                d[k] = w[k]
+        out.append(d)
+    return out
+
+
+def activity_push(uid):
+    now = activity_entries(uid)
+    sig = json.dumps([[d["title"], d["show"], d.get("season"), d.get("episode"), d["paused"]] for d in now])
+    t = time.time()
+    last = activity_sent.get(uid)
+    if last and last[0] == sig and (not now or t - last[1] < ACTIVITY_EVERY):
+        return
+    activity_sent[uid] = (sig, t)
+    threading.Thread(target=activity_send, args=(uid, now), daemon=True).start()
+
+
+def activity_send(uid, now):
+    cred = server_cred()
+    if not cred:
+        return
+    try:
+        cid = cloud_id_of(uid)
+        if cid:
+            accounts.call("POST", "/server/activity", {"user": cid, "now": now}, cred["secret"])
+    except Exception:
+        activity_sent.pop(uid, None)            # si riprova al prossimo giro
 
 
 def watching_now(uid, libs=None):
@@ -7885,9 +7973,12 @@ def stream(item_id: int, request: Request):
         return friend_stream(item_id, request)
     con = db()
     try:
-        path = get_item(con, item_id)["path"]
+        row = get_item(con, item_id)
+        path = row["path"]
     finally:
         con.close()
+    if guest_over_cap(row, guest_cap_height()):
+        raise HTTPException(403, "Il proprietario manda i video agli amici convertiti: si guarda con la conversione")
     if not os.path.isfile(path):
         raise HTTPException(404, "File non trovato sul disco")
     size = os.path.getsize(path)
@@ -8129,7 +8220,12 @@ def transcode(item_id: int, start: float = 0, vcopy: int = 0, audio: int = 0, ao
     aout = aout if aout in AOUTS else ""
     if item_id >= FRIEND_BASE:
         return friend_transcode(item_id, start, vcopy, audio, aout)
-    return run_transcode(item_id, start, vcopy, audio, height if height in HEIGHTS_OK else 0, aout)
+    height = height if height in HEIGHTS_OK else 0
+    cap = guest_cap_height()
+    if cap:
+        height = min(height or cap, cap)
+        vcopy = 0                      # col tetto il video si rifa' sempre
+    return run_transcode(item_id, start, vcopy, audio, height, aout)
 
 
 _BW_BLOB = os.urandom(1024 * 1024)      # casuale: la compressione gzip non lo accorcia
@@ -8325,6 +8421,9 @@ async def hls_start(item_id, tok, start, vcopy, audio, make_src=None, height=0):
 @app.get("/api/hls/{item_id}/{tok}/{name}")
 async def hls(item_id: int, tok: str, name: str, start: float = 0, vcopy: int = 0, audio: int = 0,
               height: int = 0):
+    cap = guest_cap_height()
+    if cap:
+        height, vcopy = min(height if height in HEIGHTS_OK else cap, cap), 0
     return await hls_serve(item_id, tok, name, start, vcopy, audio, height=height)
 
 
@@ -9156,7 +9255,7 @@ def sharing_status():
     finally:
         con.close()
     sh = config.get("share") or {}
-    return {"on": share_on(), "port": SHARE_PORT, "accounts": accounts,
+    return {"on": share_on(), "port": SHARE_PORT, "accounts": accounts, "guest_quality": guest_quality(),
             "address": my_address(), "manual": bool(sh.get("manual") and sh.get("address")),
             "tls": share_tls["on"], "auto_port": sh.get("auto_port", True) is not False,
             "tailscale": tailscale_ip(), "lan": lan["ip"],
@@ -9184,6 +9283,8 @@ async def sharing_set(request: Request):
             sh.update(address=address, manual=True)
         elif "address" in body:          # campo svuotato: si torna all'indirizzo trovato da solo
             sh["manual"] = False
+        if str(body.get("guest_quality") or "") in GUEST_QUALITIES:
+            config["guest_quality"] = str(body["guest_quality"])
         save_config()
     portmap_wake.set()                   # apre o richiude subito la porta sul router
     tailnet_wake.set()
@@ -12125,6 +12226,11 @@ def cast_media(user, item_id, kind, audio=0, hint=None):
             if 0 < audio < len(audios):
                 plan = ({"mode": "transcode", "vcopy": 1, "aout": "ac3"} if kind == "dlna"
                         else {"mode": "transcode", "vcopy": 1 if h264 else 0, "aout": "aac"})
+            cap = guest_cap_height(user)
+            if guest_over_cap(r, cap):
+                # Ospite sopra il tetto deciso da chi condivide: sempre convertito a quell'altezza
+                plan = {"mode": "transcode", "vcopy": 0, "height": cap,
+                        "aout": "ac3" if kind == "dlna" else "aac"}
             if plan["mode"] == "transcode":
                 plan["audio"] = audio if 0 <= audio < len(audios) else 0
         direct = plan["mode"] == "direct"
@@ -12359,7 +12465,8 @@ def cast_media_file(ticket: str, rest: str, request: Request):
         else:
             m = re.match(r"(\d+)/", rest)
             resp = run_transcode(tk["item"], float(m.group(1)) if m else 0.0,
-                                 plan["vcopy"], plan.get("audio", 0), aout=plan["aout"])
+                                 plan["vcopy"], plan.get("audio", 0), height=plan.get("height", 0),
+                                 aout=plan["aout"])
     finally:
         CURRENT.reset(tok)
     resp.headers.update(dlna)

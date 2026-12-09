@@ -1253,3 +1253,33 @@ test('cedere un server: email al proprietario, conferma dal link, il server rice
   assert.equal(c2.owner.username, 'bob');
   assert.equal((await t.call('GET', '/server/me', undefined, c2.credential)).status, 200);
 });
+
+test("sta guardando: il server lo dice, gli amici lo vedono; l'account lo spegne ovunque", async () => {
+  const t = await twoFriends();
+  const carla = t.addUser('carla');                 // non e' amica di anna
+  const annaPc = await t.login('anna', 'server', 'PC di Anna');
+  const cred = (await t.call('POST', `/servers/${SID}/claim`, { name: 'PC Anna' }, annaPc)).body.credential;
+  await t.call('POST', '/server/heartbeat', { name: 'Cinema di Anna', url: 'https://a.example', pin: PIN, friends: true }, cred);
+  // bob guarda da ospite sul server di anna
+  const w = { title: 'Pilot', kind: 'episode', show: 'Lost', season: 1, episode: 1, paused: false, position: 60, duration: 2600, path: '/x' };
+  assert.equal((await t.call('POST', '/server/activity', { user: t.bob, now: [w] }, cred)).status, 200);
+  // carla non e' amica del proprietario: il server non puo' scrivere per lei
+  assert.equal((await t.call('POST', '/server/activity', { user: carla, now: [w] }, cred)).status, 403);
+  const fr = (await t.call('GET', '/friends', undefined, await t.login('anna', 'app'))).body.friends;
+  const bob = fr.find((f) => f.username === 'bob');
+  assert.equal(bob.now.length, 1);
+  assert.deepEqual([bob.now[0].show, bob.now[0].season, bob.now[0].server, bob.now[0].path], ['Lost', 1, 'Cinema di Anna', undefined]);
+  // bob lo spegne dal suo account: sparisce subito
+  const bt = await t.login('bob', 'app');
+  const off = await t.call('PUT', '/me/activity', { on: false }, bt);
+  assert.equal(off.body.user.share_activity, false);
+  const fr2 = (await t.call('GET', '/friends', undefined, await t.login('anna', 'app'))).body.friends;
+  assert.equal(fr2.find((f) => f.username === 'bob').now.length, 0);
+  assert.equal((await t.call('GET', '/me', undefined, bt)).body.user.share_activity, false);
+  // smette di guardare: now vuoto
+  await t.call('PUT', '/me/activity', { on: true }, bt);
+  await t.call('POST', '/server/activity', { user: t.bob, now: [w] }, cred);
+  await t.call('POST', '/server/activity', { user: t.bob, now: [] }, cred);
+  const fr3 = (await t.call('GET', '/friends', undefined, await t.login('anna', 'app'))).body.friends;
+  assert.equal(fr3.find((f) => f.username === 'bob').now.length, 0);
+});
