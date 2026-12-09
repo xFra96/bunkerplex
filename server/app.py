@@ -12567,6 +12567,8 @@ def cast_launch(ip):
     if "package:" not in out:
         print(f"Trasmetti: su {target} l'app non c'e' o adb non e' autorizzato: {out[-200:]}", flush=True)
         return False
+    # Collegarsi accende la TV (schermo in standby): poi si apre l'app
+    tvinstall.adb("-s", target, "shell", "input", "keyevent", "KEYCODE_WAKEUP", timeout=6)
     for category in ("android.intent.category.LEANBACK_LAUNCHER", "android.intent.category.LAUNCHER"):
         c, o = tvinstall.adb("-s", target, "shell", "monkey", "-p", tvinstall.PACKAGE, "-c", category, "1", timeout=12)
         if c == 0 and "No activities found" not in o and "error" not in o.lower():
