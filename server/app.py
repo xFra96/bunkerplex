@@ -6214,19 +6214,18 @@ def update_json(uid=None, request=None):
         u = CURRENT.get()
         uid = u["id"] if u is not None and not u.get("friend") else -1
     out["can_update"] = can_update(uid)
-    # Un amico (ospite) sulla pagina del server: «Aggiorna server», niente altro
-    u = CURRENT.get()
-    out["can_install"] = out["can_update"] or bool(u is not None and u.get("guest") and not u.get("kids"))
+    # Aggiorna solo il proprietario (Francesco 09/12: niente piu' eccezione per gli amici)
+    out["can_install"] = out["can_update"]
     # Da qui si puo' aggiornare? Solo dalla rete di casa (o dal PC del server)
     out["local"] = bool(request is not None and home_client(request))
     return out
 
 
-def update_owner_only(request, friends=False):
-    """friends: anche un amico entrato sulla pagina del server (ospite) lancia
-    l'aggiornamento manuale (Francesco 02/12); automatico e token solo il proprietario."""
+def update_owner_only(request):
+    """Solo il proprietario, e solo dalla rete di casa (Francesco 09/12: anche
+    l'aggiornamento manuale, niente piu' eccezione per gli amici)."""
     u = CURRENT.get()
-    if u is None or u.get("friend") or u.get("kids") or not (can_update(u["id"]) or (friends and u.get("guest"))):
+    if u is None or u.get("friend") or u.get("guest") or u.get("kids") or not can_update(u["id"]):
         raise HTTPException(403, "Solo il proprietario di questo server può aggiornarlo")
     if not home_client(request):
         raise HTTPException(403, "Il server si aggiorna dalle sue impostazioni aperte in casa, "
@@ -6246,7 +6245,7 @@ def update_check(request: Request):
 
 @app.post("/api/update/install")
 def update_install(request: Request):
-    update_owner_only(request, friends=True)
+    update_owner_only(request)
     if not updater.start_install():
         raise HTTPException(409, "C'è già un aggiornamento in corso")
     return update_json(request=request)

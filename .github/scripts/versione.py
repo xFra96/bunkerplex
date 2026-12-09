@@ -43,13 +43,12 @@ LEVELS = {"major": 3, "maggiore": 3, "minor": 2, "minore": 2, "patch": 1, "corre
           "nessuna": -1, "none": -1}
 LINES = {
     # prefisso del tag, codice che conta, percorsi dei commit (None = tutti), etichette, riga nel messaggio
-    "server": {"prefix": "v", "code": ("server/", "cloud/"), "paths": None, "label": "",
+    # Il servizio centrale (cloud/) si pubblica a parte (worker.yml): non fa salire il server
+    "server": {"prefix": "v", "code": ("server/",), "paths": None, "label": "",
                "trailer": re.compile(r"^\s*versione\s*:\s*(\w+)\s*$", re.I | re.M)},
     # Con le cartelle di prima del riordino (#169): i commit di allora contano ancora
     "app": {"prefix": "app-v", "code": ("app/android/", "android/"), "paths": ["app/android", "android"], "label": "app-",
             "trailer": re.compile(r"^\s*versione\s+app\s*:\s*(\w+)\s*$", re.I | re.M)},
-    "ios": {"prefix": "ios-v", "code": ("app/ios/", "ios/"), "paths": ["app/ios", "ios"], "label": "ios-",
-            "trailer": re.compile(r"^\s*versione\s+ios\s*:\s*(\w+)\s*$", re.I | re.M)},
 }
 line = LINES["server"]
 
@@ -182,12 +181,8 @@ def test():
     assert asked("Titolo\n\nVersione app: maggiore", ["minor"]) == 3
     assert asked("Versione: maggiore", ["app-patch"]) == 1
     assert asked("Versione app: nessuna", []) == -1
-    line = LINES["ios"]
-    assert parse("ios-v1.0") == (1, 0, 0) and parse("v1.0") is None
-    assert guess([("A", 300, "app/ios/BunkerPlex/App.swift")]) == 2
-    assert asked("Versione iOS: maggiore", ["app-major"]) == 3
     line = LINES["server"]
-    assert asked("Versione iOS: maggiore", []) == 0
+    assert guess([("A", 300, "cloud/nuovo.js")]) == 1
     print("ok")
 
 
