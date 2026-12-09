@@ -70,6 +70,7 @@ object PhoneCast {
                     "Nessuna TV trovata: accendila e controlla che sia nella stessa Wi-Fi del telefono" else "")
             }
             "load" -> { load(b); JSONObject().put("ok", true) }
+            "wake" -> { wake(b.getString("device")); JSONObject().put("ok", true) }
             "status" -> status(b.optString("device"))
             else -> control(cmd, b)
         }.toString()
@@ -208,6 +209,15 @@ object PhoneCast {
                 try { if (dlnaState(d).first == "playing") { soap(d, "Seek", "<Unit>REL_TIME</Unit><Target>${hms(start)}</Target>"); return@submit } } catch (_: Exception) {}
             }
         }
+    }
+
+    /** Collegandosi a mano: il Chromecast apre il lettore e accende la TV. Le TV DLNA
+     *  spente non rispondono: si accendono col loro telecomando. */
+    private fun wake(id: String) {
+        val d = dev(id)
+        if (d.kind != "chromecast") return
+        val cc = d.cc?.takeIf { it.alive } ?: CastV2(d.ip).also { d.cc = it }
+        cc.launch()
     }
 
     private fun control(cmd: String, b: JSONObject): JSONObject {
@@ -363,6 +373,12 @@ object PhoneCast {
         }
 
         fun load(url: String, mime: String, seekable: Boolean, title: String, subtitle: String, poster: String, sub: String, start: Double) {
+            launch()
+            loadMedia(url, mime, seekable, title, subtitle, poster, sub, start)
+        }
+
+        /** Apre il lettore sul Chromecast: se la TV e' spenta si accende (HDMI-CEC). */
+        fun launch() {
             if (transport.isEmpty()) {
                 val st = ask("receiver-0", NS_RECV, JSONObject().put("type", "LAUNCH").put("appId", APP_ID), 25)
                 transport = appTransport(st)
@@ -377,6 +393,9 @@ object PhoneCast {
                 if (transport.isEmpty()) throw Exception("Il Chromecast non ha aperto il lettore")
                 send(transport, NS_CONN, JSONObject().put("type", "CONNECT"))
             }
+        }
+
+        private fun loadMedia(url: String, mime: String, seekable: Boolean, title: String, subtitle: String, poster: String, sub: String, start: Double) {
             val meta = JSONObject().put("metadataType", 0).put("title", title).put("subtitle", subtitle)
             if (poster.startsWith("http")) meta.put("images", JSONArray().put(JSONObject().put("url", poster)))
             val media = JSONObject().put("contentId", url).put("contentType", mime)

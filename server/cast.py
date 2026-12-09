@@ -269,6 +269,12 @@ class Chromecast:
     def _media(self):
         return self._connect().media_controller
 
+    def wake(self):
+        """Collegandosi a mano: si apre il lettore sul Chromecast, che accende la TV (HDMI-CEC)."""
+        cc = self._connect()
+        if not cc.status or cc.status.app_id != "CC1AD845":
+            cc.start_app("CC1AD845")
+
     def load(self, url, media, start):
         mc = self._media()
         sub = {}
@@ -672,8 +678,14 @@ def attach(user, device_id, wake=False):
     if not dev:
         raise CastError("Dispositivo non trovato: premi «Cerca di nuovo»")
     if not isinstance(dev, AppTv) or not dev.online:
-        # Collegandosi si apre l'app sulla TV (come nelle app di streaming)
+        # Collegandosi (solo a mano: wake) si accende la TV e si apre l'app (come nelle
+        # app di streaming); un Chromecast senza app accende la TV aprendo il lettore
         dev = (_wake_app(getattr(dev, "ip", "")) if wake else _app_at(getattr(dev, "ip", ""))) or dev
+        if wake and isinstance(dev, Chromecast) and dev.id not in _sessions:
+            try:
+                dev.wake()
+            except Exception as ex:
+                print("Chromecast non acceso (Trasmetti):", repr(ex), flush=True)
     s = _sessions.get(dev.id)
     if s:
         return s.public()

@@ -4253,7 +4253,9 @@ function castBtn(id) {
 }
 
 var castState = { sessions: [], timer: 0, dragging: false, had: false, target: null, avail: false, here: null };
-try { castState.target = JSON.parse(localStorage.getItem('bp_cast_target')) || null; } catch (e) { /* niente */ }
+// Ci si collega solo a mano (Francesco 09/12): la TV scelta vale finche' l'app resta
+// aperta (anche ricaricando la pagina), riaprendola si parte scollegati, anche a TV spenta
+try { localStorage.removeItem('bp_cast_target'); castState.target = JSON.parse(sessionStorage.getItem('bp_cast_target')) || null; } catch (e) { /* niente */ }
 
 // La TV a cui il telefono e' collegato (null: nessuna, i video partono qui). Una TV
 // scelta col telefono vale solo finche' si trasmette col telefono, e viceversa.
@@ -4266,8 +4268,8 @@ function setCastTarget(d) {
   var acct = !!d && isAcct(d.id);
   castState.target = d ? { id: d.id, name: d.name, kind: d.kind, wake: /si apre/.test(d.label || ''), phone: !acct && castViaPhone(), acct: acct } : null;
   try {
-    if (d) localStorage.setItem('bp_cast_target', JSON.stringify(castState.target));
-    else localStorage.removeItem('bp_cast_target');
+    if (d) sessionStorage.setItem('bp_cast_target', JSON.stringify(castState.target));
+    else sessionStorage.removeItem('bp_cast_target');
   } catch (e) { /* niente */ }
   renderCastButton();
   renderCastRemote();
@@ -4395,10 +4397,19 @@ function castDevicePicker(id, at, done, r) {
     }
     if (id) { castSend(id, at, done); return; }
     if (d.kind === 'acct') { toast('Collegato a ' + d.name + ': scegli cosa guardare'); castPoll(); return; }
-    if (castViaPhone()) { toast('Collegato a ' + d.name + ': scegli cosa guardare'); castPoll(); return; }
+    if (castViaPhone()) {
+      // Collegandosi a mano il Chromecast apre il lettore e accende la TV
+      if (d.kind === 'chromecast') toast('Accendo ' + d.name + '…');
+      (d.kind === 'chromecast' ? pcDo('wake', { device: d.id }) : Promise.resolve()).then(function () {
+        toast('Collegato a ' + d.name + ': scegli cosa guardare');
+      }, function (e) { toast(e.message); });
+      castPoll();
+      return;
+    }
     // Collegandosi l'app si apre sulla TV (se c'e'); se sta gia' guardando qualcosa
     // il telefono si aggancia e fa da telecomando
     if (d.kind === 'app' && !d.busy) toast('Apro BunkerPlex su ' + d.name + '…');
+    else if (d.kind === 'chromecast' && !d.busy) toast('Accendo ' + d.name + '…');
     post('/cast/attach', { device: d.id, wake: true }).then(function (r) {
       if (r.device && castState.target && castState.target.id === d.id) setCastTarget(r.device);
       if (r.session) {
