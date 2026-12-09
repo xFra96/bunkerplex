@@ -229,6 +229,30 @@ async function areFriends(env, a, b) {
     .bind(a, b, b, a).first();
 }
 
+// «Cosa sta guardando»: lo dicono i server (anche per gli ospiti, gli amici del
+// proprietario che guardano li'), lo vedono gli amici dell'account. Vale per l'account:
+// users.share_activity = 0 lo spegne ovunque, su qualsiasi server si guardi.
+const ACTIVITY_SECONDS = 90;      // senza notizie da tanto: non sta piu' guardando
+let activityTables = false;
+async function ensureActivity(env) {
+  if (activityTables) return;
+  await env.DB.prepare('CREATE TABLE IF NOT EXISTS activity(user_id INTEGER NOT NULL, sid TEXT NOT NULL, data TEXT NOT NULL, ' +
+    't REAL NOT NULL, PRIMARY KEY(user_id, sid))').run();
+  const cols = (await env.DB.prepare('PRAGMA table_info(users)').all()).results.map((c) => c.name);
+  if (!cols.includes('share_activity')) await env.DB.prepare('ALTER TABLE users ADD COLUMN share_activity INTEGER NOT NULL DEFAULT 1').run();
+  activityTables = true;
+}
+
+// Una voce di «sta guardando», solo i campi che servono e corti
+function cleanWatching(w) {
+  if (!w || typeof w !== 'object') return null;
+  const int = (x) => (Number.isInteger(x) && x >= 0 && x < 1e7 ? x : undefined);
+  const out = { title: cleanText(w.title, 120), kind: w.kind === 'episode' ? 'episode' : 'movie', show: cleanText(w.show, 120),
+    paused: !!w.paused, position: int(w.position) || 0, duration: int(w.duration) || 0 };
+  for (const k of ['year', 'season', 'episode']) if (int(w[k]) !== undefined) out[k] = w[k];
+  return out.title || out.show ? out : null;
+}
+
 // Rotte con la credenziale del server (/server/...) e quelle pubbliche (/keys)
 async function serverRoutes(request, env, path, method) {
   if (path === '/keys' && method === 'GET') {
@@ -277,6 +301,24 @@ async function serverRoutes(request, env, path, method) {
     const names = await syncServerDns(env, srv.sid, lan ? new URL(lan).hostname : '');
     return json({ ok: true, owner: { id: srv.owner.id, username: srv.owner.username }, online_seconds: ONLINE_SECONDS,
       domain: certOn(env) ? env.SERVER_DOMAIN : '', names, release: await latestRelease(env) });
+  }
+
+  // Cosa sta guardando adesso un account su questo server: il proprietario o un suo
+  // amico (ospite). now = [] quando smette.
+  if (path === '/server/activity' && method === 'POST') {
+    const b = await body(request);
+    const uid = Number(b.user);
+    if (!Number.isInteger(uid) || uid <= 0) fail(400, 'Account non valido');
+    if (uid !== srv.owner_id && !await areFriends(env, uid, srv.owner_id)) fail(403, 'Non è un amico del proprietario');
+    await ensureActivity(env);
+    const items = (Array.isArray(b.now) ? b.now : []).slice(0, 4).map(cleanWatching).filter(Boolean);
+    if (items.length) {
+      await env.DB.prepare('INSERT INTO activity(user_id, sid, data, t) VALUES(?,?,?,?) ON CONFLICT(user_id, sid) DO UPDATE SET ' +
+        'data = excluded.data, t = excluded.t').bind(uid, srv.sid, JSON.stringify(items), now()).run();
+    } else {
+      await env.DB.prepare('DELETE FROM activity WHERE user_id = ? AND sid = ?').bind(uid, srv.sid).run();
+    }
+    return json({ ok: true });
   }
 
   // Verifica di un gettone d'accesso, per i server che non sanno controllare la firma.
@@ -1246,7 +1288,7 @@ async function body(request) {
 function userJson(u) {
   return { id: u.id, username: u.username, admin: !!u.admin, must_change: !!u.must_change,
     google: u.google_sub ? (u.google_email || 'collegato') : '', no_password: !!u.no_password,
-    email: u.email || '', needs_name: pendingName(u.username), totp: !!u.totp_on };
+    email: u.email || '', needs_name: pendingName(u.username), totp: !!u.totp_on, share_activity: u.share_activity !== 0 };
 }
 
 // kind: che cosa e' entrato (server, pwa, tv, app, browser; vedi SESSION_KINDS)
@@ -3422,6 +3464,15 @@ async function route(request, env) {
   }
 
   // L'email con cui l'account entra (vuota: la toglie; resta il nome utente)
+  // «Mostra agli amici cosa stai guardando»: vale per l'account, su ogni server
+  if (path === '/me/activity' && method === 'PUT') {
+    await ensureActivity(env);
+    const on = !!(await body(request)).on;
+    await env.DB.prepare('UPDATE users SET share_activity = ? WHERE id = ?').bind(on ? 1 : 0, user.id).run();
+    if (!on) await env.DB.prepare('DELETE FROM activity WHERE user_id = ?').bind(user.id).run();
+    return json({ ok: true, user: userJson({ ...user, share_activity: on ? 1 : 0 }) });
+  }
+
   if (path === '/email' && method === 'PUT') {
     await ensureGoogle(env);
     const email = cleanEmail((await body(request)).email);
@@ -3534,6 +3585,26 @@ async function route(request, env) {
       if (item.status === 'ok') item.servers = byUser.get(other) || [];
       out.push(item);
     }
+    // Cosa stanno guardando adesso (su qualsiasi server: il loro o quello di un amico),
+    // se non l'hanno spento. Di un server si dice il nome, non l'indirizzo.
+    await ensureActivity(env);
+    await ensureCreds(env);
+    const acts = await env.DB.prepare(
+      "SELECT a.user_id, a.data, COALESCE(sv.name, sc.name, '') AS sname FROM activity a JOIN users u ON u.id = a.user_id " +
+      "JOIN friends f ON f.status = 'ok' AND ((f.a = ? AND f.b = a.user_id) OR (f.b = ? AND f.a = a.user_id)) " +
+      'LEFT JOIN server_creds sc ON sc.sid = a.sid LEFT JOIN servers sv ON sv.sid = a.sid AND sv.user_id = sc.owner_id ' +
+      'WHERE u.share_activity = 1 AND a.t > ?'
+    ).bind(user.id, user.id, now() - ACTIVITY_SECONDS).all();
+    const watching = new Map();
+    for (const a of acts.results) {
+      let list = [];
+      try { list = JSON.parse(a.data); } catch (e) { list = []; }
+      for (const w of list) {
+        if (!watching.has(a.user_id)) watching.set(a.user_id, []);
+        watching.get(a.user_id).push({ ...w, server: a.sname || '' });
+      }
+    }
+    for (const f of out) if (f.status === 'ok') f.now = watching.get(f.id) || [];
     // I propri server accesi: da ogni PC dell'account si arriva agli altri (anche
     // quelli che non condividono con gli amici). lan = indirizzo nella rete di casa.
     const mine = await env.DB.prepare("SELECT sid, name, url, lan, pin, t FROM servers WHERE user_id = ? AND url <> ''").bind(user.id).all();

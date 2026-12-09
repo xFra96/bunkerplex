@@ -134,3 +134,39 @@ class DallAmico(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NelServizio(unittest.TestCase):
+    """Il server dice al servizio account cosa si guarda (lo vedono gli amici dell'account)."""
+
+    def setUp(self):
+        app.now_playing.clear()
+        app.activity_sent.clear()
+        self.mandati = []
+        for name, fn in (("server_cred", lambda: {"secret": "s_x"}), ("cloud_id_of", lambda uid: 100 + uid)):
+            p = mock.patch.object(app, name, fn)
+            p.start()
+            self.addCleanup(p.stop)
+        p = mock.patch.object(app.accounts, "call", lambda m, path, body, tok: self.mandati.append((path, body)))
+        p.start()
+        self.addCleanup(p.stop)
+        p = mock.patch.object(app.threading, "Thread", lambda target, args, daemon: mock.Mock(start=lambda: target(*args)))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_manda_quando_cambia_e_quando_smette(self):
+        gioca(5, EPISODIO, 100)
+        self.assertEqual(len(self.mandati), 1)
+        path, body = self.mandati[0]
+        self.assertEqual((path, body["user"], body["now"][0]["show"], body["now"][0]["season"]), ("/server/activity", 105, "Boris", 1))
+        self.assertNotIn("id", body["now"][0])            # niente id del titolo: e' testo per gli amici
+        gioca(5, EPISODIO, 110)                            # stessa cosa poco dopo: niente
+        self.assertEqual(len(self.mandati), 1)
+        gioca(5, EPISODIO, 110.2)                          # in pausa: si manda
+        self.assertEqual(len(self.mandati), 2)
+        self.assertTrue(self.mandati[1][1]["now"][0]["paused"])
+        gioca(5, EPISODIO, 120, ended=True)                # finito: lista vuota
+        self.assertEqual(self.mandati[-1][1]["now"], [])
+        n = len(self.mandati)
+        gioca(5, EPISODIO, 120, ended=True)
+        self.assertEqual(len(self.mandati), n)
