@@ -12199,32 +12199,47 @@ def cast_launch(ip):
 cast.setup(cast_lan_ip, cast_media, cast_save, cast_next, cast_launch)
 
 
-def cast_user():
+def cast_here(request, u):
+    """Le TV che il server trova sono quelle della SUA rete di casa: le vede e le comanda
+    solo chi e' li' (stessa rete o questo PC) ed e' di casa. Un amico (ospite o dalla
+    porta degli amici) o chi arriva da fuori (Tailscale, indirizzo pubblico) non deve mai
+    vedere i dispositivi del proprietario: i suoi sono nella sua rete."""
+    return bool(u) and not u.get("friend") and not u.get("guest") and home_client(request)
+
+
+def cast_user(request):
     u = CURRENT.get()
     if not u:
         raise HTTPException(401, "Scegli chi guarda per continuare")
+    if not cast_here(request, u):
+        raise HTTPException(403, "Trasmettere si può solo dalla rete di casa di questo server: "
+                                 "le TV che vedi sono sempre quelle di casa tua")
     return u
 
 
 @app.get("/api/cast/devices")
 def cast_devices(request: Request, refresh: int = 0):
     cast_note_host(request)
-    cast_user()
+    cast_user(request)
     found = cast.scan(force=bool(refresh))
     return {"devices": found, "error": cast._scan["error"]}
 
 
 @app.get("/api/cast/available")
 def cast_available(request: Request):
+    u = CURRENT.get()
+    if not u:
+        raise HTTPException(401, "Scegli chi guarda per continuare")
+    if not cast_here(request, u):
+        return {"any": False, "here": False}
     cast_note_host(request)
-    cast_user()
-    return {"any": cast.available()}
+    return {"any": cast.available(), "here": True}
 
 
 @app.post("/api/cast/start")
 async def cast_start(request: Request):
     cast_note_host(request)
-    u = cast_user()
+    u = cast_user(request)
     body = await read_json(request)
     at = body.get("at")
     try:
@@ -12236,7 +12251,7 @@ async def cast_start(request: Request):
 
 @app.post("/api/cast/control")
 async def cast_control(request: Request):
-    u = cast_user()
+    u = cast_user(request)
     body = await read_json(request)
     try:
         return await in_thread(cast.control, u["id"], str(body.get("device") or ""),
@@ -12248,7 +12263,12 @@ async def cast_control(request: Request):
 @app.post("/api/cast/app/poll")
 async def cast_app_poll(request: Request):
     """La TV con l'app BunkerPlex (pagine o player) si fa viva: stato e comandi."""
-    cast_user()
+    u = CURRENT.get()
+    if not u:
+        raise HTTPException(401, "Scegli chi guarda per continuare")
+    # La TV di un amico (o fuori casa) non entra fra le TV di questa casa
+    if not cast_here(request, u):
+        return {"commands": [], "remotes": 0}
     body = await read_json(request)
     # L'indirizzo nella rete di casa: lo dice l'app (dentro Docker quello della richiesta
     # puo' essere quello del PC), altrimenti quello da cui arriva la richiesta
@@ -12268,7 +12288,7 @@ async def cast_app_poll(request: Request):
 @app.post("/api/cast/attach")
 async def cast_attach(request: Request):
     """Il telefono si collega a una TV: se sta gia' guardando qualcosa, ci si aggancia."""
-    u = cast_user()
+    u = cast_user(request)
     body = await read_json(request)
     try:
         dev = str(body.get("device") or "")
@@ -12279,8 +12299,8 @@ async def cast_attach(request: Request):
 
 
 @app.get("/api/cast/status")
-def cast_status(device: str = "", client: str = "", bye: int = 0):
-    u = cast_user()
+def cast_status(request: Request, device: str = "", client: str = "", bye: int = 0):
+    u = cast_user(request)
     # Il telefono collegato a una TV lo dice a ogni controllo: la TV sa quanti telefoni ha
     if device and client:
         cast.note_remote(device, client, bool(bye))

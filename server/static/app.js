@@ -1434,6 +1434,8 @@ async function cOpen(s) {
   await loadAuth();
   setServer('here');
   C.role = s.role;
+  castState.here = null;   // le TV di questo server: lo richiede subito (vedi castAvail)
+  setTimeout(castAvail, 0);
   await cSyncProfile();
   if (auth.user && !auth.user.must_change) await afterLogin([]);
   // Notifiche e stato del server appena aperto: subito, non al prossimo giro
@@ -4133,13 +4135,16 @@ async function item(id) {
 
 // Trasmettere ha senso solo nella rete di casa del server (le TV sono li'): fuori casa
 // (Tailscale, Internet) niente icona, anche se a casa ci sono TV accese
-function canCast() { return !TV && !TVLOOK && !(CENTRAL && C.role === 'friend') && hereReach() !== 'net'; }
+// Da amico (ospite sul server di un amico) le TV di quella casa non sono le tue: mai.
+// Il server lo controlla anche lui (cast_here): se dice here:false l'icona sparisce.
+function castPlace() { return !TV && !TVLOOK && !(CENTRAL && C.role === 'friend') && !guestHere() && hereReach() !== 'net'; }
+function canCast() { return castPlace() && castState.here !== false; }
 
 function castBtn(id) {
   return canCast() && !castOn() && id ? '<button class="btn f" data-act="cast" data-arg="' + id + '" data-key="cast">' + IC.cast + 'Guarda su…</button>' : '';
 }
 
-var castState = { sessions: [], timer: 0, dragging: false, had: false, target: null, avail: false };
+var castState = { sessions: [], timer: 0, dragging: false, had: false, target: null, avail: false, here: null };
 try { castState.target = JSON.parse(localStorage.getItem('bp_cast_target')) || null; } catch (e) { /* niente */ }
 
 // La TV a cui il telefono e' collegato (null: nessuna, i video partono qui)
@@ -4176,8 +4181,12 @@ function renderCastButton() {
 function castAvail() {
   clearTimeout(castAvail.t);
   castAvail.t = setTimeout(castAvail, 30000);
-  if (!canCast() || !auth || !auth.user || document.visibilityState !== 'visible') return;
-  api('/cast/available').then(function (r) { return !!r.any; }, function (e) {
+  if (!castPlace() || !auth || !auth.user || document.visibilityState !== 'visible') return;
+  api('/cast/available').then(function (r) {
+    var here = r.here !== false;
+    if (here !== (castState.here !== false)) { castState.here = here; castState.avail = !!r.any; renderCastButton(); renderCastBar(); }
+    return !!r.any;
+  }, function (e) {
     return !/404|non trovat/i.test(e.message || '') && castState.avail;   // server vecchio: niente icona
   }).then(function (any) {
     if (any === castState.avail) return;
@@ -4703,7 +4712,7 @@ function castRemotesBadge(n) {
 
 function castListen() {
   if (!castId) return;
-  if (document.visibilityState !== 'visible' || !auth || !auth.user || (CENTRAL && C.role === 'friend')) { setTimeout(castListen, 3000); return; }
+  if (document.visibilityState !== 'visible' || !auth || !auth.user || (CENTRAL && C.role === 'friend') || guestHere()) { setTimeout(castListen, 3000); return; }
   post('/cast/app/poll', { id: castId, name: tvName(), source: 'web', state: 'idle', ip: tvLanIp() }).then(function (r) {
     castRemotesBadge(r.remotes || 0);
     (r.commands || []).forEach(function (c) {
