@@ -130,7 +130,7 @@ jobs:
           rng = [f"{base}..HEAD"] if base else ["-1"]
           shas = git("log", "--no-merges", "--format=%H", *rng).split() or git("log", "-1", "--format=%H").split()
           # Parte del programma toccata da ogni commit (dai file cambiati)
-          areas = [("app/android/", "app Android"), ("app/ios/", "app iOS"), ("app/samsung/", "TV Samsung"),
+          areas = [("app/android/", "app Android"), ("app/samsung/", "TV Samsung"),
                    ("server/", "server"), ("cloud/", "account"),
                    (("Windows/", "macOS/", "strumenti/", "docker-compose", ".env"), "installazione"),
                    (".github/", "pubblicazione")]
