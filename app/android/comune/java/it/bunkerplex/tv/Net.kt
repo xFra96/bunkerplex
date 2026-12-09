@@ -74,13 +74,14 @@ object Net {
     }
 
     /** POST che aspetta la risposta (da chiamare fuori dal thread principale). */
-    fun post(url: String, json: String, timeoutMs: Int = 30000): String {
+    fun post(url: String, json: String, timeoutMs: Int = 30000, auth: String = ""): String {
         val c = open(url)
         c.connectTimeout = 5000
         c.readTimeout = timeoutMs
         c.requestMethod = "POST"
         c.doOutput = true
         c.setRequestProperty("Content-Type", "application/json")
+        if (auth.isNotEmpty()) c.setRequestProperty("Authorization", auth)
         try {
             c.outputStream.use { it.write(json.toByteArray()) }
             return c.inputStream.bufferedReader().use { it.readText() }
@@ -89,7 +90,7 @@ object Net {
         }
     }
 
-    fun postAsync(url: String, json: String) {
+    fun postAsync(url: String, json: String, auth: String = "") {
         background.execute {
             try {
                 val c = open(url)
@@ -98,6 +99,7 @@ object Net {
                 c.requestMethod = "POST"
                 c.doOutput = true
                 c.setRequestProperty("Content-Type", "application/json")
+                if (auth.isNotEmpty()) c.setRequestProperty("Authorization", auth)
                 c.outputStream.use { it.write(json.toByteArray()) }
                 c.responseCode
                 c.disconnect()

@@ -342,6 +342,9 @@ class PlayerActivity : AppCompatActivity() {
         showControls(Zone.BAR)        // all'avvio titolo ed episodio, poi si nascondono da soli
         castId = first.optString("cast_id")
         castName = first.optString("cast_name").ifBlank { "TV" }
+        castCloud = first.optString("cast_cloud")
+        castAuth = first.optString("cast_auth")
+        castSid = first.optString("cast_sid")
         startCastLink()
     }
 
@@ -353,6 +356,10 @@ class PlayerActivity : AppCompatActivity() {
     private val lanIp by lazy { Net.lanIp() }
     private var castId = ""
     private var castName = "TV"
+    // Anche col servizio account: i telefoni dello stesso account la comandano da ovunque
+    private var castCloud = ""
+    private var castAuth = ""
+    private var castSid = ""
     @Volatile private var castSnap = "{}"
     @Volatile private var castOn = false
 
@@ -377,7 +384,7 @@ class PlayerActivity : AppCompatActivity() {
             .put("state", state).put("item", data.optInt("id"))
             .put("position", realPosition() / 1000.0).put("duration", durationMs() / 1000.0)
             .put("title", data.optString("title")).put("subtitle", data.optString("subtitle"))
-            .put("ip", lanIp)
+            .put("ip", lanIp).put("sid", castSid)
         // Lingue, sottotitoli e volume: il telecomando sul telefono li mostra e li cambia
         try {
             if (transcoding || abrMode) {
@@ -437,18 +444,22 @@ class PlayerActivity : AppCompatActivity() {
         castOn = true
         castSnap = castState().toString()
         handler.post(castTick)
-        val url = api("/api/cast/app/poll")
+        castLoop(api("/api/cast/app/poll"), "", 300)
+        if (castCloud.isNotEmpty()) castLoop(castCloud, castAuth, 1500)
+    }
+
+    private fun castLoop(url: String, auth: String, pause: Long) {
         thread {
             while (castOn) {
                 try {
-                    val res = JSONObject(Net.post(url, castSnap, 8000))
-                    val n = res.optInt("remotes", remotesN)
+                    val res = JSONObject(Net.post(url, castSnap, 8000, auth))
+                    val n = if (auth.isEmpty()) res.optInt("remotes", remotesN) else remotesN
                     if (n != remotesN) runOnUiThread { showRemotes(n) }
                     val cmds = res.optJSONArray("commands")
                     if (cmds != null && cmds.length() > 0) {
                         runOnUiThread { for (i in 0 until cmds.length()) castCommand(cmds.getJSONObject(i)) }
                     }
-                    Thread.sleep(300)
+                    Thread.sleep(pause)
                 } catch (_: Exception) {
                     try { Thread.sleep(3000) } catch (_: InterruptedException) { }
                 }
@@ -500,7 +511,9 @@ class PlayerActivity : AppCompatActivity() {
         castOn = false
         handler.removeCallbacks(castTick)
         // Ultimo segnale: il player si chiude (sul telefono la trasmissione finisce)
-        Net.postAsync(api("/api/cast/app/poll"), JSONObject(castSnap).put("state", "stopped").put("wait", 0).toString())
+        val last = JSONObject(castSnap).put("state", "stopped").put("wait", 0).toString()
+        Net.postAsync(api("/api/cast/app/poll"), last)
+        if (castCloud.isNotEmpty()) Net.postAsync(castCloud, last, castAuth)
     }
 
     private fun buildPlayer() {

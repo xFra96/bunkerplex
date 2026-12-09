@@ -1302,3 +1302,40 @@ test("visti da ospite: il server dell'amico li scrive nell'account dell'ospite",
   // non per chi non e' amico del proprietario
   assert.equal((await t.call('POST', `/server/state?user=${carla}`, { rows: [row] }, cred)).status, 403);
 });
+
+test("trasmetti con l'account: la TV si fa viva, il telefono la vede e la comanda", async () => {
+  const t = await twoFriends();
+  const tv = await t.login('bob', 'tv', 'TV salotto');
+  const phone = await t.login('bob', 'app', 'Telefono');
+  const anna = await t.login('anna', 'app');
+  // La TV accesa sulle pagine
+  assert.equal((await t.call('POST', '/cast/tv', { id: 'tv1', name: 'TV salotto', source: 'web', state: 'idle', sid: 'x' }, tv)).status, 200);
+  const list = (await t.call('GET', '/cast/tvs', undefined, phone)).body.tvs;
+  assert.deepEqual(list.map((x) => [x.id, x.name, x.state]), [['tv1', 'TV salotto', 'idle']]);
+  // Le TV degli altri account non si vedono e non si comandano
+  assert.equal((await t.call('GET', '/cast/tvs', undefined, anna)).body.tvs.length, 0);
+  assert.equal((await t.call('POST', '/cast/tvs/tv1/cmd', { cmd: 'pause' }, anna)).status, 404);
+  assert.equal((await t.call('POST', '/cast/tvs/tv1/cmd', { cmd: 'rm' }, phone)).status, 400);
+  // Un titolo: lo prendono le pagine (aprono il server giusto)
+  assert.equal((await t.call('POST', '/cast/tvs/tv1/cmd', { cmd: 'load', sid: SID, item: 7, at: 30 }, phone)).status, 200);
+  const r = await t.call('POST', '/cast/tv', { id: 'tv1', name: 'TV salotto', source: 'web', state: 'idle' }, tv);
+  assert.deepEqual(r.body.commands, [{ cmd: 'load', sid: SID, item: 7, at: 30 }]);
+  // Il player va: le pagine non lo coprono
+  await t.call('POST', '/cast/tv', { id: 'tv1', name: 'TV salotto', source: 'player', state: 'playing', sid: SID, item: 7,
+    title: 'Pilot', position: 31, duration: 2600, audios: ['ita', 'eng'], audio: 0, subs: [], sub: -1, volume: 40 }, tv);
+  await t.call('POST', '/cast/tv', { id: 'tv1', name: 'TV salotto', source: 'web', state: 'idle' }, tv);
+  const s = (await t.call('GET', '/cast/tvs', undefined, phone)).body.tvs[0];
+  assert.deepEqual([s.source, s.state, s.item, s.title, s.audios.length, s.volume], ['player', 'playing', 7, 'Pilot', 2, 40]);
+  // Pausa e un titolo di un altro server: il player prende la pausa, il titolo resta alle pagine
+  await t.call('POST', '/cast/tvs/tv1/cmd', { cmd: 'pause' }, phone);
+  await t.call('POST', '/cast/tvs/tv1/cmd', { cmd: 'stop' }, phone);
+  await t.call('POST', '/cast/tvs/tv1/cmd', { cmd: 'load', sid: 'altro', item: 3 }, phone);
+  const p = await t.call('POST', '/cast/tv', { id: 'tv1', source: 'player', state: 'playing', sid: SID, item: 7 }, tv);
+  assert.deepEqual(p.body.commands.map((c) => c.cmd), ['pause', 'stop']);
+  await t.call('POST', '/cast/tv', { id: 'tv1', source: 'player', state: 'stopped', sid: SID, item: 7 }, tv);
+  const w = await t.call('POST', '/cast/tv', { id: 'tv1', source: 'web', state: 'idle' }, tv);
+  assert.deepEqual(w.body.commands, [{ cmd: 'load', sid: 'altro', item: 3, at: null }]);
+  // Chiusa: sparisce dall'elenco
+  await t.call('POST', '/cast/tv', { id: 'tv1', source: 'web', state: 'gone' }, tv);
+  assert.equal((await t.call('GET', '/cast/tvs', undefined, phone)).body.tvs.length, 0);
+});

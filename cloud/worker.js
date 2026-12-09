@@ -243,6 +243,103 @@ async function ensureActivity(env) {
   activityTables = true;
 }
 
+// ---- Trasmetti attraverso l'account: le TV con l'app BunkerPlex (aperta e con l'account)
+// si fanno vive qui; il telefono dello stesso account le vede e le comanda da ovunque,
+// anche da iPhone, fuori casa o sul server di un amico, senza passare da un server.
+// La TV dice cosa sta facendo (pagine: 'web', player: 'player') e prende i comandi.
+const CAST_ONLINE = 45;           // secondi: oltre, la TV e' spenta o chiusa
+const CAST_CMD_TTL = 60;          // un comando non preso entro un minuto non vale piu'
+const CAST_CMDS = ['load', 'play', 'pause', 'seek', 'stop', 'volume', 'audio', 'sub'];
+let castTables = false;
+async function ensureCast(env) {
+  if (castTables) return;
+  await env.DB.prepare('CREATE TABLE IF NOT EXISTS cast_tvs(user_id INTEGER NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, ' +
+    'data TEXT NOT NULL, t REAL NOT NULL, PRIMARY KEY(user_id, id))').run();
+  await env.DB.prepare('CREATE TABLE IF NOT EXISTS cast_cmds(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, ' +
+    'tv TEXT NOT NULL, data TEXT NOT NULL, t REAL NOT NULL)').run();
+  castTables = true;
+}
+const castId = (raw) => String(raw || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
+
+// Lo stato mandato dalla TV, solo i campi che servono
+function castSnap(b) {
+  const num = (x) => (typeof x === 'number' && isFinite(x) && x >= 0 && x < 1e7 ? Math.round(x * 10) / 10 : 0);
+  const list = (x) => (Array.isArray(x) ? x.slice(0, 40).map((v) => cleanText(v, 60)) : []);
+  const idx = (x) => (Number.isInteger(x) && x >= -1 && x < 100 ? x : -1);
+  return { source: b.source === 'player' ? 'player' : 'web', sid: cleanText(b.sid, 64),
+    state: ['playing', 'paused', 'loading', 'stopped', 'idle', 'gone'].includes(b.state) ? b.state : 'idle',
+    item: Number.isInteger(b.item) && b.item > 0 ? b.item : 0, title: cleanText(b.title, 160), subtitle: cleanText(b.subtitle, 160),
+    position: num(b.position), duration: num(b.duration), audios: list(b.audios), audio: Math.max(0, idx(b.audio)),
+    subs: list(b.subs), sub: idx(b.sub), volume: Number.isInteger(b.volume) ? Math.max(0, Math.min(100, b.volume)) : null };
+}
+
+async function castRoutes(request, env, path, method, user) {
+  if (!path.startsWith('/cast/')) return null;
+  await ensureCast(env);
+  const t = now();
+  // La TV: stato e comandi in attesa
+  if (path === '/cast/tv' && method === 'POST') {
+    const b = await body(request);
+    const id = castId(b.id);
+    if (!id) fail(400, 'TV senza nome');
+    const snap = castSnap(b);
+    const row = await env.DB.prepare('SELECT data, t FROM cast_tvs WHERE user_id = ? AND id = ?').bind(user.id, id).first();
+    const old = row ? JSON.parse(row.data) : null;
+    // Le pagine non coprono il player che sta andando (l'app ha il player davanti)
+    const covered = old && old.source === 'player' && snap.source === 'web' && old.state !== 'stopped' && t - row.t < 30;
+    const same = old && JSON.stringify({ ...old, position: 0 }) === JSON.stringify({ ...snap, position: 0 });
+    // Scrive solo se cambia qualcosa, o ogni tanto (la posizione la stima il telefono)
+    if (!covered && (!row || !same || t - row.t > (snap.state === 'playing' ? 5 : 25))) {
+      await env.DB.prepare('INSERT INTO cast_tvs(user_id, id, name, data, t) VALUES (?, ?, ?, ?, ?) ' +
+        'ON CONFLICT(user_id, id) DO UPDATE SET name = excluded.name, data = excluded.data, t = excluded.t')
+        .bind(user.id, id, cleanText(b.name, 60) || 'TV', JSON.stringify(snap), t).run();
+    }
+    if (snap.state === 'stopped' || snap.state === 'gone') return json({ commands: [], remotes: 0 });
+    const cmds = (await env.DB.prepare('SELECT id, data, t FROM cast_cmds WHERE user_id = ? AND tv = ? ORDER BY id')
+      .bind(user.id, id).all()).results;
+    const take = [], drop = [];
+    for (const c of cmds) {
+      const d = JSON.parse(c.data);
+      if (t - c.t > CAST_CMD_TTL) { drop.push(c.id); continue; }
+      // Un altro titolo dello stesso server lo apre il player; di un altro server le pagine
+      // (dopo lo stop del player). I comandi del player li prende solo il player.
+      const forPlayer = snap.source === 'player' && (d.cmd !== 'load' || d.sid === snap.sid);
+      const forPages = snap.source === 'web' && !covered && d.cmd === 'load';
+      if (forPlayer || forPages) { take.push(d); drop.push(c.id); } else if (snap.source === 'player') break;
+      else if (d.cmd !== 'load') drop.push(c.id);
+    }
+    if (drop.length) await env.DB.prepare(`DELETE FROM cast_cmds WHERE id IN (${drop.map(() => '?').join(',')})`).bind(...drop).run();
+    return json({ commands: take, remotes: 0 });
+  }
+  // Il telefono: le TV dell'account accese
+  if (path === '/cast/tvs' && method === 'GET') {
+    const rows = (await env.DB.prepare('SELECT id, name, data, t FROM cast_tvs WHERE user_id = ? AND t > ? ORDER BY name')
+      .bind(user.id, t - CAST_ONLINE).all()).results;
+    await env.DB.prepare('DELETE FROM cast_tvs WHERE user_id = ? AND t < ?').bind(user.id, t - 30 * 86400).run();
+    const tvs = rows.map((r) => ({ id: r.id, name: r.name, age: Math.round((t - r.t) * 10) / 10, ...JSON.parse(r.data) }));
+    return json({ tvs: tvs.filter((x) => x.state !== 'gone') });
+  }
+  const m = /^\/cast\/tvs\/([A-Za-z0-9_-]{1,40})\/cmd$/.exec(path);
+  if (m && method === 'POST') {
+    const b = await body(request);
+    if (!CAST_CMDS.includes(b.cmd)) fail(400, 'Comando non valido');
+    const tv = await env.DB.prepare('SELECT t FROM cast_tvs WHERE user_id = ? AND id = ?').bind(user.id, m[1]).first();
+    if (!tv || t - tv.t > CAST_ONLINE) fail(404, 'TV non trovata: accendila e apri BunkerPlex');
+    const d = { cmd: b.cmd };
+    const n = (x) => (typeof x === 'number' && isFinite(x) ? x : 0);
+    if (b.cmd === 'load') {
+      if (!Number.isInteger(b.item) || b.item <= 0) fail(400, 'Titolo non valido');
+      Object.assign(d, { sid: cleanText(b.sid, 64), item: b.item, at: b.at === null || b.at === undefined ? null : Math.max(0, n(b.at)) });
+    }
+    if (b.cmd === 'seek') d.to = Math.max(0, n(b.to));
+    if (b.cmd === 'volume') d.by = Math.max(-100, Math.min(100, Math.round(n(b.by))));
+    if (b.cmd === 'audio' || b.cmd === 'sub') d.i = Math.max(-1, Math.min(99, Math.round(n(b.i))));
+    await env.DB.prepare('INSERT INTO cast_cmds(user_id, tv, data, t) VALUES (?, ?, ?, ?)').bind(user.id, m[1], JSON.stringify(d), t).run();
+    return json({ ok: true });
+  }
+  return null;
+}
+
 // Una voce di «sta guardando», solo i campi che servono e corti
 function cleanWatching(w) {
   if (!w || typeof w !== 'object') return null;
@@ -3532,6 +3629,8 @@ async function route(request, env) {
 
   if (user.must_change) fail(403, 'Prima cambia la password provvisoria');
 
+  const cr = await castRoutes(request, env, path, method, user);
+  if (cr) return cr;
   const us = await userServerRoutes(request, env, path, method, user);
   if (us) return us;
   const pr = await profileRoutes(request, env, url, path, method, user);
