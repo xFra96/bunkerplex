@@ -1495,9 +1495,11 @@ async function cResume() {
   if (C.base || !C.sid) return;
   try {
     var list = await cServers(true);
-    var s = list.filter(function (x) { return x.sid === C.sid && (x.role === 'owner' ? true : x.owner.id === C.owner); })[0];
+    // Senza proprietario: arrivati da #/apri/<sid> (il server scelto da fuori)
+    var s = list.filter(function (x) { return x.sid === C.sid && (x.role === 'owner' || !C.owner || x.owner.id === C.owner); })[0];
     if (!s) { C.sid = ''; cSave(); return; }
     await cOpen(s);
+    if (!C.owner) { C.owner = s.owner.id; C.name = s.name || 'PC'; C.role = s.role; cSave(); }
   } catch (e) {
     C.error = (C.name || 'Il server') + ': ' + e.message;
     C.sid = '';
@@ -1954,6 +1956,18 @@ async function cTvPage(code) {
 // il PC mostra un QR e un codice (vedi claimLoginPage sul server). Lo si conferma qui:
 // dal QR (#/collega/<codice>/<segno del browser del PC>, e il PC entra da solo) o
 // scrivendo il codice. Il codice resta in sospeso durante l'accesso, come quello della TV.
+// Il server da aprire subito (arrivati dal suo indirizzo pubblico), finche' non si entra
+function cOpenPending() {
+  try { return sessionStorage.getItem('bpOpen'); } catch (e) { return cache.cOpenSid === undefined ? null : cache.cOpenSid; }
+}
+
+function cOpenSet(v) {
+  cache.cOpenSid = v;
+  try {
+    if (v === null) sessionStorage.removeItem('bpOpen'); else sessionStorage.setItem('bpOpen', v);
+  } catch (e) { /* resta in cache */ }
+}
+
 function cClaimPending() {
   try { return sessionStorage.getItem('bpClaim'); } catch (e) { return cache.cClaimCode === undefined ? null : cache.cClaimCode; }
 }
@@ -2097,6 +2111,12 @@ async function cGate() {
     cache.cClaim = null;
     location.replace('#/home');
   }
+  // Dall'indirizzo pubblico di un server (*.ts.net): si arriva qui con quel server gia' scelto
+  var opm = /^#\/apri\/([0-9a-f]{8})$/.exec(location.hash);
+  if (opm) {
+    cOpenSet(opm[1]);
+    location.replace('#/home');
+  }
   var tvm = /^#\/tv(?:\/([A-Za-z0-9-]{1,12}))?$/.exec(location.hash);
   if (tvm) {
     cTvSet(cTvClean(tvm[1]));
@@ -2135,6 +2155,11 @@ async function cGate() {
     C.sid = '';
     cSave();
     location.replace('#/home');
+  }
+  var want = cOpenPending();
+  if (want !== null) {
+    cOpenSet(null);
+    if (want !== C.sid || !C.base) { cDrop(); C.sid = want; C.owner = ''; cSave(); }
   }
   if (!C.base) await cResume();
   if (!C.base) { lockScreen(true); return cServersPage(); }
@@ -6414,11 +6439,10 @@ async function publicPanel() {
   var manage = auth && auth.user && auth.user.linked && !auth.user.guest;
   var body, retry = '';
   if (p.on && p.url) {
-    body = '<p>Il tuo server si apre sempre anche fuori casa, con il login del tuo account. I tuoi amici ci arrivano solo se condividi con loro (Impostazioni → Amici).</p>' +
-      '<div class="apkqr"><div class="qrtile" role="img" aria-label="Codice QR per aprire BunkerPlex da fuori casa">' + p.svg + '</div>' +
-      '<div class="apktext"><p>Inquadra il QR con la fotocamera del telefono: si apre BunkerPlex, anche fuori casa. ' +
-      (IOS ? 'In Safari tocca <b>Condividi</b> → <b>Aggiungi alla schermata Home</b>' : 'Poi dal menu del browser scegli <b>Installa app</b> o <b>Aggiungi a schermata Home</b>') +
-      ': diventa un\'app, con il login del tuo account.</p><p class="apkurl num">' + esc(p.url) + '</p></div></div>';
+    body = '<p>Il tuo server si apre sempre anche fuori casa, con il login del tuo account. I tuoi amici ci arrivano solo se condividi con loro (qui sopra).</p>' +
+      '<div class="apkqr"><div class="qrtile" role="img" aria-label="Codice QR per aprire BunkerPlex con questo server">' + p.svg + '</div>' +
+      '<div class="apktext"><p>Inquadra il QR con la fotocamera del telefono: si apre BunkerPlex con <b>' + esc(srvLabel()) + '</b> già scelto, anche fuori casa. ' +
+      'È lo stesso BunkerPlex di sempre: su Android con la sua app, su iPhone e computer come web app.</p><p class="apkurl num">' + esc(p.url) + '</p></div></div>';
   } else if (p.wanted) {
     body = '<p>' + (p.error ? '<span class="nodot">●</span> ' + esc(p.error) : 'Preparo l\'indirizzo per raggiungere il server da fuori casa…') + '</p>';
     if (!p.error) setTimeout(function () { if (/^#\/settings\/apps/.test(location.hash)) render(); }, 5000);
@@ -12808,7 +12832,18 @@ function pollActivity() {
 
 if (CENTRAL) Object.assign(actions, cActions(), cAuthActions());
 Object.assign(actions, secActions());
-loadAuth().then(function () {
+// Dall'indirizzo pubblico del server (*.ts.net) in un browser: c'e' un solo BunkerPlex,
+// la PWA centrale, che si apre con questo server gia' scelto (Francesco 09/12). Le app
+// (Android, Samsung) restano dove sono; senza servizio account si resta qui.
+function toCentral() {
+  if (CENTRAL || APP || TIZEN_APP || TV_WRAP || !PUBLIC_HOST) return Promise.resolve(false);
+  return fetch('/api/info', { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (i) {
+    if (!i || !i.cloud || !/^[0-9a-f]{8}$/.test(i.sid || '')) return false;
+    location.replace(String(i.cloud).replace(/\/+$/, '') + '/#/apri/' + i.sid);
+    return true;
+  }, function () { return false; });
+}
+toCentral().then(function (gone) { return gone ? new Promise(function () {}) : loadAuth(); }).then(function () {
   // Il riquadro in alto a destra parte insieme alla pagina, non dopo
   if (!CENTRAL) pollActivity();
   if (auth.user && !auth.user.must_change) return afterLogin([]).then(render);
