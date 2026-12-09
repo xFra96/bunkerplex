@@ -5439,7 +5439,7 @@ function settingsAreas() {
     out.push(['libraries', 'Raccolte', 'server'], ['catalog', 'Schede e sottotitoli', 'server']);
     // Con l'account (PWA centrale) la condivisione del server sta qui, non tra gli Amici dell'account
     if (CENTRAL && auth.user.linked) out.push(['sharing', 'Condivisione e accesso', 'server']);
-    out.push(['pcs', 'PC e dispositivi', 'server'], ['updates', updatesLabel(), 'server']);
+    out.push(['pcs', 'Rete e indirizzi', 'server'], ['updates', updatesLabel(), 'server']);
   }
   out.push(['device', 'Collegamento e visione', 'device']);
   if (APP || TIZEN_APP) out.push(['app', appLabel(), 'device']);
@@ -5656,7 +5656,7 @@ function settingsRows(i, u, sh) {
         : (sh.on ? 'Attiva' : ''),
       state: asks ? 'warn' : '' });
   }
-  rows.push({ area: 'pcs', label: 'PC e dispositivi', desc: 'I tuoi altri PC, i dispositivi e gli indirizzi per fuori casa',
+  rows.push({ area: 'pcs', label: 'Rete e indirizzi', desc: 'Come si raggiunge questo server, in casa e fuori',
     value: i.devices_full ? 'Troppi dispositivi' : '', state: i.devices_full ? 'warn' : '' });
   if (i.updated) rows.push({ area: 'news', href: '#/news', label: 'Novità', desc: 'Cosa porta l\'ultimo aggiornamento', value: '', state: '' });
   if (auth && auth.cloud && auth.user) rows.push({ area: 'logout', act: 'logout', label: 'Esci', desc: '', value: '', state: '' });
@@ -6152,16 +6152,9 @@ async function settingsArea(area) {
     // Gli amici sono dell'account: con l'account (PWA centrale) sempre dal servizio,
     // che tu sia sul tuo server, su quello di un amico o senza server
     if (CENTRAL && C.token) return cFriendsArea();
-    var sh = res[3];
-    if (!sh) return settingsShell('friends', 'Amici', '', '<div class="panel"><p>La condivisione con gli amici non risponde in questo momento.</p></div>');
-    var af = auth.cloud ? await api('/account-friends').catch(function () { return null; }) : null;
-    return settingsShell('friends', 'Amici',
-      'Guardi le raccolte dei tuoi amici e loro le tue. Si guarda soltanto: nessuno modifica la libreria dell\'altro.',
-      accountFriendsPanel(af, sh) +
-      '<div class="panel"><h2>Video degli amici</h2>' +
-      '<button class="setting f" data-act="friendquality" data-key="friendquality">Qualità<small>' + esc(labelOf(QUALITIES, friendQuality).split(' (')[0]) + '</small></button>' +
-      '<p class="kvnote">Viaggiano sulla linea in caricamento di chi condivide: 720p va bene quasi sempre.</p></div>' +
-      friendsPanel(sh, !!auth.cloud));
+    // Aperto dal server (senza Internet): gli amici sono dell'account e si vedono dall'app
+    return settingsShell('friends', 'Amici', '',
+      '<div class="panel"><p>Gli amici e i loro server si aprono dall\'app BunkerPlex, con il tuo account: servono Internet e l\'app (telefono, TV, computer).</p></div>');
   }
 
   // La condivisione di questo server: se gli amici lo vedono, con che nome, da fuori casa,
@@ -6179,9 +6172,11 @@ async function settingsArea(area) {
       auth.cloud ? api('/account-friends').catch(function () { return null; }) : null,
       auth.cloud ? api('/devices').catch(function () { return null; }) : null,
       api('/network').catch(function () { return null; })]);
-    return settingsShell('pcs', 'PC e dispositivi',
-      'I tuoi altri PC con BunkerPlex, i dispositivi entrati con il tuo account e come raggiungerli fuori casa.',
-      myPcsPanel(three[0]) + devicesPanel(three[1]) + awayPanel() + networkPanel(three[2]));
+    // Gli altri tuoi server si aprono dall'app («Cosa guardi oggi?»), non da qui. I posti
+    // nella rete servono solo al server per l'indirizzo pubblico: si vedono se sono finiti.
+    return settingsShell('pcs', 'Rete e indirizzi',
+      'Come si raggiunge questo server, in casa e fuori.',
+      (three[1] && three[1].waiting ? devicesPanel(three[1]) : '') + awayPanel() + networkPanel(three[2]));
   }
 
   // Aggiornamenti del server aperto (BunkerPlex sul PC). L'app Android di questo
@@ -7041,8 +7036,8 @@ function accountArea(i) {
     '</div></div>';
   if (!u.linked) {
     var join = !auth.cloud ? '' : '<div class="panel"><h2>Entra con un account</h2>' +
-      '<p>Funziona tutto anche senza: il login è facoltativo. Con un account visti, lista e raccolte ti seguono su ogni PC e TV, ' +
-      'anche su un\'installazione nuova, e riprendi esattamente da dove eri:</p>' +
+      '<p>Sei entrato senza account perché il server non raggiungeva Internet. BunkerPlex si usa con il tuo account: entra e visti, lista e raccolte ti seguono su ogni dispositivo, ' +
+      'e riprendi esattamente da dove eri:</p>' +
       '<dl class="kv"><dt>Impostazioni e chiavi</dt><dd>TMDB, sottotitoli, preferenze di visione</dd>' +
       '<dt>Visti, ripresa e La mia lista</dt><dd>Anche quelli fatti senza Internet, appena torna la rete</dd>' +
       '<dt>Raccolte</dt><dd>Nomi e cartelle, ritrovate da sole sugli altri PC</dd>' +
@@ -7340,23 +7335,6 @@ function whenSeen(sec) {
 // I tuoi altri PC (stesso account): le loro raccolte si vedono da qui, prima
 // dalla rete di casa e, fuori casa, da Tailscale.
 
-function myPcsPanel(af) {
-  if (!af || !af.linked || af.supported === false || !af.mine) return '';
-  var rows = af.mine.map(function (m) {
-    var st = m.online === false ? dot(false) + ' ' + esc(m.error || 'spento o non raggiungibile')
-      : m.online ? dot(true) + ' collegato' + (m.route === 'lan' ? ' nella stessa rete ' + reachTag('lan')
-        : m.route === 'tailscale' ? ' via Internet (Tailscale) ' + reachTag('net') : m.route ? ' via Internet ' + reachTag('net') : '')
-        : 'collegamento in corso…';
-    return '<div class="folder"><div class="where"><b>' + esc(m.name || 'Il tuo altro PC') + '</b><small>' + st + '</small></div></div>';
-  }).join('');
-  var state = af.reachable ? 'Ogni PC dove sei entrato vede le raccolte degli altri accesi, in casa e fuori'
-    : 'Gli altri tuoi PC non raggiungono ancora questo (Tailscale in avvio)';
-  return '<div class="panel"><h2>I tuoi PC</h2>' +
-    (rows ? '<div class="lib">' + rows + '</div>' : '<p>Nessun altro PC acceso con il tuo account, per ora.</p>') +
-    '<p>' + state + '</p>' +
-    '<p class="kvnote">' + reachTag('lan') + ' nella stessa rete: più veloce, anche senza Internet. ' + reachTag('net') +
-      ' via Internet con Tailscale, cifrato. Solo i PC dove sei entrato con il tuo account.</p></div>';
-}
 
 // I dispositivi dell'account nella rete di BunkerPlex: PC e app fuori casa, al massimo 4.
 // Togliere libera subito il posto; se questo PC aspetta un posto, si sceglie chi esce.
@@ -7466,125 +7444,7 @@ function serverAccessPanel(u) {
   return '<div class="panel"><h2>Accesso a questo server</h2>' + relogin + offline + '</div>';
 }
 
-// Gli amici dell'account: si aggiungono col nome del loro account, accettano da un
-// loro PC, e da li' in poi le loro raccolte compaiono da sole (anche se cambia l'indirizzo)
-function accountFriendsPanel(af, sh) {
-  if (!af) return '';
-  var head = '<div class="panel"><h2>I tuoi amici</h2>';
-  if (!af.linked) {
-    return head + '<p>Con un account aggiungi gli amici scrivendo il nome del loro account: niente indirizzi né password da scambiarsi, ' +
-      'e le loro raccolte si ritrovano da sole anche quando cambia l\'indirizzo di casa.</p>' +
-      '<div class="actions"><a class="btn f" href="#/settings/account" data-key="af-login">Entra con un account</a></div></div>';
-  }
-  if (af.supported === false) {
-    return head + '<p><span class="nodot">●</span> Il servizio account va aggiornato per gli amici dell\'account.</p></div>';
-  }
-  var list = af.friends || [];
-  var row = function (f, right, small) {
-    return '<div class="folder"><div class="where"><b>' + esc(f.username) + '</b><small>' + small + '</small></div>' + right + '</div>';
-  };
-  var received = list.filter(function (f) { return f.status === 'received'; }).map(function (f) {
-    return row(f, '<button class="btn primary f" style="margin-right:.5rem" data-act="afaccept" data-arg="' + f.id + '" data-key="af-ok-' + f.id + '">Accetta</button>' +
-      '<button class="btn f" data-act="afremove" data-arg="' + f.id + ':no" data-key="af-no-' + f.id + '">Rifiuta</button>', 'vuole essere tuo amico');
-  }).join('');
-  var friends = list.filter(function (f) { return f.status === 'ok'; }).map(function (f) {
-    var s = f.servers.length ? f.servers.map(function (x) {
-      var where = x.name || 'il suo PC';
-      return x.online === false ? dot(false) + ' ' + esc(where) + ': ' + esc(x.error || 'non raggiungibile')
-        : x.online ? dot(true) + ' ' + esc(where) + ': collegato' : esc(where) + ': collegamento in corso…';
-    }).join(' · ') : 'non condivide le sue raccolte';
-    return row(f, '<button class="btn danger f" data-act="afremove" data-arg="' + f.id + ':' + esc(f.username) + '" data-key="af-del-' + f.id + '">Togli</button>', s);
-  }).join('');
-  var sent = list.filter(function (f) { return f.status === 'sent'; }).map(function (f) {
-    return row(f, '<button class="btn f" data-act="afremove" data-arg="' + f.id + ':no" data-key="af-undo-' + f.id + '">Annulla</button>', 'richiesta mandata: aspetta che accetti');
-  }).join('');
-  var sharing = af.sharing
-    ? (af.published ? 'I tuoi amici vedono le tue raccolte' : 'Gli amici non ti raggiungono ancora')
-    : 'I tuoi amici non vedono le tue raccolte (tu vedi le loro). Se condividi, le vedono in casa e fuori';
-  return head +
-    (received ? '<div class="lib"><div class="head"><div class="name"><b>Richieste da accettare</b></div></div>' + received + '</div>' : '') +
-    (friends ? '<div class="lib">' + friends + '</div>' : '<p>Ancora nessun amico.</p>') +
-    (sent ? '<div class="lib"><div class="head"><div class="name"><b>In attesa</b></div></div>' + sent + '</div>' : '') +
-    (TVLOGIN ? '<p class="kvnote">Gli amici si aggiungono dal telefono o dal PC: qui li accetti.</p>'
-      : '<label class="flabel" for="afname">Aggiungi un amico: il nome del suo account BunkerPlex</label>' +
-        '<div class="inline"><input class="field f" id="afname" data-key="afname" data-enter="afadd" autocomplete="off" maxlength="32" placeholder="Nome dell\'account">' +
-        '<button class="btn primary f" data-act="afadd" data-key="afadd">Manda la richiesta</button></div>') +
-    swRow('Condividi le tue raccolte con i tuoi amici', !!af.sharing, 'data-act="afshare" data-arg="' + (af.sharing ? 0 : 1) + '" data-key="afshare"', sharing) +
-    (af.sharing && sh ? '<p>' + reachState(sh) + '</p>' : '') +
-    (af.sharing ? '<label class="flabel" for="pcname">Nome di questo PC (gli amici lo vedono se condividi da più PC)</label>' +
-      '<div class="inline"><input class="field f" id="pcname" data-key="pcname" data-enter="pcname" autocomplete="off" maxlength="30" value="' + esc(af.pc) + '">' +
-      '<button class="btn f" data-act="pcname" data-key="pcname-save">Salva</button></div>' : '') +
-    swRow('Mostra agli amici cosa stai guardando', af.share_activity !== false,
-      'data-act="afactivity" data-arg="' + (af.share_activity !== false ? 0 : 1) + '" data-key="afactivity"',
-      af.share_activity !== false ? 'Accanto al tuo nome vedono il titolo che hai in riproduzione' : 'Gli amici vedono solo se sei online') +
-    '<p class="kvnote">Gli amici vedono solo le tue raccolte e possono soltanto guardare. Il collegamento è cifrato e il servizio account garantisce che dall\'altra parte ci sia davvero il loro server.</p></div>';
-}
 
-// Il sistema di prima, con indirizzo e password: completo solo senza servizio
-// account; con il servizio si vedono soltanto i vecchi collegamenti rimasti.
-function friendsPanel(sh, cloud) {
-  if (!sh) return '';
-  var pending = sh.accounts.filter(function (a) { return !a.approved; });
-  var guests = sh.accounts.filter(function (a) { return a.approved && a.via !== 'account'; });
-  shareRequests = pending.length;
-  markRequests();
-  var old = friends.filter(function (fr) { return fr.via !== 'account'; });
-  if (cloud && !pending.length && !guests.length && !old.length) return '';
-
-  var asks = pending.map(function (a) {
-    return '<div class="folder"><div class="where"><b>' + esc(a.name) + ' chiede di condividere le raccolte</b><small>' +
-      (a.back_url ? 'Se accetti lui vede le tue e tu vedi le sue (' + esc(a.back_url) + ').' : 'Se accetti lui vede le tue raccolte.') + '</small></div>' +
-      '<button class="btn primary f" style="margin-right:.5rem" data-act="accapprove" data-arg="' + a.id + ':1" data-key="acc-ok-' + a.id + '">Accetta</button>' +
-      '<button class="btn f" data-act="accdel" data-arg="' + a.id + '" data-key="acc-no-' + a.id + '">Rifiuta</button></div>';
-  }).join('');
-
-  var mine = old.map(function (fr) {
-    var n = fr.libraries.length;
-    var state = fr.online === false
-      ? dot(false) + ' ' + esc(fr.error || 'non raggiungibile') + (n ? ' · resta sfogliabile l\'ultimo elenco salvato' : '')
-      : (fr.online ? dot(true) + ' collegato' : 'collegamento in corso…');
-    return '<div class="folder"><div class="where"><b>' + esc(fr.name) + '</b><small>' + state + ' · ' +
-      (n ? n + (n === 1 ? ' raccolta' : ' raccolte') : 'nessuna raccolta ancora') + ' · ' + esc(fr.url) + '</small></div>' +
-      '<button class="btn f" style="margin-right:.5rem" data-act="friendretry" data-arg="' + fr.n + '" data-key="fr-retry-' + fr.n + '">Riprova</button>' +
-      '<button class="btn danger f" data-act="frienddel" data-arg="' + fr.n + '" data-key="fr-del-' + fr.n + '">Togli</button></div>';
-  }).join('');
-
-  var seen = guests.map(function (a) {
-    return '<div class="folder"><div class="where"><b>' + esc(a.name) + '</b><small>può vedere le tue raccolte · ' + whenSeen(a.last_seen) + '</small></div>' +
-      '<button class="btn f" style="margin-right:.5rem" data-act="accapprove" data-arg="' + a.id + ':0" data-key="acc-stop-' + a.id + '">Sospendi</button>' +
-      '<button class="btn danger f" data-act="accdel" data-arg="' + a.id + '" data-key="acc-del-' + a.id + '">Togli</button></div>';
-  }).join('');
-
-  var lists = (asks ? '<div class="lib"><div class="head"><div class="name"><b>Richieste da approvare</b></div></div>' + asks + '</div>' : '') +
-    (mine ? '<div class="lib"><div class="head"><div class="name"><b>Le raccolte che vedi</b></div></div>' + mine + '</div>' : '') +
-    (seen ? '<div class="lib"><div class="head"><div class="name"><b>Chi vede le tue</b></div></div>' + seen + '</div>' : '');
-  if (cloud) {
-    return '<div class="panel"><h2>Vecchi collegamenti con indirizzo e password</h2>' +
-      '<p>Fatti con il sistema di prima: funzionano ancora, e qui li puoi sospendere o togliere. I nuovi amici si aggiungono col nome del loro account, qui sopra.</p>' +
-      lists + '</div>';
-  }
-  return '<div class="panel"><h2>Amici</h2>' +
-    '<p>Uno dei due manda la richiesta, l\'altro la accetta: da quel momento, quando il PC dell\'amico è acceso, le sue raccolte compaiono nel menu e nella Home. ' +
-    'Si guarda soltanto: nessuno può modificare la libreria dell\'altro.</p>' + lists +
-    swRow('Porta per gli amici su questo PC', !!sh.on, 'data-act="sharetoggle" data-arg="' + (sh.on ? 0 : 1) + '" data-key="sharetoggle"',
-      sh.on ? 'Aperta' : 'Chiusa: nessun amico può entrare né mandare richieste') +
-    swRow('Apri da solo la porta sul router', !!sh.auto_port, 'data-act="shareport" data-arg="' + (sh.auto_port ? 0 : 1) + '" data-key="shareport"',
-      sh.auto_port ? '' : 'Scrivi tu il tuo indirizzo, per esempio quello di Tailscale') +
-    '<p>' + reachState(sh) + '</p>' +
-    // Dalla TV non si scrivono indirizzi e password: la richiesta si manda dal PC
-    (TV ? '<p>Per collegare un amico apri <b>http://' + esc(location.host) + '</b> dal browser di un PC: qui sulla TV non serve nessun accesso.</p></div>' :
-    '<h2 style="margin-top:1.4rem">Manda una richiesta</h2>' +
-    '<p>Fatti dare dall\'amico il suo indirizzo: lo legge in Impostazioni → PC e dispositivi, sul suo BunkerPlex. ' +
-    'Il tuo viene trovato da solo quando la porta sul router è aperta; se non ci riesce, usate <b>Tailscale</b> su entrambi i PC e scrivete quegli indirizzi.</p>' +
-    '<input class="field f" style="margin-bottom:.6rem" id="fname" data-key="fname" autocomplete="off" maxlength="30" placeholder="Nome dell\'amico (come lo vedrai nel menu)">' +
-    '<input class="field f" style="margin-bottom:.6rem" id="furl" data-key="furl" autocomplete="off" placeholder="Indirizzo dell\'amico (es. 93.45.12.7:' + sh.port + ')">' +
-    '<input class="field f" style="margin-bottom:.6rem" id="fmy" data-key="fmy" autocomplete="off" value="' + esc(sh.address) + '" placeholder="Il tuo indirizzo (si riempie da solo se la porta è aperta)">' +
-    '<input class="field f" style="margin-bottom:.6rem" id="fuser" data-key="fuser" autocomplete="off" maxlength="30" placeholder="Il nome con cui ti presenti da lui">' +
-    '<input class="field f" id="fpass" data-key="fpass" type="password" autocomplete="new-password" placeholder="Una password per il tuo account da lui (almeno 8 caratteri)">' +
-    '<div class="actions"><button class="btn primary f" data-act="friendadd" data-arg="1" data-key="friendadd">Manda la richiesta</button>' +
-    '<button class="btn f" data-act="friendadd" data-arg="0" data-key="friendlogin">Ho già un account da lui: accedi</button></div>' +
-    '</div>');
-}
 
 // Un segno sulla voce Impostazioni quando c'e' una richiesta da guardare
 function markRequests() {

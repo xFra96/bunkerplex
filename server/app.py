@@ -8800,6 +8800,8 @@ def new_session(con, account):
 def share_guard(request: Request):
     """Chi puo' usare /api/share/...: solo un amico registrato e approvato (o un
     altro PC dello stesso account)."""
+    if not LEGACY_FRIENDS:
+        raise HTTPException(410, "Gli amici si aprono dall'app BunkerPlex, con il tuo account")
     if not share_open():
         raise HTTPException(403, "La condivisione è spenta su questo server")
     token = request.headers.get("x-share-token", "")
@@ -10466,9 +10468,18 @@ def tailnet_proxy():
                                         "https": f"http://127.0.0.1:{TS_PROXY}"})
 
 
+# Il vecchio canale tra server (amici e altri tuoi PC dentro il tuo server, porta 32501)
+# e' spento (Francesco 09/12, «un solo BunkerPlex»): gli amici e gli altri server si
+# aprono dall'app, direttamente, con l'account. Si riaccende solo per prova con
+# BUNKERPLEX_LEGACY_FRIENDS=1.
+LEGACY_FRIENDS = os.environ.get("BUNKERPLEX_LEGACY_FRIENDS", "") == "1"
+
+
 def get_friends():
     """I collegamenti agli amici. Dentro la richiesta di un profilo, solo quelli che
     vede lui: i vecchi (del PC) e quelli degli amici del suo account."""
+    if not LEGACY_FRIENDS:
+        return []
     with config_lock:
         out = json.loads(json.dumps(config.get("friends") or []))
     u = CURRENT.get()
