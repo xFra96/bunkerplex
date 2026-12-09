@@ -1283,3 +1283,22 @@ test("sta guardando: il server lo dice, gli amici lo vedono; l'account lo spegne
   const fr3 = (await t.call('GET', '/friends', undefined, await t.login('anna', 'app'))).body.friends;
   assert.equal(fr3.find((f) => f.username === 'bob').now.length, 0);
 });
+
+test("visti da ospite: il server dell'amico li scrive nell'account dell'ospite", async () => {
+  const t = await twoFriends();
+  const carla = t.addUser('carla');
+  const annaPc = await t.login('anna', 'server', 'PC di Anna');
+  const cred = (await t.call('POST', `/servers/${SID}/claim`, { name: 'PC Anna' }, annaPc)).body.credential;
+  const row = { k: 'm603', pos: 1200, w: 0, fav: 0, lp: 100, t: Math.floor(Date.now() / 1000) };
+  const w = await t.call('POST', `/server/state?user=${t.bob}`, { rows: [row] }, cred);
+  assert.equal(w.status, 200);
+  assert.equal(w.body.saved, 1);
+  // bob li ritrova nel suo account, da ogni dispositivo
+  const mine = (await t.call('GET', '/state', undefined, await t.login('bob', 'app'))).body.rows;
+  assert.deepEqual(mine.map((r) => [r.k, r.pos]), [['m603', 1200]]);
+  // e il server li rilegge
+  const back = (await t.call('GET', `/server/state?user=${t.bob}&since=0`, undefined, cred)).body.rows;
+  assert.equal(back.length, 1);
+  // non per chi non e' amico del proprietario
+  assert.equal((await t.call('POST', `/server/state?user=${carla}`, { rows: [row] }, cred)).status, 403);
+});

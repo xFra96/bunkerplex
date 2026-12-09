@@ -3519,8 +3519,9 @@ def store_user(con, cloud_user, token, ver, guest=False):
     """Copia locale dell'account appena entrato (con l'impronta per entrare anche offline).
     Se l'account su questo PC non c'e' ancora e c'e' l'utente di questo PC (senza
     account), l'account prende quello con tutto quello che ha. Torna l'id.
-    guest: un amico del proprietario. Non si sincronizza da qui (gettone NULL): le sue
-    raccolte e impostazioni restano sul suo server."""
+    guest: un amico del proprietario. Gettone NULL: le sue raccolte e impostazioni restano
+    sul suo server; visti e ripresa vanno nel suo account con la credenziale di questo
+    server (sync_guest_state)."""
     owner = owner_row(con)
     if owner and owner["cloud_id"] != cloud_user["id"] and not guest:
         raise owner_only_error(owner)
@@ -5834,6 +5835,26 @@ def sync_loop():
                 con.close()
         except sqlite3.Error:
             continue
+        guests = []
+        try:
+            con = db(raw=True)
+            try:
+                if cred:
+                    # Gli ospiti passati di qui nell'ultimo mese: visti e ripresa nel loro account
+                    guests = [(r["id"], r["cloud_id"]) for r in con.execute(
+                        "SELECT id, cloud_id FROM users WHERE COALESCE(guest, 0)=1 AND cloud_id IS NOT NULL "
+                        "AND COALESCE(last_login, 0) > ?", (time.time() - 30 * 86400,))]
+            finally:
+                con.close()
+        except sqlite3.Error:
+            guests = []
+        for uid, cid in guests:
+            try:
+                sync_guest_state(uid, cid, cred["secret"])
+            except accounts.CloudOffline:
+                break
+            except Exception as ex:
+                print("Visti dell'ospite non sincronizzati:", repr(ex), flush=True)
         for uid, token, via_cred in users:
             u = {"id": uid}
             try:
@@ -5886,6 +5907,14 @@ def set_disabled(cloud_id=None, uid=None, off=True):
     finally:
         con.close()
     user_cache.clear()
+
+
+def sync_guest_state(uid, cloud_id, secret):
+    """Un amico guarda da ospite: i suoi visti e la ripresa sui titoli di qui vanno nel suo
+    account (e lo seguono su ogni server e dispositivo), quelli dell'account valgono qui."""
+    push_state(uid, secret, guest=cloud_id)
+    pull_state(uid, secret, guest=cloud_id)
+    apply_cloud_state(uid)
 
 
 def sync_user(uid, token, via_cred=False):
@@ -5979,11 +6008,16 @@ def remember_cloud(con, uid, rows):
                     out)
 
 
-def state_path(profile):
-    return f"/state?profile={int(profile)}" if profile else "/state"
+def state_path(profile, guest=None):
+    """guest: id nel servizio di un ospite (amico del proprietario). I suoi visti passano
+    dalla credenziale del server e vanno nel suo account (/server/state)."""
+    base = f"/server/state?user={int(guest)}" if guest else "/state"
+    if profile:
+        base += ("&" if "?" in base else "?") + f"profile={int(profile)}"
+    return base
 
 
-def push_state(uid, token, profile=None):
+def push_state(uid, token, profile=None, guest=None):
     """Visti e lista cambiati su questo PC, per titolo TMDB (i titoli senza scheda restano qui).
     uid: di chi sono in user_items (-id locale per un profilo), profile: id nel servizio."""
     con = db(raw=True)
@@ -6012,7 +6046,7 @@ def push_state(uid, token, profile=None):
                 rows.append({"k": f"s{r['tmdb_id']}", "pos": 0, "w": 0, "fav": r["fav"] or 0, "lp": 0,
                              "t": r["t"] or time.time()})
         for part in chunks(rows):
-            accounts.call("POST", state_path(profile), {"rows": part}, token)
+            accounts.call("POST", state_path(profile, guest), {"rows": part}, token)
             remember_cloud(con, uid, part)
             con.commit()
         con.executemany("UPDATE user_items SET dirty=0 WHERE user_id=? AND item_id=? AND t=?", done_items)
@@ -6022,7 +6056,7 @@ def push_state(uid, token, profile=None):
         con.close()
 
 
-def pull_state(uid, token, profile=None):
+def pull_state(uid, token, profile=None, guest=None):
     # Il contatore: dell'account (users) o del profilo (profiles, uid = -id locale)
     table, rid = ("profiles", -uid) if uid < 0 else ("users", uid)
     con = db(raw=True)
@@ -6031,7 +6065,8 @@ def pull_state(uid, token, profile=None):
         # Un po' di margine: due PC possono scrivere nello stesso istante
         since, top = max(0, last - 5000), last
         while True:
-            res = accounts.call("GET", state_path(profile) + ("&" if profile else "?") + f"since={since}", token=token)
+            path = state_path(profile, guest)
+            res = accounts.call("GET", path + ("&" if "?" in path else "?") + f"since={since}", token=token)
             rows = res.get("rows") or []
             remember_cloud(con, uid, rows)
             con.commit()

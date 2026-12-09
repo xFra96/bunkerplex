@@ -321,6 +321,18 @@ async function serverRoutes(request, env, path, method) {
     return json({ ok: true });
   }
 
+  // Visti e ripresa di un ospite (amico del proprietario) guardati su questo server:
+  // stanno nel suo account e lo seguono ovunque (Francesco 09/12)
+  if (path === '/server/state') {
+    const url = new URL(request.url);
+    const uid = Number(url.searchParams.get('user'));
+    if (!Number.isInteger(uid) || uid <= 0) fail(400, 'Account non valido');
+    if (uid !== srv.owner_id && !await areFriends(env, uid, srv.owner_id)) fail(403, 'Non è un amico del proprietario');
+    const pid = await stateProfile(env, { id: uid }, url);
+    if (method === 'GET') return json(await stateRead(env, uid, pid, Number(url.searchParams.get('since') || 0)));
+    if (method === 'POST') return json(await stateWrite(env, uid, pid, (await body(request)).rows));
+  }
+
   // Verifica di un gettone d'accesso, per i server che non sanno controllare la firma.
   // Qui si ricontrolla anche l'amicizia (un amico tolto non entra piu' subito).
   if (path === '/server/verify' && method === 'POST') {
@@ -531,6 +543,43 @@ async function profileRoutes(request, env, url, path, method, user) {
 }
 
 // Il profilo per visti e ripresa (?profile=<id>): 0 = il principale (tabella state)
+// Visti / ripresa / lista di un account (pid = profilo, 0 = l'account). Li usano
+// l'account stesso (/state) e il server di un amico per i suoi ospiti (/server/state).
+async function stateRead(env, userId, pid, since) {
+  const rows = pid ? await env.DB.prepare(
+    'SELECT k, pos, w, fav, lp, t, rev FROM pstate WHERE user_id = ? AND pid = ? AND rev > ? ORDER BY rev LIMIT 2000'
+  ).bind(userId, pid, since || 0).all() : await env.DB.prepare(
+    'SELECT k, pos, w, fav, lp, t, rev FROM state WHERE user_id = ? AND rev > ? ORDER BY rev LIMIT 2000'
+  ).bind(userId, since || 0).all();
+  return { rows: rows.results, more: rows.results.length === 2000 };
+}
+
+async function stateWrite(env, userId, pid, list) {
+  const rows = Array.isArray(list) ? list.slice(0, MAX_ROWS) : [];
+  const rev = Date.now();
+  const stmts = [];
+  for (const r of rows) {
+    if (!r || !/^(m\d+|s\d+|e\d+:\d+:\d+)$/.test(String(r.k)) || typeof r.t !== 'number') continue;
+    if (pid) {
+      stmts.push(env.DB.prepare(
+        'INSERT INTO pstate(user_id, pid, k, pos, w, fav, lp, t, rev) VALUES(?,?,?,?,?,?,?,?,?) ' +
+        'ON CONFLICT(user_id, pid, k) DO UPDATE SET pos = excluded.pos, w = excluded.w, fav = excluded.fav, ' +
+        'lp = excluded.lp, t = excluded.t, rev = excluded.rev WHERE excluded.t > pstate.t'
+      ).bind(userId, pid, r.k, Number(r.pos) || 0, r.w ? 1 : 0, Number(r.fav) || 0, Number(r.lp) || 0,
+        Math.min(r.t, now() + 60), rev));
+      continue;
+    }
+    stmts.push(env.DB.prepare(
+      'INSERT INTO state(user_id, k, pos, w, fav, lp, t, rev) VALUES(?,?,?,?,?,?,?,?) ' +
+      'ON CONFLICT(user_id, k) DO UPDATE SET pos = excluded.pos, w = excluded.w, fav = excluded.fav, ' +
+      'lp = excluded.lp, t = excluded.t, rev = excluded.rev WHERE excluded.t > state.t'
+    ).bind(userId, r.k, Number(r.pos) || 0, r.w ? 1 : 0, Number(r.fav) || 0, Number(r.lp) || 0,
+      Math.min(r.t, now() + 60), rev));
+  }
+  if (stmts.length) await env.DB.batch(stmts);
+  return { ok: true, saved: stmts.length, rev };
+}
+
 async function stateProfile(env, user, url) {
   const id = Number(url.searchParams.get('profile') || 0);
   if (!Number.isInteger(id) || id < 0) fail(400, 'Profilo non valido');
@@ -3514,41 +3563,11 @@ async function route(request, env) {
 
   // ---- Visti / ripresa / lista. Chiavi: m<tmdb> film, s<tmdb> serie, e<tmdb>:<stagione>:<episodio>
   if (path === '/state' && method === 'GET') {
-    const since = Number(url.searchParams.get('since') || 0);
-    const pid = await stateProfile(env, user, url);
-    const rows = pid ? await env.DB.prepare(
-      'SELECT k, pos, w, fav, lp, t, rev FROM pstate WHERE user_id = ? AND pid = ? AND rev > ? ORDER BY rev LIMIT 2000'
-    ).bind(user.id, pid, since).all() : await env.DB.prepare(
-      'SELECT k, pos, w, fav, lp, t, rev FROM state WHERE user_id = ? AND rev > ? ORDER BY rev LIMIT 2000'
-    ).bind(user.id, since).all();
-    return json({ rows: rows.results, more: rows.results.length === 2000 });
+    return json(await stateRead(env, user.id, await stateProfile(env, user, url), Number(url.searchParams.get('since') || 0)));
   }
   if (path === '/state' && method === 'POST') {
     const b = await body(request);
-    const rows = Array.isArray(b.rows) ? b.rows.slice(0, MAX_ROWS) : [];
-    const rev = Date.now();
-    const pid = await stateProfile(env, user, url);
-    const stmts = [];
-    for (const r of rows) {
-      if (!r || !/^(m\d+|s\d+|e\d+:\d+:\d+)$/.test(String(r.k)) || typeof r.t !== 'number') continue;
-      if (pid) {
-        stmts.push(env.DB.prepare(
-          'INSERT INTO pstate(user_id, pid, k, pos, w, fav, lp, t, rev) VALUES(?,?,?,?,?,?,?,?,?) ' +
-          'ON CONFLICT(user_id, pid, k) DO UPDATE SET pos = excluded.pos, w = excluded.w, fav = excluded.fav, ' +
-          'lp = excluded.lp, t = excluded.t, rev = excluded.rev WHERE excluded.t > pstate.t'
-        ).bind(user.id, pid, r.k, Number(r.pos) || 0, r.w ? 1 : 0, Number(r.fav) || 0, Number(r.lp) || 0,
-          Math.min(r.t, now() + 60), rev));
-        continue;
-      }
-      stmts.push(env.DB.prepare(
-        'INSERT INTO state(user_id, k, pos, w, fav, lp, t, rev) VALUES(?,?,?,?,?,?,?,?) ' +
-        'ON CONFLICT(user_id, k) DO UPDATE SET pos = excluded.pos, w = excluded.w, fav = excluded.fav, ' +
-        'lp = excluded.lp, t = excluded.t, rev = excluded.rev WHERE excluded.t > state.t'
-      ).bind(user.id, r.k, Number(r.pos) || 0, r.w ? 1 : 0, Number(r.fav) || 0, Number(r.lp) || 0,
-        Math.min(r.t, now() + 60), rev));
-    }
-    if (stmts.length) await env.DB.batch(stmts);
-    return json({ ok: true, saved: stmts.length, rev });
+    return json(await stateWrite(env, user.id, await stateProfile(env, user, url), b.rows));
   }
 
   // ---- Amici: amicizie tra account, la rubrica dei server, i biglietti d'ingresso.
