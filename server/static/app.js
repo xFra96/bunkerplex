@@ -4241,10 +4241,15 @@ function castServer() { return castPlace() && castState.here !== false; }
 function castViaPhone() {
   return PHONE_APP && !TVLOOK && typeof tvApp.pcCall === 'function' && !castServer();
 }
-function canCast() { return castServer() || castViaPhone(); }
+// ...o, ovunque, con l'account: le TV con l'app BunkerPlex aperta sullo stesso account
+// si fanno vive col servizio account e da li' prendono i comandi (anche da iPhone,
+// fuori casa, sul server di un amico, senza un server tuo)
+function castAcct() { return CENTRAL && !!C.token && !TV && !TVLOOK; }
+function canCast() { return castServer() || castViaPhone() || castAcct(); }
+function isAcct(dev) { return /^acct:/.test(String(dev || '')); }
 
 function castBtn(id) {
-  return canCast() && !castOn() && id ? '<button class="btn f" data-act="cast" data-arg="' + id + '" data-key="cast">' + IC.cast + 'Guarda su…</button>' : '';
+  return canCast() && !castOn() && id && (castServer() || castViaPhone() || castState.avail) ? '<button class="btn f" data-act="cast" data-arg="' + id + '" data-key="cast">' + IC.cast + 'Guarda su…</button>' : '';
 }
 
 var castState = { sessions: [], timer: 0, dragging: false, had: false, target: null, avail: false, here: null };
@@ -4252,10 +4257,14 @@ try { castState.target = JSON.parse(localStorage.getItem('bp_cast_target')) || n
 
 // La TV a cui il telefono e' collegato (null: nessuna, i video partono qui). Una TV
 // scelta col telefono vale solo finche' si trasmette col telefono, e viceversa.
-function castOn() { return canCast() && !!castState.target && !!castState.target.phone === castViaPhone(); }
+function castOn() {
+  var t = castState.target;
+  return canCast() && !!t && (t.acct ? castAcct() : t.phone ? castViaPhone() : castServer());
+}
 
 function setCastTarget(d) {
-  castState.target = d ? { id: d.id, name: d.name, kind: d.kind, wake: /si apre/.test(d.label || ''), phone: castViaPhone() } : null;
+  var acct = !!d && isAcct(d.id);
+  castState.target = d ? { id: d.id, name: d.name, kind: d.kind, wake: /si apre/.test(d.label || ''), phone: !acct && castViaPhone(), acct: acct } : null;
   try {
     if (d) localStorage.setItem('bp_cast_target', JSON.stringify(castState.target));
     else localStorage.removeItem('bp_cast_target');
@@ -4265,7 +4274,7 @@ function setCastTarget(d) {
 }
 
 function castKindIcon(kind) {
-  return kind === 'chromecast' ? 'Chromecast / Google TV' : kind === 'app' ? 'App BunkerPlex' : 'TV';
+  return kind === 'chromecast' ? 'Chromecast / Google TV' : kind === 'app' ? 'App BunkerPlex' : kind === 'acct' ? 'App BunkerPlex · col tuo account' : 'TV';
 }
 
 // L'icona in alto a destra: vuota se non sei collegato, piena (verde) se lo sei
@@ -4298,6 +4307,9 @@ function castAvail() {
     if (any !== null) return any;
     return castViaPhone() ? pcDo('available').then(function (r) { return !!r.any; }, function () { return false; }) : false;
   }).then(function (any) {
+    if (any || !castAcct()) return any;
+    return cloud('GET', '/cast/tvs').then(function (r) { return (r.tvs || []).length > 0; }, function () { return false; });
+  }).then(function (any) {
     if (any === castState.avail && wasServer === castServer()) return;
     castState.avail = any;
     renderCastButton();
@@ -4327,7 +4339,7 @@ function castDisconnect() {
   var s = castSession();
   var name = castState.target ? castState.target.name : 'la TV';
   clearTimeout(castState.timer);
-  if (castState.target && !castState.target.phone) api('/cast/status' + castWho() + '&bye=1').catch(function () {});   // la TV non lo conta piu'
+  if (castState.target && !castState.target.phone && !castState.target.acct) api('/cast/status' + castWho() + '&bye=1').catch(function () {});   // la TV non lo conta piu'
   setCastTarget(null);
   castState.sessions = [];
   castNotify();
@@ -4346,7 +4358,7 @@ function castDisconnect() {
 // ripresa; senza, il telefono si collega e basta: partira' col prossimo Play.
 function castPick(id, at, done) {
   var first = !castPick.known;
-  if (first) toast(castViaPhone() ? 'Cerco le TV nella Wi-Fi del telefono…' : 'Cerco le TV nella rete di casa…');
+  if (first) toast(castViaPhone() ? 'Cerco le TV nella Wi-Fi del telefono…' : castServer() ? 'Cerco le TV nella rete di casa…' : 'Cerco le tue TV…');
   castDevices(false).then(function (r) {
     castPick.known = true;
     castDevicePicker(id, at, done, r);
@@ -4382,6 +4394,7 @@ function castDevicePicker(id, at, done, r) {
       if (!id) { id = old.item; at = old.position; }
     }
     if (id) { castSend(id, at, done); return; }
+    if (d.kind === 'acct') { toast('Collegato a ' + d.name + ': scegli cosa guardare'); castPoll(); return; }
     if (castViaPhone()) { toast('Collegato a ' + d.name + ': scegli cosa guardare'); castPoll(); return; }
     // Collegandosi l'app si apre sulla TV (se c'e'); se sta gia' guardando qualcosa
     // il telefono si aggancia e fa da telecomando
@@ -4407,6 +4420,28 @@ async function castSend(id, at, done) {
   castSend.at = Date.now();
   castAudioStart();          // comandi sulla schermata di blocco (iPhone) e nei media del browser
   toast(castState.target.wake ? 'Apro BunkerPlex su ' + t.name + '…' : 'Mando il video a ' + t.name + '…');
+  if (t.acct) {
+    var hint = { item: +id, title: '', subtitle: '', poster: '' };
+    try {
+      var pi = await api('/play/' + id);
+      hint = { item: +id, title: pi.title || '', subtitle: pi.subtitle || '', poster: pi.poster || '' };
+    } catch (e) { /* la TV lo trova da se' */ }
+    acctCmd(t.id, { cmd: 'load', sid: C.sid, item: +id, at: at === null || at === undefined ? null : +at }).then(function () {
+      castState.acctHint = hint;
+      castState.acctWait = Date.now();
+      castState.sessions = [acctSession({ id: t.id.slice(5), name: t.name, state: 'loading', item: +id, position: at || 0, duration: 0, age: 0 })];
+      castState.had = true;
+      renderCastBar();
+      castPoll();
+      if (done) done();
+      if (location.hash !== '#/cast') location.hash = '#/cast';
+    }, function (e) {
+      castSend.at = 0;
+      toast(e.message);
+      if (/non trovata/i.test(e.message)) { setCastTarget(null); castPick(id, at, done); }
+    });
+    return;
+  }
   if (t.phone) {
     pcStart(t, +id, at, 0, -1).then(function () {
       castState.had = true;
@@ -4447,6 +4482,7 @@ async function castSend(id, at, done) {
 function castPoll() {
   clearTimeout(castState.timer);
   if (!canCast()) return;
+  if (castState.target && castState.target.acct) { acctPoll(); return; }
   if (castViaPhone()) { pcPoll(); return; }
   // Collegato a una TV che non trasmette per te: se intanto ci si mette a guardare
   // qualcosa (dal telecomando della TV o da un altro telefono) ti agganci da solo
@@ -4597,11 +4633,85 @@ function pcDo(cmd, body) {
 }
 
 function castDevices(refresh) {
-  if (castViaPhone()) return pcDo('devices', { refresh: !!refresh }).then(function (r) { return { devices: r.devices || [], error: r.why || '' }; });
-  return api('/cast/devices' + (refresh ? '?refresh=1' : ''));
+  var base = castViaPhone() ? pcDo('devices', { refresh: !!refresh }).then(function (r) { return { devices: r.devices || [], error: r.why || '' }; })
+    : castServer() ? api('/cast/devices' + (refresh ? '?refresh=1' : '')) : Promise.resolve({ devices: [] });
+  if (!castAcct()) return base;
+  return base.catch(function (e) { return { devices: [], error: e.message }; }).then(function (r) {
+    return cloud('GET', '/cast/tvs').then(function (a) {
+      var devs = (r.devices || []).slice();
+      (a.tvs || []).forEach(function (tv) {
+        // La stessa TV trovata anche dal server di casa: si usa quella (fa di piu')
+        if (devs.some(function (d) { return d.id === 'app-' + tv.id; })) return;
+        devs.push({ id: 'acct:' + tv.id, name: tv.name, kind: 'acct', online: true, label: '',
+          busy: tv.source === 'player' && tv.state !== 'stopped' });
+      });
+      return { devices: devs, error: devs.length ? '' : r.error };
+    }, function () { return r; });
+  });
 }
 
-function castCtl(body) { return castViaPhone() ? pcControl(body) : post('/cast/control', body); }
+function castCtl(body) {
+  if (isAcct(body.device)) return acctCtl(body);
+  return castViaPhone() ? pcControl(body) : post('/cast/control', body);
+}
+
+// ---- Trasmetti con l'account: comandi e stato passano dal servizio account
+function acctCmd(dev, body) { return cloud('POST', '/cast/tvs/' + encodeURIComponent(String(dev).replace(/^acct:/, '')) + '/cmd', body); }
+
+function acctCtl(b) {
+  var a = b.action, c = { cmd: a };
+  if (a === 'seek') c.to = +b.to || 0;
+  else if (a === 'volume') { c.cmd = 'volume'; c.by = +b.to || 0; }
+  else if (a === 'audio' || a === 'sub') c.i = +b.to;
+  else if (a === 'next') {
+    var s = castSession();
+    if (!s || !s.next_item) return Promise.resolve({});
+    c = { cmd: 'load', sid: s.sid || C.sid, item: s.next_item, at: 0 };
+  } else if (['play', 'pause', 'stop'].indexOf(a) < 0) return Promise.resolve({});
+  return acctCmd(b.device, c);
+}
+
+function acctSession(tv) {
+  var h = castState.acctHint || {};
+  var mine = h.item === tv.item;
+  // La TV scrive ogni pochi secondi: mentre va, la posizione la stima il telefono
+  var pos = (tv.position || 0) + (tv.state === 'playing' ? tv.age || 0 : 0);
+  return { device: 'acct:' + tv.id, device_name: tv.name, kind: 'acct', item: tv.item, sid: tv.sid || '',
+    title: tv.title || (mine ? h.title : '') || 'Video', subtitle: tv.subtitle || (mine ? h.subtitle : ''),
+    poster: mine ? h.poster : '', state: tv.state === 'idle' ? 'loading' : tv.state, position: pos, duration: tv.duration || 0,
+    seekable: true, error: '', next: '', next_item: 0, audios: tv.audios || [], audio: tv.audio || 0, subs: tv.subs || [],
+    sub: tv.sub === undefined ? -1 : tv.sub, volume: typeof tv.volume === 'number' ? tv.volume : null, remotes: 1 };
+}
+
+function acctPoll() {
+  var t = castState.target;
+  cloud('GET', '/cast/tvs').then(function (r) {
+    if (castState.target !== t) return;
+    var tv = (r.tvs || []).filter(function (x) { return 'acct:' + x.id === t.id; })[0];
+    var was = castState.sessions.length;
+    var on = tv && tv.source === 'player' && tv.item && tv.state !== 'stopped';
+    var waiting = Date.now() - (castState.acctWait || 0) < 40000;
+    if (on) castState.acctWait = 0;
+    castState.sessions = on ? [acctSession(tv)] : waiting && was ? castState.sessions : [];
+    if (!tv && !waiting) {
+      toast(t.name + ' non risponde: forse BunkerPlex è chiuso');
+      castState.sessions = [];
+      setCastTarget(null);
+      renderCastBar();
+      return;
+    }
+    if (was && !castState.sessions.length && castState.had) toast('Trasmissione finita');
+    castState.had = castState.sessions.length > 0;
+    renderCastBar();
+    renderCastRemote();
+    castNotify();
+    castMedia();
+    if (castState.sessions.length) castState.timer = setTimeout(castPoll, location.hash === '#/cast' ? 1500 : 2500);
+    else if (castOn()) castState.timer = setTimeout(castPoll, 5000);
+  }, function () {
+    if (castOn()) castState.timer = setTimeout(castPoll, 5000);
+  });
+}
 
 // Il server che si sta guardando, come lo apre la TV (non attraverso l'app)
 function castBase() {
@@ -4785,6 +4895,10 @@ function castControl(what, to) {
   if (what === 'next') toast('Episodio successivo…');
   renderCastBar();
   renderCastRemote();
+  if (isAcct(body.device)) {
+    acctCtl(body).then(function () { castPoll(); }, function (e) { toast(e.message); castPoll(); });
+    return;
+  }
   if (castViaPhone()) {
     pcControl(body).then(function (r) {
       if (body.action === 'volume' && r && typeof r.volume === 'number') {
@@ -4945,6 +5059,7 @@ function tvLanIp() {
 function castGone() {
   if (!castId || !auth || !auth.user) return;
   post('/cast/app/poll', { id: castId, name: tvName(), source: 'web', state: 'gone', ip: tvLanIp(), wait: 0 }).catch(function () {});
+  if (acctTvOk() && !player) cloud('POST', '/cast/tv', { id: castId, source: 'web', state: 'gone' }).catch(function () {});
 }
 if (castId) {
   document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') castGone(); });
@@ -4982,6 +5097,40 @@ function castListen() {
   }, function () { setTimeout(castListen, 5000); });
 }
 setTimeout(castListen, 2000);
+
+// La TV con l'app, con l'account: si fa viva anche col servizio account, cosi' la
+// trovano i telefoni dello stesso account ovunque siano. Un titolo arrivato da li'
+// puo' essere di un altro server (quello che il telefono sta guardando): la TV lo apre.
+function acctTvOk() { return CENTRAL && TVLOOK && !!castId && !!C.token; }
+function acctListen() {
+  clearTimeout(acctListen.t);
+  var later = function (ms) { acctListen.t = setTimeout(acctListen, ms); };
+  if (!acctTvOk() || document.visibilityState !== 'visible' || player || !auth || !auth.user) { later(4000); return; }
+  cloud('POST', '/cast/tv', { id: castId, name: tvName(), source: 'web', state: 'idle', sid: C.sid || '' }).then(function (r) {
+    (r.commands || []).forEach(acctLoad);
+    later(4000);
+  }, function () { later(15000); });
+}
+setTimeout(acctListen, 2500);
+
+async function acctLoad(c) {
+  if (c.cmd !== 'load' || !c.item) return;
+  toast('Arriva dal telefono…');
+  if (c.sid && (c.sid !== C.sid || !C.base)) {
+    var s = (await cServers(true).catch(function () { return []; })).filter(function (x) { return x.sid === c.sid; })[0];
+    if (!s) { toast('Questo server non è tra quelli del tuo account'); return; }
+    try {
+      cDrop();
+      await cOpen(s);
+      C.sid = s.sid; C.owner = s.owner.id; C.name = s.name || 'PC'; C.role = s.role; C.error = '';
+      cSave();
+    } catch (e) { cDrop(); toast((s.name || 'Il server') + ': ' + e.message); render(); return; }
+    location.replace('#/home');
+    await render();
+  }
+  play.at = 0;
+  play(c.item, false, c.at);
+}
 
 // Episodi tra cui pescare quello a caso: tutte le stagioni tranne gli speciali
 // (se la serie ha solo quelli, valgono loro) e niente episodi su dischi scollegati
@@ -7555,7 +7704,11 @@ async function play(id, fromStart, at) {
   if (fromStart) p.start = 0;
   if (at > 0) p.start = at;
   // Il player dell'app TV si fa vivo col server con questo nome: dal telefono lo si comanda (Guarda su)
-  if (TV && castId) { p.cast_id = castId; p.cast_name = tvName(); }
+  if (TV && castId) {
+    p.cast_id = castId; p.cast_name = tvName();
+    // Anche col servizio account (Trasmetti dai telefoni dello stesso account, ovunque)
+    if (acctTvOk()) { p.cast_cloud = new URL('/cast/tv', location.href).href; p.cast_auth = 'Bearer ' + C.token; p.cast_sid = C.sid; }
+  }
   p.can_cast = canCast() && !p.friend;      // «Trasmetti» nel player del telefono
   // Online: qualita' adattiva nel player nativo (elenco HLS a piu' qualita', vedi abrOk)
   p.abr_on = !!p.abr && !p.friend && hereReach() === 'net';
@@ -9040,31 +9193,45 @@ function startPlayer(p) {
         position: pos(), duration: dur(), audio: ai, sub: st.sub, volume: Math.round((v.muted ? 0 : v.volume) * 100),
         audios: st.audios.map(function (a) { return a.label; }), subs: p.subs.map(function (x) { return x.label; }) };
     };
-    st.castStop = function () { post('/cast/app/poll', Object.assign(castBody('stopped'), { wait: 0 })).catch(function () {}); };
+    var castSid = C.sid;
+    st.castStop = function () {
+      post('/cast/app/poll', Object.assign(castBody('stopped'), { wait: 0 })).catch(function () {});
+      if (acctTvOk()) cloud('POST', '/cast/tv', Object.assign(castBody('stopped'), { sid: castSid })).catch(function () {});
+    };
+    // Anche col servizio account: i telefoni dello stesso account la comandano da ovunque
+    if (acctTvOk()) (function acctLink() {
+      if (player !== st) return;
+      cloud('POST', '/cast/tv', Object.assign(castBody(), { sid: castSid })).then(function (r) {
+        if (player !== st) return;
+        (r.commands || []).forEach(castCmd);
+        setTimeout(acctLink, 1500);
+      }, function () { setTimeout(acctLink, 5000); });
+    })();
     (function link() {
       if (player !== st) return;
       post('/cast/app/poll', castBody()).then(function (r) {
         if (player !== st) return;
-        (r.commands || []).forEach(function (c) {
-          wake();
-          if (c.cmd === 'pause') { v.pause(); flash(IC.pause); }
-          else if (c.cmd === 'play') { if (v.paused) { st.lastMove = Date.now(); v.play(); flash(IC.play); } }
-          else if (c.cmd === 'seek') seekTo(+c.to || 0);
-          else if (c.cmd === 'stop') history.back();
-          else if (c.cmd === 'load') { play.at = 0; play(c.item, false, c.at); }
-          else if (c.cmd === 'audio' && st.audios[c.i]) { setAudio(st.audios[c.i].index); toast('Audio: ' + st.audios[c.i].label); }
-          else if (c.cmd === 'sub') {
-            st.sub = c.i >= 0 && c.i < p.subs.length ? c.i : -1;
-            showSubs();
-            toast(st.sub >= 0 ? 'Sottotitoli: ' + p.subs[st.sub].label : 'Sottotitoli disattivati');
-          } else if (c.cmd === 'volume') {
-            setVolume((v.muted ? 0 : v.volume) + (+c.by || 0) / 100);
-            toast('Volume ' + Math.round(v.volume * 100) + '%');
-          }
-        });
+        (r.commands || []).forEach(castCmd);
         setTimeout(link, 300);
       }, function () { setTimeout(link, 3000); });
     })();
+    function castCmd(c) {
+      wake();
+      if (c.cmd === 'pause') { v.pause(); flash(IC.pause); }
+      else if (c.cmd === 'play') { if (v.paused) { st.lastMove = Date.now(); v.play(); flash(IC.play); } }
+      else if (c.cmd === 'seek') seekTo(+c.to || 0);
+      else if (c.cmd === 'stop') history.back();
+      else if (c.cmd === 'load') { play.at = 0; play(c.item, false, c.at); }
+      else if (c.cmd === 'audio' && st.audios[c.i]) { setAudio(st.audios[c.i].index); toast('Audio: ' + st.audios[c.i].label); }
+      else if (c.cmd === 'sub') {
+        st.sub = c.i >= 0 && c.i < p.subs.length ? c.i : -1;
+        showSubs();
+        toast(st.sub >= 0 ? 'Sottotitoli: ' + p.subs[st.sub].label : 'Sottotitoli disattivati');
+      } else if (c.cmd === 'volume') {
+        setVolume((v.muted ? 0 : v.volume) + (+c.by || 0) / 100);
+        toast('Volume ' + Math.round(v.volume * 100) + '%');
+      }
+    }
   }
 }
 
