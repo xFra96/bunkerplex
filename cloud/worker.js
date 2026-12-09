@@ -270,7 +270,10 @@ function castSnap(b) {
     state: ['playing', 'paused', 'loading', 'stopped', 'idle', 'gone'].includes(b.state) ? b.state : 'idle',
     item: Number.isInteger(b.item) && b.item > 0 ? b.item : 0, title: cleanText(b.title, 160), subtitle: cleanText(b.subtitle, 160),
     position: num(b.position), duration: num(b.duration), audios: list(b.audios), audio: Math.max(0, idx(b.audio)),
-    subs: list(b.subs), sub: idx(b.sub), volume: Number.isInteger(b.volume) ? Math.max(0, Math.min(100, b.volume)) : null };
+    subs: list(b.subs), sub: idx(b.sub), volume: Number.isInteger(b.volume) ? Math.max(0, Math.min(100, b.volume)) : null,
+    // L'app Samsung dice la sua versione: il telefono Android propone di aggiornarla
+    tz: b.tz && typeof b.tz === 'object' ? { ver: cleanText(b.tz.ver, 20), latest: cleanText(b.tz.latest, 20),
+      ip: /^\d{1,3}(\.\d{1,3}){3}$/.test(String(b.tz.ip || '')) ? String(b.tz.ip) : '' } : null };
 }
 
 async function castRoutes(request, env, path, method, user) {

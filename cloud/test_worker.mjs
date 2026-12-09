@@ -1335,6 +1335,9 @@ test("trasmetti con l'account: la TV si fa viva, il telefono la vede e la comand
   await t.call('POST', '/cast/tv', { id: 'tv1', source: 'player', state: 'stopped', sid: SID, item: 7 }, tv);
   const w = await t.call('POST', '/cast/tv', { id: 'tv1', source: 'web', state: 'idle' }, tv);
   assert.deepEqual(w.body.commands, [{ cmd: 'load', sid: 'altro', item: 3, at: null }]);
+  // La Samsung dice la sua versione (il telefono propone di aggiornarla)
+  await t.call('POST', '/cast/tv', { id: 'tv1', source: 'web', state: 'idle', tz: { ver: '1.2.1', latest: '1.3.0', ip: '192.168.1.40' } }, tv);
+  assert.deepEqual((await t.call('GET', '/cast/tvs', undefined, phone)).body.tvs[0].tz, { ver: '1.2.1', latest: '1.3.0', ip: '192.168.1.40' });
   // Chiusa: sparisce dall'elenco
   await t.call('POST', '/cast/tv', { id: 'tv1', source: 'web', state: 'gone' }, tv);
   assert.equal((await t.call('GET', '/cast/tvs', undefined, phone)).body.tvs.length, 0);
