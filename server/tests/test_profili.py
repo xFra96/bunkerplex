@@ -138,21 +138,13 @@ class Profili(unittest.TestCase):
             bad = self.k.token(typ="profile", pid=201, sid=None, role=None, exp=now + 60)
             with self.assertRaises(app.HTTPException):
                 scegli(id=202, ticket=bad)
-            # Bambini: niente gestione, solo raccolte per bambini
+            # Segnato «bambini» nel servizio: dal 09/12 e' un profilo come gli altri
             scegli(id=201)
         finally:
             app.CURRENT.reset(tok)
         kid = app.session_user(session)
-        self.assertTrue(kid["kids"])
+        self.assertFalse(kid["kids"])
         self.assertEqual(kid["profile"], 201)
-        self.assertFalse(kid["admin"])
-        tok = app.CURRENT.set(kid)
-        try:
-            with self.assertRaises(app.HTTPException) as e:
-                app.manager_only()
-            self.assertEqual(e.exception.status_code, 403)
-        finally:
-            app.CURRENT.reset(tok)
         # Tolto dal servizio: sparisce anche qui
         self.cloud.profiles = [p for p in self.cloud.profiles if p["id"] != 201]
         app.sync_profiles(self.uid, "t" * 64)
