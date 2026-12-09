@@ -2139,3 +2139,10 @@ button.stperson:focus small { color: var(--bg); }
   .sttile b { font-size: 1.5rem; }
   .stchart { height: 8rem; }
 }
+/* Liste dell'account: titolo della lista che porta alla sua pagina, nome nella finestra */
+.section h2 a { color: inherit; text-decoration: none; border-radius: .3rem; }
+.section h2 a:hover, .section h2 a:focus { text-decoration: underline; outline: none; }
+.toolbar > .btn { margin-left: .6rem; align-self: center; }
+.toolbar h1 + .btn { margin-left: auto; }
+.sheet > .field { margin: 0 1.2rem .8rem; width: auto; }
+.sheet > .actions { display: flex; gap: .6rem; padding: 0 1.2rem 1.2rem; }

@@ -1424,3 +1424,49 @@ test('backup del server: si salva a pezzi, si elenca e si riprende solo dal prop
   assert.equal(t.env.DB.raw.prepare('SELECT COUNT(*) AS n FROM backup_parts').get().n, 3);
   assert.equal((await t.call('POST', '/server/backup', { key, data: '!!' }, cred)).status, 400);
 });
+
+test('liste: «Da vedere» nei visti e liste personali, per account e profilo', async () => {
+  const t = setup();
+  t.addUser('anna'); t.addUser('bob');
+  const anna = await t.login('anna', 'pwa');
+  const bob = await t.login('bob', 'pwa');
+  // All'inizio c'e' solo «Da vedere», vuota
+  let r = await t.call('GET', '/me/lists', undefined, anna);
+  assert.deepEqual(r.body.lists, [{ id: 'watch', name: 'Da vedere', items: [] }]);
+  // «Da vedere»: e' fav dei visti, e non tocca visto e ripresa
+  await t.call('POST', '/state', { rows: [{ k: 'm10', w: 1, pos: 50, t: 5 }] }, anna);
+  assert.equal((await t.call('POST', '/me/lists/watch/items', { k: 'm10', on: true, title: 'Dune', year: 2021 }, anna)).status, 200);
+  const st = (await t.call('GET', '/state', undefined, anna)).body.rows.find((x) => x.k === 'm10');
+  assert.ok(st.fav > 0); assert.equal(st.w, 1); assert.equal(st.pos, 50);
+  // Una lista nuova con una serie (titolo da chi aggiunge, senza chiave TMDB)
+  const nl = await t.call('POST', '/me/lists', { name: '  Natale  ' }, anna);
+  assert.equal(nl.body.name, 'Natale');
+  await t.call('POST', `/me/lists/${nl.body.id}/items`, { k: 's77', on: true, title: 'Dark', year: 2017 }, anna);
+  r = await t.call('GET', '/me/lists', undefined, anna);
+  assert.deepEqual(r.body.lists.map((l) => [l.name, l.items.map((i) => [i.k, i.kind, i.title, i.year])]),
+    [['Da vedere', [['m10', 'movie', 'Dune', 2021]]], ['Natale', [['s77', 'show', 'Dark', 2017]]]]);
+  // Bob non la vede e non la tocca
+  assert.equal((await t.call('GET', '/me/lists', undefined, bob)).body.lists.length, 1);
+  assert.equal((await t.call('POST', `/me/lists/${nl.body.id}/items`, { k: 'm1', on: true }, bob)).status, 404);
+  assert.equal((await t.call('DELETE', `/me/lists/${nl.body.id}`, undefined, bob)).status, 404);
+  // Nomi e chiavi non validi
+  assert.equal((await t.call('POST', '/me/lists', { name: ' ' }, anna)).status, 400);
+  assert.equal((await t.call('POST', `/me/lists/${nl.body.id}/items`, { k: 'e1:1:1', on: true }, anna)).status, 400);
+  assert.equal((await t.call('DELETE', '/me/lists/watch', undefined, anna)).status, 400);
+  // Un profilo ha le sue liste
+  const leo = (await t.call('POST', '/profiles', { name: 'Leo' }, anna)).body.profile;
+  r = await t.call('GET', `/me/lists?profile=${leo.id}`, undefined, anna);
+  assert.deepEqual(r.body.lists.map((l) => l.items.length), [0]);
+  await t.call('POST', `/me/lists?profile=${leo.id}`, { name: 'Leo' }, anna);
+  // Rinomina, togli un titolo, togli la lista; «Da vedere» si svuota
+  assert.equal((await t.call('PUT', `/me/lists/${nl.body.id}`, { name: 'Feste' }, anna)).status, 200);
+  await t.call('POST', `/me/lists/${nl.body.id}/items`, { k: 's77', on: false }, anna);
+  await t.call('POST', '/me/lists/watch/items', { k: 'm10', on: false }, anna);
+  r = await t.call('GET', '/me/lists', undefined, anna);
+  assert.deepEqual(r.body.lists.map((l) => [l.name, l.items.length]), [['Da vedere', 0], ['Feste', 0]]);
+  assert.equal((await t.call('DELETE', `/me/lists/${nl.body.id}`, undefined, anna)).status, 200);
+  assert.equal((await t.call('GET', '/me/lists', undefined, anna)).body.lists.length, 1);
+  // Togliere il profilo toglie le sue liste
+  await t.call('DELETE', `/profiles/${leo.id}`, undefined, anna);
+  assert.equal(t.env.DB.raw.prepare('SELECT COUNT(*) n FROM lists').get().n, 0);
+});

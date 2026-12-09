@@ -347,3 +347,11 @@ CREATE TABLE IF NOT EXISTS watch_log(
   PRIMARY KEY(user_id, day, hour, k)
 );
 CREATE INDEX IF NOT EXISTS watch_log_day ON watch_log(user_id, day);
+-- Liste personali dell'account (o di un suo profilo, pid). «Da vedere» non sta qui:
+-- e' fav dei visti (state/pstate), cosi' i server la ricevono come prima.
+CREATE TABLE IF NOT EXISTS lists(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, pid INTEGER NOT NULL DEFAULT 0,
+  name TEXT NOT NULL, created REAL NOT NULL, updated REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS lists_user ON lists(user_id, pid);
+CREATE TABLE IF NOT EXISTS list_items(list_id INTEGER NOT NULL, k TEXT NOT NULL, added REAL NOT NULL, PRIMARY KEY(list_id, k));
+-- Titolo, anno e locandina (TMDB) dei titoli nelle liste: si vedono da qualunque server
+CREATE TABLE IF NOT EXISTS titles(k TEXT PRIMARY KEY, title TEXT, year INTEGER, poster TEXT, t REAL NOT NULL);
