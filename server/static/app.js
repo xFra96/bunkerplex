@@ -1833,24 +1833,52 @@ async function cFriendsArea() {
     '<p class="kvnote">Vuoi che anche loro vedano i tuoi film? Installa BunkerPlex su un PC, entra con il tuo account e collegalo: poi accendi la condivisione con gli amici.</p></div>');
 }
 
-// L'account da ospite sul server di un amico: password, sicurezza, TV, uscita. Tutto
-// col servizio account: il server dell'amico non conosce la tua password.
-function cGuestAccountArea(u) {
-  var owner = auth.owner || 'un amico';
-  var who = '<div class="panel who">' + face(u.name, 'big') +
-    '<div class="whotext"><h2>' + esc(u.name) + '</h2>' +
-    '<p>Il tuo account · ospite sul server di ' + esc(owner) + '</p>' +
-    '<p class="kvnote">Qui vedi quello che ' + esc(owner) + ' condivide con gli amici. Visti e ripresa dei suoi titoli restano sul suo server.</p></div></div>';
+// L'account con il servizio (PWA centrale): sempre la stessa pagina, sul tuo server, su
+// quello di un amico o prima di sceglierne uno. Tutto parla col servizio account, mai col
+// server aperto: l'account non dipende da dove sei. Quello che vale per un server
+// (condivisione, accesso senza Internet) sta nel suo gruppo, «Server · nome».
+function cAccountArea(u) {
+  var me = C.user || {};
+  var name = me.username || (u && u.name) || '';
+  var where = '';
+  if (u && u.guest) where = 'Sei ospite sul server di ' + esc(auth.owner || 'un amico') + ': guardi quello che condivide con gli amici.';
+  else if (u && auth && auth.pc) where = 'Sei sul tuo server ' + esc(auth.pc) + '.';
+  var who = '<div class="panel who">' + face(name, 'big') +
+    '<div class="whotext"><h2>' + esc(name) + '</h2>' +
+    '<p>' + (me.admin ? 'Account amministratore' : 'Il tuo account') + ' · ti segue su ogni server e dispositivo</p>' +
+    (where ? '<p class="kvnote">' + where + '</p>' : '') + '</div></div>';
   var tv = TVLOGIN ? '' : '<div class="panel"><h2>Collega una TV</h2><p>Sulla TV compare un codice: scrivilo qui e la TV entra con il tuo account. ' +
-    'Non serve un server tuo: la TV vede gli stessi server degli amici.</p>' +
+    'Non serve un server tuo: la TV vede gli stessi server che vedi qui. Anche Samsung, LG e le altre senza Android, dal loro browser.</p>' +
     '<div class="actions"><a class="btn primary f" href="#/tv" data-key="totv">Collega una TV</a></div></div>';
-  var access = TVLOGIN ? '' : '<div class="panel"><h2>Accesso</h2><div class="actions">' +
-    (C.user && C.user.no_password ? '' : '<a class="btn f" href="#/password" data-key="pwchange">Cambia password</a>') +
-    '<a class="btn f" href="#/sicurezza" data-key="gsec">Sicurezza dell\'accesso</a></div></div>';
+  var access = '<div class="panel"><h2>Accesso</h2>' +
+    '<p class="kvnote">Ogni dispositivo (browser, telefono, TV) entra con il tuo account. Profili, amici e sicurezza valgono ovunque.</p>' +
+    (TVLOGIN || me.no_password ? '' : '<div class="actions"><a class="btn f" href="#/password" data-key="pwchange">Cambia password</a></div>') +
+    cEmailPanel(me) + cGooglePanel(me) + bioPanel() + (TVLOGIN ? '' : secBox()) + '</div>';
   var leave = '<div class="panel"><h2>Su questo dispositivo</h2><div class="actions">' +
     '<a class="btn f" href="#/server" data-key="gsrv">Cambia server</a>' +
     '<button class="btn f" data-act="logout" data-key="logout">Esci</button></div></div>';
-  return settingsShell('account', 'Account', '', who + tv + access + leave);
+  return settingsShell('account', 'Account', '', who + watchersPanel(u || {}) + tv + access + leave);
+}
+
+// Email dell'account (dal servizio): per entrare con l'email e per ritrovare la password
+function cEmailPanel(me) {
+  var head = '<h2 style="margin-top:1.2rem">Email</h2>' +
+    (me.email ? '<p>Puoi entrare anche con <b>' + esc(me.email) + '</b> e la tua password. Serve anche per ritrovare la password.</p>'
+      : '<p>Aggiungi la tua email: entri anche con quella e, se dimentichi la password, ti arriva lì il codice.</p>');
+  if (TVLOGIN) return head;
+  return head + '<div class="joined"><input class="field f" id="cemail" data-key="cemail" type="email" autocomplete="email" autocapitalize="none" maxlength="120" placeholder="nome@esempio.it" value="' + esc(fieldValue('cemail') || me.email || '') + '">' +
+    '<button class="btn f" data-act="cemailsave" data-key="cemailsave">Salva</button></div>';
+}
+
+// Google dell'account (dal servizio): collegato o da collegare
+function cGooglePanel(me) {
+  if (me.google) {
+    return '<h2 style="margin-top:1.2rem">Google</h2><p>Puoi entrare con <b>' + esc(me.google) + '</b>, senza password.</p>' +
+      (TVLOGIN || me.no_password ? '' : '<div class="actions"><button class="btn f" data-act="cgunlink" data-key="cgunlink">Scollega Google</button></div>');
+  }
+  if (TVLOGIN) return '';
+  return '<h2 style="margin-top:1.2rem">Google</h2><p>Collega il tuo account Google: poi su ogni PC, TV e telefono entri con quello, senza scrivere la password.</p>' +
+    '<div class="actions"><button class="btn f" data-act="cglink" data-key="cglink">Collega Google</button></div>';
 }
 
 // Nell'app Android senza servizio account (niente Internet): la ricerca del server
@@ -2078,6 +2106,7 @@ async function cGate() {
     return TVLOGIN ? cTvLoginPage() : cLoginPage();
   }
   if (C.user && C.user.must_change) { lockScreen(true); return C.user.google && C.user.needs_name ? cNamePage() : cPasswordPage(); }
+  if (cgLoad() && cache.cg.link) { lockScreen(true); return cGooglePage(cache.cg); }
   var tv = cTvPending();
   if (tv !== null) { lockScreen(true); return cTvPage(tv); }
   var cl = cClaimPending();
@@ -2361,6 +2390,14 @@ function cgPoll() {
     if (Date.now() - g.at > (g.ttl - 30) * 1000) { cgSet(null); C.error = 'Tempo scaduto: riprova «Continua con Google»'; render(); return; }
     cloud('POST', '/google/poll', { poll: g.poll }).then(function (p) {
       if (cache.cg !== g) return;
+      if (p.done && g.link) {
+        cgSet(null);
+        if (p.user) { C.user = p.user; cSave(); }
+        toast('Google collegato al tuo account');
+        location.replace('#/settings/account');
+        render();
+        return;
+      }
       if (p.done && p.token) {
         cgSet(null);
         cEntered(p, true);
@@ -2399,8 +2436,8 @@ function cgStatus(g) {
 
 function cGooglePage(g) {
   setTimeout(function () { cgStatus(g); }, 0);
-  return authShell('<h1>Continua con Google</h1>' +
-    '<p class="authsub">Scegli il tuo account nella finestra di Google: qui entri da solo</p>' +
+  return authShell('<h1>' + (g.link ? 'Collega Google' : 'Continua con Google') + '</h1>' +
+    '<p class="authsub">Scegli il tuo account nella finestra di Google: ' + (g.link ? 'qui si collega da solo' : 'qui entri da solo') + '</p>' +
     '<div class="gstatus" id="gstatus"><i></i><span></span></div>' +
     '<button class="gbtn f" data-autofocus data-act="cgreopen" data-key="cgreopen">' + GOOGLE_G + '<span>Riapri Google</span></button>' +
     '<button class="authlink f" data-act="cgcancel" data-key="cgcancel">Annulla</button>');
@@ -3067,6 +3104,47 @@ function cActions() {
         render();
       } catch (e) { toast(e.message); }
     },
+    // Email e Google dell'account, dalle Impostazioni → Account (sempre col servizio)
+    cemailsave: async function () {
+      var email = fieldValue('cemail').trim();
+      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { toast('Email non valida'); return; }
+      try {
+        var r = await cloud('PUT', '/email', { email: email });
+        C.user = r.user || C.user;
+        cSave();
+        toast(email ? 'Ora puoi entrare anche con ' + email : 'Email tolta');
+        render();
+      } catch (e) { toast(e.message); }
+    },
+    cgunlink: function () {
+      confirmBox('Scollegare Google dal tuo account? Per entrare servirà di nuovo la password.', 'Sì, scollega', async function () {
+        try {
+          await cloud('DELETE', '/google');
+          C.user.google = '';
+          cSave();
+          toast('Google scollegato');
+          render();
+        } catch (e) { toast(e.message); }
+      });
+    },
+    cglink: async function () {
+      var app = gInBrowser();
+      var win = app ? null : window.open('about:blank', '_blank');
+      try {
+        var r = await cloud('POST', '/google/start', app ? { link: true, device: devLabel(), kind: 'phone', hint: (C.user && C.user.email) || '' }
+          : { link: true, device: devLabel(), kind: 'browser', hint: (C.user && C.user.email) || '',
+            back: (TIZEN_APP ? SITE + '/' : location.origin + location.pathname) + '#/settings/account' });
+        cgSet({ poll: r.poll, url: r.url, at: Date.now(), ttl: r.ttl || 600, seen: false, note: '', link: true });
+        if (app) openOutside(r.url);
+        else if (win) win.location.href = r.url;
+        else { location.href = r.url; return; }
+        render();
+        cgPoll();
+      } catch (e) {
+        if (win) win.close();
+        toast(e.message);
+      }
+    },
     cgoogle: async function () {
       // Nell'app Android Google va aperto nel browser del telefono: dentro l'app non
       // accetta l'accesso (e la finestra nuova la' non esiste: restava lo schermo nero)
@@ -3657,6 +3735,11 @@ async function home() {
   if (d.friend && !d.continue.length && !recent.length) {
     return '<div class="page"><div class="empty center"><h2>Niente da vedere qui, per ora</h2>' +
       '<p>Questo server non condivide titoli o non risponde in questo momento.</p>' +
+      '<div class="actions"><a class="btn primary f" href="#/server" data-key="to-server">Cambia server</a></div></div></div>';
+  }
+  if (!d.continue.length && !d.nextup.length && !recent.length && auth.user && auth.user.guest && kidsNow()) {
+    return '<div class="page"><div class="empty center"><h2>Niente per bambini qui</h2>' +
+      '<p>' + esc(auth.owner) + ' non condivide raccolte segnate «Per bambini». Prova il server di un altro amico, o cambia profilo.</p>' +
       '<div class="actions"><a class="btn primary f" href="#/server" data-key="to-server">Cambia server</a></div></div></div>';
   }
   if (!d.continue.length && !d.nextup.length && !recent.length && auth.user && auth.user.guest) {
@@ -5310,10 +5393,12 @@ function settingsAreas() {
   if (auth && auth.user && (!guest || CENTRAL) && !TVLOGIN) out.push(['tvlink', 'Collega una TV', 'account']);
   if (!guest || CENTRAL) out.push(['friends', 'Amici', 'account']);
   if (adminHere()) out.push(['admin', 'Amministrazione', 'account']);
-  // Da ospite il server e' di un amico: raccolte, schede, PC e aggiornamenti non sono cose sue
+  // Da ospite il server e' di un amico: raccolte, schede, condivisione e aggiornamenti non sono cose sue
   if (!guest) {
-    out.push(['libraries', 'Raccolte', 'server'], ['catalog', 'Schede e sottotitoli', 'server'],
-      ['pcs', 'PC e dispositivi', 'server'], ['updates', updatesLabel(), 'server']);
+    out.push(['libraries', 'Raccolte', 'server'], ['catalog', 'Schede e sottotitoli', 'server']);
+    // Con l'account (PWA centrale) la condivisione del server sta qui, non tra gli Amici dell'account
+    if (CENTRAL && auth.user.linked) out.push(['sharing', 'Condivisione e accesso', 'server']);
+    out.push(['pcs', 'PC e dispositivi', 'server'], ['updates', updatesLabel(), 'server']);
   }
   out.push(['device', 'Collegamento e visione', 'device']);
   if (APP || TIZEN_APP) out.push(['app', appLabel(), 'device']);
@@ -5386,6 +5471,7 @@ var SICON = {
   libraries: '<path d="M3.5 7v11h17V9h-8l-2-2z"/>',
   catalog: '<rect x="4.5" y="3.5" width="15" height="17" rx="1.8"/><path d="M8 8h8M8 12h8M8 16h5"/>',
   subtitles: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M6.5 12.5h3M11.5 12.5h6M6.5 15.5h7M15.5 15.5h2"/>',
+  sharing: '<path d="M12 3.5v11M7.5 8 12 3.5 16.5 8"/><path d="M5 12.5V19a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 19 19v-6.5"/>',
   friends: '<circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="m8.2 10.8 7.6-3.6M8.2 13.2l7.6 3.6"/>',
   notices: '<path d="M6.5 16.5V11a5.5 5.5 0 0 1 11 0v5.5l1.5 1.5H5zM10 20.5h4"/>',
   updates: '<path d="M20 11a8 8 0 0 0-14.5-4.5M4 13a8 8 0 0 0 14.5 4.5M5.5 3v3.5H9M18.5 21v-3.5H15"/>',
@@ -6022,7 +6108,9 @@ async function settingsArea(area) {
 
   // Amici: chi sono, le richieste, la qualita' dei loro video
   if (area === 'friends') {
-    if (guestHere() && CENTRAL) return cFriendsArea();
+    // Gli amici sono dell'account: con l'account (PWA centrale) sempre dal servizio,
+    // che tu sia sul tuo server, su quello di un amico o senza server
+    if (CENTRAL && C.token) return cFriendsArea();
     var sh = res[3];
     if (!sh) return settingsShell('friends', 'Amici', '', '<div class="panel"><p>La condivisione con gli amici non risponde in questo momento.</p></div>');
     var af = auth.cloud ? await api('/account-friends').catch(function () { return null; }) : null;
@@ -6033,6 +6121,15 @@ async function settingsArea(area) {
       '<button class="setting f" data-act="friendquality" data-key="friendquality">Qualità<small>' + esc(labelOf(QUALITIES, friendQuality).split(' (')[0]) + '</small></button>' +
       '<p class="kvnote">Viaggiano sulla linea in caricamento di chi condivide: 720p va bene quasi sempre.</p></div>' +
       friendsPanel(sh, !!auth.cloud));
+  }
+
+  // La condivisione di questo server: se gli amici lo vedono, con che nome, da fuori casa,
+  // e come si entra senza Internet. Valgono per il server, non per l'account.
+  if (area === 'sharing') {
+    var af2 = await api('/account-friends').catch(function () { return null; });
+    return settingsShell('sharing', 'Condivisione e accesso',
+      'Chi vede le raccolte di <b>' + esc(srvLabel()) + '</b> e come ci si arriva. Gli amici si aggiungono in <a class="link f" href="#/settings/friends" data-key="sh-friends">Il tuo account → Amici</a>.',
+      serverSharePanel(af2, res[3]) + await publicPanel() + serverAccessPanel(auth.user));
   }
 
   // I tuoi PC e dispositivi: gli altri PC dell'account, i posti, fuori casa, gli indirizzi
@@ -6891,7 +6988,7 @@ function noticeLabel(kind) {
 
 function accountArea(i) {
   var u = auth.user, s = syncState();
-  if (u.guest && CENTRAL) return cGuestAccountArea(u);
+  if (CENTRAL && C.token) return cAccountArea(u);
   var many = (auth.profiles || []).length > 1;
   var who = claimPanel() + '<div class="panel who">' + face(u.name, 'big') +
     '<div class="whotext"><h2>' + esc(u.name) + '</h2>' +
@@ -7283,6 +7380,39 @@ function reachState(sh) {
   if (!sh.auto_port) return 'Apertura della porta sul router spenta: scrivi tu il tuo indirizzo quando mandi una richiesta.';
   if (pm.error) return dot(false) + ' Tailscale integrato non disponibile e il router non apre la porta da solo: ' + esc(pm.error) + '.';
   return 'Mi collego alla rete degli amici…';
+}
+
+// La condivisione di questo server con gli amici dell'account (gruppo «Server»): un
+// interruttore, il nome che vedono e lo stato del collegamento. Gli amici stessi
+// (aggiungere, accettare, togliere) sono dell'account: Il tuo account → Amici.
+function serverSharePanel(af, sh) {
+  if (!af || !af.linked) return '';
+  if (af.supported === false) {
+    return '<div class="panel"><h2>Condividi con gli amici</h2><p><span class="nodot">●</span> Il servizio account va aggiornato.</p></div>';
+  }
+  var state = af.sharing
+    ? (af.published ? 'I tuoi amici vedono le raccolte di questo server' : 'Gli amici non ti raggiungono ancora')
+    : 'I tuoi amici non vedono le raccolte di questo server (tu vedi le loro). Se condividi, le vedono in casa e fuori';
+  return '<div class="panel"><h2>Condividi con gli amici</h2>' +
+    swRow('Condividi le raccolte di questo server con i tuoi amici', !!af.sharing, 'data-act="afshare" data-arg="' + (af.sharing ? 0 : 1) + '" data-key="afshare"', state) +
+    '<label class="flabel" for="pcname">Nome del server (lo vedono gli amici in «Cosa guardi oggi?»)</label>' +
+    '<div class="inline"><input class="field f" id="pcname" data-key="pcname" data-enter="pcname" autocomplete="off" maxlength="30" value="' + esc(af.pc || '') + '">' +
+    '<button class="btn f" data-act="pcname" data-key="pcname-save">Salva</button></div>' +
+    '<p class="kvnote">Gli amici entrano come ospiti: vedono solo le tue raccolte e possono soltanto guardare. Vale solo per questo server: con più server scegli tu quali condividere.</p></div>';
+}
+
+// Come il server riconosce il tuo account (gruppo «Server»): il collegamento del server
+// all'account e l'ingresso di chi e' in casa quando manca Internet.
+function serverAccessPanel(u) {
+  if (!u || u.guest || kidsNow()) return '';
+  var relogin = u.online || u.home ? '' : '<p><span class="nodot">●</span> Il server non riesce più a parlare con il tuo account ' +
+    '(password cambiata su un altro dispositivo). Funziona lo stesso; per riprendere la sincronizzazione scrivi la password.</p>' +
+    (TVLOGIN ? '<div class="actions"><a class="btn primary f" href="#/tvlogin" data-key="tvrelogin">Entra dal telefono</a></div>' : accountForm(u.name, true));
+  var offline = u.manager && !u.home ? swRow('Senza Internet, chi è in casa entra senza password', auth.home_offline !== false,
+    'data-act="homeoff" data-arg="' + (auth.home_offline !== false ? 0 : 1) + '" data-key="homeoff"',
+    'Solo quando questo server non raggiunge Internet, solo dalla rete di casa: si guarda e basta, le impostazioni non si cambiano') : '';
+  if (!relogin && !offline) return '';
+  return '<div class="panel"><h2>Accesso a questo server</h2>' + relogin + offline + '</div>';
 }
 
 // Gli amici dell'account: si aggiungono col nome del loro account, accettano da un
