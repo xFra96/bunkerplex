@@ -48,6 +48,7 @@ from fastapi.staticfiles import StaticFiles
 import contextvars
 
 import accounts
+import backup
 import cast
 import sigle
 import samsunginstall
@@ -102,6 +103,9 @@ def rename_old_catalog():
 
 
 rename_old_catalog()
+# Un ripristino da backup preparato prima di riaccendere: si applica qui, prima di
+# aprire il catalogo e leggere le impostazioni (vedi backup.py)
+RESTORED = backup.apply_pending(DATA) if (DATA / backup.DB_NAME).exists() or (DATA / "ripristino").is_dir() else False
 
 
 def data_problem():
@@ -3011,6 +3015,7 @@ def startup():
     cast.scan_later()     # la lista di «Guarda su» pronta quando serve
     threading.Thread(target=sync_loop, daemon=True).start()
     threading.Thread(target=tmdb_shared_loop, daemon=True).start()
+    threading.Thread(target=backup_loop, daemon=True).start()
     if SECURE_PORT:
         threading.Thread(target=secure_loop, daemon=True).start()
     if SHARE_PORT:
@@ -6299,6 +6304,184 @@ async def update_auto(request: Request):
     if auto:
         updater.wake()          # se c'e' gia' una versione nuova si installa adesso
     return update_json(request=request)
+
+
+# ---- Backup del server -----------------------------------------------------------
+# Ogni giorno una copia di visti, raccolte, profili e impostazioni (mai i video) in
+# data/backup e, cifrata, nell'account del proprietario. Vedi backup.py.
+backup_lock = threading.Lock()
+backup_now = {"running": False}
+
+
+def backup_info():
+    with config_lock:
+        return dict(config.get("backup") or {})
+
+
+def backup_note(**kw):
+    with config_lock:
+        b = dict(config.get("backup") or {})
+        b.update(kw)
+        config["backup"] = b
+        save_config()
+
+
+def backup_key():
+    with config_lock:
+        key = config.get("backup_key")
+        if not (isinstance(key, str) and re.fullmatch(r"[0-9a-f]{64}", key)):
+            key = config["backup_key"] = backup.new_key()
+            save_config()
+        return key
+
+
+def backup_upload(path):
+    """La copia nell'account del proprietario: "" se e' andata, altrimenti il perche'."""
+    cred = server_cred()
+    if not cred:
+        return "il server non è ancora collegato a un account"
+    blob = path.read_bytes()
+    if len(blob) > backup.CLOUD_MAX:
+        return "il backup è troppo grande per l'account: resta solo sul PC"
+    key = backup_key()
+    data = base64.b64encode(backup.encrypt(key, blob)).decode("ascii")
+    try:
+        accounts.call("POST", "/server/backup", {"name": path.name, "size": len(blob), "key": key,
+                                                 "server_name": pc_name(),
+                                                 "data": data}, cred["secret"], timeout=180)
+        return ""
+    except accounts.CloudError as ex:
+        return ex.detail
+    except accounts.CloudOffline:
+        return "manca Internet: riprovo più tardi"
+
+
+def backup_run(label=""):
+    if not backup_lock.acquire(blocking=False):
+        return False
+    backup_now["running"] = True
+    try:
+        try:
+            path = backup.make(DATA, label)
+            backup.prune(DATA)
+            backup_note(last=time.time(), last_size=path.stat().st_size, error="")
+        except Exception as ex:
+            backup_note(error="Backup non riuscito: " + str(ex)[:200], error_at=time.time())
+            return False
+        err = backup_upload(path)
+        if err:
+            backup_note(cloud_error=err, cloud_tried=time.time())
+        else:
+            backup_note(cloud_last=time.time(), cloud_error="", cloud_tried=time.time())
+        return True
+    finally:
+        backup_now["running"] = False
+        backup_lock.release()
+
+
+def backup_loop():
+    time.sleep(600)            # dopo l'avvio, a server tranquillo
+    while True:
+        b = backup_info()
+        now = time.time()
+        if now - float(b.get("last") or 0) >= backup.EVERY:
+            backup_run()
+        elif b.get("cloud_error") and server_cred() and now - float(b.get("cloud_tried") or 0) >= 3 * 3600:
+            # La copia nell'account non era andata (es. senza Internet): si riprova con l'ultima
+            rows = backup.listing(DATA)
+            if rows:
+                err = backup_upload(backup.folder(DATA) / rows[0]["name"])
+                backup_note(cloud_error=err, cloud_tried=now, **({} if err else {"cloud_last": now}))
+        time.sleep(3600)
+
+
+def backup_owner_only(request, home=True):
+    """Backup e ripristino: solo il proprietario, e il ripristino solo da casa."""
+    u = CURRENT.get()
+    if u is None or u.get("friend") or u.get("guest") or u.get("kids") or not can_update(u["id"]):
+        raise HTTPException(403, "Solo il proprietario di questo server può gestire i backup")
+    if home and not home_client(request):
+        raise HTTPException(403, "Il backup si ripristina dalle impostazioni aperte in casa, "
+                                 "sul PC del server o nella stessa rete")
+
+
+def backup_cloud_list():
+    cred = server_cred()
+    if not cred:
+        return None, "Collega il server al tuo account per avere la copia anche nell'account"
+    try:
+        r = accounts.call("GET", "/server/backups", None, cred["secret"], timeout=15)
+        return r.get("backups") or [], ""
+    except accounts.CloudError as ex:
+        return None, ex.detail
+    except accounts.CloudOffline:
+        return None, "Manca Internet: le copie nell'account ora non si vedono"
+
+
+def backup_json(request, cloud=True):
+    b = backup_info()
+    out = {"last": b.get("last") or 0, "last_size": b.get("last_size") or 0, "error": b.get("error") or "",
+           "cloud_last": b.get("cloud_last") or 0, "cloud_error": b.get("cloud_error") or "",
+           "restored": b.get("restored") or 0, "running": backup_now["running"],
+           "local": backup.listing(DATA), "home": home_client(request), "every_hours": backup.EVERY // 3600}
+    if cloud:
+        out["cloud"], out["cloud_list_error"] = backup_cloud_list()
+    return out
+
+
+@app.get("/api/backup")
+async def backup_status(request: Request):
+    backup_owner_only(request, home=False)
+    return await asyncio.to_thread(backup_json, request)
+
+
+@app.post("/api/backup/now")
+async def backup_make_now(request: Request):
+    backup_owner_only(request, home=False)
+    if not await asyncio.to_thread(backup_run):
+        b = backup_info()
+        if b.get("error"):
+            raise HTTPException(500, b["error"])
+        raise HTTPException(409, "C'è già un backup in corso")
+    return await asyncio.to_thread(backup_json, request)
+
+
+def backup_restart():
+    time.sleep(2.5)
+    os._exit(0)          # Docker riaccende il server, che applica il ripristino (backup.apply_pending)
+
+
+@app.post("/api/backup/restore")
+async def backup_restore(request: Request):
+    backup_owner_only(request)
+    body = await read_json(request)
+    name, cid = body.get("local"), body.get("cloud")
+    if isinstance(name, str) and name:
+        rows = {r["name"] for r in backup.listing(DATA)}
+        if name not in rows:
+            raise HTTPException(404, "Backup non trovato")
+        blob = (backup.folder(DATA) / name).read_bytes()
+    elif isinstance(cid, int) and cid > 0:
+        cred = server_cred()
+        if not cred:
+            raise HTTPException(400, "Il server non è collegato a un account")
+        try:
+            r = await asyncio.to_thread(accounts.call, "GET", f"/server/backup?id={cid}", None, cred["secret"], 180)
+            blob = backup.decrypt(r["key"], base64.b64decode(r["data"]))
+        except accounts.CloudError as ex:
+            raise HTTPException(ex.status if 400 <= ex.status < 500 else 502, ex.detail)
+        except accounts.CloudOffline as ex:
+            raise HTTPException(503, str(ex))
+        except Exception:
+            raise HTTPException(400, "Non riesco ad aprire questo backup")
+    else:
+        raise HTTPException(400, "Scegli il backup da ripristinare")
+    try:
+        await asyncio.to_thread(backup.prepare, DATA, blob)
+    except ValueError as ex:
+        raise HTTPException(400, "Backup non valido: " + str(ex))
+    threading.Thread(target=backup_restart, daemon=True).start()
+    return {"ok": True}
 
 
 @app.post("/api/update/token")
