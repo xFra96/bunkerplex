@@ -148,6 +148,7 @@ var IC = {
   shuffle: '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7h3.2c2 0 3.4 1 4.6 2.8l1.4 2.4c1.2 1.8 2.6 2.8 4.6 2.8h3.2M3.5 17h3.2c1.4 0 2.5-.5 3.4-1.4M20.5 7h-3.2c-1.4 0-2.5.5-3.4 1.4M18 4.5 20.5 7 18 9.5M18 12.5l2.5 2.5-2.5 2.5"/></svg>',
   disk: '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="6" width="17" height="12" rx="2"/><path d="M7 14.5h4"/></svg>',
   folder: '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7v11h17V9h-8l-2-2z"/></svg>',
+  list: '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6.5h11M4 12h11M4 17.5h7M17.5 14.5v6M14.5 17.5h6"/></svg>',
   undo: '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4.5 4.5 9 9 13.5M4.5 9H14a5.5 5.5 0 0 1 0 11h-3.5"/></svg>',
   bell: '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 16.5V11a5.5 5.5 0 0 1 11 0v5.5l1.5 1.5H5zM10 20.5h4"/></svg>'
 };
@@ -989,7 +990,7 @@ function markLoadedImages(root) {
   for (var i = 0; i < imgs.length; i++) if (imgs[i].complete) imgs[i].classList.add('imgok');
 }
 
-// «La mia lista» e «Visto»: dopo la conferma il pulsante fa un piccolo scatto (.popped)
+// «Da vedere» e «Visto»: dopo la conferma il pulsante fa un piccolo scatto (.popped)
 var popKeys = [];
 
 function applyDevice() {
@@ -3580,6 +3581,7 @@ async function loadLibs(force) {
 function markRail(h) {
   var active = '';
   if (h === '#/home' || h === '#/search' || h === '#/mylist' || h === '#/stats') active = h;
+  else if (h.indexOf('#/lista/') === 0) active = '#/mylist';
   else if (h.indexOf('#/saga') === 0) active = '#/sagas';
   else if (h.indexOf('#/lib/') === 0) active = '#/lib/' + h.slice(6).split('?')[0];
   else if ((h.indexOf('#/item/') === 0 || h.indexOf('#/show/') === 0) && cache.navLib) active = '#/lib/' + cache.navLib;
@@ -3648,7 +3650,7 @@ function posterCard(x, prefix, allQ) {
   var isShow = x.kind === 'show';
   var href = isShow ? '#/show/' + x.id : '#/item/' + x.id;
   var img = small(x.poster, 342) || x.thumb;
-  var badge = isShow
+  var badge = x.nobadge ? '' : isShow
     ? (x.unwatched ? '<span class="badge">' + x.unwatched + '</span>' : seenBadge())
     : (x.watched ? seenBadge() : '');
   // Le serie hanno "Serie" in piu': il voto va su una riga sua, se no viene tagliato
@@ -3794,7 +3796,7 @@ async function home() {
   var parts = [
     section('Continua a guardare', d.continue.map(function (x) { return wideCard(reg(x, 'cont', 'Continua a guardare'), 'cont'); })) +
     section('Prossimi episodi', d.nextup.map(function (x) { return wideCard(reg(x, 'next', 'Prossimo episodio'), 'next'); })) +
-    section('La mia lista', mine.map(function (x) { return posterCard(reg(x, 'mine', 'La mia lista'), 'mine', true); })) +
+    section('Da vedere', mine.map(function (x) { return posterCard(reg(x, 'mine', 'Da vedere'), 'mine', true); })) +
     d.libraries.map(function (l) {
       // Le raccolte degli amici: stessa fila, con il nome dell'amico bene in vista
       var note = l.friend ? fromWho(l.friend, l.friend_self) + (l.offline ? ' · non raggiungibile ora' : '') : 'aggiunti di recente';
@@ -4156,18 +4158,130 @@ function castRow(x, base) {
   }).join('') + '</div></section>';
 }
 
-// "La mia lista": i titoli messi da parte per dopo (film e serie)
+// «Da vedere»: i titoli messi da parte per dopo (film e serie). Con l'account e' una
+// lista dell'account (fav dei visti): la stessa su ogni server, anche su quelli degli amici.
 function favButton(x) {
+  listMetaOf(x);
   return '<button class="btn f' + (x.fav ? ' on' : '') + '" data-act="fav" data-arg="' + x.kind + ':' + x.id + ':' + (x.fav ? 0 : 1) + '" data-key="fav">' +
-    (x.fav ? IC.check + 'Nella mia lista' : IC.plus + 'La mia lista') + '</button>';
+    (x.fav ? IC.check : IC.plus) + 'Da vedere</button>' + listsButton(x);
 }
 
 function setFav(kind, id, on) {
-  return post('/fav', { kind: kind, id: +id, fav: !!on }).then(function () {
-    toast(on ? 'Aggiunto alla tua lista' : 'Tolto dalla tua lista');
+  var meta = listMeta[kind + ':' + id];
+  return Promise.all([
+    post('/fav', { kind: kind, id: +id, fav: !!on }),
+    meta && listsOn() ? listToggle('watch', meta, on) : null
+  ]).then(function () {
+    toast(on ? 'Aggiunto a «Da vedere»' : 'Tolto da «Da vedere»');
     popKeys = ['fav'];
     render();
   }, function (e) { toast(e.message); });
+}
+
+// ---------------------------------------------------------------- Liste dell'account
+// «Da vedere» e le liste personali stanno nell'account (servizio centrale), per titolo
+// TMDB: si vedono e si riempiono da ogni dispositivo e da ogni server, il proprio e
+// quelli degli amici. Un titolo si apre dal server scelto, se ce l'ha.
+var listMeta = {};               // 'movie:12' -> {k, title, year}: per scrivere nelle liste
+var LISTS = { data: null, at: 0 };
+
+function listsOn() { return CENTRAL && !!C.token; }
+function listsQ() { return C.pid ? '?profile=' + C.pid : ''; }
+
+function listMetaOf(x) {
+  if (!x || !x.tmdb || (x.kind !== 'movie' && x.kind !== 'show')) return null;
+  var m = { k: (x.kind === 'show' ? 's' : 'm') + x.tmdb, title: x.title, year: x.year || null };
+  listMeta[x.kind + ':' + x.id] = m;
+  return m;
+}
+
+function listsButton(x) {
+  if (!listsOn() || !listMetaOf(x)) return '';
+  return '<button class="btn f" data-act="lists" data-arg="' + x.kind + ':' + x.id + '" data-key="lists">' + IC.list + 'Liste</button>';
+}
+
+function listsLoad(force) {
+  if (!force && LISTS.data && Date.now() - LISTS.at < 30000) return Promise.resolve(LISTS.data);
+  return cloud('GET', '/me/lists' + listsQ()).then(function (r) {
+    LISTS.data = r.lists || [];
+    LISTS.at = Date.now();
+    return LISTS.data;
+  });
+}
+
+function listToggle(id, meta, on) {
+  return cloud('POST', '/me/lists/' + id + '/items' + listsQ(), { k: meta.k, on: !!on, title: meta.title, year: meta.year })
+    .then(function (r) { LISTS.at = 0; return r; });
+}
+
+function listHas(l, k) { return (l.items || []).some(function (i) { return i.k === k; }); }
+
+// «Liste» su una scheda: in quali liste sta il titolo, toccandone una entra o esce
+async function listsPicker(kind, id) {
+  var meta = listMeta[kind + ':' + id];
+  if (!meta) return;
+  var lists;
+  try { lists = await listsLoad(true); } catch (e) { toast(e.message); return; }
+  var opts = lists.map(function (l) {
+    var on = listHas(l, meta.k);
+    return { value: String(l.id), label: l.name, on: on, count: l.items.length };
+  });
+  opts.push({ value: 'new', label: '+ Nuova lista' });
+  openPicker('Liste di «' + meta.title + '»', opts, null, function (v) {
+    if (v === 'new') {
+      nameBox('Nuova lista', '', function (name) {
+        return cloud('POST', '/me/lists' + listsQ(), { name: name }).then(function (r) {
+          return listToggle(r.id, meta, true).then(function () { toast('Aggiunto a «' + r.name + '»'); });
+        });
+      });
+      return;
+    }
+    var l = lists.filter(function (x) { return String(x.id) === v; })[0];
+    var on = !listHas(l, meta.k);
+    var p = v === 'watch' ? setFav(kind, id, on) : listToggle(v, meta, on).then(function () {
+      toast((on ? 'Aggiunto a «' : 'Tolto da «') + l.name + '»');
+    });
+    Promise.resolve(p).catch(function (e) { toast(e.message); });
+  });
+}
+
+// Un nome da scrivere (nuova lista, rinomina): finestra con un campo
+function nameBox(title, value, onOk) {
+  modal.classList.remove('corner', 'friendsnow');
+  modalState = { options: [], onPick: function () {}, onName: onOk, returnFocus: document.activeElement };
+  modal.innerHTML = '<div class="sheet"><h3>' + esc(title) + '</h3>' +
+    '<input class="field f" id="namebox" data-key="namebox" maxlength="40" autocomplete="off" data-enter="nameok" value="' + esc(value) + '">' +
+    '<div class="actions"><button class="btn primary f" data-act="nameok" data-arg="" data-key="nameok">Salva</button>' +
+    '<button class="btn f" data-act="namecancel" data-key="namecancel">Annulla</button></div></div>';
+  modal.hidden = false;
+  var f = document.getElementById('namebox');
+  if (f) { f.focus(); f.select(); }
+}
+
+// Le chiavi delle liste che ci sono sul server scelto: {m123: {kind, id}}
+function listsHere(lists) {
+  var keys = {};
+  lists.forEach(function (l) { l.items.forEach(function (i) { keys[i.k] = 1; }); });
+  var all = Object.keys(keys);
+  if (!all.length || !C.base) return Promise.resolve({});
+  return api('/bytmdb?keys=' + all.join(',')).catch(function () { return {}; });
+}
+
+function listCard(i, here, watch, prefix) {
+  var local = here[i.k];
+  if (local) {
+    var x = { kind: local.kind, id: local.id, title: i.title || '', year: i.year, poster: i.poster, tmdb: i.tmdb,
+      fav: !!watch[i.k], nobadge: true };
+    return posterCard(x, prefix);
+  }
+  // Non c'e' su questo server: si vede lo stesso, piu' scura, e si puo' togliere o cercare altrove
+  cardData[prefix + '-k' + i.k] = i;
+  return '<button class="card poster f off" data-act="listaway" data-arg="' + esc(prefix + '-k' + i.k) + '" data-key="' + esc(prefix + '-k' + i.k) + '" aria-label="' + esc(i.title) + '">' +
+    '<div class="art" style="--h:' + hue(i.title || i.k) + '">' +
+      (i.poster ? '<img loading="lazy" decoding="async" src="' + esc(i.poster) + '" alt="" onerror="this.style.display=\'none\'">' : '<span class="ph">' + esc(i.title) + '</span>') +
+      '<span class="q offb">Non su questo server</span>' +
+    '</div>' +
+    '<div class="cap"><b>' + esc(i.title) + '</b><small>' + ([i.year || '', i.kind === 'show' ? 'Serie' : ''].filter(Boolean).join(' · ') || '&nbsp;') + '</small></div></button>';
 }
 
 async function item(id) {
@@ -5282,17 +5396,61 @@ async function sagasPage() {
     gridHtml(all, 'sagas', focusMemory[location.hash]) + '</div>';
 }
 
-// ---------------------------------------------------------------- La mia lista
+// ---------------------------------------------------------------- Da vedere e liste
+
+// Le liste dell'account: «Da vedere» e quelle personali, con i titoli di tutti i server
+async function listsPage() {
+  var lists = await listsLoad(false);
+  var here = await listsHere(lists);
+  var watch = {};
+  (lists[0] ? lists[0].items : []).forEach(function (i) { watch[i.k] = 1; });
+  var empty = lists.every(function (l) { return !l.items.length; });
+  var head = '<div class="toolbar"><h1>Le tue liste</h1>' +
+    '<button class="btn f" data-act="listnew" data-key="listnew">' + IC.plus + 'Nuova lista</button></div>';
+  var note = empty ? '<div class="empty"><p>Metti da parte film e serie per dopo: apri una scheda e premi <b>Da vedere</b>, oppure <b>Liste</b> per ' +
+    'metterli in una lista tua (es. «Natale», «Con gli amici»). Le liste seguono il tuo account su ogni dispositivo, anche con i titoli dei server dei tuoi amici.</p></div>' : '';
+  var secs = lists.map(function (l) {
+    var pre = 'l' + l.id;
+    var title = '<a class="f" href="#/lista/' + l.id + '" data-key="lt-' + l.id + '">' + esc(l.name) + '</a>';
+    if (!l.items.length) {
+      return l.id === 'watch' ? '' : '<section class="section"><h2>' + title + '<small>vuota</small></h2></section>';
+    }
+    return section(title, l.items.slice(0, 24).map(function (i) { return listCard(i, here, watch, pre); }),
+      l.items.length + (l.items.length === 1 ? ' titolo' : ' titoli'));
+  }).join('');
+  return '<div class="page">' + head + note + secs + '</div>';
+}
+
+async function listPage(id) {
+  var lists = await listsLoad(false);
+  var l = lists.filter(function (x) { return String(x.id) === id; })[0];
+  if (!l) { lists = await listsLoad(true); l = lists.filter(function (x) { return String(x.id) === id; })[0]; }
+  if (!l) return '<div class="page"><div class="empty"><p>Questa lista non c\'è più.</p>' +
+    '<div class="actions"><a class="btn primary f" href="#/mylist" data-key="to-lists">Le tue liste</a></div></div></div>';
+  var here = await listsHere([l]);
+  var watch = {};
+  (lists[0] ? lists[0].items : []).forEach(function (i) { watch[i.k] = 1; });
+  var tools = l.id === 'watch' ? '' :
+    '<button class="btn f" data-act="listrename" data-arg="' + l.id + '" data-key="lren">Rinomina</button>' +
+    '<button class="btn f" data-act="listdel" data-arg="' + l.id + '" data-key="ldel">Togli la lista</button>';
+  var n = l.items.length, off = l.items.filter(function (i) { return !here[i.k]; }).length;
+  return '<div class="page"><div class="toolbar"><h1>' + esc(l.name) + '</h1>' +
+    '<span class="count">' + n + (n === 1 ? ' titolo' : ' titoli') + (off ? ' · ' + off + ' su altri server' : '') + '</span>' + tools + '</div>' +
+    (n ? '<div class="grid">' + l.items.map(function (i) { return listCard(i, here, watch, 'l' + l.id); }).join('') + '</div>'
+       : '<div class="empty"><p>Lista vuota. Apri la scheda di un film o di una serie e premi <b>Liste</b> per aggiungerlo.</p></div>') +
+    '</div>';
+}
 
 async function myListPage() {
+  if (listsOn()) return listsPage();
   var all = await cached('/mylist');
   if (!all.length) {
-    return '<div class="page"><div class="toolbar"><h1>La mia lista</h1></div><div class="empty">' +
-      '<p>Qui trovi i film e le serie che metti da parte per dopo. Per aggiungerne uno apri la sua scheda e premi <b>La mia lista</b>' +
+    return '<div class="page"><div class="toolbar"><h1>Da vedere</h1></div><div class="empty">' +
+      '<p>Qui trovi i film e le serie che metti da parte per dopo. Per aggiungerne uno apri la sua scheda e premi <b>Da vedere</b>' +
       (TVLOOK ? ', oppure tieni premuto OK sulla locandina.' : ', oppure usa il menu della locandina.') + '</p>' +
       '<div class="actions"><a class="btn primary f" href="#/home" data-key="to-home">Torna alla Home</a></div></div></div>';
   }
-  return '<div class="page"><div class="toolbar"><h1>La mia lista</h1>' +
+  return '<div class="page"><div class="toolbar"><h1>Da vedere</h1>' +
     '<span class="count">' + all.length + (all.length === 1 ? ' titolo' : ' titoli') + '</span></div>' +
     gridHtml(all, 'mine', focusMemory[location.hash]) + '</div>';
 }
@@ -6294,7 +6452,7 @@ async function settingsArea(area) {
       ? '<div class="panel"><h2>Raccolte nel tuo account</h2>' +
         '<p>Nomi e cartelle delle tue raccolte seguono il tuo account: sugli altri PC le ritrovi già create, e le cartelle con lo stesso percorso (anche su un disco con un\'altra lettera) si collegano da sole.' +
         (elsewhere ? ' Qui ' + (elsewhere === 1 ? 'manca una cartella che sta' : 'mancano ' + elsewhere + ' cartelle che stanno') + ' su altri PC.' : '') + '</p>' +
-        '<p>Se l\'elenco online non ti torna, puoi rimetterlo uguale a quello di questo PC. Visti, punti di ripresa e La mia lista non cambiano.</p>' +
+        '<p>Se l\'elenco online non ti torna, puoi rimetterlo uguale a quello di questo PC. Visti, punti di ripresa e liste non cambiano.</p>' +
         '<div class="actions" style="margin-top:.4rem"><button class="btn danger f" data-act="pushlocal" data-key="pushlocal">Sovrascrivi l\'account con le raccolte di questo PC</button></div></div>'
       : '';
     return settingsShell('libraries', 'Raccolte',
@@ -7216,7 +7374,7 @@ function accountArea(i) {
       '<p>Sei entrato senza account perché il server non raggiungeva Internet. BunkerPlex si usa con il tuo account: entra e visti, lista e raccolte ti seguono su ogni dispositivo, ' +
       'e riprendi esattamente da dove eri:</p>' +
       '<dl class="kv"><dt>Impostazioni e chiavi</dt><dd>TMDB, sottotitoli, preferenze di visione</dd>' +
-      '<dt>Visti, ripresa e La mia lista</dt><dd>Anche quelli fatti senza Internet, appena torna la rete</dd>' +
+      '<dt>Visti, ripresa e liste</dt><dd>Anche quelli fatti senza Internet, appena torna la rete</dd>' +
       '<dt>Raccolte</dt><dd>Nomi e cartelle, ritrovate da sole sugli altri PC</dd>' +
       '<dt>Amici</dt><dd>La condivisione delle raccolte con gli amici</dd></dl>' +
       '<p class="kvnote">Quello che hai già qui non si perde: si unisce a quello dell\'account, e per ogni voce vince la modifica più recente.</p>' +
@@ -7241,7 +7399,7 @@ function accountArea(i) {
   // nome; Amministrazione sta nella Panoramica: qui solo quello che si fa con l'account
   return settingsShell('account', 'Account', '', who + relogin + watchersPanel(u) + tvlink +
     '<div class="panel"><h2>Accesso</h2>' +
-      '<p class="kvnote">Ogni dispositivo (browser, telefono, TV) entra con la sua password. Chiavi, preferenze, visti, La mia lista e raccolte ti seguono su ogni PC.</p>' +
+      '<p class="kvnote">Ogni dispositivo (browser, telefono, TV) entra con la sua password. Chiavi, preferenze, visti, liste e raccolte ti seguono su ogni PC.</p>' +
       '<div class="actions">' +
         (TVLOGIN || !u.online ? '' : '<a class="btn f" href="#/password" data-key="pwchange">Cambia password</a>') +
       '</div>' + emailPanel(u) + googlePanel(u) + bioPanel() + (u.linked && !TVLOGIN ? secBox() : '') +
@@ -9446,8 +9604,9 @@ function openPicker(title, options, current, onPick) {
   modal.classList.remove('corner', 'friendsnow');
   modalState = { options: options, onPick: onPick, returnFocus: document.activeElement };
   modal.innerHTML = '<div class="sheet"><h3>' + esc(title) + '</h3><div class="opts">' + options.map(function (o, i) {
-    return '<button class="opt f' + (o.value === current ? ' sel' : '') + '" data-act="opt" data-arg="' + i + '">' +
-      (o.value === current ? '<span class="mark">' + IC.check + '</span>' : '') + esc(o.label) +
+    var sel = o.value === current || !!o.on;
+    return '<button class="opt f' + (sel ? ' sel' : '') + '" data-act="opt" data-arg="' + i + '">' +
+      (sel ? '<span class="mark">' + IC.check + '</span>' : '') + esc(o.label) +
       (o.count !== undefined ? '<small>' + o.count + '</small>' : '') + '</button>';
   }).join('') + '</div></div>';
   modal.hidden = false;
@@ -9501,7 +9660,9 @@ function openCardMenu(key) {
   });
   if (resume) add('Segna come non visto (togli da Continua a guardare)', function () { actions.unseen(String(x.id)); });
   if (!isEp && !x.friend) {
-    add(x.fav ? 'Togli dalla mia lista' : 'Aggiungi alla mia lista', function () { setFav(x.kind, x.id, !x.fav); });
+    listMetaOf(x);
+    add(x.fav ? 'Togli da «Da vedere»' : 'Aggiungi a «Da vedere»', function () { setFav(x.kind, x.id, !x.fav); });
+    if (listsOn() && listMetaOf(x)) add('Aggiungi a una lista…', function () { listsPicker(x.kind, x.id); });
   }
   if (!isEp && !x.friend) {       // la scheda di un titolo di un amico la cura lui
     add('Correggi scheda (titolo sbagliato)', function () {
@@ -10606,7 +10767,7 @@ var actions = {
       ? ' Dall\'account (e dagli altri PC) ' + (away + onlyAway === 1 ? 'esce ' : 'escono ') + [away ? (away === 1 ? 'una cartella che qui non c\'è' : away + ' cartelle che qui non ci sono') : '',
           onlyAway ? (onlyAway === 1 ? 'una raccolta che qui non ha cartelle' : onlyAway + ' raccolte che qui non hanno cartelle') : ''].filter(Boolean).join(' e ') + '.'
       : ' Adesso l\'account e questo PC hanno già le stesse raccolte.';
-    confirmBox('Le raccolte del tuo account diventano quelle di questo PC.' + what + ' Visti, punti di ripresa e La mia lista non cambiano.',
+    confirmBox('Le raccolte del tuo account diventano quelle di questo PC.' + what + ' Visti, punti di ripresa e liste non cambiano.',
       'Sì, sovrascrivi l\'account', function () {
         post('/libraries/push-local').then(function () {
           return libsChanged('Fatto: l\'account ha le raccolte di questo PC').then(render);
@@ -11044,6 +11205,55 @@ var actions = {
   fav: function (arg) {
     var parts = arg.split(':');
     setFav(parts[0], parts[1], parts[2] === '1');
+  },
+  lists: function (arg) {
+    var parts = arg.split(':');
+    listsPicker(parts[0], parts[1]);
+  },
+  nameok: function () {
+    var st = modalState, f = document.getElementById('namebox');
+    if (!st || !st.onName || !f) return;
+    var v = f.value.replace(/\s+/g, ' ').trim();
+    if (!v) { toast('Scrivi un nome'); return; }
+    closeModal();
+    Promise.resolve(st.onName(v)).then(function () { render(); }, function (e) { toast(e.message); });
+  },
+  namecancel: function () { closeModal(); },
+  listnew: function () {
+    nameBox('Nuova lista', '', function (name) {
+      return cloud('POST', '/me/lists' + listsQ(), { name: name }).then(function (r) {
+        LISTS.at = 0;
+        location.hash = '#/lista/' + r.id;
+      });
+    });
+  },
+  listrename: function (arg) {
+    var l = (LISTS.data || []).filter(function (x) { return String(x.id) === arg; })[0];
+    nameBox('Rinomina la lista', l ? l.name : '', function (name) {
+      return cloud('PUT', '/me/lists/' + arg + listsQ(), { name: name }).then(function () { LISTS.at = 0; });
+    });
+  },
+  listdel: function (arg) {
+    var l = (LISTS.data || []).filter(function (x) { return String(x.id) === arg; })[0];
+    confirmBox('Togliere la lista «' + (l ? l.name : '') + '»? I titoli restano dove sono.', 'Togli la lista', function () {
+      cloud('DELETE', '/me/lists/' + arg + listsQ()).then(function () {
+        LISTS.at = 0;
+        location.hash = '#/mylist';
+      }, function (e) { toast(e.message); });
+    });
+  },
+  listaway: function (key) {
+    var i = cardData[key];
+    if (!i) return;
+    var listId = String(key).split('-')[0].slice(1) || 'watch';
+    openPicker('«' + i.title + '» non è su questo server', [
+      { value: 'srv', label: 'Scegli un altro server' },
+      { value: 'rm', label: 'Togli dalla lista' },
+      { value: 'no', label: 'Chiudi' }
+    ], 'srv', function (v) {
+      if (v === 'srv') location.hash = '#/server';
+      if (v === 'rm') listToggle(listId, i, false).then(function () { toast('Tolto dalla lista'); render(); }, function (e) { toast(e.message); });
+    });
   },
   showwatched: function (arg) {
     var parts = arg.split(':');
@@ -11801,6 +12011,7 @@ var routes = [
   [/^#\/search$/, search],
   [/^#\/sagas$/, sagasPage],
   [/^#\/mylist$/, myListPage],
+  [/^#\/lista\/(watch|\d+)$/, listPage],
   [/^#\/saga\/(\d+)$/, sagaPage],
   [/^#\/settings$/, settings],
   [/^#\/newlib$/, newLibPage],
@@ -11928,7 +12139,7 @@ async function gate() {
 
 // ---------------------------------------------------------------- Profili dell'account
 // Come Netflix: un account ha fino a 6 profili (il principale, id 0, e fino a 5 aggiunti),
-// ognuno con visti, ripresa e La mia lista suoi, avatar, colore, PIN facoltativo e
+// ognuno con visti, ripresa e liste suoi, avatar, colore, PIN facoltativo e
 // «bambini» (solo le raccolte per bambini, niente impostazioni). Con l'account i profili
 // stanno nel servizio account e sono gli stessi su ogni server, TV e telefono (stessi id).
 // Si sceglie in «Chi guarda?», sempre dopo essere entrati con l'account: nella PWA
@@ -12228,7 +12439,7 @@ function watchersPanel(u) {
   }).join('');
   var linked = (CENTRAL && C.profiles) || u.linked;
   return '<div class="panel"><h2>Profili</h2>' +
-    '<p>Chi usa il tuo account può avere il suo profilo, con visti, ripresa e La mia lista suoi, un PIN e, per i più piccoli, solo le raccolte per bambini. ' +
+    '<p>Chi usa il tuo account può avere il suo profilo, con visti, ripresa e liste suoi, un PIN e, per i più piccoli, solo le raccolte per bambini. ' +
     (linked ? 'I profili sono dell\'account: valgono su ogni server, TV e telefono.' : 'Senza account restano su questo PC.') + '</p>' +
     '<div class="pminis">' + faces + '</div>' +
     '<div class="actions"><a class="btn primary f" href="#/profili" data-key="pmanage">Gestisci profili</a>' +
@@ -12508,7 +12719,7 @@ function skeleton(h) {
       [0, 1, 2].map(function () { return '<section class="section"><h2><i class="skel line"></i></h2><div class="row">' + boxes(8, 'poster') + '</div></section>'; }).join('') +
       '</div></div>';
   }
-  if (/^#\/(lib\/|sagas|mylist|search)/.test(h)) {
+  if (/^#\/(lib\/|sagas|mylist|lista\/|search)/.test(h)) {
     return '<div class="page"><div class="toolbar"><i class="skel title"></i></div><div class="grid">' + boxes(18, 'poster') + '</div></div>';
   }
   if (/^#\/(show|item|saga)\//.test(h)) {

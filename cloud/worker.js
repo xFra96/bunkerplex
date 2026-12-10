@@ -932,8 +932,11 @@ async function profileRoutes(request, env, url, path, method, user) {
     const id = Number(pm[1]);
     if (id === 0) fail(400, 'Il profilo principale è l\'account: non si toglie');
     const row = await profileRow(env, user, id);
+    await ensureLists(env);
     await env.DB.batch([
       env.DB.prepare('DELETE FROM pstate WHERE user_id = ? AND pid = ?').bind(user.id, row.id),
+      env.DB.prepare('DELETE FROM list_items WHERE list_id IN (SELECT id FROM lists WHERE user_id = ? AND pid = ?)').bind(user.id, row.id),
+      env.DB.prepare('DELETE FROM lists WHERE user_id = ? AND pid = ?').bind(user.id, row.id),
       env.DB.prepare('DELETE FROM profiles WHERE id = ?').bind(row.id)
     ]);
     return json({ ok: true, profiles: await profilesOf(env, user) });
@@ -1003,6 +1006,180 @@ async function stateProfile(env, user, url) {
   if (!Number.isInteger(id) || id < 0) fail(400, 'Profilo non valido');
   if (id) await profileRow(env, user, id);
   return id;
+}
+
+// ---- Liste: «Da vedere» e le liste personali dell'account (o del profilo, ?profile=).
+// Si fanno con i titoli TMDB (m<id> film, s<id> serie), quindi valgono su ogni server:
+// il proprio e quelli degli amici. «Da vedere» (id 'watch') e' fav dei visti, cosi' i
+// server la ricevono con la sincronizzazione di sempre; le altre stanno in lists.
+const MAX_LISTS = 50;
+const MAX_LIST_ITEMS = 1000;
+const LIST_KEY = /^[ms]\d{1,9}$/;
+
+let listTables = false;
+async function ensureLists(env) {
+  if (listTables) return;
+  await ensureProfiles(env);
+  await env.DB.batch([
+    env.DB.prepare('CREATE TABLE IF NOT EXISTS lists(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, pid INTEGER NOT NULL DEFAULT 0, ' +
+      'name TEXT NOT NULL, created REAL NOT NULL, updated REAL NOT NULL)'),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS lists_user ON lists(user_id, pid)'),
+    env.DB.prepare('CREATE TABLE IF NOT EXISTS list_items(list_id INTEGER NOT NULL, k TEXT NOT NULL, added REAL NOT NULL, PRIMARY KEY(list_id, k))'),
+    env.DB.prepare('CREATE TABLE IF NOT EXISTS titles(k TEXT PRIMARY KEY, title TEXT, year INTEGER, poster TEXT, t REAL NOT NULL)')
+  ]);
+  listTables = true;
+}
+
+function listName(v) {
+  const n = String(v || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+  if (!n) fail(400, 'Dai un nome alla lista');
+  return n;
+}
+
+// Titolo e locandina: da TMDB con la chiave comune, una volta sola per titolo.
+// hint: quello che sa gia' chi aggiunge (titolo e anno), se TMDB non risponde.
+async function tmdbTitle(env, k) {
+  const key = String(env.TMDB_KEY || '');
+  if (!/^[0-9a-f]{32}$/.test(key)) return null;
+  const kind = k[0] === 's' ? 'tv' : 'movie';
+  try {
+    const r = await fetch('https://api.themoviedb.org/3/' + kind + '/' + k.slice(1) + '?language=it-IT&api_key=' + key);
+    if (!r.ok) return null;
+    const d = await r.json();
+    const date = String(d.release_date || d.first_air_date || '');
+    return { title: String(d.title || d.name || '').slice(0, 200), year: Number(date.slice(0, 4)) || null,
+      poster: d.poster_path ? String(d.poster_path).slice(0, 100) : null };
+  } catch (e) {
+    return null;
+  }
+}
+
+async function titlesFor(env, keys, hints) {
+  const out = {};
+  for (let i = 0; i < keys.length; i += 80) {
+    const part = keys.slice(i, i + 80);
+    const rows = await env.DB.prepare('SELECT * FROM titles WHERE k IN (' + part.map(() => '?').join(',') + ')').bind(...part).all();
+    for (const r of rows.results) out[r.k] = r;
+  }
+  // Quelli che mancano (o senza locandina da piu' di un giorno): pochi alla volta
+  const todo = keys.filter((k) => !out[k] || (!out[k].poster && now() - out[k].t > 86400)).slice(0, 12);
+  const found = await Promise.all(todo.map((k) => tmdbTitle(env, k)));
+  const stmts = [];
+  todo.forEach((k, i) => {
+    const h = (hints && hints[k]) || {};
+    const d = found[i] || { title: (out[k] && out[k].title) || String(h.title || '').slice(0, 200) || null,
+      year: (out[k] && out[k].year) || Number(h.year) || null, poster: (out[k] && out[k].poster) || null };
+    if (!d.title) return;
+    out[k] = { k, ...d, t: now() };
+    stmts.push(env.DB.prepare('INSERT INTO titles(k, title, year, poster, t) VALUES(?,?,?,?,?) ' +
+      'ON CONFLICT(k) DO UPDATE SET title = excluded.title, year = excluded.year, poster = excluded.poster, t = excluded.t')
+      .bind(k, d.title, d.year, d.poster, now()));
+  });
+  if (stmts.length) await env.DB.batch(stmts);
+  return out;
+}
+
+function listItemJson(k, added, meta) {
+  const m = meta[k] || {};
+  return { k, kind: k[0] === 's' ? 'show' : 'movie', tmdb: Number(k.slice(1)), title: m.title || '', year: m.year || null,
+    poster: m.poster ? 'https://image.tmdb.org/t/p/w342' + m.poster : null, added };
+}
+
+async function listRow(env, user, pid, id) {
+  const r = await env.DB.prepare('SELECT * FROM lists WHERE id = ? AND user_id = ? AND pid = ?').bind(id, user.id, pid).first();
+  if (!r) fail(404, 'Lista non trovata');
+  return r;
+}
+
+async function watchKeys(env, user, pid) {
+  const rows = pid
+    ? await env.DB.prepare("SELECT k, fav FROM pstate WHERE user_id = ? AND pid = ? AND fav > 0 AND (k LIKE 'm%' OR k LIKE 's%') " +
+      'ORDER BY fav DESC LIMIT ' + MAX_LIST_ITEMS).bind(user.id, pid).all()
+    : await env.DB.prepare("SELECT k, fav FROM state WHERE user_id = ? AND fav > 0 AND (k LIKE 'm%' OR k LIKE 's%') " +
+      'ORDER BY fav DESC LIMIT ' + MAX_LIST_ITEMS).bind(user.id).all();
+  return rows.results.map((r) => [r.k, r.fav]);
+}
+
+// Solo fav: visto, ripresa e il resto restano come sono
+async function setWatch(env, user, pid, k, on) {
+  const fav = on ? now() : 0, rev = Date.now();
+  if (pid) {
+    await env.DB.prepare('INSERT INTO pstate(user_id, pid, k, pos, w, fav, lp, t, rev) VALUES(?,?,?,0,0,?,0,?,?) ' +
+      'ON CONFLICT(user_id, pid, k) DO UPDATE SET fav = excluded.fav, t = excluded.t, rev = excluded.rev')
+      .bind(user.id, pid, k, fav, now(), rev).run();
+  } else {
+    await env.DB.prepare('INSERT INTO state(user_id, k, pos, w, fav, lp, t, rev) VALUES(?,?,0,0,?,0,?,?) ' +
+      'ON CONFLICT(user_id, k) DO UPDATE SET fav = excluded.fav, t = excluded.t, rev = excluded.rev')
+      .bind(user.id, k, fav, now(), rev).run();
+  }
+}
+
+async function listRoutes(request, env, url, path, method, user) {
+  if (path !== '/me/lists' && !path.startsWith('/me/lists/')) return null;
+  await ensureLists(env);
+  const pid = await stateProfile(env, user, url);
+
+  // Tutte le liste, con i loro titoli (dal piu' recente)
+  if (path === '/me/lists' && method === 'GET') {
+    const watch = await watchKeys(env, user, pid);
+    const lists = (await env.DB.prepare('SELECT * FROM lists WHERE user_id = ? AND pid = ? ORDER BY updated DESC')
+      .bind(user.id, pid).all()).results;
+    const items = lists.length ? (await env.DB.prepare('SELECT list_id, k, added FROM list_items WHERE list_id IN (' +
+      lists.map(() => '?').join(',') + ') ORDER BY added DESC').bind(...lists.map((l) => l.id)).all()).results : [];
+    const keys = [...new Set([...watch.map((w) => w[0]), ...items.map((i) => i.k)])];
+    const meta = await titlesFor(env, keys);
+    const out = [{ id: 'watch', name: 'Da vedere', items: watch.map(([k, fav]) => listItemJson(k, fav, meta)) }];
+    for (const l of lists) {
+      out.push({ id: l.id, name: l.name, items: items.filter((i) => i.list_id === l.id).map((i) => listItemJson(i.k, i.added, meta)) });
+    }
+    return json({ lists: out });
+  }
+  if (path === '/me/lists' && method === 'POST') {
+    const name = listName((await body(request)).name);
+    const n = await env.DB.prepare('SELECT COUNT(*) n FROM lists WHERE user_id = ? AND pid = ?').bind(user.id, pid).first('n');
+    if (n >= MAX_LISTS) fail(400, 'Hai già ' + MAX_LISTS + ' liste: togline una prima di crearne un\'altra');
+    const r = await env.DB.prepare('INSERT INTO lists(user_id, pid, name, created, updated) VALUES(?,?,?,?,?)')
+      .bind(user.id, pid, name, now(), now()).run();
+    return json({ ok: true, id: r.meta.last_row_id, name });
+  }
+
+  const m = /^\/me\/lists\/(watch|\d{1,12})(\/items)?$/.exec(path);
+  if (!m) fail(404, 'Non trovato');
+  const watch = m[1] === 'watch';
+  const row = watch ? null : await listRow(env, user, pid, Number(m[1]));
+  if (!m[2]) {
+    if (watch) fail(400, '«Da vedere» non si rinomina e non si toglie');
+    if (method === 'PUT') {
+      const name = listName((await body(request)).name);
+      await env.DB.prepare('UPDATE lists SET name = ?, updated = ? WHERE id = ?').bind(name, now(), row.id).run();
+      return json({ ok: true });
+    }
+    if (method === 'DELETE') {
+      await env.DB.batch([env.DB.prepare('DELETE FROM list_items WHERE list_id = ?').bind(row.id),
+        env.DB.prepare('DELETE FROM lists WHERE id = ?').bind(row.id)]);
+      return json({ ok: true });
+    }
+    fail(405, 'Metodo non permesso');
+  }
+  // Un titolo dentro o fuori: {k, on, title?, year?}
+  if (method !== 'POST') fail(405, 'Metodo non permesso');
+  const b = await body(request);
+  const k = String(b.k || '');
+  if (!LIST_KEY.test(k)) fail(400, 'Titolo non valido');
+  if (b.on) await titlesFor(env, [k], { [k]: { title: b.title, year: b.year } });
+  if (watch) {
+    await setWatch(env, user, pid, k, !!b.on);
+    return json({ ok: true });
+  }
+  if (b.on) {
+    const n = await env.DB.prepare('SELECT COUNT(*) n FROM list_items WHERE list_id = ?').bind(row.id).first('n');
+    if (n >= MAX_LIST_ITEMS) fail(400, 'Questa lista è piena');
+    await env.DB.prepare('INSERT OR IGNORE INTO list_items(list_id, k, added) VALUES(?,?,?)').bind(row.id, k, now()).run();
+  } else {
+    await env.DB.prepare('DELETE FROM list_items WHERE list_id = ? AND k = ?').bind(row.id, k).run();
+  }
+  await env.DB.prepare('UPDATE lists SET updated = ? WHERE id = ?').bind(now(), row.id).run();
+  return json({ ok: true });
 }
 
 // ---- Collegamento di un server all'account (come plex.tv/claim)
@@ -3992,6 +4169,9 @@ async function route(request, env) {
     return json(await stateWrite(env, user.id, await stateProfile(env, user, url), b.rows));
   }
 
+  const lr = await listRoutes(request, env, url, path, method, user);
+  if (lr) return lr;
+
   // ---- Amici: amicizie tra account, la rubrica dei server, i biglietti d'ingresso.
   // Un'amicizia nasce come richiesta (a -> b, 'pending') e diventa 'ok' quando b accetta.
   // Ogni server che condivide pubblica qui il suo indirizzo e l'impronta del suo
@@ -4424,6 +4604,7 @@ async function route(request, env) {
         await ensureActivate(env);
         await ensureMagic(env);
         await ensureProfiles(env);
+        await ensureLists(env);
         await ensureClaims(env);
         await ensureStats(env);
         for (const c of (await env.DB.prepare('SELECT sid FROM server_creds WHERE owner_id = ?').bind(id).all()).results) {
@@ -4440,6 +4621,8 @@ async function route(request, env) {
           env.DB.prepare('DELETE FROM state WHERE user_id = ?').bind(id),
           env.DB.prepare('DELETE FROM pstate WHERE user_id = ?').bind(id),
           env.DB.prepare('DELETE FROM watch_log WHERE user_id = ?').bind(id),
+          env.DB.prepare('DELETE FROM list_items WHERE list_id IN (SELECT id FROM lists WHERE user_id = ?)').bind(id),
+          env.DB.prepare('DELETE FROM lists WHERE user_id = ?').bind(id),
           env.DB.prepare('DELETE FROM profiles WHERE user_id = ?').bind(id),
           env.DB.prepare('DELETE FROM claims WHERE user_id = ?').bind(id),
           env.DB.prepare('DELETE FROM friends WHERE a = ? OR b = ?').bind(id, id),

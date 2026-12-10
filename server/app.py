@@ -2516,6 +2516,8 @@ def item_json(r, show=None):
     d["poster"] = img_url(r["poster"]) if r["kind"] == "movie" else None
     d["backdrop"] = img_url(r["backdrop"])
     d["matched"] = bool(r["tmdb_id"])
+    # Il titolo TMDB dei film: per le liste dell'account, uguali su ogni server
+    d["tmdb"] = r["tmdb_id"] if r["kind"] == "movie" and r["tmdb_id"] else None
     d["imdb"] = (r["imdb_id"] if "imdb_id" in r.keys() else None) or None
     d["imdb_rating"] = (r["imdb_rating"] if "imdb_rating" in r.keys() else None) or None
     d["frc"] = frc_json(r)
@@ -2548,6 +2550,7 @@ def show_json(con, r):
     d["poster"] = img_url(r["poster"])
     d["backdrop"] = img_url(r["backdrop"])
     d["matched"] = bool(r["tmdb_id"])
+    d["tmdb"] = r["tmdb_id"] or None
     c = con.execute(
         "SELECT COUNT(*) n, SUM(watched) w, MIN(id) first, MAX(added_at) latest, "
         "COUNT(DISTINCT season) s, MAX(width) width, MAX(height) height "
@@ -7370,6 +7373,31 @@ def mylist():
     con = db()
     try:
         return my_list(con)
+    finally:
+        con.close()
+
+
+@app.get("/api/bytmdb")
+def by_tmdb(keys: str = ""):
+    """I titoli delle liste dell'account che ci sono su questo server.
+    keys: m<tmdb> film, s<tmdb> serie, separati da virgole. Risposta: {chiave: {kind, id}}."""
+    movies, shows = [], []
+    for k in keys.split(",")[:1000]:
+        k = k.strip()
+        if len(k) > 1 and k[1:].isdigit():
+            (movies if k[0] == "m" else shows if k[0] == "s" else []).append(int(k[1:]))
+    out = {}
+    con = db()
+    try:
+        for part in chunks(movies, 400):
+            for r in con.execute("SELECT tmdb_id, MIN(id) id FROM items WHERE kind='movie' AND tmdb_id IN (%s) "
+                                 "GROUP BY tmdb_id" % ",".join("?" * len(part)), part):
+                out[f"m{r['tmdb_id']}"] = {"kind": "movie", "id": r["id"]}
+        for part in chunks(shows, 400):
+            for r in con.execute("SELECT tmdb_id, MIN(id) id FROM shows WHERE tmdb_id IN (%s) "
+                                 "GROUP BY tmdb_id" % ",".join("?" * len(part)), part):
+                out[f"s{r['tmdb_id']}"] = {"kind": "show", "id": r["id"]}
+        return out
     finally:
         con.close()
 
