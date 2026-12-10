@@ -4198,6 +4198,7 @@ async function item(id) {
           (resume ? 'Riprendi da ' + fmtTime(x.position) : 'Riproduci') + '</button>' +
         (resume ? '<button class="btn f" data-act="playstart" data-arg="' + x.id + '" data-key="restart">Dall\'inizio</button>' : '') +
         (x.friend || x.offline ? '' : castBtn(x.id)) +
+        partyBtn(x) +
         (isEp || x.friend ? '' : favButton(x)) +
         '<button class="btn f" data-act="watched" data-arg="' + x.id + ':' + (x.watched ? 0 : 1) + '" data-key="watched">' +
           (x.watched ? 'Segna come da vedere' : 'Segna come visto') + '</button>' +
@@ -5163,6 +5164,121 @@ async function acctLoad(c) {
   play(c.item, false, c.at);
 }
 
+// ---------------------------------------------------------------- Guardare insieme
+// Con un amico, a distanza: ognuno guarda dal suo dispositivo, play, pausa, salti ed
+// episodio dopo valgono per tutti. Passa dall'account (vedi /party nel servizio), quindi
+// va ovunque e anche senza un server proprio. Il video lo legge ognuno dal server del titolo.
+var party = null;          // { code, me, ver, item, sid, names }
+try { party = JSON.parse(sessionStorage.getItem('bpParty')) || null; } catch (e) { party = null; }
+function partySave() {
+  try { if (party) sessionStorage.setItem('bpParty', JSON.stringify(party)); else sessionStorage.removeItem('bpParty'); } catch (e) { /* niente */ }
+}
+function partyOk() { return CENTRAL && !!C.token && !!C.user && !!C.sid; }
+function partyBtn(x) {
+  return partyOk() && x && !x.friend && !x.offline
+    ? '<button class="btn f" data-act="together" data-arg="' + x.id + '" data-key="together">' + ICON_FRIENDS + 'Guarda insieme</button>' : '';
+}
+function partyEnd(msg) {
+  if (!party) return;
+  var code = party.code;
+  party = null;
+  partySave();
+  cloud('POST', '/party/' + code + '/leave', {}).catch(function () {});
+  if (msg) toast(msg);
+}
+// Il player nativo dell'app Android e' uscito dalla visione insieme
+window.fpPartyEnd = function () { party = null; partySave(); };
+// Dalla scheda: scegli l'amico, si apre la sala e parte il video (l'amico lo raggiunge)
+async function partyStart(id) {
+  if (!partyOk()) return;
+  var x;
+  try {
+    var r = await Promise.all([cloud('GET', '/party/friends?sid=' + encodeURIComponent(C.sid)), api('/play/' + id)]);
+    x = r[1];
+    var friends = r[0].friends || [];
+    if (!friends.length) {
+      openPicker('Nessun amico può vedere questo titolo', [{ value: 'ok', label: 'OK' }], 'ok', function () {});
+      var h = modal.querySelector('.sheet h3');
+      if (h) h.insertAdjacentHTML('afterend', '<p class="fine">Per guardare insieme l\'amico deve essere amico tuo e di chi ha il server. Aggiungilo da Amici.</p>');
+      return;
+    }
+    openPicker('Guarda insieme a…', friends.map(function (f) { return { value: String(f.id), label: f.name }; }), null, function (v) {
+      var pick = friends.filter(function (f) { return String(f.id) === v; })[0];
+      var at = x.start > 0 ? x.start : 0;
+      cloud('POST', '/party', { sid: C.sid, item: x.id, title: x.title, subtitle: x.subtitle || '', pos: at, invite: [pick.id] }).then(function (room) {
+        party = { code: room.code, me: C.user.id, ver: room.ver, item: room.item, sid: room.sid, names: [] };
+        partySave();
+        toast('Invito mandato a ' + pick.name + ': quando entra guardate insieme');
+        play.at = 0;
+        play(x.id, false, at, true);
+      }).catch(function (e) { toast(e.message); });
+    });
+  } catch (e) { toast(e.message); }
+}
+// Entra in una sala (invito o codice): apre il server del titolo e il video al punto giusto
+async function partyJoin(code) {
+  var room;
+  try { room = await cloud('POST', '/party/' + code + '/join', {}); } catch (e) { toast(e.message); return; }
+  if (room.sid !== C.sid || !C.base) {
+    var s = (await cServers(true).catch(function () { return []; })).filter(function (x) { return x.sid === room.sid; })[0];
+    if (!s) { toast('Il server di questo titolo non è tra quelli che vedi'); return; }
+    try {
+      cDrop();
+      await cOpen(s);
+      C.sid = s.sid; C.owner = s.owner.id; C.name = s.name || 'PC'; C.role = s.role; C.error = '';
+      cSave();
+    } catch (e) { cDrop(); toast((s.name || 'Il server') + ': ' + e.message); render(); return; }
+    location.replace('#/home');
+    await render();
+  }
+  party = { code: room.code, me: C.user.id, ver: room.ver, item: room.item, sid: room.sid, names: [] };
+  partySave();
+  toast('Guardi insieme a ' + room.members.filter(function (m) { return !m.me; }).map(function (m) { return m.name; }).join(', '));
+  play.at = 0;
+  play(room.item, false, room.pos, true);
+}
+// Gli inviti arrivano qui (e come notifica): una finestra per ognuno
+var partySeen = {};
+function partyInvites() {
+  clearTimeout(partyInvites.t);
+  partyInvites.t = setTimeout(partyInvites, 20000);
+  if (!CENTRAL || !C.token || !C.user || player || document.visibilityState !== 'visible' || !modal.hidden) return;
+  cloud('GET', '/party/invites').then(function (r) {
+    var inv = (r.invites || []).filter(function (i) { return !partySeen[i.code] && (!party || party.code !== i.code); })[0];
+    if (!inv || player || !modal.hidden) return;
+    partySeen[inv.code] = 1;
+    openPicker(inv.from.name + ' ti invita a guardare insieme', [
+      { value: 'yes', label: 'Unisciti · ' + inv.title + (inv.subtitle ? ' · ' + inv.subtitle : '') },
+      { value: 'no', label: 'No, grazie' }], 'yes', function (v) {
+      if (v === 'yes') partyJoin(inv.code);
+      else cloud('POST', '/party/' + inv.code + '/decline', {}).catch(function () {});
+    });
+  }).catch(function () {});
+}
+setTimeout(partyInvites, 4000);
+document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') setTimeout(partyInvites, 800); });
+// Un comando di qui: vale per tutti
+function partyAct(b) {
+  if (!party) return;
+  party.actAt = Date.now();
+  cloud('POST', '/party/' + party.code + '/act', b).then(function (r) {
+    if (party && r.ver > party.ver) { party.ver = r.ver; party.item = r.item; partySave(); }
+  }).catch(function (e) { if (e.status === 403 || e.status === 404) partyEnd(); });
+}
+function partyVerb(r) {
+  return r.act === 'pause' ? 'ha messo in pausa' : r.act === 'play' ? 'ha fatto ripartire'
+    : r.act === 'seek' ? 'è andato a ' + fmtTime(r.pos) : r.act === 'item' ? 'è passato a ' + r.title + (r.subtitle ? ' · ' + r.subtitle : '') : '';
+}
+// Chi entra e chi esce
+function partyPeople(r) {
+  var names = r.members.filter(function (m) { return !m.me; }).map(function (m) { return m.name; });
+  var old = party.names || [];
+  names.forEach(function (n) { if (old.indexOf(n) < 0) toast(n + ' guarda con te'); });
+  old.forEach(function (n) { if (names.indexOf(n) < 0) toast(n + ' ha smesso di guardare'); });
+  party.names = names;
+  return names;
+}
+
 // Episodi tra cui pescare quello a caso: tutte le stagioni tranne gli speciali
 // (se la serie ha solo quelli, valgono loro) e niente episodi su dischi scollegati
 function shuffleEps(s) {
@@ -5244,6 +5360,7 @@ async function show(id) {
         (up ? '<button class="btn primary f" data-act="play" data-arg="' + up.id + '" data-key="play">' + IC.play +
           (up.position > 20 ? 'Riprendi' : 'Riproduci') + ' S' + up.season + ' · E' + up.episode + '</button>' : '') +
         (up && !s.friend && !up.offline ? castBtn(up.id) : '') +
+        (up && !s.friend ? partyBtn(up) : '') +
         (up && up.position > 20 && !up.watched ? '<button class="btn f" data-act="unseen" data-arg="' + up.id + '" data-key="unseen">' +
           IC.undo + 'Segna S' + up.season + ' · E' + up.episode + ' come non visto</button>' : '') +
         (shuffleEps(s).length > 1 ? '<button class="btn f" data-act="randomep" data-arg="' + s.id + '" data-key="randomep">' + IC.shuffle +
@@ -7718,7 +7835,9 @@ async function browsePage(id) {
 
 // ---------------------------------------------------------------- Riproduzione
 
-async function play(id, fromStart, at) {
+async function play(id, fromStart, at, viaParty) {
+  // Un altro titolo, scelto qui: si esce dalla visione insieme
+  if (party && !viaParty && String(id) !== String(party.item)) partyEnd('Hai lasciato la visione insieme');
   // Collegato a una TV (icona in alto): il video parte li' e qui si apre il telecomando
   if (castOn()) { castSend(id, fromStart ? 0 : (at > 0 ? at : null)); return; }
   // Un OK ripetuto mentre il video si prepara non apre un secondo player
@@ -7743,6 +7862,11 @@ async function play(id, fromStart, at) {
     if (acctTvOk()) { p.cast_cloud = new URL('/cast/tv', location.href).href; p.cast_auth = 'Bearer ' + C.token; p.cast_sid = C.sid; }
   }
   p.can_cast = canCast() && !p.friend;      // «Trasmetti» nel player del telefono
+  // Guardare insieme: il player nativo parla da se' con la sala
+  if (party && String(p.id) === String(party.item)) {
+    p.party = { url: new URL('/party/' + party.code, location.href).href, auth: 'Bearer ' + C.token, me: party.me, ver: party.ver };
+    p.can_cast = false;
+  }
   // Online: qualita' adattiva nel player nativo (elenco HLS a piu' qualita', vedi abrOk)
   p.abr_on = !!p.abr && !p.friend && hereReach() === 'net';
   if (APP) {
@@ -8442,6 +8566,7 @@ function startPlayer(p) {
   // premere, altrimenti ogni pressione farebbe ripartire la conversione sul PC.
   function seekTo(t) {
     t = Math.max(0, Math.min(t, Math.max(0, dur() - 3)));
+    if (st.party && !st.partyQuiet) partyAct({ act: 'seek', pos: t });
     clearTimeout(st.seekTimer);
     if (!st.transcoding) { load(t); showTime(); checkMarks(t); return; }
     st.pending = t;
@@ -8604,6 +8729,11 @@ function startPlayer(p) {
 
   function openNext(id) {
     return api('/play/' + id).then(function (n) {
+      // Insieme: l'episodio dopo vale per tutti
+      if (st.party && party && party.code === st.party) {
+        party.item = n.id; partySave();
+        partyAct({ act: 'item', item: n.id, title: n.title, subtitle: n.subtitle || '', pos: 0 });
+      }
       n.start = 0; cache.pendingPlay = n; location.replace('#/play/' + n.id);
     });
   }
@@ -8915,6 +9045,7 @@ function startPlayer(p) {
     else if (name === 'toggle') {
       if (st.fatal) { st.fatal = false; st.recov = 0; st.loaded = false; load(st.at); flash(IC.play); }
       else if (v.paused) { st.lastMove = Date.now(); v.play(); flash(IC.play); } else { v.pause(); flash(IC.pause); }
+      if (st.party) partyAct({ act: v.paused ? 'pause' : 'play', pos: pos() });
     }
     else if (name === 'back') skip(-1);
     else if (name === 'fwd') skip(1);
@@ -9294,6 +9425,64 @@ function startPlayer(p) {
       }
     }
   }
+  // Guardare insieme: ogni secondo e mezzo si dice alla sala dove si e', e ci si allinea
+  // a lei (comandi degli altri, ritardi oltre 3 secondi, episodio cambiato)
+  if (party && String(party.item) === String(p.id)) {
+    st.party = party.code;
+    var pill = document.createElement('span');
+    pill.className = 'pparty';
+    pill.hidden = true;
+    root.querySelector('.top').insertBefore(pill, endsEl);
+    var fixAt = Date.now();
+    var quietSeek = function (t) { st.partyQuiet = true; seekTo(t); st.partyQuiet = false; };
+    (function tick() {
+      if (player !== st || !party || party.code !== st.party) return;
+      var sent = Date.now();
+      var state = !st.loaded || st.pending !== null || v.readyState < 3 ? 'loading' : v.paused ? 'paused' : 'playing';
+      if (v.paused && st.loaded && st.pending === null) state = 'paused';
+      cloud('POST', '/party/' + party.code + '/tick', { item: p.id, pos: pos(), state: state, ver: party.ver }).then(function (r) {
+        if (player !== st || !party) return;
+        var names = partyPeople(r);
+        pill.hidden = !names.length;
+        pill.textContent = 'Insieme a ' + names.join(', ');
+        var want = r.pos + (r.playing ? (Date.now() - sent) / 2000 : 0);
+        // Risposte vecchie, o un comando appena dato qui che la sala non ha ancora: si aspetta
+        if (r.ver < party.ver || Date.now() - (party.actAt || 0) < 3000) { setTimeout(tick, 1500); return; }
+        var fresh = r.ver > party.ver;
+        if (fresh) { party.ver = r.ver; partySave(); }
+        if (r.item !== p.id) {
+          // Un altro episodio per tutti: lo si apre qui, dal punto della sala
+          if (!fresh) { setTimeout(tick, 1500); return; }
+          party.item = r.item; partySave();
+          if (r.by !== party.me) toast(r.by_name + ' ' + partyVerb(r));
+          report(); st.done = true;
+          api('/play/' + r.item).then(function (n) {
+            n.start = want; cache.pendingPlay = n; location.replace('#/play/' + n.id);
+          }).catch(function (e) { toast(e.message); });
+          return;
+        }
+        if (fresh && r.by !== party.me) {
+          toast(r.by_name + ' ' + partyVerb(r));
+          wake();
+        }
+        if (fresh || Date.now() - fixAt > 4000) {
+          // Stesso stato della sala: play o pausa
+          if (r.playing && v.paused && st.loaded && !st.fatal) { st.lastMove = Date.now(); var pr = v.play(); if (pr && pr.catch) pr.catch(function () {}); if (fresh) flash(IC.play); }
+          else if (!r.playing && !v.paused) { v.pause(); if (fresh) flash(IC.pause); }
+        }
+        // Stesso punto: dopo un comando subito, poi solo se si resta indietro (o avanti) di oltre 3 s
+        var gap = Math.abs(pos() - want);
+        if (st.pending === null && ((fresh && gap > 1.5) || (state !== 'loading' && gap > 3 && Date.now() - fixAt > 12000))) {
+          fixAt = Date.now();
+          quietSeek(want);
+        }
+        setTimeout(tick, 1500);
+      }, function (e) {
+        if (e.status === 403 || e.status === 404) { pill.hidden = true; partyEnd('La visione insieme è finita'); return; }
+        setTimeout(tick, 4000);
+      });
+    })();
+  }
 }
 
 function stopPlayer() {
@@ -9302,6 +9491,10 @@ function stopPlayer() {
   player = null;
   st.report();
   if (st.castStop) st.castStop();
+  // Fuori dal player (non solo un altro episodio): si lascia la visione insieme
+  if (st.party) setTimeout(function () {
+    if (party && party.code === st.party && !(player && player.party === st.party)) partyEnd('Hai lasciato la visione insieme');
+  }, 5000);
   clearInterval(st.timer);
   clearInterval(st.watch);
   clearInterval(st.countdown);
@@ -10633,6 +10826,7 @@ var actions = {
   play: function (arg) { play(arg, false); },
   playstart: function (arg) { play(arg, true); },
   cast: function (id) { castPick(id, null); },
+  together: function (id) { partyStart(id); },
   castmenu: function () { castMenu(); },
   // Episodio a caso, dall'inizio; se possibile diverso da quello da vedere adesso
   randomep: function (id) {

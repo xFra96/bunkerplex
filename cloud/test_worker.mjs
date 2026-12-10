@@ -1368,4 +1368,48 @@ test('backup del server: si salva a pezzi, si elenca e si riprende solo dal prop
   assert.equal((await t.call('GET', '/server/backups', undefined, cred)).body.backups.length, 3);
   assert.equal(t.env.DB.raw.prepare('SELECT COUNT(*) AS n FROM backup_parts').get().n, 3);
   assert.equal((await t.call('POST', '/server/backup', { key, data: '!!' }, cred)).status, 400);
+
+test('guardare insieme: invito, entrata, comandi condivisi e orologio della sala', async () => {
+  const t = await twoFriends();
+  const carla = t.addUser('carla');
+  const annaPc = await t.login('anna', 'server', 'PC di Anna');
+  await t.call('POST', `/servers/${SID}/claim`, { name: 'PC Anna' }, annaPc);
+  const anna = await t.login('anna', 'app');
+  const bob = await t.login('bob', 'app');
+  const carlaT = await t.login('carla', 'app');
+  // Si invitano solo amici che possono vedere quel server
+  const fr = (await t.call('GET', `/party/friends?sid=${SID}`, undefined, anna)).body.friends;
+  assert.deepEqual(fr.map((f) => f.name), ['bob']);
+  const c = await t.call('POST', '/party', { sid: SID, item: 7, title: 'Pilot', pos: 60, invite: [t.bob, carla] }, anna);
+  assert.equal(c.status, 200);
+  assert.equal(c.body.sent, 1);
+  assert.match(c.body.code, /^[A-Z2-9]{6}$/);
+  const code = c.body.code;
+  // carla non e' amica: niente server altrui ne' sale
+  assert.equal((await t.call('POST', '/party', { sid: SID, item: 7 }, carlaT)).status, 403);
+  assert.equal((await t.call('POST', `/party/${code}/join`, {}, carlaT)).status, 403);
+  // bob vede l'invito (e l'avviso) ed entra
+  const inv = (await t.call('GET', '/party/invites', undefined, bob)).body.invites;
+  assert.deepEqual(inv.map((i) => [i.code, i.from.name, i.title, i.item]), [[code, 'anna', 'Pilot', 7]]);
+  const nb = (await t.call('GET', '/notices', undefined, bob)).body;
+  assert.ok(JSON.stringify(nb).includes('guardare insieme'));
+  const j = await t.call('POST', `/party/${code}/join`, {}, bob);
+  assert.equal(j.status, 200);
+  assert.deepEqual(j.body.members.map((m) => m.name), ['anna', 'bob']);
+  assert.ok(j.body.pos >= 60 && j.body.pos < 62);
+  assert.equal((await t.call('GET', '/party/invites', undefined, bob)).body.invites.length, 0);
+  // bob mette in pausa: vale per tutti
+  const a = await t.call('POST', `/party/${code}/act`, { act: 'pause', pos: 75 }, bob);
+  assert.deepEqual([a.body.playing, a.body.pos, a.body.ver, a.body.by_name], [false, 75, 2, 'bob']);
+  const tk = await t.call('POST', `/party/${code}/tick`, { item: 7, pos: 70, state: 'playing', ver: 1 }, anna);
+  assert.deepEqual([tk.body.playing, tk.body.pos, tk.body.ver], [false, 75, 2]);
+  // Episodio dopo
+  const n = await t.call('POST', `/party/${code}/act`, { act: 'item', item: 8, title: 'Ep 2', pos: 0 }, anna);
+  assert.deepEqual([n.body.item, n.body.playing, n.body.pos, n.body.title], [8, true, 0, 'Ep 2']);
+  assert.equal((await t.call('POST', `/party/${code}/act`, { act: 'boom' }, anna)).status, 400);
+  // Chi esce non comanda piu'
+  await t.call('POST', `/party/${code}/leave`, {}, bob);
+  assert.equal((await t.call('POST', `/party/${code}/act`, { act: 'play' }, bob)).status, 403);
+  assert.deepEqual((await t.call('GET', `/party/${code}`, undefined, anna)).body.members.map((m) => m.name), ['anna']);
+  assert.equal((await t.call('GET', '/party/ZZZZZZ', undefined, anna)).status, 404);
 });

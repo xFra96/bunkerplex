@@ -85,6 +85,8 @@ class PlayerActivity : AppCompatActivity() {
     companion object {
         /** «Trasmetti» premuto nel player del telefono: {id, at} per la pagina, che apre la scelta della TV. */
         @Volatile var castFrom: String? = null
+        /** Il player ha lasciato la visione insieme: la pagina lo dimentica. */
+        @Volatile var partyEnded = false
     }
 
     private lateinit var server: String
@@ -212,6 +214,9 @@ class PlayerActivity : AppCompatActivity() {
         val target = pendingSeek
         pendingSeek = -1
         val p = player
+        // Insieme: un salto di qui vale per tutti (non quelli per allinearsi alla sala)
+        if (target >= 0 && !partyQuiet) partyAct("seek", target)
+        partyQuiet = false
         if (target >= 0 && p != null) {
             lastMoveAt = SystemClock.elapsedRealtime()
             if (transcoding) open(data, target, true) else p.seekTo(target)
@@ -347,6 +352,150 @@ class PlayerActivity : AppCompatActivity() {
         castAuth = first.optString("cast_auth")
         castSid = first.optString("cast_sid")
         startCastLink()
+        startParty(first.optJSONObject("party"))
+    }
+
+    // ---- Guardare insieme: con un amico, a distanza. Ogni secondo e mezzo il player dice
+    // alla sala (servizio account) dove si trova e si allinea a lei: comandi degli altri,
+    // ritardi oltre 3 secondi, episodio cambiato. I comandi di qui valgono per tutti.
+
+    private var partyUrl = ""
+    private var partyAuth = ""
+    private var partyMe = 0
+    @Volatile private var partyVer = 0
+    @Volatile private var partyOn = false
+    @Volatile private var partySnap = "{}"
+    @Volatile private var partyActAt = 0L
+    private var partyQuiet = false
+    private var partyFixAt = 0L
+    private var partyNames = listOf<String>()
+
+    private val partyTick = object : Runnable {
+        override fun run() {
+            partySnap = partyState().toString()
+            handler.postDelayed(this, 1000)
+        }
+    }
+
+    private fun partyState(): JSONObject {
+        val p = player
+        val state = when {
+            p == null -> "loading"
+            pendingSeek >= 0 || finished -> "loading"
+            !p.playWhenReady -> "paused"
+            p.playbackState == Player.STATE_READY -> "playing"
+            else -> "loading"
+        }
+        return JSONObject().put("item", data.optInt("id")).put("pos", realPosition() / 1000.0)
+            .put("state", state).put("ver", partyVer)
+    }
+
+    private fun startParty(o: JSONObject?) {
+        if (o == null || partyOn) return
+        partyUrl = o.optString("url")
+        partyAuth = o.optString("auth")
+        partyMe = o.optInt("me")
+        partyVer = o.optInt("ver")
+        if (partyUrl.isEmpty()) return
+        partyOn = true
+        partyFixAt = SystemClock.elapsedRealtime()
+        partySnap = partyState().toString()
+        handler.post(partyTick)
+        thread {
+            while (partyOn) {
+                try {
+                    val sent = SystemClock.elapsedRealtime()
+                    val res = JSONObject(Net.post("$partyUrl/tick", partySnap, 8000, partyAuth))
+                    val half = (SystemClock.elapsedRealtime() - sent) / 2000.0
+                    runOnUiThread { partyApply(res, half) }
+                    Thread.sleep(1500)
+                } catch (e: Exception) {
+                    if (e is java.io.FileNotFoundException || (e.message ?: "").contains(" 403")) {
+                        partyOn = false
+                        runOnUiThread { showOsd("La visione insieme è finita", 3000) }
+                        PlayerActivity.partyEnded = true
+                        break
+                    }
+                    try { Thread.sleep(4000) } catch (_: InterruptedException) { }
+                }
+            }
+        }
+    }
+
+    private fun partyVerb(r: JSONObject): String = when (r.optString("act")) {
+        "pause" -> "ha messo in pausa"
+        "play" -> "ha fatto ripartire"
+        "seek" -> "è andato a " + format((r.optDouble("pos") * 1000).toLong())
+        "item" -> "è passato a " + r.optString("title") + r.optString("subtitle").let { if (it.isEmpty()) "" else " · $it" }
+        else -> ""
+    }
+
+    private fun partyApply(r: JSONObject, half: Double) {
+        val p = player ?: return
+        if (!partyOn || isFinishing || !visible) return
+        // Chi entra e chi esce
+        val members = r.optJSONArray("members") ?: JSONArray()
+        val names = (0 until members.length()).map { members.getJSONObject(it) }.filter { !it.optBoolean("me") }.map { it.optString("name") }
+        names.filter { it !in partyNames }.forEach { showOsd("$it guarda con te", 2500) }
+        partyNames.filter { it !in names }.forEach { showOsd("$it ha smesso di guardare", 2500) }
+        partyNames = names
+        val ver = r.optInt("ver")
+        // Risposte vecchie, o un comando appena dato qui che la sala non ha ancora
+        if (ver < partyVer || SystemClock.elapsedRealtime() - partyActAt < 3000) return
+        val fresh = ver > partyVer
+        if (fresh) partyVer = ver
+        val playing = r.optBoolean("playing")
+        val wantMs = ((r.optDouble("pos") + if (playing) half else 0.0) * 1000).toLong()
+        val mine = r.optInt("by") == partyMe
+        if (r.optInt("item") != data.optInt("id")) {
+            if (!fresh) return
+            // Un altro episodio per tutti: si apre qui, dal punto della sala
+            report(false)
+            finished = true
+            hideCard()
+            p.pause()
+            playNext(r.optInt("item"), wantMs, if (mine) "Avvio il successivo" else r.optString("by_name") + " " + partyVerb(r), true)
+            return
+        }
+        if (fresh && !mine) showOsd(r.optString("by_name") + " " + partyVerb(r), 2500)
+        val now = SystemClock.elapsedRealtime()
+        if (fresh || now - partyFixAt > 4000) {
+            if (playing && !p.playWhenReady && !finished) { lastMoveAt = now; p.play() }
+            else if (!playing && p.playWhenReady) p.pause()
+        }
+        // Stesso punto: dopo un comando subito, poi solo se si resta indietro (o avanti) di oltre 3 s
+        val gap = kotlin.math.abs(realPosition() - wantMs)
+        val loading = p.playbackState != Player.STATE_READY
+        if (pendingSeek < 0 && ((fresh && gap > 1500) || (!loading && gap > 3000 && now - partyFixAt > 12_000))) {
+            partyFixAt = now
+            partyQuiet = true
+            jumpTo(wantMs)
+        }
+    }
+
+    /** Un comando di qui: vale per tutti. */
+    private fun partyAct(act: String, posMs: Long, item: JSONObject? = null) {
+        if (!partyOn) return
+        partyActAt = SystemClock.elapsedRealtime()
+        val b = JSONObject().put("act", act).put("pos", posMs / 1000.0)
+        if (item != null) b.put("item", item.optInt("id")).put("title", item.optString("title")).put("subtitle", item.optString("subtitle"))
+        val url = partyUrl
+        val auth = partyAuth
+        thread {
+            try {
+                val r = JSONObject(Net.post("$url/act", b.toString(), 8000, auth))
+                val v = r.optInt("ver")
+                if (v > partyVer) partyVer = v
+            } catch (_: Exception) { }
+        }
+    }
+
+    private fun stopParty() {
+        if (!partyOn) return
+        partyOn = false
+        handler.removeCallbacks(partyTick)
+        Net.postAsync("$partyUrl/leave", "{}", partyAuth)
+        PlayerActivity.partyEnded = true
     }
 
     // ---- Guarda su: dal telefono si comanda questo player
@@ -1522,10 +1671,11 @@ class PlayerActivity : AppCompatActivity() {
                 if (!finished) open(data, realPosition(), transcoding)
             // Si guarda cosa e' stato chiesto (play o pausa), non se il video sta scorrendo
             // in questo istante: mentre caricava, OK non faceva nulla.
-            p.playWhenReady -> p.pause()
+            p.playWhenReady -> { p.pause(); partyAct("pause", realPosition()) }
             else -> {
                 lastMoveAt = SystemClock.elapsedRealtime()
                 p.play()
+                partyAct("play", realPosition())
             }
         }
     }
@@ -1589,7 +1739,7 @@ class PlayerActivity : AppCompatActivity() {
     private fun sagaLabel(saga: JSONObject): String =
         "«${saga.optString("title")}»" + (if (saga.optInt("year") > 0) " (${saga.optInt("year")})" else "")
 
-    private fun playNext(next: Int, startMs: Long? = 0L, message: String = "Avvio il successivo") {
+    private fun playNext(next: Int, startMs: Long? = 0L, message: String = "Avvio il successivo", fromParty: Boolean = false) {
         thread {
             try {
                 val info = JSONObject(Net.get(api("/api/play/$next")))
@@ -1611,6 +1761,8 @@ class PlayerActivity : AppCompatActivity() {
                         if (info.optString("group") == data.optString("group") && data.has("lang_memo"))
                             info.put("lang_memo", data.optJSONObject("lang_memo"))
                         open(info, startMs, false)
+                        // Insieme: l'episodio dopo (o il titolo scelto) vale per tutti
+                        if (!fromParty) partyAct("item", startMs ?: 0L, info)
                     }
                 }
             } catch (_: Exception) {
@@ -2453,6 +2605,7 @@ class PlayerActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         stopCastLink()
+        stopParty()
         resumeAfterSwitch = false
         endRefreshSwitch()
         handler.removeCallbacksAndMessages(null)

@@ -439,6 +439,10 @@ body.scrolling #view { pointer-events: none; }
 .ptitle .pq { flex: none; padding: .1em .45em; border: 1px solid currentColor; border-radius: .3em; font-style: normal; font-size: .78em; font-weight: 700; letter-spacing: .03em; line-height: 1.2; opacity: .9; }
 .ptitle .pq.auto { color: #6fd39a; }
 .pends { margin-left: auto; padding: .7rem 0 0 1.5rem; color: var(--p-ink2); font-size: .95rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* Guardare insieme: con chi si guarda */
+.pparty { margin: .7rem 0 0 auto; padding: .25rem .7rem; border-radius: 99px; background: rgba(255,255,255,.14); color: var(--p-ink); font-size: .85rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40vw; }
+.pparty[hidden] { display: none; }
+.pparty:not([hidden]) + .pends { margin-left: 1rem; }
 
 /* Bottoni: icone senza fondo, il fondo compare sotto il puntatore */
 .pbtn {
