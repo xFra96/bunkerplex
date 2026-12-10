@@ -1284,6 +1284,61 @@ test("sta guardando: il server lo dice, gli amici lo vedono; l'account lo spegne
   assert.equal(fr3.find((f) => f.username === 'bob').now.length, 0);
 });
 
+test('statistiche: il tempo guardato tra due notizie del server, tue e degli amici che le mostrano', async () => {
+  const t = await twoFriends();
+  const annaPc = await t.login('anna', 'server', 'PC di Anna');
+  const cred = (await t.call('POST', `/servers/${SID}/claim`, { name: 'PC Anna' }, annaPc)).body.credential;
+  const ep = (pos, extra = {}) => ({ title: 'Pilot', kind: 'episode', show: 'Lost', season: 1, episode: 1, paused: false,
+    position: pos, duration: 2600, tmdb: 4607, genres: ['Mistero', 'Dramma'], ...extra });
+  // Le notizie arrivano ogni 45 s: si porta indietro l'ora dell'ultima per simularlo
+  const back = (uid, s) => t.env.DB.raw.prepare('UPDATE activity SET t = t - ? WHERE user_id = ?').run(s, uid);
+  await t.call('POST', '/server/activity', { user: t.bob, now: [ep(100)] }, cred);
+  back(t.bob, 45);
+  await t.call('POST', '/server/activity', { user: t.bob, now: [ep(145)] }, cred);
+  // Un salto in avanti di 20 minuti conta solo il tempo passato davvero
+  back(t.bob, 45);
+  await t.call('POST', '/server/activity', { user: t.bob, now: [ep(1400)] }, cred);
+  // In pausa (prima e dopo) non conta
+  back(t.bob, 45);
+  await t.call('POST', '/server/activity', { user: t.bob, now: [ep(1400, { paused: true })] }, cred);
+  back(t.bob, 45);
+  await t.call('POST', '/server/activity', { user: t.bob, now: [ep(1400, { paused: true })] }, cred);
+  // Ripreso e arrivato quasi alla fine: poi il server smette di dirlo, l'episodio e' finito
+  back(t.bob, 45);
+  await t.call('POST', '/server/activity', { user: t.bob, now: [ep(2560)] }, cred);
+  back(t.bob, 30);
+  await t.call('POST', '/server/activity', { user: t.bob, now: [] }, cred);
+  const bt = await t.login('bob', 'app');
+  const st = (await t.call('GET', '/stats?days=7', undefined, bt)).body;
+  // 45 + 45 + 0 + 0 + 0 (1400 -> 2560 e' un salto: 45) + 30
+  assert.equal(st.total, 45 + 45 + 45 + 30);
+  assert.equal(st.episodes, 1);
+  assert.deepEqual(st.shows.map((s) => [s.title, s.episodes]), [['Lost', 1]]);
+  assert.deepEqual(st.genres.map((g) => g.name).sort(), ['Dramma', 'Mistero']);
+  assert.equal(st.series.length, 7);
+  assert.equal(st.series[6].secs, st.total);
+  assert.equal(st.hours.reduce((a, b) => a + b, 0), st.total);
+  assert.equal(st.user.me, true);
+  // Anna vede bob nella classifica e le sue statistiche
+  const at = await t.login('anna', 'app');
+  const board = (await t.call('GET', '/stats/friends?days=30', undefined, at)).body.people;
+  assert.deepEqual(board.map((p) => [p.username, p.secs, p.top]), [['bob', 165, 'Lost'], ['anna', 0, '']]);
+  assert.equal((await t.call('GET', `/stats?user=${t.bob}&days=30`, undefined, at)).body.total, 165);
+  // Chi non e' amico non le vede
+  const carla = t.addUser('carla');
+  t.known(carla);
+  assert.equal((await t.call('GET', `/stats?user=${t.bob}`, undefined, await t.login('carla', 'app'))).status, 404);
+  // bob nasconde cosa guarda: niente statistiche per gli amici
+  await t.call('PUT', '/me/activity', { on: false }, bt);
+  assert.equal((await t.call('GET', `/stats?user=${t.bob}`, undefined, at)).status, 403);
+  const board2 = (await t.call('GET', '/stats/friends', undefined, at)).body.people;
+  assert.deepEqual(board2.find((p) => p.username === 'bob'), { id: t.bob, username: 'bob', me: false, shared: false, secs: 0, movies: 0, episodes: 0, top: '' });
+  // ma lui le sue le vede sempre, e le puo' cancellare
+  assert.equal((await t.call('GET', '/stats?days=0', undefined, bt)).body.total, 165);
+  assert.equal((await t.call('DELETE', '/stats', undefined, bt)).status, 200);
+  assert.equal((await t.call('GET', '/stats?days=0', undefined, bt)).body.total, 0);
+});
+
 test("visti da ospite: il server dell'amico li scrive nell'account dell'ospite", async () => {
   const t = await twoFriends();
   const carla = t.addUser('carla');
@@ -1413,4 +1468,50 @@ test('guardare insieme: invito, entrata, comandi condivisi e orologio della sala
   assert.equal((await t.call('POST', `/party/${code}/act`, { act: 'play' }, bob)).status, 403);
   assert.deepEqual((await t.call('GET', `/party/${code}`, undefined, anna)).body.members.map((m) => m.name), ['anna']);
   assert.equal((await t.call('GET', '/party/ZZZZZZ', undefined, anna)).status, 404);
+});
+
+test('liste: «Da vedere» nei visti e liste personali, per account e profilo', async () => {
+  const t = setup();
+  t.addUser('anna'); t.addUser('bob');
+  const anna = await t.login('anna', 'pwa');
+  const bob = await t.login('bob', 'pwa');
+  // All'inizio c'e' solo «Da vedere», vuota
+  let r = await t.call('GET', '/me/lists', undefined, anna);
+  assert.deepEqual(r.body.lists, [{ id: 'watch', name: 'Da vedere', items: [] }]);
+  // «Da vedere»: e' fav dei visti, e non tocca visto e ripresa
+  await t.call('POST', '/state', { rows: [{ k: 'm10', w: 1, pos: 50, t: 5 }] }, anna);
+  assert.equal((await t.call('POST', '/me/lists/watch/items', { k: 'm10', on: true, title: 'Dune', year: 2021 }, anna)).status, 200);
+  const st = (await t.call('GET', '/state', undefined, anna)).body.rows.find((x) => x.k === 'm10');
+  assert.ok(st.fav > 0); assert.equal(st.w, 1); assert.equal(st.pos, 50);
+  // Una lista nuova con una serie (titolo da chi aggiunge, senza chiave TMDB)
+  const nl = await t.call('POST', '/me/lists', { name: '  Natale  ' }, anna);
+  assert.equal(nl.body.name, 'Natale');
+  await t.call('POST', `/me/lists/${nl.body.id}/items`, { k: 's77', on: true, title: 'Dark', year: 2017 }, anna);
+  r = await t.call('GET', '/me/lists', undefined, anna);
+  assert.deepEqual(r.body.lists.map((l) => [l.name, l.items.map((i) => [i.k, i.kind, i.title, i.year])]),
+    [['Da vedere', [['m10', 'movie', 'Dune', 2021]]], ['Natale', [['s77', 'show', 'Dark', 2017]]]]);
+  // Bob non la vede e non la tocca
+  assert.equal((await t.call('GET', '/me/lists', undefined, bob)).body.lists.length, 1);
+  assert.equal((await t.call('POST', `/me/lists/${nl.body.id}/items`, { k: 'm1', on: true }, bob)).status, 404);
+  assert.equal((await t.call('DELETE', `/me/lists/${nl.body.id}`, undefined, bob)).status, 404);
+  // Nomi e chiavi non validi
+  assert.equal((await t.call('POST', '/me/lists', { name: ' ' }, anna)).status, 400);
+  assert.equal((await t.call('POST', `/me/lists/${nl.body.id}/items`, { k: 'e1:1:1', on: true }, anna)).status, 400);
+  assert.equal((await t.call('DELETE', '/me/lists/watch', undefined, anna)).status, 400);
+  // Un profilo ha le sue liste
+  const leo = (await t.call('POST', '/profiles', { name: 'Leo' }, anna)).body.profile;
+  r = await t.call('GET', `/me/lists?profile=${leo.id}`, undefined, anna);
+  assert.deepEqual(r.body.lists.map((l) => l.items.length), [0]);
+  await t.call('POST', `/me/lists?profile=${leo.id}`, { name: 'Leo' }, anna);
+  // Rinomina, togli un titolo, togli la lista; «Da vedere» si svuota
+  assert.equal((await t.call('PUT', `/me/lists/${nl.body.id}`, { name: 'Feste' }, anna)).status, 200);
+  await t.call('POST', `/me/lists/${nl.body.id}/items`, { k: 's77', on: false }, anna);
+  await t.call('POST', '/me/lists/watch/items', { k: 'm10', on: false }, anna);
+  r = await t.call('GET', '/me/lists', undefined, anna);
+  assert.deepEqual(r.body.lists.map((l) => [l.name, l.items.length]), [['Da vedere', 0], ['Feste', 0]]);
+  assert.equal((await t.call('DELETE', `/me/lists/${nl.body.id}`, undefined, anna)).status, 200);
+  assert.equal((await t.call('GET', '/me/lists', undefined, anna)).body.lists.length, 1);
+  // Togliere il profilo toglie le sue liste
+  await t.call('DELETE', `/profiles/${leo.id}`, undefined, anna);
+  assert.equal(t.env.DB.raw.prepare('SELECT COUNT(*) n FROM lists').get().n, 0);
 });

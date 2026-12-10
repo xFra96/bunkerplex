@@ -244,6 +244,214 @@ async function ensureActivity(env) {
   activityTables = true;
 }
 
+// ---- Statistiche di visione: quanto e cosa guarda un account, su qualsiasi server.
+// Nascono dalle notizie «sta guardando» dei server (/server/activity, ogni ~45 s
+// mentre si guarda): tra una notizia e l'altra il punto del titolo e' andato avanti
+// di tanti secondi, ed e' tempo guardato (mai piu' del tempo passato davvero, cosi'
+// i salti in avanti non contano). Si tiene un totale per giorno, ora e titolo, all'ora
+// italiana. Le vede chi le ha e, se l'account mostra agli amici cosa guarda
+// (share_activity), anche gli amici: lo stesso interruttore spegne entrambe le cose.
+let statsTables = false;
+async function ensureStats(env) {
+  if (statsTables) return;
+  await env.DB.prepare('CREATE TABLE IF NOT EXISTS watch_log(user_id INTEGER NOT NULL, day TEXT NOT NULL, hour INTEGER NOT NULL, ' +
+    'k TEXT NOT NULL, kind TEXT NOT NULL, title TEXT, show TEXT, season INTEGER, episode INTEGER, genres TEXT, ' +
+    'secs REAL NOT NULL DEFAULT 0, done INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(user_id, day, hour, k))').run();
+  await env.DB.prepare('CREATE INDEX IF NOT EXISTS watch_log_day ON watch_log(user_id, day)').run();
+  statsTables = true;
+}
+
+const ROME_PARTS = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Rome', year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', hourCycle: 'h23' });
+function romeTime(t) {
+  const p = {};
+  for (const x of ROME_PARTS.formatToParts(new Date(t * 1000))) p[x.type] = x.value;
+  return { day: p.year + '-' + p.month + '-' + p.day, hour: Number(p.hour) % 24 };
+}
+
+// Lo stesso titolo tra due notizie: film per id TMDB o titolo, episodio per serie/stagione/numero
+function watchKey(w) {
+  if (w.kind === 'episode') {
+    const show = w.tmdb ? 'e' + w.tmdb : 't' + (w.show || w.title).toLowerCase();
+    return show + ':' + (w.season || 0) + ':' + (w.episode || 0) + (w.season || w.episode ? '' : ':' + w.title.toLowerCase());
+  }
+  return w.tmdb ? 'm' + w.tmdb : 't' + w.title.toLowerCase() + ':' + (w.year || '');
+}
+
+const STATS_GAP = 600;            // oltre 10 minuti senza notizie non si sa cosa sia successo
+function watchCredits(old, oldT, items, t) {
+  const dt = t - oldT;
+  if (!old || !(dt > 0) || dt > STATS_GAP) return [];
+  const out = [];
+  const seen = new Set();
+  for (const n of items) {
+    const k = watchKey(n);
+    seen.add(k);
+    const o = old.find((x) => watchKey(x) === k);
+    if (!o) continue;                                         // appena iniziato: conta dal prossimo giro
+    const adv = n.position - o.position;
+    const secs = adv > 0 && !(o.paused && n.paused) ? Math.min(adv, dt) : 0;
+    const done = n.duration > 0 && n.position >= n.duration * 0.9 ? 1 : 0;
+    if (secs >= 1 || done) out.push({ w: n, k, secs, done });
+  }
+  // Finito tra una notizia e l'altra (il server smette di dirlo): era quasi alla fine
+  for (const o of old) {
+    const k = watchKey(o);
+    if (seen.has(k) || o.paused || !(o.duration > 0)) continue;
+    const left = o.duration - o.position;
+    if (left >= 0 && left <= Math.max(dt + 120, o.duration * 0.12)) out.push({ w: o, k, secs: Math.min(left, dt), done: 1 });
+  }
+  return out;
+}
+
+async function logWatch(env, uid, credits, t) {
+  if (!credits.length) return;
+  await ensureStats(env);
+  const { day, hour } = romeTime(t);
+  await env.DB.batch(credits.map((c) => env.DB.prepare(
+    'INSERT INTO watch_log(user_id, day, hour, k, kind, title, show, season, episode, genres, secs, done) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ' +
+    'ON CONFLICT(user_id, day, hour, k) DO UPDATE SET secs = secs + excluded.secs, done = MAX(done, excluded.done), ' +
+    'genres = COALESCE(excluded.genres, genres)'
+  ).bind(uid, day, hour, c.k, c.w.kind, c.w.title || '', c.w.show || '', c.w.season ?? null, c.w.episode ?? null,
+    c.w.genres && c.w.genres.length ? JSON.stringify(c.w.genres) : null, Math.round(c.secs), c.done)));
+}
+
+const STATS_PERIODS = [7, 30, 365, 0];
+function statsSince(days, t) {
+  if (!days) return '0000-00-00';
+  return romeTime(t - (days - 1) * 86400).day;
+}
+
+// Le statistiche di un account in un periodo (days = 0: da sempre)
+async function statsFor(env, uid, days) {
+  await ensureStats(env);
+  const t = now();
+  const since = statsSince(days, t);
+  const rows = (await env.DB.prepare('SELECT day, hour, k, kind, title, show, genres, secs, done FROM watch_log ' +
+    'WHERE user_id = ? AND day >= ? LIMIT 20000').bind(uid, since).all()).results;
+  const first = await env.DB.prepare('SELECT MIN(day) d FROM watch_log WHERE user_id = ?').bind(uid).first('d');
+  let total = 0;
+  const hours = new Array(24).fill(0);
+  const weekdays = new Array(7).fill(0);             // lunedi' ... domenica
+  const byDay = new Map(), shows = new Map(), movies = new Map(), genres = new Map();
+  const doneMovies = new Set(), doneEps = new Set(), daysOn = new Set();
+  for (const r of rows) {
+    total += r.secs;
+    hours[r.hour] += r.secs;
+    weekdays[(new Date(r.day + 'T12:00:00Z').getUTCDay() + 6) % 7] += r.secs;
+    byDay.set(r.day, (byDay.get(r.day) || 0) + r.secs);
+    if (r.secs >= 60) daysOn.add(r.day);
+    if (r.kind === 'episode') {
+      const name = r.show || r.title;
+      const s = shows.get(name) || { title: name, secs: 0, eps: new Set() };
+      s.secs += r.secs;
+      if (r.done) { s.eps.add(r.k); doneEps.add(r.k); }
+      shows.set(name, s);
+    } else {
+      const m = movies.get(r.k) || { title: r.title, secs: 0, done: false };
+      m.secs += r.secs;
+      if (r.done) { m.done = true; doneMovies.add(r.k); }
+      movies.set(r.k, m);
+    }
+    let g = [];
+    try { g = r.genres ? JSON.parse(r.genres) : []; } catch (e) { g = []; }
+    for (const name of g) genres.set(name, (genres.get(name) || 0) + r.secs / g.length);
+  }
+  // Andamento: un punto al giorno fino a un mese, poi uno al mese
+  const series = [];
+  if (days && days <= 31) {
+    for (let i = days - 1; i >= 0; i--) {
+      const d = romeTime(t - i * 86400).day;
+      series.push({ k: d, secs: Math.round(byDay.get(d) || 0) });
+    }
+  } else {
+    const months = new Map();
+    for (const [d, s] of byDay) months.set(d.slice(0, 7), (months.get(d.slice(0, 7)) || 0) + s);
+    const end = romeTime(t).day.slice(0, 7);
+    let cur = days ? statsSince(days, t).slice(0, 7) : (first || end).slice(0, 7);
+    for (let n = 0; cur <= end && n < 240; n++) {
+      series.push({ k: cur, secs: Math.round(months.get(cur) || 0) });
+      let [y, m] = cur.split('-').map(Number);
+      m++; if (m > 12) { m = 1; y++; }
+      cur = y + '-' + String(m).padStart(2, '0');
+    }
+  }
+  const top = (map, n) => [...map.values()].sort((a, b) => b.secs - a.secs).slice(0, n);
+  return {
+    days, since: first || null, total: Math.round(total),
+    movies: doneMovies.size, episodes: doneEps.size, active_days: daysOn.size,
+    series, hours: hours.map(Math.round), weekdays: weekdays.map(Math.round),
+    shows: top(shows, 8).map((s) => ({ title: s.title, secs: Math.round(s.secs), episodes: s.eps.size })),
+    films: top(movies, 8).map((m) => ({ title: m.title, secs: Math.round(m.secs), done: m.done })),
+    genres: [...genres].map(([name, secs]) => ({ name, secs: Math.round(secs) })).sort((a, b) => b.secs - a.secs).slice(0, 8)
+  };
+}
+
+// La classifica: tu e gli amici che mostrano cosa guardano, nel periodo
+async function statsBoard(env, user, days) {
+  await ensureStats(env);
+  await ensureActivity(env);
+  const since = statsSince(days, now());
+  const rows = (await env.DB.prepare(
+    'SELECT w.user_id, w.kind, w.k, w.title, w.show, SUM(w.secs) AS secs, MAX(w.done) AS done FROM watch_log w ' +
+    'JOIN users u ON u.id = w.user_id WHERE w.day >= ? AND (w.user_id = ? OR (u.share_activity = 1 AND w.user_id IN (' +
+    "SELECT CASE WHEN a = ? THEN b ELSE a END FROM friends WHERE status = 'ok' AND (a = ? OR b = ?)))) " +
+    'GROUP BY w.user_id, w.k LIMIT 50000'
+  ).bind(since, user.id, user.id, user.id, user.id).all()).results;
+  const friends = (await env.DB.prepare(
+    'SELECT u.id, u.username, u.share_activity FROM friends f JOIN users u ON u.id = CASE WHEN f.a = ? THEN f.b ELSE f.a END ' +
+    "WHERE f.status = 'ok' AND (f.a = ? OR f.b = ?)"
+  ).bind(user.id, user.id, user.id).all()).results;
+  const people = new Map([[user.id, { id: user.id, username: user.username, me: true, shared: true }]]);
+  for (const f of friends) people.set(f.id, { id: f.id, username: f.username, me: false, shared: f.share_activity !== 0 });
+  const acc = new Map();
+  for (const r of rows) {
+    const a = acc.get(r.user_id) || { secs: 0, movies: 0, episodes: 0, shows: new Map() };
+    a.secs += r.secs;
+    if (r.done) { if (r.kind === 'episode') a.episodes++; else a.movies++; }
+    const name = r.kind === 'episode' ? (r.show || r.title) : r.title;
+    a.shows.set(name, (a.shows.get(name) || 0) + r.secs);
+    acc.set(r.user_id, a);
+  }
+  const out = [];
+  for (const p of people.values()) {
+    const a = acc.get(p.id);
+    const fav = a ? [...a.shows].sort((x, y) => y[1] - x[1])[0] : null;
+    out.push({ ...p, secs: a && p.shared ? Math.round(a.secs) : 0, movies: a && p.shared ? a.movies : 0,
+      episodes: a && p.shared ? a.episodes : 0, top: fav && p.shared ? fav[0] : '' });
+  }
+  out.sort((x, y) => (y.shared - x.shared) || (y.secs - x.secs) || x.username.localeCompare(y.username));
+  return out;
+}
+
+async function statsRoutes(request, env, url, path, method, user) {
+  if (path !== '/stats' && path !== '/stats/friends') return null;
+  const d = Number(url.searchParams.get('days') ?? 30);
+  const days = STATS_PERIODS.includes(d) ? d : 30;
+  if (path === '/stats/friends' && method === 'GET') return json({ days, people: await statsBoard(env, user, days) });
+  if (path !== '/stats') return null;
+  if (method === 'DELETE') {
+    await ensureStats(env);
+    await env.DB.prepare('DELETE FROM watch_log WHERE user_id = ?').bind(user.id).run();
+    return json({ ok: true });
+  }
+  if (method !== 'GET') return null;
+  const who = Number(url.searchParams.get('user') || user.id);
+  if (who !== user.id) {
+    await ensureActivity(env);
+    const other = await env.DB.prepare('SELECT id, username, share_activity FROM users WHERE id = ?').bind(who).first();
+    if (!other || !await areFriends(env, user.id, who)) fail(404, 'Non è un tuo amico');
+    if (other.share_activity === 0) fail(403, other.username + ' non mostra agli amici cosa guarda');
+    return json({ user: { id: other.id, username: other.username, me: false }, ...await statsFor(env, who, days) });
+  }
+  const st = await statsFor(env, user.id, days);
+  // Quello che l'account ha segnato come visto da sempre (anche prima delle statistiche)
+  const seen = await env.DB.prepare("SELECT SUM(k LIKE 'm%') AS m, SUM(k LIKE 'e%') AS e FROM state WHERE user_id = ? AND w = 1")
+    .bind(user.id).first();
+  return json({ user: { id: user.id, username: user.username, me: true }, ...st,
+    watched: { movies: (seen && seen.m) || 0, episodes: (seen && seen.e) || 0 } });
+}
+
 // ---- Trasmetti attraverso l'account: le TV con l'app BunkerPlex (aperta e con l'account)
 // si fanno vive qui; il telefono dello stesso account le vede e le comanda da ovunque,
 // anche da iPhone, fuori casa o sul server di un amico, senza passare da un server.
@@ -582,6 +790,12 @@ function cleanWatching(w) {
   const out = { title: cleanText(w.title, 120), kind: w.kind === 'episode' ? 'episode' : 'movie', show: cleanText(w.show, 120),
     paused: !!w.paused, position: int(w.position) || 0, duration: int(w.duration) || 0 };
   for (const k of ['year', 'season', 'episode']) if (int(w[k]) !== undefined) out[k] = w[k];
+  // Per le statistiche: l'id TMDB (del film o della serie) e i generi
+  if (Number.isInteger(w.tmdb) && w.tmdb > 0 && w.tmdb < 1e9) out.tmdb = w.tmdb;
+  if (Array.isArray(w.genres)) {
+    const g = w.genres.slice(0, 6).map((x) => cleanText(x, 40)).filter(Boolean);
+    if (g.length) out.genres = g;
+  }
   return out.title || out.show ? out : null;
 }
 
@@ -644,6 +858,14 @@ async function serverRoutes(request, env, path, method) {
     if (uid !== srv.owner_id && !await areFriends(env, uid, srv.owner_id)) fail(403, 'Non è un amico del proprietario');
     await ensureActivity(env);
     const items = (Array.isArray(b.now) ? b.now : []).slice(0, 4).map(cleanWatching).filter(Boolean);
+    // Il tempo guardato dall'ultima notizia va nelle statistiche
+    const prev = await env.DB.prepare('SELECT data, t FROM activity WHERE user_id = ? AND sid = ?').bind(uid, srv.sid).first();
+    if (prev) {
+      let old = [];
+      try { old = JSON.parse(prev.data); } catch (e) { old = []; }
+      const t = now();
+      await logWatch(env, uid, watchCredits(old, prev.t, items, t), t);
+    }
     if (items.length) {
       await env.DB.prepare('INSERT INTO activity(user_id, sid, data, t) VALUES(?,?,?,?) ON CONFLICT(user_id, sid) DO UPDATE SET ' +
         'data = excluded.data, t = excluded.t').bind(uid, srv.sid, JSON.stringify(items), now()).run();
@@ -941,8 +1163,11 @@ async function profileRoutes(request, env, url, path, method, user) {
     const id = Number(pm[1]);
     if (id === 0) fail(400, 'Il profilo principale è l\'account: non si toglie');
     const row = await profileRow(env, user, id);
+    await ensureLists(env);
     await env.DB.batch([
       env.DB.prepare('DELETE FROM pstate WHERE user_id = ? AND pid = ?').bind(user.id, row.id),
+      env.DB.prepare('DELETE FROM list_items WHERE list_id IN (SELECT id FROM lists WHERE user_id = ? AND pid = ?)').bind(user.id, row.id),
+      env.DB.prepare('DELETE FROM lists WHERE user_id = ? AND pid = ?').bind(user.id, row.id),
       env.DB.prepare('DELETE FROM profiles WHERE id = ?').bind(row.id)
     ]);
     return json({ ok: true, profiles: await profilesOf(env, user) });
@@ -1012,6 +1237,180 @@ async function stateProfile(env, user, url) {
   if (!Number.isInteger(id) || id < 0) fail(400, 'Profilo non valido');
   if (id) await profileRow(env, user, id);
   return id;
+}
+
+// ---- Liste: «Da vedere» e le liste personali dell'account (o del profilo, ?profile=).
+// Si fanno con i titoli TMDB (m<id> film, s<id> serie), quindi valgono su ogni server:
+// il proprio e quelli degli amici. «Da vedere» (id 'watch') e' fav dei visti, cosi' i
+// server la ricevono con la sincronizzazione di sempre; le altre stanno in lists.
+const MAX_LISTS = 50;
+const MAX_LIST_ITEMS = 1000;
+const LIST_KEY = /^[ms]\d{1,9}$/;
+
+let listTables = false;
+async function ensureLists(env) {
+  if (listTables) return;
+  await ensureProfiles(env);
+  await env.DB.batch([
+    env.DB.prepare('CREATE TABLE IF NOT EXISTS lists(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, pid INTEGER NOT NULL DEFAULT 0, ' +
+      'name TEXT NOT NULL, created REAL NOT NULL, updated REAL NOT NULL)'),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS lists_user ON lists(user_id, pid)'),
+    env.DB.prepare('CREATE TABLE IF NOT EXISTS list_items(list_id INTEGER NOT NULL, k TEXT NOT NULL, added REAL NOT NULL, PRIMARY KEY(list_id, k))'),
+    env.DB.prepare('CREATE TABLE IF NOT EXISTS titles(k TEXT PRIMARY KEY, title TEXT, year INTEGER, poster TEXT, t REAL NOT NULL)')
+  ]);
+  listTables = true;
+}
+
+function listName(v) {
+  const n = String(v || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+  if (!n) fail(400, 'Dai un nome alla lista');
+  return n;
+}
+
+// Titolo e locandina: da TMDB con la chiave comune, una volta sola per titolo.
+// hint: quello che sa gia' chi aggiunge (titolo e anno), se TMDB non risponde.
+async function tmdbTitle(env, k) {
+  const key = String(env.TMDB_KEY || '');
+  if (!/^[0-9a-f]{32}$/.test(key)) return null;
+  const kind = k[0] === 's' ? 'tv' : 'movie';
+  try {
+    const r = await fetch('https://api.themoviedb.org/3/' + kind + '/' + k.slice(1) + '?language=it-IT&api_key=' + key);
+    if (!r.ok) return null;
+    const d = await r.json();
+    const date = String(d.release_date || d.first_air_date || '');
+    return { title: String(d.title || d.name || '').slice(0, 200), year: Number(date.slice(0, 4)) || null,
+      poster: d.poster_path ? String(d.poster_path).slice(0, 100) : null };
+  } catch (e) {
+    return null;
+  }
+}
+
+async function titlesFor(env, keys, hints) {
+  const out = {};
+  for (let i = 0; i < keys.length; i += 80) {
+    const part = keys.slice(i, i + 80);
+    const rows = await env.DB.prepare('SELECT * FROM titles WHERE k IN (' + part.map(() => '?').join(',') + ')').bind(...part).all();
+    for (const r of rows.results) out[r.k] = r;
+  }
+  // Quelli che mancano (o senza locandina da piu' di un giorno): pochi alla volta
+  const todo = keys.filter((k) => !out[k] || (!out[k].poster && now() - out[k].t > 86400)).slice(0, 12);
+  const found = await Promise.all(todo.map((k) => tmdbTitle(env, k)));
+  const stmts = [];
+  todo.forEach((k, i) => {
+    const h = (hints && hints[k]) || {};
+    const d = found[i] || { title: (out[k] && out[k].title) || String(h.title || '').slice(0, 200) || null,
+      year: (out[k] && out[k].year) || Number(h.year) || null, poster: (out[k] && out[k].poster) || null };
+    if (!d.title) return;
+    out[k] = { k, ...d, t: now() };
+    stmts.push(env.DB.prepare('INSERT INTO titles(k, title, year, poster, t) VALUES(?,?,?,?,?) ' +
+      'ON CONFLICT(k) DO UPDATE SET title = excluded.title, year = excluded.year, poster = excluded.poster, t = excluded.t')
+      .bind(k, d.title, d.year, d.poster, now()));
+  });
+  if (stmts.length) await env.DB.batch(stmts);
+  return out;
+}
+
+function listItemJson(k, added, meta) {
+  const m = meta[k] || {};
+  return { k, kind: k[0] === 's' ? 'show' : 'movie', tmdb: Number(k.slice(1)), title: m.title || '', year: m.year || null,
+    poster: m.poster ? 'https://image.tmdb.org/t/p/w342' + m.poster : null, added };
+}
+
+async function listRow(env, user, pid, id) {
+  const r = await env.DB.prepare('SELECT * FROM lists WHERE id = ? AND user_id = ? AND pid = ?').bind(id, user.id, pid).first();
+  if (!r) fail(404, 'Lista non trovata');
+  return r;
+}
+
+async function watchKeys(env, user, pid) {
+  const rows = pid
+    ? await env.DB.prepare("SELECT k, fav FROM pstate WHERE user_id = ? AND pid = ? AND fav > 0 AND (k LIKE 'm%' OR k LIKE 's%') " +
+      'ORDER BY fav DESC LIMIT ' + MAX_LIST_ITEMS).bind(user.id, pid).all()
+    : await env.DB.prepare("SELECT k, fav FROM state WHERE user_id = ? AND fav > 0 AND (k LIKE 'm%' OR k LIKE 's%') " +
+      'ORDER BY fav DESC LIMIT ' + MAX_LIST_ITEMS).bind(user.id).all();
+  return rows.results.map((r) => [r.k, r.fav]);
+}
+
+// Solo fav: visto, ripresa e il resto restano come sono
+async function setWatch(env, user, pid, k, on) {
+  const fav = on ? now() : 0, rev = Date.now();
+  if (pid) {
+    await env.DB.prepare('INSERT INTO pstate(user_id, pid, k, pos, w, fav, lp, t, rev) VALUES(?,?,?,0,0,?,0,?,?) ' +
+      'ON CONFLICT(user_id, pid, k) DO UPDATE SET fav = excluded.fav, t = excluded.t, rev = excluded.rev')
+      .bind(user.id, pid, k, fav, now(), rev).run();
+  } else {
+    await env.DB.prepare('INSERT INTO state(user_id, k, pos, w, fav, lp, t, rev) VALUES(?,?,0,0,?,0,?,?) ' +
+      'ON CONFLICT(user_id, k) DO UPDATE SET fav = excluded.fav, t = excluded.t, rev = excluded.rev')
+      .bind(user.id, k, fav, now(), rev).run();
+  }
+}
+
+async function listRoutes(request, env, url, path, method, user) {
+  if (path !== '/me/lists' && !path.startsWith('/me/lists/')) return null;
+  await ensureLists(env);
+  const pid = await stateProfile(env, user, url);
+
+  // Tutte le liste, con i loro titoli (dal piu' recente)
+  if (path === '/me/lists' && method === 'GET') {
+    const watch = await watchKeys(env, user, pid);
+    const lists = (await env.DB.prepare('SELECT * FROM lists WHERE user_id = ? AND pid = ? ORDER BY updated DESC')
+      .bind(user.id, pid).all()).results;
+    const items = lists.length ? (await env.DB.prepare('SELECT list_id, k, added FROM list_items WHERE list_id IN (' +
+      lists.map(() => '?').join(',') + ') ORDER BY added DESC').bind(...lists.map((l) => l.id)).all()).results : [];
+    const keys = [...new Set([...watch.map((w) => w[0]), ...items.map((i) => i.k)])];
+    const meta = await titlesFor(env, keys);
+    const out = [{ id: 'watch', name: 'Da vedere', items: watch.map(([k, fav]) => listItemJson(k, fav, meta)) }];
+    for (const l of lists) {
+      out.push({ id: l.id, name: l.name, items: items.filter((i) => i.list_id === l.id).map((i) => listItemJson(i.k, i.added, meta)) });
+    }
+    return json({ lists: out });
+  }
+  if (path === '/me/lists' && method === 'POST') {
+    const name = listName((await body(request)).name);
+    const n = await env.DB.prepare('SELECT COUNT(*) n FROM lists WHERE user_id = ? AND pid = ?').bind(user.id, pid).first('n');
+    if (n >= MAX_LISTS) fail(400, 'Hai già ' + MAX_LISTS + ' liste: togline una prima di crearne un\'altra');
+    const r = await env.DB.prepare('INSERT INTO lists(user_id, pid, name, created, updated) VALUES(?,?,?,?,?)')
+      .bind(user.id, pid, name, now(), now()).run();
+    return json({ ok: true, id: r.meta.last_row_id, name });
+  }
+
+  const m = /^\/me\/lists\/(watch|\d{1,12})(\/items)?$/.exec(path);
+  if (!m) fail(404, 'Non trovato');
+  const watch = m[1] === 'watch';
+  const row = watch ? null : await listRow(env, user, pid, Number(m[1]));
+  if (!m[2]) {
+    if (watch) fail(400, '«Da vedere» non si rinomina e non si toglie');
+    if (method === 'PUT') {
+      const name = listName((await body(request)).name);
+      await env.DB.prepare('UPDATE lists SET name = ?, updated = ? WHERE id = ?').bind(name, now(), row.id).run();
+      return json({ ok: true });
+    }
+    if (method === 'DELETE') {
+      await env.DB.batch([env.DB.prepare('DELETE FROM list_items WHERE list_id = ?').bind(row.id),
+        env.DB.prepare('DELETE FROM lists WHERE id = ?').bind(row.id)]);
+      return json({ ok: true });
+    }
+    fail(405, 'Metodo non permesso');
+  }
+  // Un titolo dentro o fuori: {k, on, title?, year?}
+  if (method !== 'POST') fail(405, 'Metodo non permesso');
+  const b = await body(request);
+  const k = String(b.k || '');
+  if (!LIST_KEY.test(k)) fail(400, 'Titolo non valido');
+  if (b.on) await titlesFor(env, [k], { [k]: { title: b.title, year: b.year } });
+  if (watch) {
+    await setWatch(env, user, pid, k, !!b.on);
+    return json({ ok: true });
+  }
+  if (b.on) {
+    const n = await env.DB.prepare('SELECT COUNT(*) n FROM list_items WHERE list_id = ?').bind(row.id).first('n');
+    if (n >= MAX_LIST_ITEMS) fail(400, 'Questa lista è piena');
+    await env.DB.prepare('INSERT OR IGNORE INTO list_items(list_id, k, added) VALUES(?,?,?)').bind(row.id, k, now()).run();
+  } else {
+    await env.DB.prepare('DELETE FROM list_items WHERE list_id = ? AND k = ?').bind(row.id, k).run();
+  }
+  await env.DB.prepare('UPDATE lists SET updated = ? WHERE id = ?').bind(now(), row.id).run();
+  return json({ ok: true });
 }
 
 // ---- Collegamento di un server all'account (come plex.tv/claim)
@@ -3680,7 +4079,7 @@ async function noticeAccountRoutes(request, env, url, path, method, user) {
 // collegamento diretto al server). GET / con Accept: application/json resta lo
 // stato del servizio (lo chiedono i server e le app).
 
-const PWA_FILES = /^\/(app\.js|style\.css|sw\.js|manifest\.json|icons\/[A-Za-z0-9._-]+)$/;
+const PWA_FILES = /^\/(app\.js|style\.css|sw\.js|manifest\.json|icons\/[A-Za-z0-9._-]+|vendor\/[A-Za-z0-9._-]+\.js)$/;
 
 async function pwaAsset(request, env, path) {
   if (!env.ASSETS) return null;
@@ -3967,6 +4366,8 @@ async function route(request, env) {
   if (us) return us;
   const pr = await profileRoutes(request, env, url, path, method, user);
   if (pr) return pr;
+  const wl = await statsRoutes(request, env, url, path, method, user);
+  if (wl) return wl;
 
   // ---- Impostazioni: {chiave: {v, t}}; vince il valore con t piu' recente
   if (path === '/settings' && method === 'GET') {
@@ -4000,6 +4401,9 @@ async function route(request, env) {
     const b = await body(request);
     return json(await stateWrite(env, user.id, await stateProfile(env, user, url), b.rows));
   }
+
+  const lr = await listRoutes(request, env, url, path, method, user);
+  if (lr) return lr;
 
   // ---- Amici: amicizie tra account, la rubrica dei server, i biglietti d'ingresso.
   // Un'amicizia nasce come richiesta (a -> b, 'pending') e diventa 'ok' quando b accetta.
@@ -4433,7 +4837,9 @@ async function route(request, env) {
         await ensureActivate(env);
         await ensureMagic(env);
         await ensureProfiles(env);
+        await ensureLists(env);
         await ensureClaims(env);
+        await ensureStats(env);
         for (const c of (await env.DB.prepare('SELECT sid FROM server_creds WHERE owner_id = ?').bind(id).all()).results) {
           await dropServerDns(env, c.sid);
         }
@@ -4447,6 +4853,9 @@ async function route(request, env) {
           env.DB.prepare('DELETE FROM settings WHERE user_id = ?').bind(id),
           env.DB.prepare('DELETE FROM state WHERE user_id = ?').bind(id),
           env.DB.prepare('DELETE FROM pstate WHERE user_id = ?').bind(id),
+          env.DB.prepare('DELETE FROM watch_log WHERE user_id = ?').bind(id),
+          env.DB.prepare('DELETE FROM list_items WHERE list_id IN (SELECT id FROM lists WHERE user_id = ?)').bind(id),
+          env.DB.prepare('DELETE FROM lists WHERE user_id = ?').bind(id),
           env.DB.prepare('DELETE FROM profiles WHERE user_id = ?').bind(id),
           env.DB.prepare('DELETE FROM claims WHERE user_id = ?').bind(id),
           env.DB.prepare('DELETE FROM friends WHERE a = ? OR b = ?').bind(id, id),

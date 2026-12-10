@@ -148,6 +148,7 @@ var IC = {
   shuffle: '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7h3.2c2 0 3.4 1 4.6 2.8l1.4 2.4c1.2 1.8 2.6 2.8 4.6 2.8h3.2M3.5 17h3.2c1.4 0 2.5-.5 3.4-1.4M20.5 7h-3.2c-1.4 0-2.5.5-3.4 1.4M18 4.5 20.5 7 18 9.5M18 12.5l2.5 2.5-2.5 2.5"/></svg>',
   disk: '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="6" width="17" height="12" rx="2"/><path d="M7 14.5h4"/></svg>',
   folder: '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7v11h17V9h-8l-2-2z"/></svg>',
+  list: '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6.5h11M4 12h11M4 17.5h7M17.5 14.5v6M14.5 17.5h6"/></svg>',
   undo: '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4.5 4.5 9 9 13.5M4.5 9H14a5.5 5.5 0 0 1 0 11h-3.5"/></svg>',
   bell: '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 16.5V11a5.5 5.5 0 0 1 11 0v5.5l1.5 1.5H5zM10 20.5h4"/></svg>'
 };
@@ -989,7 +990,7 @@ function markLoadedImages(root) {
   for (var i = 0; i < imgs.length; i++) if (imgs[i].complete) imgs[i].classList.add('imgok');
 }
 
-// «La mia lista» e «Visto»: dopo la conferma il pulsante fa un piccolo scatto (.popped)
+// «Da vedere» e «Visto»: dopo la conferma il pulsante fa un piccolo scatto (.popped)
 var popKeys = [];
 
 function applyDevice() {
@@ -3579,7 +3580,8 @@ async function loadLibs(force) {
 
 function markRail(h) {
   var active = '';
-  if (h === '#/home' || h === '#/search' || h === '#/mylist') active = h;
+  if (h === '#/home' || h === '#/search' || h === '#/mylist' || h === '#/stats') active = h;
+  else if (h.indexOf('#/lista/') === 0) active = '#/mylist';
   else if (h.indexOf('#/saga') === 0) active = '#/sagas';
   else if (h.indexOf('#/lib/') === 0) active = '#/lib/' + h.slice(6).split('?')[0];
   else if ((h.indexOf('#/item/') === 0 || h.indexOf('#/show/') === 0) && cache.navLib) active = '#/lib/' + cache.navLib;
@@ -3648,7 +3650,7 @@ function posterCard(x, prefix, allQ) {
   var isShow = x.kind === 'show';
   var href = isShow ? '#/show/' + x.id : '#/item/' + x.id;
   var img = small(x.poster, 342) || x.thumb;
-  var badge = isShow
+  var badge = x.nobadge ? '' : isShow
     ? (x.unwatched ? '<span class="badge">' + x.unwatched + '</span>' : seenBadge())
     : (x.watched ? seenBadge() : '');
   // Le serie hanno "Serie" in piu': il voto va su una riga sua, se no viene tagliato
@@ -3794,7 +3796,7 @@ async function home() {
   var parts = [
     section('Continua a guardare', d.continue.map(function (x) { return wideCard(reg(x, 'cont', 'Continua a guardare'), 'cont'); })) +
     section('Prossimi episodi', d.nextup.map(function (x) { return wideCard(reg(x, 'next', 'Prossimo episodio'), 'next'); })) +
-    section('La mia lista', mine.map(function (x) { return posterCard(reg(x, 'mine', 'La mia lista'), 'mine', true); })) +
+    section('Da vedere', mine.map(function (x) { return posterCard(reg(x, 'mine', 'Da vedere'), 'mine', true); })) +
     d.libraries.map(function (l) {
       // Le raccolte degli amici: stessa fila, con il nome dell'amico bene in vista
       var note = l.friend ? fromWho(l.friend, l.friend_self) + (l.offline ? ' · non raggiungibile ora' : '') : 'aggiunti di recente';
@@ -4156,18 +4158,130 @@ function castRow(x, base) {
   }).join('') + '</div></section>';
 }
 
-// "La mia lista": i titoli messi da parte per dopo (film e serie)
+// «Da vedere»: i titoli messi da parte per dopo (film e serie). Con l'account e' una
+// lista dell'account (fav dei visti): la stessa su ogni server, anche su quelli degli amici.
 function favButton(x) {
+  listMetaOf(x);
   return '<button class="btn f' + (x.fav ? ' on' : '') + '" data-act="fav" data-arg="' + x.kind + ':' + x.id + ':' + (x.fav ? 0 : 1) + '" data-key="fav">' +
-    (x.fav ? IC.check + 'Nella mia lista' : IC.plus + 'La mia lista') + '</button>';
+    (x.fav ? IC.check : IC.plus) + 'Da vedere</button>' + listsButton(x);
 }
 
 function setFav(kind, id, on) {
-  return post('/fav', { kind: kind, id: +id, fav: !!on }).then(function () {
-    toast(on ? 'Aggiunto alla tua lista' : 'Tolto dalla tua lista');
+  var meta = listMeta[kind + ':' + id];
+  return Promise.all([
+    post('/fav', { kind: kind, id: +id, fav: !!on }),
+    meta && listsOn() ? listToggle('watch', meta, on) : null
+  ]).then(function () {
+    toast(on ? 'Aggiunto a «Da vedere»' : 'Tolto da «Da vedere»');
     popKeys = ['fav'];
     render();
   }, function (e) { toast(e.message); });
+}
+
+// ---------------------------------------------------------------- Liste dell'account
+// «Da vedere» e le liste personali stanno nell'account (servizio centrale), per titolo
+// TMDB: si vedono e si riempiono da ogni dispositivo e da ogni server, il proprio e
+// quelli degli amici. Un titolo si apre dal server scelto, se ce l'ha.
+var listMeta = {};               // 'movie:12' -> {k, title, year}: per scrivere nelle liste
+var LISTS = { data: null, at: 0 };
+
+function listsOn() { return CENTRAL && !!C.token; }
+function listsQ() { return C.pid ? '?profile=' + C.pid : ''; }
+
+function listMetaOf(x) {
+  if (!x || !x.tmdb || (x.kind !== 'movie' && x.kind !== 'show')) return null;
+  var m = { k: (x.kind === 'show' ? 's' : 'm') + x.tmdb, title: x.title, year: x.year || null };
+  listMeta[x.kind + ':' + x.id] = m;
+  return m;
+}
+
+function listsButton(x) {
+  if (!listsOn() || !listMetaOf(x)) return '';
+  return '<button class="btn f" data-act="lists" data-arg="' + x.kind + ':' + x.id + '" data-key="lists">' + IC.list + 'Liste</button>';
+}
+
+function listsLoad(force) {
+  if (!force && LISTS.data && Date.now() - LISTS.at < 30000) return Promise.resolve(LISTS.data);
+  return cloud('GET', '/me/lists' + listsQ()).then(function (r) {
+    LISTS.data = r.lists || [];
+    LISTS.at = Date.now();
+    return LISTS.data;
+  });
+}
+
+function listToggle(id, meta, on) {
+  return cloud('POST', '/me/lists/' + id + '/items' + listsQ(), { k: meta.k, on: !!on, title: meta.title, year: meta.year })
+    .then(function (r) { LISTS.at = 0; return r; });
+}
+
+function listHas(l, k) { return (l.items || []).some(function (i) { return i.k === k; }); }
+
+// «Liste» su una scheda: in quali liste sta il titolo, toccandone una entra o esce
+async function listsPicker(kind, id) {
+  var meta = listMeta[kind + ':' + id];
+  if (!meta) return;
+  var lists;
+  try { lists = await listsLoad(true); } catch (e) { toast(e.message); return; }
+  var opts = lists.map(function (l) {
+    var on = listHas(l, meta.k);
+    return { value: String(l.id), label: l.name, on: on, count: l.items.length };
+  });
+  opts.push({ value: 'new', label: '+ Nuova lista' });
+  openPicker('Liste di «' + meta.title + '»', opts, null, function (v) {
+    if (v === 'new') {
+      nameBox('Nuova lista', '', function (name) {
+        return cloud('POST', '/me/lists' + listsQ(), { name: name }).then(function (r) {
+          return listToggle(r.id, meta, true).then(function () { toast('Aggiunto a «' + r.name + '»'); });
+        });
+      });
+      return;
+    }
+    var l = lists.filter(function (x) { return String(x.id) === v; })[0];
+    var on = !listHas(l, meta.k);
+    var p = v === 'watch' ? setFav(kind, id, on) : listToggle(v, meta, on).then(function () {
+      toast((on ? 'Aggiunto a «' : 'Tolto da «') + l.name + '»');
+    });
+    Promise.resolve(p).catch(function (e) { toast(e.message); });
+  });
+}
+
+// Un nome da scrivere (nuova lista, rinomina): finestra con un campo
+function nameBox(title, value, onOk) {
+  modal.classList.remove('corner', 'friendsnow');
+  modalState = { options: [], onPick: function () {}, onName: onOk, returnFocus: document.activeElement };
+  modal.innerHTML = '<div class="sheet"><h3>' + esc(title) + '</h3>' +
+    '<input class="field f" id="namebox" data-key="namebox" maxlength="40" autocomplete="off" data-enter="nameok" value="' + esc(value) + '">' +
+    '<div class="actions"><button class="btn primary f" data-act="nameok" data-arg="" data-key="nameok">Salva</button>' +
+    '<button class="btn f" data-act="namecancel" data-key="namecancel">Annulla</button></div></div>';
+  modal.hidden = false;
+  var f = document.getElementById('namebox');
+  if (f) { f.focus(); f.select(); }
+}
+
+// Le chiavi delle liste che ci sono sul server scelto: {m123: {kind, id}}
+function listsHere(lists) {
+  var keys = {};
+  lists.forEach(function (l) { l.items.forEach(function (i) { keys[i.k] = 1; }); });
+  var all = Object.keys(keys);
+  if (!all.length || !C.base) return Promise.resolve({});
+  return api('/bytmdb?keys=' + all.join(',')).catch(function () { return {}; });
+}
+
+function listCard(i, here, watch, prefix) {
+  var local = here[i.k];
+  if (local) {
+    var x = { kind: local.kind, id: local.id, title: i.title || '', year: i.year, poster: i.poster, tmdb: i.tmdb,
+      fav: !!watch[i.k], nobadge: true };
+    return posterCard(x, prefix);
+  }
+  // Non c'e' su questo server: si vede lo stesso, piu' scura, e si puo' togliere o cercare altrove
+  cardData[prefix + '-k' + i.k] = i;
+  return '<button class="card poster f off" data-act="listaway" data-arg="' + esc(prefix + '-k' + i.k) + '" data-key="' + esc(prefix + '-k' + i.k) + '" aria-label="' + esc(i.title) + '">' +
+    '<div class="art" style="--h:' + hue(i.title || i.k) + '">' +
+      (i.poster ? '<img loading="lazy" decoding="async" src="' + esc(i.poster) + '" alt="" onerror="this.style.display=\'none\'">' : '<span class="ph">' + esc(i.title) + '</span>') +
+      '<span class="q offb">Non su questo server</span>' +
+    '</div>' +
+    '<div class="cap"><b>' + esc(i.title) + '</b><small>' + ([i.year || '', i.kind === 'show' ? 'Serie' : ''].filter(Boolean).join(' · ') || '&nbsp;') + '</small></div></button>';
 }
 
 async function item(id) {
@@ -5399,17 +5513,61 @@ async function sagasPage() {
     gridHtml(all, 'sagas', focusMemory[location.hash]) + '</div>';
 }
 
-// ---------------------------------------------------------------- La mia lista
+// ---------------------------------------------------------------- Da vedere e liste
+
+// Le liste dell'account: «Da vedere» e quelle personali, con i titoli di tutti i server
+async function listsPage() {
+  var lists = await listsLoad(false);
+  var here = await listsHere(lists);
+  var watch = {};
+  (lists[0] ? lists[0].items : []).forEach(function (i) { watch[i.k] = 1; });
+  var empty = lists.every(function (l) { return !l.items.length; });
+  var head = '<div class="toolbar"><h1>Le tue liste</h1>' +
+    '<button class="btn f" data-act="listnew" data-key="listnew">' + IC.plus + 'Nuova lista</button></div>';
+  var note = empty ? '<div class="empty"><p>Metti da parte film e serie per dopo: apri una scheda e premi <b>Da vedere</b>, oppure <b>Liste</b> per ' +
+    'metterli in una lista tua (es. «Natale», «Con gli amici»). Le liste seguono il tuo account su ogni dispositivo, anche con i titoli dei server dei tuoi amici.</p></div>' : '';
+  var secs = lists.map(function (l) {
+    var pre = 'l' + l.id;
+    var title = '<a class="f" href="#/lista/' + l.id + '" data-key="lt-' + l.id + '">' + esc(l.name) + '</a>';
+    if (!l.items.length) {
+      return l.id === 'watch' ? '' : '<section class="section"><h2>' + title + '<small>vuota</small></h2></section>';
+    }
+    return section(title, l.items.slice(0, 24).map(function (i) { return listCard(i, here, watch, pre); }),
+      l.items.length + (l.items.length === 1 ? ' titolo' : ' titoli'));
+  }).join('');
+  return '<div class="page">' + head + note + secs + '</div>';
+}
+
+async function listPage(id) {
+  var lists = await listsLoad(false);
+  var l = lists.filter(function (x) { return String(x.id) === id; })[0];
+  if (!l) { lists = await listsLoad(true); l = lists.filter(function (x) { return String(x.id) === id; })[0]; }
+  if (!l) return '<div class="page"><div class="empty"><p>Questa lista non c\'è più.</p>' +
+    '<div class="actions"><a class="btn primary f" href="#/mylist" data-key="to-lists">Le tue liste</a></div></div></div>';
+  var here = await listsHere([l]);
+  var watch = {};
+  (lists[0] ? lists[0].items : []).forEach(function (i) { watch[i.k] = 1; });
+  var tools = l.id === 'watch' ? '' :
+    '<button class="btn f" data-act="listrename" data-arg="' + l.id + '" data-key="lren">Rinomina</button>' +
+    '<button class="btn f" data-act="listdel" data-arg="' + l.id + '" data-key="ldel">Togli la lista</button>';
+  var n = l.items.length, off = l.items.filter(function (i) { return !here[i.k]; }).length;
+  return '<div class="page"><div class="toolbar"><h1>' + esc(l.name) + '</h1>' +
+    '<span class="count">' + n + (n === 1 ? ' titolo' : ' titoli') + (off ? ' · ' + off + ' su altri server' : '') + '</span>' + tools + '</div>' +
+    (n ? '<div class="grid">' + l.items.map(function (i) { return listCard(i, here, watch, 'l' + l.id); }).join('') + '</div>'
+       : '<div class="empty"><p>Lista vuota. Apri la scheda di un film o di una serie e premi <b>Liste</b> per aggiungerlo.</p></div>') +
+    '</div>';
+}
 
 async function myListPage() {
+  if (listsOn()) return listsPage();
   var all = await cached('/mylist');
   if (!all.length) {
-    return '<div class="page"><div class="toolbar"><h1>La mia lista</h1></div><div class="empty">' +
-      '<p>Qui trovi i film e le serie che metti da parte per dopo. Per aggiungerne uno apri la sua scheda e premi <b>La mia lista</b>' +
+    return '<div class="page"><div class="toolbar"><h1>Da vedere</h1></div><div class="empty">' +
+      '<p>Qui trovi i film e le serie che metti da parte per dopo. Per aggiungerne uno apri la sua scheda e premi <b>Da vedere</b>' +
       (TVLOOK ? ', oppure tieni premuto OK sulla locandina.' : ', oppure usa il menu della locandina.') + '</p>' +
       '<div class="actions"><a class="btn primary f" href="#/home" data-key="to-home">Torna alla Home</a></div></div></div>';
   }
-  return '<div class="page"><div class="toolbar"><h1>La mia lista</h1>' +
+  return '<div class="page"><div class="toolbar"><h1>Da vedere</h1>' +
     '<span class="count">' + all.length + (all.length === 1 ? ' titolo' : ' titoli') + '</span></div>' +
     gridHtml(all, 'mine', focusMemory[location.hash]) + '</div>';
 }
@@ -5630,6 +5788,9 @@ function markMe() {
   document.body.classList.toggle('guest', !!(auth && auth.user && auth.user.guest));
   // Profilo bambini: niente impostazioni ne' raccolte nuove nel menu
   document.body.classList.toggle('kids', kidsNow());
+  // Le statistiche stanno nell'account: solo con il servizio account
+  var ns = document.getElementById('navstats');
+  if (ns) ns.hidden = !(CENTRAL && C.token);
   var el = document.getElementById('navme');
   if (!el) return;
   var u = auth && auth.user;
@@ -6408,7 +6569,7 @@ async function settingsArea(area) {
       ? '<div class="panel"><h2>Raccolte nel tuo account</h2>' +
         '<p>Nomi e cartelle delle tue raccolte seguono il tuo account: sugli altri PC le ritrovi già create, e le cartelle con lo stesso percorso (anche su un disco con un\'altra lettera) si collegano da sole.' +
         (elsewhere ? ' Qui ' + (elsewhere === 1 ? 'manca una cartella che sta' : 'mancano ' + elsewhere + ' cartelle che stanno') + ' su altri PC.' : '') + '</p>' +
-        '<p>Se l\'elenco online non ti torna, puoi rimetterlo uguale a quello di questo PC. Visti, punti di ripresa e La mia lista non cambiano.</p>' +
+        '<p>Se l\'elenco online non ti torna, puoi rimetterlo uguale a quello di questo PC. Visti, punti di ripresa e liste non cambiano.</p>' +
         '<div class="actions" style="margin-top:.4rem"><button class="btn danger f" data-act="pushlocal" data-key="pushlocal">Sovrascrivi l\'account con le raccolte di questo PC</button></div></div>'
       : '';
     return settingsShell('libraries', 'Raccolte',
@@ -7330,7 +7491,7 @@ function accountArea(i) {
       '<p>Sei entrato senza account perché il server non raggiungeva Internet. BunkerPlex si usa con il tuo account: entra e visti, lista e raccolte ti seguono su ogni dispositivo, ' +
       'e riprendi esattamente da dove eri:</p>' +
       '<dl class="kv"><dt>Impostazioni e chiavi</dt><dd>TMDB, sottotitoli, preferenze di visione</dd>' +
-      '<dt>Visti, ripresa e La mia lista</dt><dd>Anche quelli fatti senza Internet, appena torna la rete</dd>' +
+      '<dt>Visti, ripresa e liste</dt><dd>Anche quelli fatti senza Internet, appena torna la rete</dd>' +
       '<dt>Raccolte</dt><dd>Nomi e cartelle, ritrovate da sole sugli altri PC</dd>' +
       '<dt>Amici</dt><dd>La condivisione delle raccolte con gli amici</dd></dl>' +
       '<p class="kvnote">Quello che hai già qui non si perde: si unisce a quello dell\'account, e per ogni voce vince la modifica più recente.</p>' +
@@ -7355,7 +7516,7 @@ function accountArea(i) {
   // nome; Amministrazione sta nella Panoramica: qui solo quello che si fa con l'account
   return settingsShell('account', 'Account', '', who + relogin + watchersPanel(u) + tvlink +
     '<div class="panel"><h2>Accesso</h2>' +
-      '<p class="kvnote">Ogni dispositivo (browser, telefono, TV) entra con la sua password. Chiavi, preferenze, visti, La mia lista e raccolte ti seguono su ogni PC.</p>' +
+      '<p class="kvnote">Ogni dispositivo (browser, telefono, TV) entra con la sua password. Chiavi, preferenze, visti, liste e raccolte ti seguono su ogni PC.</p>' +
       '<div class="actions">' +
         (TVLOGIN || !u.online ? '' : '<a class="btn f" href="#/password" data-key="pwchange">Cambia password</a>') +
       '</div>' + emailPanel(u) + googlePanel(u) + bioPanel() + (u.linked && !TVLOGIN ? secBox() : '') +
@@ -8279,6 +8440,26 @@ function useTvHls() {
   return true;
 }
 
+// L'HLS a piu' qualita' dove il browser non lo legge da se' (Chrome, Edge e Firefox sul
+// computer): hls.js (vendor/, licenza Apache 2.0), caricato solo quando serve
+function hlsJsOk() {
+  return !TIZEN_APP && !APP && !!window.MediaSource && typeof MediaSource.isTypeSupported === 'function' &&
+    MediaSource.isTypeSupported('video/mp4; codecs="avc1.640028,mp4a.40.2"');
+}
+function hlsJs() {
+  if (window.Hls) return Promise.resolve(window.Hls);
+  if (!hlsJs.p) {
+    hlsJs.p = new Promise(function (ok, ko) {
+      var sc = document.createElement('script');
+      sc.src = '/vendor/hls.light.min.js';
+      sc.onload = function () { if (window.Hls) ok(window.Hls); else ko(new Error('hls')); };
+      sc.onerror = function () { hlsJs.p = null; ko(new Error('hls')); };
+      document.head.appendChild(sc);
+    });
+  }
+  return hlsJs.p;
+}
+
 function startPlayer(p) {
   var root = document.getElementById('player');
   var v = root.querySelector('video'), seek = root.querySelector('.seek'), vol = root.querySelector('.vol');
@@ -8306,6 +8487,12 @@ function startPlayer(p) {
     p.browser_direct = avplayDirect(p);
   }
   var all = function (sel) { return Array.prototype.slice.call(root.querySelectorAll(sel)); };
+  // Sottotitoli dentro il file (anche quelli a immagini dei Blu-ray), letti come testo dal PC:
+  // il browser non li vede nel file, e con la conversione non viaggiano col video
+  function newSubs(list) {
+    return (list || []).filter(function (x) { return !p.subs.some(function (y) { return y.url === x.url; }); });
+  }
+  p.subs = p.subs.concat(newSubs(p.esubs));
   var prefs = playerPrefs();
   var LOADING = 'Caricamento…', CONVERTING = 'Conversione in corso…', RECONNECT = 'Riprendo il collegamento…';
   var st = {
@@ -8316,6 +8503,7 @@ function startPlayer(p) {
     introOn: false, introOff: false, card: false, cardOff: false, cardLeft: 10
   };
   p.intro_start = p.intro_start || 0; p.intro_end = p.intro_end || 0; p.credits = p.credits || 0;
+  p.recap_start = p.recap_start || 0; p.recap_end = p.recap_end || 0;
   // Sottotitoli scelti negli altri episodi della serie (o film della saga)
   var memo = p.group ? langMemo()[p.group] || {} : {};
   if (memo.sub) {
@@ -8341,7 +8529,27 @@ function startPlayer(p) {
   // sceglie lui, pezzo per pezzo, quella che la connessione regge: niente pause.
   function abrOk() {
     return !!p.abr && !p.friend && hereReach() === 'net' && !st.abrOff && qualityPref() === 'auto' &&
-      (v.isAvplay || HLS || !!v.canPlayType('application/vnd.apple.mpegurl'));
+      (nativeHls() || hlsJsOk());
+  }
+  function nativeHls() { return v.isAvplay || HLS || !!v.canPlayType('application/vnd.apple.mpegurl'); }
+  // Online, con un file che il browser legge e una linea che lo regge: l'originale, senza conversione
+  function origOk() {
+    return !!p.orig_ok && !!p.browser_direct && p.kbps > 0 && !p.friend && !st.origOff && !v.isAvplay;
+  }
+  // Se la qualita' adattiva non va: il percorso di sempre
+  function abrFallback() {
+    dropHls();
+    st.abr = false;
+    st.abrOff = true;
+    st.transcoding = !p.browser_direct || st.audio > 0;
+    st.loaded = false;
+    showQuality();
+    load(st.at);
+  }
+  function dropHls() {
+    if (!st.hls) return;
+    try { st.hls.destroy(); } catch (e) { /* niente */ }
+    st.hls = null;
   }
   st.abr = false;
   document.body.classList.add('playing');
@@ -8351,6 +8559,7 @@ function startPlayer(p) {
   function showQuality() {
     var el = root.querySelector('.ptitle .pq');
     if (!el) return;
+    if (st.orig) { el.textContent = 'Originale' + (p.quality ? ' · ' + p.quality : ''); el.classList.add('auto'); return; }
     if (!st.abr) { el.textContent = p.quality || ''; el.classList.remove('auto'); return; }
     var h = v.videoHeight ? Math.max(v.videoHeight, Math.round(v.videoWidth * 9 / 16)) : 0;
     var q = h ? [480, 720, 1080].reduce(function (a, b) { return Math.abs(b - h) < Math.abs(a - h) ? b : a; }) : 0;
@@ -8392,12 +8601,14 @@ function startPlayer(p) {
     all('.rail .cut').forEach(function (c) { c.parentNode.removeChild(c); });
     var d = dur();
     if (!d) return;
-    [p.intro_end > 0 && p.intro_start > 1 ? p.intro_start : 0, p.intro_end, p.credits].forEach(function (t) {
+    [p.intro_end > 0 && p.intro_start > 1 ? p.intro_start : 0, p.intro_end,
+     p.recap_end > 0 && p.recap_start > 1 ? p.recap_start : 0, p.recap_end, p.credits].forEach(function (t) {
       if (t > 0 && t < d) railEl.insertAdjacentHTML('beforeend', '<i class="cut" style="left:' + (t / d * 100) + '%"></i>');
     });
   }
   function partName(t) {
     if (p.intro_end > 0 && t >= p.intro_start && t < p.intro_end) return 'Sigla';
+    if (p.recap_end > 0 && t >= p.recap_start && t < p.recap_end) return 'Riassunto';
     if (p.credits > 0 && t >= p.credits) return 'Titoli di coda';
     return '';
   }
@@ -8504,6 +8715,34 @@ function startPlayer(p) {
     st.lastMove = Date.now();
     var id = ++st.loadId;
     st.lastLoad = Date.now();
+    if (!st.abr || !st.loaded) dropHls();
+    if (st.abr && !st.loaded && !nativeHls()) {
+      // Chrome, Edge, Firefox sul computer: l'HLS lo legge hls.js (sopra il lettore del browser)
+      st.offset = 0;
+      st.loaded = true;
+      setNote(LOADING);
+      showQuality();
+      hlsJs().then(function (H) {
+        if (player !== st || id !== st.loadId) return;
+        if (!H.isSupported()) throw new Error('hls');
+        var h = st.hls = new H({ maxBufferLength: 30, maxMaxBufferLength: 90, startPosition: at > 1 ? at : -1 });
+        h.on(H.Events.ERROR, function (e, d) {
+          if (!d || !d.fatal || player !== st || st.hls !== h) return;
+          if (d.type === H.ErrorTypes.NETWORK_ERROR && (st.hlsRetry = (st.hlsRetry || 0) + 1) <= 3) { h.startLoad(); return; }
+          if (d.type === H.ErrorTypes.MEDIA_ERROR && !st.hlsMedia) { st.hlsMedia = true; h.recoverMediaError(); return; }
+          abrFallback();
+        });
+        h.on(H.Events.FRAG_LOADED, function () { st.hlsRetry = 0; });
+        h.loadSource(p.abr + '/' + st.hlsId + '-' + id + '/master.m3u8?audio=' + st.audio);
+        h.attachMedia(v);
+        tracks();
+        v.defaultPlaybackRate = st.rate;
+        v.playbackRate = st.rate;
+        var pr2 = v.play();
+        if (pr2 && pr2.catch) pr2.catch(function () { if (id === st.loadId && v.paused) setNote('Premi Play per avviare'); });
+      }).catch(function () { if (player === st && id === st.loadId) abrFallback(); });
+      return;
+    }
     if (st.abr && !st.loaded) {
       st.offset = 0;
       v.src = p.abr + '/' + st.hlsId + '-' + id + '/master.m3u8?audio=' + st.audio;
@@ -8603,10 +8842,16 @@ function startPlayer(p) {
     st.idle = setTimeout(function () { if (!v.paused && modal.hidden && !st.nav && !st.over) root.classList.add('idle'); }, 3200);
   }
 
-  // ---- Sigla e titoli di coda (le trova il PC; vedi /api/marks)
-  // «Salta intro» dall'inizio della sigla fino a poco prima della fine; chiuso con
-  // Indietro torna solo se si esce dalla sigla e ci si rientra.
-  function setIntro(on) {
+  // ---- Sigla, riassunto e titoli di coda (li trova il PC; vedi /api/marks)
+  // «Salta intro» / «Salta riassunto» dall'inizio fino a poco prima della fine; chiuso
+  // con Indietro torna solo se si esce dal tratto e ci si rientra.
+  function skipZone(t) {
+    if (p.recap_end > 0 && t >= p.recap_start && t < p.recap_end - 1.5) return { end: p.recap_end, label: 'Salta riassunto' };
+    if (p.intro_end > 0 && t >= p.intro_start && t < p.intro_end - 1.5) return { end: p.intro_end, label: 'Salta intro' };
+    return null;
+  }
+  function setIntro(on, zone) {
+    if (zone) { st.skipEnd = zone.end; if (introBtn.textContent !== zone.label) introBtn.textContent = zone.label; }
     if (on === st.introOn) return;
     st.introOn = on;
     introBtn.hidden = !on;
@@ -8638,9 +8883,9 @@ function startPlayer(p) {
 
   function checkMarks(t) {
     if (t === undefined) t = pos();
-    var inIntro = p.intro_end > 0 && t >= p.intro_start && t < p.intro_end - 1.5;
-    if (!inIntro) st.introOff = false;
-    setIntro(inIntro && !st.introOff && !st.done);
+    var zone = skipZone(t);
+    if (!zone || zone.end !== st.skipEnd) st.introOff = false;
+    setIntro(!!zone && !st.introOff && !st.done, zone);
     if (card && p.credits > 0 && !st.done) {
       if (t < p.credits - 2) { st.cardOff = false; if (st.card) hideCard(); }
       else if (t >= p.credits && !st.card && !st.cardOff) showCard();
@@ -8654,6 +8899,7 @@ function startPlayer(p) {
       api('/marks/' + p.id).then(function (m) {
         if (player !== st) return;
         p.intro_start = m.intro_start || 0; p.intro_end = m.intro_end || 0; p.credits = m.credits || 0;
+        p.recap_start = m.recap_start || 0; p.recap_end = m.recap_end || 0;
         drawMarks();
         checkMarks();
         if (m.marks_pending && n < 6) fetchMarks(n + 1);
@@ -8767,6 +9013,7 @@ function startPlayer(p) {
 
   function setAudio(index) {
     if (index === st.audio) return;
+    if (st.orig && index > 0 && abrOk()) { st.orig = false; st.abr = true; showQuality(); }   // altra lingua: dal PC
     if (st.abr) { st.audio = index; st.loaded = false; load(st.at); return; }     // la lingua la sceglie il PC
     // Lettore della TV sul file originale: cambia traccia da se', niente conversione
     if (v.isAvplay && !st.transcoding && v.selectAudio(index)) { st.audio = index; return; }
@@ -8788,17 +9035,17 @@ function startPlayer(p) {
   function qualityLabel(h) { return h ? (h === 2160 ? '4K' : h + 'p') : 'Originale'; }
 
   // Mbit/s verso il PC (0 se non riesce): scarica fino a 512 KB, al massimo 2,5 secondi
-  function measureBw() {
+  function measureBw(kb) {
     return new Promise(function (resolve) {
       if (!window.fetch || !window.AbortController || !window.performance) { resolve(0); return; }
       var ctl = new AbortController(), t0 = performance.now(), got = 0;
-      var timer = setTimeout(function () { ctl.abort(); }, 2500);
+      var timer = setTimeout(function () { ctl.abort(); }, kb ? 3500 : 2500);
       function done() {
         clearTimeout(timer);
         var sec = (performance.now() - t0) / 1000;
         resolve(got > 32768 && sec > 0 ? got * 8 / 1e6 / sec : 0);
       }
-      fetch(apiUrl('/bwtest?kb=512&r=' + Date.now()), apiOpt({ signal: ctl.signal, cache: 'no-store' })).then(function (r) {
+      fetch(apiUrl('/bwtest?kb=' + (kb || 512) + '&r=' + Date.now()), apiOpt({ signal: ctl.signal, cache: 'no-store' })).then(function (r) {
         if (!r.ok || !r.body || !r.body.getReader) return r.arrayBuffer().then(function (b) { got = b.byteLength; done(); });
         var rd = r.body.getReader();
         (function pump() {
@@ -8834,6 +9081,7 @@ function startPlayer(p) {
   function setQuality(choice) {
     prefs.quality = choice;
     savePlayerPrefs(prefs);
+    if (st.orig) { st.orig = false; st.loaded = false; showQuality(); }
     if (choice === 'auto' && abrOk()) {
       st.abr = true; st.transcoding = false; st.height = 0; st.loaded = false;
       toast('Qualità automatica: segue la connessione');
@@ -8859,6 +9107,18 @@ function startPlayer(p) {
 
   // Auto: il video si ferma 3 volte in 40 secondi -> si misura di nuovo e si scende
   function noteStall() {
+    // Originale online: alla seconda pausa in un minuto si passa alla qualita' adattiva
+    if (st.orig && !v.paused && !v.seeking && Date.now() - st.lastLoad > 10000) {
+      var t = Date.now();
+      st.ostalls = (st.ostalls || []).filter(function (x) { return t - x < 60000; }).concat([t]);
+      if (st.ostalls.length >= 2) {
+        st.orig = false;
+        st.origOff = true;
+        if (abrOk()) { st.abr = true; st.loaded = false; toast('Connessione più lenta: qualità automatica, niente pause'); showQuality(); load(pos()); }
+        else showQuality();
+      }
+      return;
+    }
     if (st.abr || qualityPref() !== 'auto' || p.friend || v.paused || v.seeking || st.pending !== null) return;
     var now = Date.now();
     if (now - st.lastLoad < 10000) return;                  // appena (ri)aperto: normale che aspetti
@@ -8969,7 +9229,7 @@ function startPlayer(p) {
       choose('Velocità', SPEEDS.map(function (s) { return { value: s, label: s === 1 ? 'Normale' : s + '×' }; }), st.rate, setRate);
     });
     if (!p.friend) {
-      add('Qualità', st.abr ? 'Auto · ' + (st.abrQ ? st.abrQ + 'p' : 'segue la connessione') : qualityPref() === 'auto' ? 'Auto · ' + qualityLabel(st.height) : qualityLabel(st.height), function () {
+      add('Qualità', st.orig ? 'Auto · originale' : st.abr ? 'Auto · ' + (st.abrQ ? st.abrQ + 'p' : 'segue la connessione') : qualityPref() === 'auto' ? 'Auto · ' + qualityLabel(st.height) : qualityLabel(st.height), function () {
         choose('Qualità', QUALITIES_UI.map(function (x) { return { value: x[0], label: x[1] }; }), qualityPref(), setQuality);
       });
     }
@@ -9059,7 +9319,7 @@ function startPlayer(p) {
       v.pause();
       castPick(p.id, pos(), function () { location.replace('#/cast'); });
     }
-    else if (name === 'intro') { if (st.introOn) { setIntro(false); seekTo(p.intro_end); } }
+    else if (name === 'intro') { if (st.introOn) { setIntro(false); seekTo(st.skipEnd || p.intro_end); } }
     else if (name === 'credits') watchCredits();
     else if (name === 'remain') {
       prefs.remain = !prefs.remain;
@@ -9087,9 +9347,12 @@ function startPlayer(p) {
       // Collegamento caduto (o intoppo a meta' video): si riprova dallo stesso punto
       setTimeout(function () { if (player === st) recover(); }, 800);
     } else if (st.abr) {              // l'elenco adattivo non va: il percorso di sempre
-      st.abr = false;
-      st.abrOff = true;
-      st.transcoding = !p.browser_direct || st.audio > 0;
+      abrFallback();
+    } else if (st.orig) {             // l'originale online non va: qualita' adattiva
+      st.orig = false;
+      st.origOff = true;
+      st.abr = abrOk();
+      st.transcoding = !st.abr;
       st.loaded = false;
       showQuality();
       load(st.at);
@@ -9332,7 +9595,7 @@ function startPlayer(p) {
     else if (k === 's') action('subs');
     else if (k === 'o') action('menu');
     else if (k === 'n') action('next');
-    else if (k === 'i' && p.intro_end > 0) { seekTo(p.intro_end); wake(); }
+    else if (k === 'i' && (skipZone(pos()) || p.intro_end > 0)) { seekTo((skipZone(pos()) || { end: p.intro_end }).end); wake(); }
     else if (k === '>' || k === '.') { setRate(SPEEDS[Math.min(SPEEDS.length - 1, SPEEDS.indexOf(st.rate) + 1)]); wake(); }
     else if (k === '<' || k === ',') { setRate(SPEEDS[Math.max(0, SPEEDS.indexOf(st.rate) - 1)]); wake(); }
     else if (k >= '0' && k <= '9' && k.length === 1 && dur()) { seekTo(dur() * +k / 10); wake(); }
@@ -9345,7 +9608,35 @@ function startPlayer(p) {
   applyLook();
   setToggle(false);
   drawMarks();
-  if (abrOk()) {
+  // Sottotitoli del file che il PC sta ancora preparando: compaiono appena pronti
+  if (p.esubs_pending && !p.friend) (function waitEsubs(n) {
+    setTimeout(function () {
+      if (player !== st) return;
+      api('/esubs/' + p.id).then(function (r) {
+        if (player !== st) return;
+        var add = newSubs(r.subs);
+        if (add.length) {
+          p.subs = p.subs.concat(add);
+          if (st.sub < 0 && memo.sub) { var ms2 = memoSub(p.subs, memo.sub); if (ms2 >= 0) st.sub = ms2; }
+          tracks();
+          toast('Sottotitoli pronti: ' + add.map(function (x) { return x.label.split(' · ')[0]; }).join(', '));
+        }
+        if (r.pending && n < 60) waitEsubs(n + 1);
+      }, function () { if (n < 60) waitEsubs(n + 1); });
+    }, 15000);
+  })(0);
+  if (abrOk() && origOk()) {
+    // Prima una misura della linea (4 MB): se regge il file com'e', niente conversione
+    setNote(LOADING);
+    measureBw(4096).then(function (bw) {
+      if (player !== st) return;
+      st.bw = bw;
+      if (bw * 1000 >= p.kbps * 1.5 + 2000) { st.orig = true; st.transcoding = false; }
+      else { st.abr = true; st.transcoding = false; }
+      showQuality();
+      load(p.start || 0);
+    });
+  } else if (abrOk()) {
     st.abr = true;
     st.transcoding = false;
     load(p.start || 0);
@@ -9502,6 +9793,7 @@ function stopPlayer() {
   clearTimeout(st.seekTimer);
   clearTimeout(st.marksTimer);
   document.removeEventListener('fullscreenchange', st.onfs);
+  if (st.hls) { try { st.hls.destroy(); } catch (e) { /* niente */ } st.hls = null; }
   try { st.v.pause(); st.v.removeAttribute('src'); st.v.load(); } catch (e) { /* niente */ }
   if (st.v.destroy) st.v.destroy();
   if (document.pictureInPictureElement && document.exitPictureInPicture) document.exitPictureInPicture().catch(function () {});
@@ -9515,8 +9807,9 @@ function openPicker(title, options, current, onPick) {
   modal.classList.remove('corner', 'friendsnow');
   modalState = { options: options, onPick: onPick, returnFocus: document.activeElement };
   modal.innerHTML = '<div class="sheet"><h3>' + esc(title) + '</h3><div class="opts">' + options.map(function (o, i) {
-    return '<button class="opt f' + (o.value === current ? ' sel' : '') + '" data-act="opt" data-arg="' + i + '">' +
-      (o.value === current ? '<span class="mark">' + IC.check + '</span>' : '') + esc(o.label) +
+    var sel = o.value === current || !!o.on;
+    return '<button class="opt f' + (sel ? ' sel' : '') + '" data-act="opt" data-arg="' + i + '">' +
+      (sel ? '<span class="mark">' + IC.check + '</span>' : '') + esc(o.label) +
       (o.count !== undefined ? '<small>' + o.count + '</small>' : '') + '</button>';
   }).join('') + '</div></div>';
   modal.hidden = false;
@@ -9570,7 +9863,9 @@ function openCardMenu(key) {
   });
   if (resume) add('Segna come non visto (togli da Continua a guardare)', function () { actions.unseen(String(x.id)); });
   if (!isEp && !x.friend) {
-    add(x.fav ? 'Togli dalla mia lista' : 'Aggiungi alla mia lista', function () { setFav(x.kind, x.id, !x.fav); });
+    listMetaOf(x);
+    add(x.fav ? 'Togli da «Da vedere»' : 'Aggiungi a «Da vedere»', function () { setFav(x.kind, x.id, !x.fav); });
+    if (listsOn() && listMetaOf(x)) add('Aggiungi a una lista…', function () { listsPicker(x.kind, x.id); });
   }
   if (!isEp && !x.friend) {       // la scheda di un titolo di un amico la cura lui
     add('Correggi scheda (titolo sbagliato)', function () {
@@ -10675,7 +10970,7 @@ var actions = {
       ? ' Dall\'account (e dagli altri PC) ' + (away + onlyAway === 1 ? 'esce ' : 'escono ') + [away ? (away === 1 ? 'una cartella che qui non c\'è' : away + ' cartelle che qui non ci sono') : '',
           onlyAway ? (onlyAway === 1 ? 'una raccolta che qui non ha cartelle' : onlyAway + ' raccolte che qui non hanno cartelle') : ''].filter(Boolean).join(' e ') + '.'
       : ' Adesso l\'account e questo PC hanno già le stesse raccolte.';
-    confirmBox('Le raccolte del tuo account diventano quelle di questo PC.' + what + ' Visti, punti di ripresa e La mia lista non cambiano.',
+    confirmBox('Le raccolte del tuo account diventano quelle di questo PC.' + what + ' Visti, punti di ripresa e liste non cambiano.',
       'Sì, sovrascrivi l\'account', function () {
         post('/libraries/push-local').then(function () {
           return libsChanged('Fatto: l\'account ha le raccolte di questo PC').then(render);
@@ -11114,6 +11409,55 @@ var actions = {
   fav: function (arg) {
     var parts = arg.split(':');
     setFav(parts[0], parts[1], parts[2] === '1');
+  },
+  lists: function (arg) {
+    var parts = arg.split(':');
+    listsPicker(parts[0], parts[1]);
+  },
+  nameok: function () {
+    var st = modalState, f = document.getElementById('namebox');
+    if (!st || !st.onName || !f) return;
+    var v = f.value.replace(/\s+/g, ' ').trim();
+    if (!v) { toast('Scrivi un nome'); return; }
+    closeModal();
+    Promise.resolve(st.onName(v)).then(function () { render(); }, function (e) { toast(e.message); });
+  },
+  namecancel: function () { closeModal(); },
+  listnew: function () {
+    nameBox('Nuova lista', '', function (name) {
+      return cloud('POST', '/me/lists' + listsQ(), { name: name }).then(function (r) {
+        LISTS.at = 0;
+        location.hash = '#/lista/' + r.id;
+      });
+    });
+  },
+  listrename: function (arg) {
+    var l = (LISTS.data || []).filter(function (x) { return String(x.id) === arg; })[0];
+    nameBox('Rinomina la lista', l ? l.name : '', function (name) {
+      return cloud('PUT', '/me/lists/' + arg + listsQ(), { name: name }).then(function () { LISTS.at = 0; });
+    });
+  },
+  listdel: function (arg) {
+    var l = (LISTS.data || []).filter(function (x) { return String(x.id) === arg; })[0];
+    confirmBox('Togliere la lista «' + (l ? l.name : '') + '»? I titoli restano dove sono.', 'Togli la lista', function () {
+      cloud('DELETE', '/me/lists/' + arg + listsQ()).then(function () {
+        LISTS.at = 0;
+        location.hash = '#/mylist';
+      }, function (e) { toast(e.message); });
+    });
+  },
+  listaway: function (key) {
+    var i = cardData[key];
+    if (!i) return;
+    var listId = String(key).split('-')[0].slice(1) || 'watch';
+    openPicker('«' + i.title + '» non è su questo server', [
+      { value: 'srv', label: 'Scegli un altro server' },
+      { value: 'rm', label: 'Togli dalla lista' },
+      { value: 'no', label: 'Chiudi' }
+    ], 'srv', function (v) {
+      if (v === 'srv') location.hash = '#/server';
+      if (v === 'rm') listToggle(listId, i, false).then(function () { toast('Tolto dalla lista'); render(); }, function (e) { toast(e.message); });
+    });
   },
   showwatched: function (arg) {
     var parts = arg.split(':');
@@ -11722,7 +12066,146 @@ if (TVLOOK && clockEl) { tickClock(); setInterval(tickClock, 20000); }
 
 // ---------------------------------------------------------------- Pagine
 
+// ---------------------------------------------------------------- statistiche
+// Quanto e cosa guardi, e i tuoi amici: le tiene il servizio account (su qualsiasi
+// server si guardi). Gli amici le vedono solo se mostri loro cosa guardi.
+var STATS_PERIODS = [[7, '7 giorni'], [30, '30 giorni'], [365, 'Un anno'], [0, 'Da sempre']];
+var WEEKDAYS = ['Lun', 'Mar', 'Mer', 'Gio', 'Ven', 'Sab', 'Dom'];
+var MONTHS = ['gen', 'feb', 'mar', 'apr', 'mag', 'giu', 'lug', 'ago', 'set', 'ott', 'nov', 'dic'];
+if (!cache.stats) cache.stats = { days: 30, user: 0 };
+
+function statDur(s, long) {
+  s = Math.round(s || 0);
+  if (s < 60) return s ? 'meno di un minuto' : '0 min';
+  var m = Math.round(s / 60), h = Math.floor(m / 60);
+  if (!h) return m + ' min';
+  if (h >= 100 || !long && h >= 10) return h + ' h';
+  return h + ' h' + (m % 60 ? ' ' + (m % 60) + ' min' : '');
+}
+
+function statBars(list, labels, title, cls) {
+  var max = Math.max.apply(null, list.map(function (x) { return x.secs; }).concat([1]));
+  return '<div class="stchart ' + (cls || '') + '" role="img" aria-label="' + esc(title) + '">' + list.map(function (x, i) {
+    var h = x.secs ? Math.max(3, Math.round(x.secs / max * 100)) : 0;
+    return '<div class="stcol" title="' + esc(x.label + ': ' + statDur(x.secs, true)) + '"><div class="stbarbox"><i style="height:' + h + '%"></i></div>' +
+      '<small>' + (labels(i, x) || '&nbsp;') + '</small></div>';
+  }).join('') + '</div>';
+}
+
+function statList(list, unit) {
+  if (!list.length) return '<p class="kvnote">Ancora niente in questo periodo.</p>';
+  var max = Math.max.apply(null, list.map(function (x) { return x.secs; }).concat([1]));
+  return '<ol class="strank">' + list.map(function (x) {
+    return '<li><div class="stline"><b>' + esc(x.title || x.name) + '</b><span>' + statDur(x.secs) + (unit ? unit(x) : '') + '</span></div>' +
+      '<div class="sttrack"><i style="width:' + Math.max(2, Math.round(x.secs / max * 100)) + '%"></i></div></li>';
+  }).join('') + '</ol>';
+}
+
+function statSeries(st) {
+  var daily = st.days && st.days <= 31;
+  var list = st.series.map(function (p) {
+    var lab;
+    if (daily) {
+      var d = new Date(p.k + 'T12:00:00Z');
+      lab = WEEKDAYS[(d.getUTCDay() + 6) % 7] + ' ' + d.getUTCDate() + ' ' + MONTHS[d.getUTCMonth()];
+    } else lab = MONTHS[+p.k.slice(5, 7) - 1] + ' ' + p.k.slice(0, 4);
+    return { secs: p.secs, label: lab };
+  });
+  var every = list.length > 12 ? Math.ceil(list.length / 8) : 1;
+  return statBars(list, function (i, x) {
+    if ((list.length - 1 - i) % every) return '';
+    return daily ? x.label.split(' ').slice(1, 2).join(' ') + (list.length <= 7 ? ' ' + x.label.split(' ')[0] : '') : x.label.split(' ')[0];
+  }, 'Tempo guardato nel periodo', 'wide');
+}
+
+async function statsPage() {
+  if (!CENTRAL || !C.token) {
+    return '<div class="page"><div class="panel"><h1>Statistiche</h1><p>Le statistiche stanno nel tuo account BunkerPlex: aprile dall\'app o da ' +
+      'bunkerplex-account.bunkerplex.workers.dev dopo essere entrato.</p></div></div>';
+  }
+  var q = cache.stats;
+  var res;
+  try {
+    res = await Promise.all([cloud('GET', '/stats?days=' + q.days + (q.user ? '&user=' + q.user : '')),
+      cloud('GET', '/stats/friends?days=' + q.days).catch(function () { return { people: [] }; })]);
+  } catch (e) {
+    if (q.user) { q.user = 0; return statsPage(); }
+    return '<div class="page"><div class="panel"><h1>Statistiche</h1><p>' + esc(e.message) + '</p></div></div>';
+  }
+  var st = res[0], people = res[1].people || [];
+  var me = st.user.me;
+  var periods = STATS_PERIODS.map(function (p) {
+    var on = p[0] === st.days;
+    return '<button class="chip f' + (on ? ' on' : '') + '"' + (on ? ' aria-pressed="true"' : '') + ' data-act="stperiod" data-arg="' + p[0] +
+      '" data-key="st-p' + p[0] + '">' + p[1] + '</button>';
+  }).join('');
+  var head = '<div class="toolbar"><h1>' + (me ? 'Statistiche' : 'Statistiche di ' + esc(st.user.username)) + '</h1>' +
+    (me ? '' : '<button class="btn f" data-act="stuser" data-arg="0" data-key="st-me" style="margin-right:1rem">‹ Le tue</button>') +
+    '<div class="stperiods">' + periods + '</div></div>';
+  var tiles = [[statDur(st.total, true), 'guardati'], [st.movies, st.movies === 1 ? 'film finito' : 'film finiti'],
+    [st.episodes, st.episodes === 1 ? 'episodio finito' : 'episodi finiti'],
+    [st.active_days, st.active_days === 1 ? 'giorno davanti allo schermo' : 'giorni davanti allo schermo']];
+  var tileHtml = '<div class="sttiles">' + tiles.map(function (x) {
+    return '<div class="sttile"><b>' + esc(String(x[0])) + '</b><span>' + x[1] + '</span></div>';
+  }).join('') + '</div>';
+  var empty = !st.total;
+  var body;
+  if (empty) {
+    body = '<div class="panel"><p>' + (me ? 'Ancora niente da contare in questo periodo. Le statistiche si riempiono da sole mentre guardi film ' +
+      'e serie, su qualsiasi server e dispositivo.' : esc(st.user.username) + ' non ha guardato niente in questo periodo.') + '</p></div>';
+  } else {
+    var hours = st.hours.map(function (s, h) { return { secs: s, label: 'Dalle ' + h + ' alle ' + (h + 1) }; });
+    var wd = st.weekdays.map(function (s, i) { return { secs: s, label: WEEKDAYS[i] }; });
+    body = '<div class="panel stwide"><h2>Andamento</h2>' + statSeries(st) + '</div>' +
+      '<div class="stgrid">' +
+      '<div class="panel"><h2>Serie più guardate</h2>' + statList(st.shows, function (x) {
+        return x.episodes ? ' · ' + x.episodes + (x.episodes === 1 ? ' episodio' : ' episodi') : '';
+      }) + '</div>' +
+      '<div class="panel"><h2>Film</h2>' + statList(st.films, function (x) { return x.done ? ' · finito' : ''; }) + '</div>' +
+      '<div class="panel"><h2>Generi</h2>' + statList(st.genres, function (x) {
+        return ' · ' + Math.round(x.secs / Math.max(1, st.total) * 100) + '%';
+      }) + '</div>' +
+      '<div class="panel"><h2>Quando guardi</h2>' +
+        statBars(hours, function (h) { return h % 6 ? '' : h + ':00'; }, 'Ore del giorno', 'hours') +
+        statBars(wd, function (i, x) { return x.label; }, 'Giorni della settimana', 'week') + '</div>' +
+      '</div>';
+  }
+  var board = '';
+  if (me && people.length > 1) {
+    board = '<div class="panel stwide"><h2>Tu e i tuoi amici</h2><ol class="stboard">' + people.map(function (p, i) {
+      var right = p.shared ? '<b>' + statDur(p.secs) + '</b>' + (p.top ? '<small>soprattutto ' + esc(p.top) + '</small>' : '')
+        : '<small>non mostra cosa guarda</small>';
+      var inner = face(p.username) + '<span class="stwho">' + esc(p.username) + (p.me ? ' (tu)' : '') + '</span><span class="stval">' + right + '</span>';
+      return '<li>' + (p.shared && !p.me ? '<button class="stperson f" data-act="stuser" data-arg="' + p.id + '" data-key="st-u' + p.id + '">' + inner + '</button>'
+        : '<div class="stperson">' + inner + '</div>') + '</li>';
+    }).join('') + '</ol></div>';
+  }
+  var foot = '';
+  if (me) {
+    var w = st.watched || {};
+    foot = '<div class="panel stwide"><p>' + (st.since ? 'Le statistiche contano da ' + esc(new Date(st.since + 'T12:00:00Z').toLocaleDateString('it-IT',
+      { day: 'numeric', month: 'long', year: 'numeric' })) + '. ' : '') +
+      (w.movies || w.episodes ? 'Nel tuo account risultano visti in tutto ' + w.movies + ' film e ' + w.episodes + ' episodi. ' : '') +
+      (C.user && C.user.share_activity === false ? 'Gli amici non le vedono: hai spento «Mostra agli amici cosa stai guardando».'
+        : 'I tuoi amici le vedono, come vedono cosa stai guardando: lo cambi in Impostazioni → Amici.') + '</p>' +
+      '<div class="actions"><a class="btn f" href="#/settings/friends" data-key="st-share">Impostazioni → Amici</a>' +
+      (st.since ? '<button class="btn danger f" data-act="stclear" data-key="st-clear">Cancella le mie statistiche</button>' : '') + '</div></div>';
+  }
+  return '<div class="page wstats">' + head + tileHtml + body + board + foot + '</div>';
+}
+
+var statsActions = {
+  stperiod: function (arg) { cache.stats.days = +arg; render(); },
+  stuser: function (arg) { cache.stats.user = +arg || 0; render(); window.scrollTo(0, 0); },
+  stclear: function () {
+    confirmBox('Cancellare tutte le tue statistiche di visione? Visti e punti di ripresa restano.', 'Sì, cancella', function () {
+      cloud('DELETE', '/stats').then(function () { toast('Statistiche cancellate'); render(); }, function (e) { toast(e.message); });
+    });
+  }
+};
+
 var routes = [
+  [/^#\/stats$/, statsPage],
   [/^#\/home$/, home],
   [/^#\/lib\/(\d+)(?:\?.*)?$/, libraryPage],
   [/^#\/show\/(\d+)(?:\?.*)?$/, show],
@@ -11732,6 +12215,7 @@ var routes = [
   [/^#\/search$/, search],
   [/^#\/sagas$/, sagasPage],
   [/^#\/mylist$/, myListPage],
+  [/^#\/lista\/(watch|\d+)$/, listPage],
   [/^#\/saga\/(\d+)$/, sagaPage],
   [/^#\/settings$/, settings],
   [/^#\/newlib$/, newLibPage],
@@ -11859,7 +12343,7 @@ async function gate() {
 
 // ---------------------------------------------------------------- Profili dell'account
 // Come Netflix: un account ha fino a 6 profili (il principale, id 0, e fino a 5 aggiunti),
-// ognuno con visti, ripresa e La mia lista suoi, avatar, colore, PIN facoltativo e
+// ognuno con visti, ripresa e liste suoi, avatar, colore, PIN facoltativo e
 // «bambini» (solo le raccolte per bambini, niente impostazioni). Con l'account i profili
 // stanno nel servizio account e sono gli stessi su ogni server, TV e telefono (stessi id).
 // Si sceglie in «Chi guarda?», sempre dopo essere entrati con l'account: nella PWA
@@ -12159,7 +12643,7 @@ function watchersPanel(u) {
   }).join('');
   var linked = (CENTRAL && C.profiles) || u.linked;
   return '<div class="panel"><h2>Profili</h2>' +
-    '<p>Chi usa il tuo account può avere il suo profilo, con visti, ripresa e La mia lista suoi, un PIN e, per i più piccoli, solo le raccolte per bambini. ' +
+    '<p>Chi usa il tuo account può avere il suo profilo, con visti, ripresa e liste suoi, un PIN e, per i più piccoli, solo le raccolte per bambini. ' +
     (linked ? 'I profili sono dell\'account: valgono su ogni server, TV e telefono.' : 'Senza account restano su questo PC.') + '</p>' +
     '<div class="pminis">' + faces + '</div>' +
     '<div class="actions"><a class="btn primary f" href="#/profili" data-key="pmanage">Gestisci profili</a>' +
@@ -12439,7 +12923,7 @@ function skeleton(h) {
       [0, 1, 2].map(function () { return '<section class="section"><h2><i class="skel line"></i></h2><div class="row">' + boxes(8, 'poster') + '</div></section>'; }).join('') +
       '</div></div>';
   }
-  if (/^#\/(lib\/|sagas|mylist|search)/.test(h)) {
+  if (/^#\/(lib\/|sagas|mylist|lista\/|search)/.test(h)) {
     return '<div class="page"><div class="toolbar"><i class="skel title"></i></div><div class="grid">' + boxes(18, 'poster') + '</div></div>';
   }
   if (/^#\/(show|item|saga)\//.test(h)) {
@@ -13211,6 +13695,7 @@ function pollActivity() {
 
 if (CENTRAL) Object.assign(actions, cActions(), cAuthActions());
 Object.assign(actions, secActions());
+Object.assign(actions, statsActions);
 // Dall'indirizzo pubblico del server (*.ts.net) in un browser: c'e' un solo BunkerPlex,
 // la PWA centrale, che si apre con questo server gia' scelto (Francesco 09/12). Le app
 // (Android, Samsung) restano dove sono; senza servizio account si resta qui.
