@@ -7552,6 +7552,7 @@ document.addEventListener('click', function (e) {
 var NOTICE_KINDS = [['titles', 'Nuovi film ed episodi sui tuoi PC'], ['friends_titles', 'Novità sui PC dei tuoi amici'],
   ['watchlist', 'Titoli della tua lista «Da vedere» arrivati dagli amici'],
   ['friends', 'Richieste di amicizia'], ['update', 'Aggiornamenti del server'],
+  ['health', 'Server spento o disco quasi pieno'],
   ['samsung', 'TV Samsung in attesa del certificato', 'admin']];
 
 function noticeWhen(t) {

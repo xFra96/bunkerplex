@@ -33,5 +33,6 @@ database_id = "fa7bbd79-1744-4fb1-a8b7-2bd91032ad4a"
 
 # Una volta a settimana: tiene viva la chiave di Brevo (BREVO_CRON in worker.js).
 # Ogni ora: avviso ai telefoni se e' uscita un'app Android nuova (announceApp).
+# Ogni 10 minuti: server che non rispondono piu' (checkServers).
 [triggers]
-crons = ["0 6 * * 1", "17 * * * *"]
+crons = ["0 6 * * 1", "17 * * * *", "*/10 * * * *"]

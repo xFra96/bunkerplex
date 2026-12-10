@@ -52,6 +52,10 @@ export default {
   // nessuno per 90 giorni, e le email di recupero possono mancare a lungo.
   // Ogni ora: una release nuova dell'app Android sfuggita a POST /app-update.
   async scheduled(event, env) {
+    if (event.cron === HEALTH_CRON) {
+      await checkServers(env).catch(() => null);
+      return;
+    }
     if (event.cron === BREVO_CRON) {
       if (resetOn(env)) {
         await fetch('https://api.brevo.com/v3/account', { headers: { 'api-key': env.BREVO_API_KEY, Accept: 'application/json' } });
@@ -1128,6 +1132,8 @@ async function serverRoutes(request, env, path, method) {
         .bind(srv.owner_id, srv.sid, name, url, lan, pub, b.friends === true ? 1 : 0, pin, t, netKey(request))
     ]);
     // Il nome nella rete di casa (per il certificato valido): dall'indirizzo lan
+    // Salute: tornato acceso dopo un avviso, dischi quasi pieni (vedi checkServers)
+    await serverHealth(env, srv, name, b.disks).catch(() => null);
     const names = await syncServerDns(env, srv.sid, lan ? new URL(lan).hostname : '');
     return json({ ok: true, owner: { id: srv.owner.id, username: srv.owner.username }, online_seconds: ONLINE_SECONDS,
       domain: certOn(env) ? env.SERVER_DOMAIN : '', names, release: await latestRelease(env) });
@@ -3701,7 +3707,7 @@ const NOTICE_KEEP = 100;        // avvisi tenuti per account
 const NOTICE_DAYS = 30;         // e per quanti giorni al massimo
 const NOTICE_RATE = 40;         // avvisi all'ora che un account puo' mandare
 const NOTICE_DEVICES = 10;      // telefoni e tablet per account
-const NOTICE_KINDS = ['titles', 'friends_titles', 'watchlist', 'friends', 'update', 'samsung'];
+const NOTICE_KINDS = ['titles', 'friends_titles', 'watchlist', 'friends', 'update', 'samsung', 'health'];
 const ICON_PNG = 'iVBORw0KGgoAAAANSUhEUgAAALQAAAC0CAIAAACyr5FlAAADm0lEQVR42u3czYtVZQDH8fOcc+/cGbkOOeMomArZC7ZoY5ugNi2EpI2zKUHBhQsj99KmRIgW7QoqRi2oZUWrIKQX2qgbN7Y2WrgIxMbxpav33vM8T5s0Ria4KDN453y+f8F5zvPhx11cTth2Ym8hrVTpFQgOwSE4BIfgEByCQ3AIDsEhwSE4BIfgEByCQ3AIDsEhOCQ4BIfgEByCQ3AIDsEhOASHBIfgEByCQ3AIDsEhOASH4BAcEhyCQ3AIDsEhOASH4BAcgkOCQ3AIjhULIYQQ3DEcK8gY1MN+PWiVlWuGY5mMfj3YtXn707Pbr95erMqyNCFw/HuqEO4O+89u3vHD0U8Ovfj6Uu9Wvx6aEDju+yjvDPubpqZPv/nelwff39Kd+at3w4TA8Z+PnPMw1vMvvPrLsVMH9+wzIXAs+/FRlWVMcUt3ZuGNd78yIXA8UFVWOeeY0n4TAocJgcOEwGFC4DAhcJgQOEwIHCYEDhMChwn5nwlp5v9C4BhpQupYN3BC4BhpQqYnu4u9G62yatSEwDHShJx969N9z79y7e+lmGJzJgSOkSbkqZknvz784cfzxydbnet3bjZkQuAYaUJSzimnIy/N//z2qdd2v9yQCYFjtNcUQhnKmOKu2QZNCBwmBA4TAocJgcOEwGFC4DAhcJgQOEzIepkQOEwIHCYEjsd5Qq7eXhzUwzHyAcfaTcgXB05u3ThbxzguPuBY/e5ReG5u51S7k4s0Lg/ecnerV8455tQqq1v93gc/nvns3Detqppqd1LOcDS6mFJVlq1Q/Xr54jvff/Tbn5dnN0wXRTEuMuBY/cH46fOF89+GEOa6m+pYj9dB4FibwQhjJwOONRuMPI4ngsNgwGEw4DAYcBgMOAwGHAYDDoMBh8GAw2Cs18GAw2DAYTDgMBhwGAw4DAYcBgMOgwGHwYDDYMBhMNQ8HAYDDoMBh8GAw2DAsQqDUeQ6xYmqbTDgWFbKKRRhomobDDgekJEn253e8O7JswunL3xnMB6isO3E3nV4qhD6w8Ezczs3tDvn/rg0132iKELKyX1bjiLn3GlP/H7tSsxp68aZOkWDAccyHxOtdihCnaJrhmMFH9lgPEK+CSY4BIfgEByCQ3AIDsEhOASHBIfgEByCQ3AIDsEhOASH4JDgEByCQ3AIDsEhOASH4BAcEhyCQ3AIDsEhOASH4BAcgkNwSHAIDsEhOASH4BAcgkNwCA4JDsGhR+kfx6aAFawJ73gAAAAASUVORK5CYII=';
 
 let noticeTables = false;
@@ -5356,6 +5362,105 @@ async function sendFcmTopic(env, sa, topic, payload) {
     res = await send();
   }
   return res.status;
+}
+
+// ---- Salute dei server: un avviso al proprietario quando il server non si fa piu'
+// sentire, quando torna e quando un suo disco e' quasi pieno.
+// Spento: il cron ogni 10 minuti guarda l'ultima presenza (il server la manda ogni
+// ~3 minuti). Si avvisa una volta per spegnimento, e solo per i server che erano
+// accesi di continuo da almeno ALWAYS_ON: chi spegne il PC la sera non riceve nulla.
+// Dischi: il server manda nella presenza lo spazio dei dischi che usa (disks); un
+// disco avvisa una volta quando scende sotto la soglia, e di nuovo solo dopo essere
+// tornato sopra quella di «a posto» (cosi' non avvisa a ogni oscillazione).
+const HEALTH_CRON = '*/10 * * * *';
+const DOWN_AFTER = 20 * 60;        // senza presenza da 20 minuti: non risponde
+const ALWAYS_ON = 6 * 3600;        // acceso di continuo da almeno 6 ore prima di tacere
+const DOWN_FORGET = 2 * 86400;     // spento da piu' di 2 giorni: non si avvisa piu'
+const GB = 1e9;
+const diskLow = (d) => d.free < 10 * GB || d.free * 100 < d.total * 5;      // sotto 10 GB o il 5%
+const diskOk = (d) => d.free >= 15 * GB && d.free * 100 >= d.total * 8;     // sopra 15 GB e l'8%
+
+let healthTable = false;
+async function ensureHealth(env) {
+  if (healthTable) return;
+  // up_since: acceso di continuo da; down_sent: avviso «non risponde» mandato (0 = no);
+  // disks: l'ultimo resoconto dei dischi; disk_low: i dischi gia' segnalati quasi pieni
+  await env.DB.prepare('CREATE TABLE IF NOT EXISTS server_health(sid TEXT PRIMARY KEY, up_since REAL, ' +
+    'down_sent REAL NOT NULL DEFAULT 0, disks TEXT, disk_low TEXT)').run();
+  healthTable = true;
+}
+
+function cleanDisks(raw) {
+  if (!Array.isArray(raw)) return null;
+  return raw.slice(0, 12).map((d) => ({ name: cleanText(d && d.name, 40), free: Number(d && d.free), total: Number(d && d.total) }))
+    .filter((d) => d.name && Number.isFinite(d.free) && Number.isFinite(d.total) && d.total > 0 && d.free >= 0 && d.free <= d.total);
+}
+
+function sizeText(b) {
+  return (b >= 1e12 ? (b / 1e12).toFixed(1) + ' TB' : Math.round(b / GB) + ' GB').replace('.', ',');
+}
+
+function spanText(s) {
+  if (s < 90 * 60) return Math.max(1, Math.round(s / 60)) + ' minuti';
+  if (s < 48 * 3600) { const h = Math.round(s / 3600); return h === 1 ? "un'ora" : h + ' ore'; }
+  return Math.round(s / 86400) + ' giorni';
+}
+
+// A ogni presenza: da quando e' acceso, se torna dopo un avviso, i dischi
+async function serverHealth(env, srv, name, rawDisks) {
+  await ensureHealth(env);
+  const t = now();
+  const prev = srv.last_seen || 0;
+  const h = await env.DB.prepare('SELECT up_since, down_sent, disk_low FROM server_health WHERE sid = ?').bind(srv.sid).first();
+  const upSince = !h || h.up_since == null || t - prev > DOWN_AFTER ? t : h.up_since;
+  const label = name || 'Il tuo server';
+  const alerts = [];
+  if (h && h.down_sent && h.down_sent > prev) {
+    alerts.push([label + ' è di nuovo acceso', 'Risponde di nuovo dopo ' + spanText(t - prev) + ' di silenzio.']);
+  }
+  let low = [];
+  try { low = JSON.parse((h && h.disk_low) || '[]'); } catch (e) { low = []; }
+  const disks = cleanDisks(rawDisks);
+  if (disks) {
+    const next = [];
+    for (const d of disks) {
+      const was = low.includes(d.name);
+      if (!diskLow(d) && (!was || diskOk(d))) continue;
+      next.push(d.name);
+      if (!was) {
+        alerts.push([label + ': disco ' + d.name + ' quasi pieno',
+          'Restano ' + sizeText(d.free) + ' liberi su ' + sizeText(d.total) + '. Fai un po\' di spazio per non avere problemi.']);
+      }
+    }
+    low = next;
+  }
+  await env.DB.prepare('INSERT INTO server_health(sid, up_since, down_sent, disks, disk_low) VALUES(?,?,0,?,?) ' +
+    'ON CONFLICT(sid) DO UPDATE SET up_since = excluded.up_since, down_sent = 0, ' +
+    'disks = COALESCE(excluded.disks, server_health.disks), disk_low = excluded.disk_low')
+    .bind(srv.sid, upSince, disks ? JSON.stringify(disks) : null, JSON.stringify(low)).run();
+  for (const [title, text] of alerts) await notifySafe(env, srv.owner_id, 'health', title, text);
+}
+
+// Ogni 10 minuti: i server accesi di continuo che non si fanno piu' sentire
+async function checkServers(env) {
+  await ensureHealth(env);
+  await ensureCreds(env);
+  const t = now();
+  const rows = (await env.DB.prepare('SELECT c.sid, c.owner_id, c.name, c.last_seen FROM server_creds c ' +
+    'JOIN server_health h ON h.sid = c.sid WHERE c.last_seen > ? AND c.last_seen < ? AND h.down_sent < c.last_seen ' +
+    'AND h.up_since IS NOT NULL AND c.last_seen - h.up_since >= ? LIMIT 200')
+    .bind(t - DOWN_FORGET, t - DOWN_AFTER, ALWAYS_ON).all()).results;
+  let sent = 0;
+  for (const r of rows) {
+    // Prima si segna, poi si avvisa: due giri insieme non mandano due notifiche
+    const claim = await env.DB.prepare('UPDATE server_health SET down_sent = ? WHERE sid = ? AND down_sent < ?')
+      .bind(t, r.sid, r.last_seen).run();
+    if (!claim.meta.changes) continue;
+    await notifySafe(env, r.owner_id, 'health', (r.name || 'Il tuo server') + ' non risponde',
+      'Non si fa sentire da ' + spanText(t - r.last_seen) + ': forse il PC è spento o senza internet, o Docker si è fermato.');
+    sent++;
+  }
+  return sent;
 }
 
 async function announceApp(env) {
