@@ -552,6 +552,237 @@ async function castRoutes(request, env, path, method, user) {
   return null;
 }
 
+// ---- Guardare insieme: due o piu' amici vedono lo stesso titolo, ognuno dal suo
+// dispositivo e sincronizzati (play, pausa, salti, episodio dopo). Passa dall'account,
+// quindi va ovunque e anche senza un server proprio: ognuno legge il video dal server
+// del titolo (il proprietario o i suoi amici, come sempre).
+// La sala tiene un «orologio»: posizione + istante; chi agisce lo sposta (ver+1), il
+// primo entrato che sta guardando lo tiene in pari col suo video vero.
+const PARTY_ALIVE = 40;           // secondi senza notizie: quel membro non c'e' piu'
+const PARTY_WAIT = 15 * 60;       // un invito vale finche' qualcuno guarda, o 15 minuti
+const PARTY_MAX = 8;              // persone per sala
+let partyTables = false;
+async function ensureParty(env) {
+  if (partyTables) return;
+  await env.DB.batch([
+    env.DB.prepare('CREATE TABLE IF NOT EXISTS parties(code TEXT PRIMARY KEY, owner INTEGER NOT NULL, sid TEXT NOT NULL, ' +
+      'data TEXT NOT NULL, created REAL NOT NULL, t REAL NOT NULL)'),
+    env.DB.prepare('CREATE TABLE IF NOT EXISTS party_members(code TEXT NOT NULL, user_id INTEGER NOT NULL, name TEXT NOT NULL, ' +
+      'state TEXT NOT NULL, pos REAL NOT NULL, joined REAL NOT NULL, seen REAL NOT NULL, PRIMARY KEY(code, user_id))'),
+    env.DB.prepare('CREATE TABLE IF NOT EXISTS party_invites(code TEXT NOT NULL, user_id INTEGER NOT NULL, t REAL NOT NULL, ' +
+      'declined INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(code, user_id))'),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS party_invites_user ON party_invites(user_id)')
+  ]);
+  partyTables = true;
+}
+
+function partyCode() {
+  const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const b = crypto.getRandomValues(new Uint8Array(6));
+  return Array.from(b, (x) => abc[x % abc.length]).join('');
+}
+const partyNum = (x, max) => (typeof x === 'number' && isFinite(x) ? Math.max(0, Math.min(x, max || 1e7)) : 0);
+// Dove si trova adesso l'orologio della sala
+const partyPos = (d, t) => d.pos + (d.playing ? Math.max(0, t - d.at) : 0);
+
+// Chi puo' guardare sul server sid: il proprietario e i suoi amici
+async function serverOwner(env, sid) {
+  await ensureCreds(env);
+  const c = await env.DB.prepare('SELECT owner_id FROM server_creds WHERE sid = ?').bind(sid).first('owner_id');
+  if (c) return c;
+  return await env.DB.prepare('SELECT user_id FROM servers WHERE sid = ? ORDER BY user_id LIMIT 1').bind(sid).first('user_id');
+}
+async function canWatchOn(env, owner, uid) {
+  return !!owner && (owner === uid || await areFriends(env, owner, uid));
+}
+
+async function partyRow(env, code) {
+  const r = await env.DB.prepare('SELECT * FROM parties WHERE code = ?').bind(String(code || '').toUpperCase()).first();
+  return r ? { ...r, d: JSON.parse(r.data) } : null;
+}
+
+async function partyMembers(env, code, t) {
+  return (await env.DB.prepare('SELECT user_id, name, state, pos, joined, seen FROM party_members WHERE code = ? AND seen > ? ORDER BY joined, user_id')
+    .bind(code, t - PARTY_ALIVE).all()).results;
+}
+
+async function partyJson(env, p, me, t) {
+  const members = await partyMembers(env, p.code, t);
+  const invited = (await env.DB.prepare('SELECT i.user_id, u.username FROM party_invites i JOIN users u ON u.id = i.user_id ' +
+    'WHERE i.code = ? AND i.declined = 0').bind(p.code).all()).results
+    .filter((r) => !members.some((m) => m.user_id === r.user_id)).map((r) => ({ id: r.user_id, name: r.username }));
+  const d = p.d;
+  return { code: p.code, sid: p.sid, owner: p.owner, item: d.item, title: d.title, subtitle: d.subtitle || '',
+    playing: d.playing, pos: Math.round(partyPos(d, t) * 10) / 10, ver: d.ver, by: d.by || 0, by_name: d.by_name || '',
+    act: d.act || '', now: t,
+    members: members.map((m) => ({ id: m.user_id, name: m.name, state: m.state, pos: Math.round(m.pos), me: m.user_id === me })),
+    invited };
+}
+
+async function partySave(env, p, t) {
+  await env.DB.prepare('UPDATE parties SET data = ?, t = ? WHERE code = ?').bind(JSON.stringify(p.d), t, p.code).run();
+}
+
+async function partyEnter(env, p, user, t) {
+  const n = (await env.DB.prepare('SELECT COUNT(*) AS n FROM party_members WHERE code = ? AND seen > ? AND user_id <> ?')
+    .bind(p.code, t - PARTY_ALIVE, user.id).first('n')) || 0;
+  if (n >= PARTY_MAX) fail(409, 'La sala è piena');
+  // Una sala alla volta: entrando qui si esce dalle altre
+  await env.DB.prepare('DELETE FROM party_members WHERE user_id = ? AND code <> ?').bind(user.id, p.code).run();
+  await env.DB.prepare('INSERT INTO party_members(code, user_id, name, state, pos, joined, seen) VALUES (?, ?, ?, ?, ?, ?, ?) ' +
+    'ON CONFLICT(code, user_id) DO UPDATE SET seen = excluded.seen')
+    .bind(p.code, user.id, user.username, 'loading', partyPos(p.d, t), t, t).run();
+  await env.DB.prepare('DELETE FROM party_invites WHERE code = ? AND user_id = ?').bind(p.code, user.id).run();
+}
+
+// Amici da invitare per un titolo del server sid: possono vederlo (sono il proprietario
+// o suoi amici) e sono amici di chi invita
+async function partyCandidates(env, user, sid) {
+  const owner = await serverOwner(env, sid);
+  if (!owner) return [];
+  const mine = await friendIds(env, user.id);
+  const out = [];
+  for (const id of mine) {
+    if (!(await canWatchOn(env, owner, id))) continue;
+    const u = await env.DB.prepare('SELECT id, username FROM users WHERE id = ? AND disabled = 0').bind(id).first();
+    if (u) out.push({ id: u.id, name: u.username });
+  }
+  return out.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+async function partyInvite(env, p, user, ids, t) {
+  const ok = await partyCandidates(env, user, p.sid);
+  let sent = 0;
+  for (const raw of (Array.isArray(ids) ? ids : []).slice(0, PARTY_MAX)) {
+    const f = ok.find((x) => x.id === raw);
+    if (!f) continue;
+    await env.DB.prepare('INSERT INTO party_invites(code, user_id, t, declined) VALUES (?, ?, ?, 0) ' +
+      'ON CONFLICT(code, user_id) DO UPDATE SET t = excluded.t, declined = 0').bind(p.code, f.id, t).run();
+    await notifySafe(env, f.id, 'friends', user.username + ' ti invita a guardare insieme',
+      '«' + p.d.title + '»' + (p.d.subtitle ? ' · ' + p.d.subtitle : '') + ': apri BunkerPlex per unirti', user.id);
+    sent++;
+  }
+  return sent;
+}
+
+async function partyRoutes(request, env, path, method, user) {
+  if (!path.startsWith('/party')) return null;
+  await ensureParty(env);
+  const t = now();
+  // Chi posso invitare per questo server
+  if (path === '/party/friends' && method === 'GET') {
+    const sid = cleanText(new URL(request.url).searchParams.get('sid'), 64);
+    return json({ friends: sid ? await partyCandidates(env, user, sid) : [] });
+  }
+  // Nuova sala: il titolo, a che punto e gli amici invitati
+  if (path === '/party' && method === 'POST') {
+    const b = await body(request);
+    const sid = cleanText(b.sid, 64);
+    if (!sid || !Number.isInteger(b.item) || b.item <= 0) fail(400, 'Titolo non valido');
+    if (!(await canWatchOn(env, await serverOwner(env, sid), user.id))) fail(403, 'Questo server non è tuo né di un amico');
+    // Pulizia: sale finite da un giorno
+    await env.DB.prepare('DELETE FROM party_members WHERE seen < ?').bind(t - 86400).run();
+    await env.DB.prepare('DELETE FROM party_invites WHERE t < ?').bind(t - 86400).run();
+    await env.DB.prepare('DELETE FROM parties WHERE t < ?').bind(t - 86400).run();
+    let code = partyCode();
+    while (await partyRow(env, code)) code = partyCode();
+    const d = { item: b.item, title: cleanText(b.title, 160) || 'Video', subtitle: cleanText(b.subtitle, 160),
+      playing: b.playing !== false, pos: partyNum(b.pos), at: t, ver: 1, by: user.id, by_name: user.username, act: 'start' };
+    await env.DB.prepare('INSERT INTO parties(code, owner, sid, data, created, t) VALUES (?, ?, ?, ?, ?, ?)')
+      .bind(code, user.id, sid, JSON.stringify(d), t, t).run();
+    const p = { code, owner: user.id, sid, d };
+    await partyEnter(env, p, user, t);
+    const sent = await partyInvite(env, p, user, b.invite, t);
+    return json({ ...(await partyJson(env, p, user.id, t)), sent });
+  }
+  // Gli inviti per me ancora validi
+  if (path === '/party/invites' && method === 'GET') {
+    const rows = (await env.DB.prepare('SELECT p.*, i.t AS it FROM party_invites i JOIN parties p ON p.code = i.code ' +
+      'WHERE i.user_id = ? AND i.declined = 0 AND i.t > ? ORDER BY i.t DESC').bind(user.id, t - PARTY_WAIT * 4).all()).results;
+    const out = [];
+    for (const r of rows) {
+      const members = await partyMembers(env, r.code, t);
+      if (!members.length && t - r.it > PARTY_WAIT) continue;
+      if (members.some((m) => m.user_id === user.id)) continue;
+      const d = JSON.parse(r.data);
+      const host = await env.DB.prepare('SELECT username FROM users WHERE id = ?').bind(r.owner).first('username');
+      out.push({ code: r.code, sid: r.sid, item: d.item, title: d.title, subtitle: d.subtitle || '',
+        from: { id: r.owner, name: host || '' }, members: members.map((m) => m.name), pos: Math.round(partyPos(d, t)) });
+    }
+    return json({ invites: out });
+  }
+  const m = /^\/party\/([A-Za-z0-9]{6})(?:\/(join|tick|act|leave|decline|invite))?$/.exec(path);
+  if (!m) return null;
+  const p = await partyRow(env, m[1]);
+  if (!p) fail(404, 'Questa visione insieme è finita');
+  const what = m[2] || '';
+  const inside = !!(await env.DB.prepare('SELECT 1 FROM party_members WHERE code = ? AND user_id = ?').bind(p.code, user.id).first());
+  if (what === 'decline' && method === 'POST') {
+    await env.DB.prepare('UPDATE party_invites SET declined = 1 WHERE code = ? AND user_id = ?').bind(p.code, user.id).run();
+    return json({ ok: true });
+  }
+  if (what === 'join' && method === 'POST') {
+    // Entra chi e' invitato o chi e' amico di chi ha aperto la sala (col codice), se puo' vedere quel server
+    const invited = !!(await env.DB.prepare('SELECT 1 FROM party_invites WHERE code = ? AND user_id = ?').bind(p.code, user.id).first());
+    if (!inside && !invited && p.owner !== user.id && !(await areFriends(env, p.owner, user.id))) fail(403, 'Non sei stato invitato');
+    if (!(await canWatchOn(env, await serverOwner(env, p.sid), user.id))) fail(403, 'Non puoi vedere i titoli di questo server');
+    if (!(await partyMembers(env, p.code, t)).length && t - p.t > PARTY_WAIT) fail(404, 'Questa visione insieme è finita');
+    await partyEnter(env, p, user, t);
+    return json(await partyJson(env, p, user.id, t));
+  }
+  if (!inside) fail(403, 'Non sei in questa visione insieme');
+  if (what === 'leave' && method === 'POST') {
+    await env.DB.prepare('DELETE FROM party_members WHERE code = ? AND user_id = ?').bind(p.code, user.id).run();
+    return json({ ok: true });
+  }
+  if (what === 'invite' && method === 'POST') {
+    const sent = await partyInvite(env, p, user, (await body(request)).invite, t);
+    return json({ ...(await partyJson(env, p, user.id, t)), sent });
+  }
+  if (what === '' && method === 'GET') return json(await partyJson(env, p, user.id, t));
+  // Ogni secondo e mezzo: dove sono io; risponde con lo stato della sala
+  if (what === 'tick' && method === 'POST') {
+    const b = await body(request);
+    const state = ['playing', 'paused', 'loading'].includes(b.state) ? b.state : 'loading';
+    const pos = partyNum(b.pos);
+    await env.DB.prepare('UPDATE party_members SET state = ?, pos = ?, seen = ? WHERE code = ? AND user_id = ?')
+      .bind(state, pos, t, p.code, user.id).run();
+    // Il primo entrato che guarda tiene l'orologio in pari col suo video (se ha gia' visto
+    // l'ultimo comando e da qualche secondo): gli altri seguono lui, non un orologio teorico
+    const members = await partyMembers(env, p.code, t);
+    const lead = members.find((x) => x.state === 'playing') || null;
+    const d = p.d;
+    if (lead && lead.user_id === user.id && state === 'playing' && d.playing && b.item === d.item && b.ver === d.ver &&
+      t - d.at > 3 && Math.abs(pos - partyPos(d, t)) < 30) {
+      d.pos = pos; d.at = t;
+      await partySave(env, p, t);
+    } else if (t - p.t > 60) {
+      await env.DB.prepare('UPDATE parties SET t = ? WHERE code = ?').bind(t, p.code).run();
+    }
+    return json(await partyJson(env, p, user.id, t));
+  }
+  // Un comando di qualcuno: vale per tutti
+  if (what === 'act' && method === 'POST') {
+    const b = await body(request);
+    const d = p.d;
+    const act = ['play', 'pause', 'seek', 'item'].includes(b.act) ? b.act : '';
+    if (!act) fail(400, 'Comando non valido');
+    if (act === 'item') {
+      if (!Number.isInteger(b.item) || b.item <= 0) fail(400, 'Titolo non valido');
+      d.item = b.item; d.title = cleanText(b.title, 160) || d.title; d.subtitle = cleanText(b.subtitle, 160);
+      d.pos = partyNum(b.pos); d.playing = true;
+    } else {
+      if (act === 'play') d.playing = true;
+      if (act === 'pause') d.playing = false;
+      d.pos = typeof b.pos === 'number' ? partyNum(b.pos) : partyPos(d, t);
+    }
+    d.at = t; d.ver = (d.ver || 0) + 1; d.by = user.id; d.by_name = user.username; d.act = act;
+    await partySave(env, p, t);
+    return json(await partyJson(env, p, user.id, t));
+  }
+  return null;
+}
+
 // Una voce di «sta guardando», solo i campi che servono e corti
 function cleanWatching(w) {
   if (!w || typeof w !== 'object') return null;
@@ -4129,6 +4360,8 @@ async function route(request, env) {
 
   const cr = await castRoutes(request, env, path, method, user);
   if (cr) return cr;
+  const wr = await partyRoutes(request, env, path, method, user);
+  if (wr) return wr;
   const us = await userServerRoutes(request, env, path, method, user);
   if (us) return us;
   const pr = await profileRoutes(request, env, url, path, method, user);

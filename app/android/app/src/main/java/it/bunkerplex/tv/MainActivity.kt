@@ -528,6 +528,11 @@ class MainActivity : AppCompatActivity() {
         if (cameFromPlayer) {
             cameFromPlayer = false
             web.evaluateJavascript("window.fpRefresh&&window.fpRefresh()", null)
+            // Il player ha lasciato la visione insieme
+            if (PlayerActivity.partyEnded) {
+                PlayerActivity.partyEnded = false
+                web.evaluateJavascript("window.fpPartyEnd&&window.fpPartyEnd()", null)
+            }
             // «Trasmetti» nel player: la pagina manda il video a una TV da quel punto
             PlayerActivity.castFrom?.let {
                 PlayerActivity.castFrom = null
