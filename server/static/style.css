@@ -2162,3 +2162,12 @@ button.stperson:focus small { color: var(--bg); }
 .toolbar h1 + .btn { margin-left: auto; }
 .sheet > .field { margin: 0 1.2rem .8rem; width: auto; }
 .sheet > .actions { display: flex; gap: .6rem; padding: 0 1.2rem 1.2rem; }
+/* Richieste agli amici */
+.reqrow, .reqrow:hover { background: var(--surface2); cursor: default; align-items: flex-start; }
+.reqrow.closed { opacity: .8; }
+.reqs .section .reqrow { margin: .6rem var(--pad) 0; width: auto; max-width: 60rem; }
+.reqrow .actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .7rem; }
+.reqrow .rqnote { font-style: italic; }
+.rqst.open { color: #d9a441; }
+.rqst.done { color: #7bd88f; }
+.reqs .panel { margin-bottom: 1.6rem; }
