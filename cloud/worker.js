@@ -244,6 +244,26 @@ async function ensureActivity(env) {
   activityTables = true;
 }
 
+// ---- Consigli: dove si trovano i titoli consigliati (vedi /server/catalog e /catalogs/match)
+let catalogTables = false;
+const CATALOG_MAX = 60000;
+async function ensureCatalogs(env) {
+  if (catalogTables) return;
+  await env.DB.prepare('CREATE TABLE IF NOT EXISTS catalogs(sid TEXT PRIMARY KEY, own TEXT NOT NULL, shared TEXT NOT NULL, ' +
+    't REAL NOT NULL)').run();
+  catalogTables = true;
+}
+
+function catalogKeys(list) {
+  if (!Array.isArray(list)) return [];
+  const out = new Set();
+  for (const k of list) {
+    if (typeof k === 'string' && /^[ms][0-9]{1,9}$/.test(k)) out.add(k);
+    if (out.size >= CATALOG_MAX) break;
+  }
+  return [...out];
+}
+
 // ---- Trasmetti attraverso l'account: le TV con l'app BunkerPlex (aperta e con l'account)
 // si fanno vive qui; il telefono dello stesso account le vede e le comanda da ovunque,
 // anche da iPhone, fuori casa o sul server di un amico, senza passare da un server.
@@ -422,6 +442,19 @@ async function serverRoutes(request, env, path, method) {
     return json({ ok: true });
   }
 
+  // Cosa c'e' su questo server, solo come elenco di titoli TMDB (m<id> film, s<id> serie):
+  // own = tutto quello che vede il proprietario, shared = quello che vedono i suoi amici.
+  // Serve ai consigli «Perché hai visto…»: un titolo consigliato si trova anche su un
+  // altro server dell'account o di un amico. Niente nomi, percorsi o file.
+  if (path === '/server/catalog' && method === 'POST') {
+    const b = await body(request);
+    await ensureCatalogs(env);
+    const own = catalogKeys(b.own), shared = catalogKeys(b.shared);
+    await env.DB.prepare('INSERT INTO catalogs(sid, own, shared, t) VALUES(?,?,?,?) ON CONFLICT(sid) DO UPDATE SET ' +
+      'own = excluded.own, shared = excluded.shared, t = excluded.t').bind(srv.sid, own.join(' '), shared.join(' '), now()).run();
+    return json({ ok: true, own: own.length, shared: shared.length });
+  }
+
   // Visti e ripresa di un ospite (amico del proprietario) guardati su questo server:
   // stanno nel suo account e lo seguono ovunque (Francesco 09/12)
   if (path === '/server/state') {
@@ -464,6 +497,8 @@ async function serverRoutes(request, env, path, method) {
   // Il server si toglie dall'account (es. il proprietario lo scollega dal PC)
   if (path === '/server' && method === 'DELETE') {
     await dropServerDns(env, srv.sid);
+    await ensureCatalogs(env);
+    await env.DB.prepare('DELETE FROM catalogs WHERE sid = ?').bind(srv.sid).run();
     await env.DB.batch([
       env.DB.prepare('DELETE FROM server_creds WHERE sid = ?').bind(srv.sid),
       env.DB.prepare('DELETE FROM servers WHERE user_id = ? AND sid = ?').bind(srv.owner_id, srv.sid)
@@ -1106,6 +1141,46 @@ async function userServerRoutes(request, env, path, method, user) {
     const looks = await looksFor(env, new URL(request.url).origin, servers.map((s) => s.sid));
     for (const s of servers) s.look = looks.get(s.sid) || { icon: '', image: '' };
     return json({ me: { id: user.id, username: user.username }, servers, friends });
+  }
+
+  // I titoli consigliati (m<id>, s<id>): su quali server tuoi o degli amici si trovano.
+  // Dei tuoi conta tutto, di quelli degli amici solo quello che condividono.
+  if (path === '/catalogs/match' && method === 'POST') {
+    const b = await body(request);
+    const want = catalogKeys(b.keys).slice(0, 400);
+    const skip = typeof b.skip === 'string' ? b.skip : '';
+    const matches = {};
+    if (!want.length) return json({ matches });
+    await ensureCatalogs(env);
+    await ensureServerCols(env);
+    await ensureCreds(env);
+    const t = now();
+    const own = await env.DB.prepare('SELECT s.sid, s.name, k.own AS keys, c.last_seen FROM servers s JOIN catalogs k ON k.sid = s.sid ' +
+      'LEFT JOIN server_creds c ON c.sid = s.sid AND c.owner_id = s.user_id WHERE s.user_id = ?').bind(user.id).all();
+    const shared = await env.DB.prepare(
+      'SELECT s.user_id, u.username, s.sid, s.name, k.shared AS keys, c.last_seen FROM servers s JOIN catalogs k ON k.sid = s.sid ' +
+      "JOIN friends f ON f.status = 'ok' AND ((f.a = ? AND f.b = s.user_id) OR (f.b = ? AND f.a = s.user_id)) " +
+      'JOIN users u ON u.id = s.user_id LEFT JOIN server_creds c ON c.sid = s.sid AND c.owner_id = s.user_id ' +
+      'WHERE s.friends = 1 AND u.disabled = 0').bind(user.id, user.id).all();
+    const list = [
+      ...own.results.map((s) => ({ ...s, role: 'owner', owner: { id: user.id, username: user.username } })),
+      ...shared.results.map((s) => ({ ...s, role: 'friend', owner: { id: s.user_id, username: s.username } }))
+    ];
+    for (const s of list) {
+      if (s.sid === skip || !s.keys) continue;
+      const has = new Set(s.keys.split(' '));
+      const where = { sid: s.sid, name: s.name || 'PC', role: s.role, owner: s.owner,
+        online: s.last_seen ? t - s.last_seen < ONLINE_SECONDS : null };
+      for (const k of want) {
+        if (!has.has(k)) continue;
+        (matches[k] = matches[k] || []).push(where);
+      }
+    }
+    // Prima i tuoi, poi gli accesi
+    for (const k of Object.keys(matches)) {
+      matches[k].sort((a, b) => (a.role === 'owner' ? 0 : 1) - (b.role === 'owner' ? 0 : 1) || (a.online === false) - (b.online === false));
+    }
+    return json({ matches });
   }
 
   // L'aspetto di un proprio server: icon (una di LOOK_ICONS o ''), image (data URL, '' = togli)

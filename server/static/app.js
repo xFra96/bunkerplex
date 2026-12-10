@@ -3244,6 +3244,29 @@ function cActions() {
       if (APP) openOutside(arg);
       else window.open(arg, '_blank', 'noopener');
     },
+    // Un consiglio che sta su un altro server (tuo o di un amico): lo si apre e si va alla scheda
+    recopen: async function (arg) {
+      var p = String(arg).split(':');
+      var list = await cServers(false).catch(function () { return C.list || []; });
+      var s = list.filter(function (x) { return x.sid === p[0] && String(x.owner.id) === p[1]; })[0];
+      if (!s) { toast('Questo server non è più tra i tuoi o quelli dei tuoi amici'); return; }
+      if (s.online === false) { toast((s.name || 'Il server') + ' ora è spento'); return; }
+      toast('Mi collego a ' + (s.name || 'PC') + '…');
+      cDrop();
+      try {
+        await cOpen(s);
+        C.sid = s.sid; C.owner = s.owner.id; C.name = s.name || 'PC'; C.role = s.role; C.error = '';
+        cSave();
+        var go = '#/home';
+        try { go = (await api('/bytmdb?k=' + encodeURIComponent(p[2]))).href || go; } catch (e) { toast('Su questo server il titolo non c\'è più'); }
+        location.replace(go);
+        render();
+      } catch (e) {
+        cDrop();
+        C.error = (s.name || 'PC') + ': ' + e.message;
+        render();
+      }
+    },
     cpick: async function (arg) {
       var s = (C.list || [])[Number(arg)];
       if (!s) return;
@@ -3579,7 +3602,7 @@ async function loadLibs(force) {
 
 function markRail(h) {
   var active = '';
-  if (h === '#/home' || h === '#/search' || h === '#/mylist') active = h;
+  if (h === '#/home' || h === '#/search' || h === '#/stasera' || h === '#/mylist') active = h;
   else if (h.indexOf('#/saga') === 0) active = '#/sagas';
   else if (h.indexOf('#/lib/') === 0) active = '#/lib/' + h.slice(6).split('?')[0];
   else if ((h.indexOf('#/item/') === 0 || h.indexOf('#/show/') === 0) && cache.navLib) active = '#/lib/' + cache.navLib;
@@ -3794,7 +3817,9 @@ async function home() {
   var parts = [
     section('Continua a guardare', d.continue.map(function (x) { return wideCard(reg(x, 'cont', 'Continua a guardare'), 'cont'); })) +
     section('Prossimi episodi', d.nextup.map(function (x) { return wideCard(reg(x, 'next', 'Prossimo episodio'), 'next'); })) +
-    section('La mia lista', mine.map(function (x) { return posterCard(reg(x, 'mine', 'La mia lista'), 'mine', true); })) +
+    section('La mia lista', mine.map(function (x) { return posterCard(reg(x, 'mine', 'La mia lista'), 'mine', true); })),
+    // Consigli «Perché hai visto…»: subito se gia' pronti, se no arrivano dopo (vedi loadRecs)
+    '<div id="recsbox">' + (d.friend ? '' : recsReady() ? recsHtml(cache.recs, reg) : '') + '</div>',
     d.libraries.map(function (l) {
       // Le raccolte degli amici: stessa fila, con il nome dell'amico bene in vista
       var note = l.friend ? fromWho(l.friend, l.friend_self) + (l.offline ? ' · non raggiungibile ora' : '') : 'aggiunti di recente';
@@ -3831,8 +3856,86 @@ async function home() {
       }
       if (!kb && cache.homeScroll) box.scrollTop = cache.homeScroll;
       box.addEventListener('scroll', function () { cache.homeScroll = box.scrollTop; }, { passive: true });
+      if (!d.friend && !recsReady()) loadRecs(map);
     }
   };
+}
+
+// ---- Consigli «Perché hai visto…» ---------------------------------------------
+// Il server sceglie dai titoli guardati (anche altrove: i visti stanno nell'account)
+// i consigliati di TMDB: quelli che ha sono schede normali, gli altri si cercano nel
+// servizio account, sui tuoi server e su quelli dei tuoi amici. La Home non li aspetta.
+var RECS_TTL = 10 * 60 * 1000;
+
+function recsKey() {
+  return [CENTRAL ? C.sid : 'here', auth && auth.user ? auth.user.id : '', auth && auth.user ? auth.user.profile || '' : ''].join(':');
+}
+
+function recsReady() {
+  return !!(cache.recs && cache.recs.key === recsKey() && Date.now() - cache.recs.at < RECS_TTL);
+}
+
+async function loadRecs(map) {
+  if (loadRecs.busy) return;
+  loadRecs.busy = true;
+  var key = recsKey(), out = { key: key, at: Date.now(), rows: [], where: {} };
+  try {
+    out.rows = (await api('/recs')).rows || [];
+    var keys = [];
+    out.rows.forEach(function (r) { (r.others || []).forEach(function (x) { if (keys.indexOf(x.k) < 0) keys.push(x.k); }); });
+    if (CENTRAL && C.token && keys.length) {
+      try {
+        out.where = (await cloud('POST', '/catalogs/match', { keys: keys.slice(0, 400), skip: C.sid || '' })).matches || {};
+      } catch (e) { out.where = {}; }
+    }
+  } catch (e) {
+    out.rows = [];
+  } finally {
+    loadRecs.busy = false;
+  }
+  cache.recs = out;
+  var box = document.getElementById('recsbox');
+  if (!box || key !== recsKey() || stageMap !== map) return;     // nel frattempo si e' cambiata pagina
+  box.innerHTML = recsHtml(out, function (x, prefix, kicker) { map[prefix + '-' + x.kind + x.id] = { x: x, kicker: kicker }; return x; });
+  markLoadedImages(box);
+}
+
+function recsHtml(d, reg) {
+  var used = {}, html = '', shown = 0;
+  (d.rows || []).forEach(function (r, n) {
+    if (shown >= 4) return;
+    var prefix = 'rec' + n, kicker = 'Perché hai visto ' + r.seed.title, cards = [], far = false;
+    (r.items || []).forEach(function (x) {
+      if (used[x.rk]) return;
+      used[x.rk] = 1;
+      cards.push(posterCard(reg(x, prefix, kicker), prefix, true));
+    });
+    (r.others || []).forEach(function (x) {
+      var at = (d.where[x.k] || []).filter(function (w) { return w.online !== false; })[0] || (d.where[x.k] || [])[0];
+      if (!at || used[x.k]) return;
+      used[x.k] = 1;
+      far = true;
+      var who = at.role === 'owner' ? 'su ' + at.name : 'da ' + at.owner.username;
+      var sx = { id: x.k, kind: 'rec', title: x.title, year: x.year, overview: x.overview, rating: x.rating,
+        backdrop: x.backdrop, poster: x.poster };
+      reg(sx, prefix, kicker + ' · ' + who);
+      cards.push(recCard(x, at, prefix, who));
+    });
+    if (cards.length < 3 || !r.seed.title) return;
+    shown++;
+    html += section('Perché hai visto ' + esc(r.seed.title), cards.slice(0, 20), far ? 'anche sui server dei tuoi amici' : 'consigli per te');
+  });
+  return html;
+}
+
+// Un consiglio che sta su un altro server: si apre quel server, poi la scheda
+function recCard(x, at, prefix, who) {
+  return '<button class="card poster f' + (at.online === false ? ' off' : '') + '" data-act="recopen" data-arg="' +
+    esc(at.sid + ':' + at.owner.id + ':' + x.k) + '" data-key="' + prefix + '-rec' + x.k + '" aria-label="' + esc(x.title + ', ' + who) + '">' +
+    '<div class="art" style="--h:' + hue(x.title) + '">' +
+      (x.poster ? '<img loading="lazy" decoding="async" src="' + esc(x.poster) + '" alt="" onerror="this.style.display=\'none\'">' : '<span class="ph">' + esc(x.title) + '</span>') +
+    '</div>' +
+    '<div class="cap"><b>' + esc(x.title) + '</b><small>' + [x.year || '', esc(who)].filter(Boolean).join(' · ') + '</small></div></button>';
 }
 
 // Anteprima grande in alto: segue la scheda selezionata (o sotto il mouse)
@@ -5326,6 +5429,61 @@ function topGenres(all) {
 }
 
 // ---------------------------------------------------------------- Cerca
+
+// ---- «Cosa guardo?»: poche domande, poi le idee tra i titoli di questo server -----
+var QUIZ = [
+  { k: 'kind', q: 'Film o serie?', opts: [['movie', 'Un film'], ['show', 'Una serie'], ['', 'Va bene tutto']] },
+  { k: 'time', q: 'Quanto tempo hai?', skip: function (a) { return a.kind === 'show'; },
+    opts: [['breve', 'Poco, meno di un\'ora e mezza'], ['normale', 'Circa due ore'], ['lunga', 'Tutta la sera']] },
+  { k: 'mood', q: 'Che voglia hai?', opts: [['ridere', 'Ridere'], ['emozionarmi', 'Emozionarmi'], ['tensione', 'Un po\' di tensione'],
+    ['azione', 'Azione e avventura'], ['sognare', 'Mondi fantastici'], ['scoprire', 'Storie vere'], ['', 'Sorprendimi']] },
+  { k: 'who', q: 'Con chi guardi?', opts: [['solo', 'Da solo'], ['coppia', 'In coppia'], ['amici', 'Con gli amici'], ['famiglia', 'In famiglia']] }
+];
+
+function quizState() {
+  if (!cache.quiz) cache.quiz = { step: 0, a: {}, seed: 1 };
+  return cache.quiz;
+}
+
+function quizNext(st) {
+  while (st.step < QUIZ.length && QUIZ[st.step].skip && QUIZ[st.step].skip(st.a)) st.step++;
+}
+
+async function quizPage() {
+  var st = quizState();
+  quizNext(st);
+  var head = '<div class="page quiz"><div class="toolbar"><h1>Cosa guardo?</h1>';
+  if (st.step < QUIZ.length) {
+    var q = QUIZ[st.step];
+    var asked = QUIZ.filter(function (x) { return !(x.skip && x.skip(st.a)); });
+    var n = asked.indexOf(q) + 1;
+    return head + '<span class="count">Domanda ' + n + ' di ' + asked.length + '</span></div>' +
+      '<p class="quizsub">Rispondi a poche domande: scelgo io tra i titoli che hai qui.</p>' +
+      '<h2 class="quizq">' + q.q + '</h2><div class="quizopts">' +
+      q.opts.map(function (o, i) {
+        return '<button class="btn f' + (i === 0 ? '' : '') + '"' + (i === 0 ? ' data-autofocus' : '') + ' data-act="quizpick" data-arg="' + o[0] +
+          '" data-key="quiz-' + q.k + '-' + (o[0] || 'any') + '">' + esc(o[1]) + '</button>';
+      }).join('') + '</div>' +
+      (st.step > 0 ? '<div class="actions"><button class="btn f" data-act="quizback" data-key="quiz-back">' + IC.back + ' Indietro</button></div>' : '') +
+      '</div>';
+  }
+  var a = st.a;
+  var res = await api('/stasera?' + ['kind', 'time', 'mood', 'who'].map(function (k) {
+    return k + '=' + encodeURIComponent(a[k] || '');
+  }).join('&') + '&seen=' + (a.seen ? 1 : '') + '&seed=' + st.seed);
+  var list = res.items || [];
+  var cards = list.map(function (x, i) {
+    var html = posterCard(x, 'quiz', true).replace(/<\/div><\/a>$/, (x.why ? '<small class="why">' + esc(x.why) + '</small>' : '') + '</div></a>');
+    return i === 0 ? html.replace('class="card', 'data-autofocus class="card') : html;
+  });
+  return head + '<span class="count">Le mie idee per te</span></div>' +
+    (cards.length ? '<div class="grid">' + cards.join('') + '</div>'
+      : '<div class="empty"><p>Qui non trovo niente che vada bene: prova a cambiare qualche risposta.</p></div>') +
+    '<div class="actions">' +
+      (cards.length ? '<button class="btn primary f" data-act="quizmore" data-key="quiz-more">Altre idee</button>' : '') +
+      '<button class="btn f" data-act="quizseen" data-key="quiz-seen">' + (a.seen ? 'Solo quelli da vedere' : 'Anche quelli già visti') + '</button>' +
+      '<button class="btn f" data-act="quizreset" data-key="quiz-reset">Ricomincia</button></div></div>';
+}
 
 async function search() {
   var res = await Promise.all([cached('/movies'), cached('/shows'), cached('/collections')]);
@@ -9979,6 +10137,23 @@ function enterApp(r) {
 }
 
 var actions = {
+  quizpick: function (v) {
+    var st = quizState();
+    quizNext(st);
+    if (st.step >= QUIZ.length) return;
+    st.a[QUIZ[st.step].k] = v || '';
+    st.step++;
+    render();
+  },
+  quizback: function () {
+    var st = quizState();
+    do { st.step--; } while (st.step > 0 && QUIZ[st.step].skip && QUIZ[st.step].skip(st.a));
+    st.step = Math.max(0, st.step);
+    render();
+  },
+  quizmore: function () { quizState().seed++; render(); },
+  quizseen: function () { var st = quizState(); st.a.seen = !st.a.seen; render(); },
+  quizreset: function () { cache.quiz = null; render(); },
   // --- account
   login: function () {
     var name = fieldValue('lname').trim(), pass = fieldValue('lpass');
@@ -11536,6 +11711,7 @@ var routes = [
   [/^#\/play\/(\d+)$/, playRoute],
   [/^#\/cast$/, castRemotePage],
   [/^#\/search$/, search],
+  [/^#\/stasera$/, quizPage],
   [/^#\/sagas$/, sagasPage],
   [/^#\/mylist$/, myListPage],
   [/^#\/saga\/(\d+)$/, sagaPage],

@@ -1369,3 +1369,28 @@ test('backup del server: si salva a pezzi, si elenca e si riprende solo dal prop
   assert.equal(t.env.DB.raw.prepare('SELECT COUNT(*) AS n FROM backup_parts').get().n, 3);
   assert.equal((await t.call('POST', '/server/backup', { key, data: '!!' }, cred)).status, 400);
 });
+
+test('consigli: il server dice quali titoli ha, l’account e gli amici li ritrovano', async () => {
+  const t = await twoFriends();
+  t.addUser('carla');
+  const annaPc = await t.login('anna', 'server', 'PC di Anna');
+  const cred = (await t.call('POST', `/servers/${SID}/claim`, { name: 'PC Anna' }, annaPc)).body.credential;
+  await t.call('POST', '/server/heartbeat', { name: 'Cinema di Anna', url: 'https://a.example', pin: PIN, friends: true }, cred);
+  const put = await t.call('POST', '/server/catalog', { own: ['m603', 's1399', 'm27205', 'x1', 'm603'], shared: ['m603', 's1399'] }, cred);
+  assert.equal(put.status, 200);
+  assert.deepEqual([put.body.own, put.body.shared], [3, 2]);
+  // anna (proprietaria) vede tutto, bob (amico) solo quello condiviso, carla niente
+  const keys = ['m603', 'm27205', 's1399', 'm1'];
+  const a = (await t.call('POST', '/catalogs/match', { keys }, await t.login('anna', 'app'))).body.matches;
+  assert.deepEqual(Object.keys(a).sort(), ['m27205', 'm603', 's1399']);
+  assert.equal(a.m603[0].role, 'owner');
+  assert.equal(a.m603[0].name, 'Cinema di Anna');
+  const b = (await t.call('POST', '/catalogs/match', { keys }, await t.login('bob', 'app'))).body.matches;
+  assert.deepEqual(Object.keys(b).sort(), ['m603', 's1399']);
+  assert.deepEqual([b.m603[0].role, b.m603[0].owner.username, b.m603[0].sid], ['friend', 'anna', SID]);
+  const c = (await t.call('POST', '/catalogs/match', { keys }, await t.login('carla', 'app'))).body.matches;
+  assert.deepEqual(c, {});
+  // il server da saltare (quello gia' aperto) non conta
+  const s = (await t.call('POST', '/catalogs/match', { keys, skip: SID }, await t.login('bob', 'app'))).body.matches;
+  assert.deepEqual(s, {});
+});

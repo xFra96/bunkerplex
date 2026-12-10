@@ -328,3 +328,11 @@ CREATE TABLE IF NOT EXISTS backups(
 CREATE INDEX IF NOT EXISTS backups_owner ON backups(owner_id, t);
 CREATE TABLE IF NOT EXISTS backup_parts(
   backup_id INTEGER NOT NULL, n INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(backup_id, n));
+-- Quali titoli ci sono su un server (per i consigli): m<tmdb> film, s<tmdb> serie, separati da spazi.
+-- own = quello che vede il proprietario, shared = quello che vedono i suoi amici.
+CREATE TABLE IF NOT EXISTS catalogs(
+  sid TEXT PRIMARY KEY,
+  own TEXT NOT NULL,
+  shared TEXT NOT NULL,
+  t REAL NOT NULL
+);
