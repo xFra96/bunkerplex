@@ -1620,6 +1620,7 @@ test('salute: avvisi «non risponde», «di nuovo acceso» e disco quasi pieno',
   db.prepare('UPDATE server_health SET up_since = ? WHERE sid = ?').run(ago(30 * 3600), SID);
   await worker.scheduled({ cron: '*/10 * * * *' }, t.env);
   assert.equal((await notes()).length, 4);
+});
 
 test('richieste: chiedere a un amico un titolo, evasa da sola col catalogo', async () => {
   const t = await twoFriends();
