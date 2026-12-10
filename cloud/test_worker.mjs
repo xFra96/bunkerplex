@@ -1368,6 +1368,7 @@ test('backup del server: si salva a pezzi, si elenca e si riprende solo dal prop
   assert.equal((await t.call('GET', '/server/backups', undefined, cred)).body.backups.length, 3);
   assert.equal(t.env.DB.raw.prepare('SELECT COUNT(*) AS n FROM backup_parts').get().n, 3);
   assert.equal((await t.call('POST', '/server/backup', { key, data: '!!' }, cred)).status, 400);
+});
 
 test('guardare insieme: invito, entrata, comandi condivisi e orologio della sala', async () => {
   const t = await twoFriends();
