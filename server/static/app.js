@@ -7330,6 +7330,7 @@ document.addEventListener('click', function (e) {
 //    browser, ricevute dal service worker di BunkerPlex (sw.js).
 // La vecchia pagina «BP Avvisi» continua a funzionare per chi l'aveva, ma non si propone piu'.
 var NOTICE_KINDS = [['titles', 'Nuovi film ed episodi sui tuoi PC'], ['friends_titles', 'Novità sui PC dei tuoi amici'],
+  ['watchlist', 'Titoli della tua lista «Da vedere» arrivati dagli amici'],
   ['friends', 'Richieste di amicizia'], ['update', 'Aggiornamenti del server'],
   ['samsung', 'TV Samsung in attesa del certificato', 'admin']];
 
