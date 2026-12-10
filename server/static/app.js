@@ -6362,7 +6362,7 @@ async function settingsArea(area) {
         '<a class="link f" href="#/settings/app" data-key="upd-app">' + deviceTitle() + ' → ' + appLabel() + '</a>' +
         (appOld(i) ? ' <span class="nodot">(c\'è una versione nuova)</span>' : '') + '.</p>' : '') +
       (u && u.enabled ? updatePanel(u, 'Server · ' + srvLabel()) : '<div class="panel"><p>Gli aggiornamenti automatici del server non sono configurati su questo PC.</p></div>') +
-      changelogPanel(u) + releasePanel());
+      changelogPanel(u) + (u && u.can_update !== false ? await backupPanel() : '') + releasePanel());
   }
 
   // L'app Android installata qui (APK): versione e aggiornamento
@@ -9663,6 +9663,45 @@ function releasePanel() {
         '<div class="actions"><button class="btn danger f" data-act="srvrelease" data-key="srvrelease">Cedi il server…</button></div>') + '</div>';
 }
 
+// Backup del server (solo il proprietario): ogni giorno visti, raccolte, profili e
+// impostazioni, mai i video. Una copia sul PC e una, cifrata, nell'account. Si
+// ripristina solo dalle impostazioni aperte in casa.
+async function backupPanel() {
+  var d = await api('/backup').catch(function () { return null; });
+  if (!d || d.detail) return '';
+  var when = function (t) { return updateTime(t) || '—'; };
+  var state = d.running ? dot(false) + ' Backup in corso…'
+    : d.error ? dot(false) + ' ' + esc(d.error)
+    : d.last ? dot(true) + ' Ultimo backup: <b>' + esc(when(d.last)) + '</b>' + (d.last_size ? ' (' + esc(fmtSize(d.last_size)) + ')' : '') + '.'
+    : 'Il primo backup parte una decina di minuti dopo l\'avvio del server.';
+  var cloud = d.cloud_error ? dot(false) + ' Copia nell\'account non riuscita: ' + esc(d.cloud_error) + '.'
+    : d.cloud_last ? dot(true) + ' Copia cifrata nel tuo account: ' + esc(when(d.cloud_last)) + '.' : '';
+  var restoreBtn = function (kind, arg, key) {
+    return d.home ? '<button class="btn f" data-act="bkrestore" data-arg="' + kind + ':' + esc(arg) + '" data-key="' + key + '">Ripristina</button>' : '';
+  };
+  var row = function (title, sub, btn) {
+    return '<div class="lib"><div class="head"><div class="name"><b>' + esc(title) + '</b><small>' + esc(sub) + '</small></div>' + btn + '</div></div>';
+  };
+  var local = (d.local || []).slice(0, 6).map(function (b, n) {
+    var before = /prima-del-ripristino/.test(b.name);
+    return row(when(b.t), (before ? 'Com\'era prima di un ripristino · ' : '') + fmtSize(b.size) + ' · sul PC', restoreBtn('l', b.name, 'bkl-' + n));
+  }).join('');
+  var inCloud = (d.cloud || []).slice(0, 6).map(function (b) {
+    return row(when(b.t), (b.here ? 'Questo server' : 'Server «' + (b.server_name || b.sid) + '»') + ' · ' + fmtSize(b.size || 0) + ' · nell\'account',
+      restoreBtn('c', b.id, 'bkc-' + b.id));
+  }).join('');
+  return '<div class="panel"><h2>Backup</h2>' +
+    '<p>Ogni giorno il server salva da solo visti, punti di ripresa, profili, raccolte e impostazioni (i video no: restano sui dischi). ' +
+    'Una copia resta sul PC, una va nel tuo account: se si rompe il disco o cambi computer, installi BunkerPlex, adotti il server e lo ripristini da qui.</p>' +
+    '<p>' + state + (cloud ? '<br>' + cloud : '') + '</p>' +
+    (d.restored ? '<p class="snote">Ultimo ripristino: ' + esc(when(d.restored)) + '.</p>' : '') +
+    '<div class="actions"><button class="btn f" data-act="bknow" data-key="bknow">Fai un backup adesso</button></div>' +
+    (local ? '<h3>Sul PC</h3>' + local : '') +
+    (inCloud ? '<h3>Nel tuo account</h3>' + inCloud : d.cloud_list_error ? '<p class="snote">' + esc(d.cloud_list_error) + '</p>' : '') +
+    (!d.home ? '<p class="snote">Per ripristinare un backup apri le impostazioni del server in casa: dal browser del PC del server ' +
+      '(<b>http://localhost:32500</b>) o di un computer nella stessa rete.</p>' : '') + '</div>';
+}
+
 function updatesLabel() {
   return serverUpdatesHere() ? 'Aggiorna server' : 'Server e aggiornamenti';
 }
@@ -10802,6 +10841,22 @@ var actions = {
     }, function (e) { toast(e.message); });
   },
   updinstall: function () { startServerUpdate(); },
+  bknow: function () {
+    toast('Backup in corso…');
+    post('/backup/now').then(function () { toast('Backup fatto'); render(); }, function (e) { toast(e.message); });
+  },
+  bkrestore: function (arg) {
+    var kind = arg.slice(0, 1), val = arg.slice(2);
+    openPicker('Ripristinare questo backup? Visti, raccolte, profili e impostazioni tornano come erano allora; ' +
+      'com\'è adesso resta salvato in un backup a parte. Il server si riaccende e poi rientri.',
+      [{ value: 'go', label: 'Ripristina' }, { value: 'no', label: 'Annulla' }], 'no', function (v) {
+        if (v !== 'go') return;
+        toast('Ripristino… il server si riaccende');
+        post('/backup/restore', kind === 'l' ? { local: val } : { cloud: Number(val) }).then(function () {
+          setTimeout(function () { location.reload(); }, 15000);
+        }, function (e) { toast(e.message); });
+      });
+  },
   // --- app sulla TV dal PC
   tvscan: function () { tvSend('scan'); },
   ssscan: function () { ssSend('scan'); },

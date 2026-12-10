@@ -319,3 +319,12 @@ CREATE TABLE IF NOT EXISTS activity(
   t REAL NOT NULL,
   PRIMARY KEY(user_id, sid)
 );
+
+-- Backup dei server (visti, raccolte, impostazioni: mai i video), cifrati dal server.
+-- Restano al proprietario anche se il server sparisce (si tengono 90 giorni). Vedi backupRoutes.
+CREATE TABLE IF NOT EXISTS backups(
+  id INTEGER PRIMARY KEY, owner_id INTEGER NOT NULL, sid TEXT NOT NULL, name TEXT, server_name TEXT,
+  size INTEGER, t REAL NOT NULL, parts INTEGER NOT NULL, key TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS backups_owner ON backups(owner_id, t);
+CREATE TABLE IF NOT EXISTS backup_parts(
+  backup_id INTEGER NOT NULL, n INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(backup_id, n));

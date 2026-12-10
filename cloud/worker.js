@@ -59,6 +59,7 @@ export default {
       return;
     }
     await announceApp(env).catch(() => null);
+    await pruneBackups(env).catch(() => null);
   }
 };
 
@@ -452,6 +453,14 @@ async function serverRoutes(request, env, path, method) {
     return json(await certPoll(env, srv));
   }
 
+  // Backup del server (visti, raccolte, impostazioni: mai i video), cifrato dal server
+  // con una sua chiave. Resta nell'account del proprietario anche se il server sparisce:
+  // da un server nuovo dello stesso account si ripristina.
+  if (path.startsWith('/server/backup')) {
+    const r = await backupRoutes(request, env, srv, path, method);
+    if (r) return r;
+  }
+
   // Il server si toglie dall'account (es. il proprietario lo scollega dal PC)
   if (path === '/server' && method === 'DELETE') {
     await dropServerDns(env, srv.sid);
@@ -464,6 +473,93 @@ async function serverRoutes(request, env, path, method) {
   fail(404, 'Non trovato');
 }
 
+// ---- Backup dei server ------------------------------------------------------------
+const BACKUP_PART = 900000;             // caratteri base64 per riga (D1: al massimo 2 MB)
+const BACKUP_MAX = 28 * 1024 * 1024;    // base64 di un backup (circa 20 MB)
+const BACKUP_KEEP = 3;                  // copie per server
+const BACKUP_DAY = 8;                   // copie al giorno per server, al massimo
+const BACKUP_AGE = 90 * 86400;          // copie di server spariti: si tengono 90 giorni
+let backupTable = false;
+
+async function ensureBackups(env) {
+  if (backupTable) return;
+  await env.DB.batch([
+    env.DB.prepare('CREATE TABLE IF NOT EXISTS backups(id INTEGER PRIMARY KEY, owner_id INTEGER NOT NULL, sid TEXT NOT NULL, ' +
+      'name TEXT, server_name TEXT, size INTEGER, t REAL NOT NULL, parts INTEGER NOT NULL, key TEXT NOT NULL)'),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS backups_owner ON backups(owner_id, t)'),
+    env.DB.prepare('CREATE TABLE IF NOT EXISTS backup_parts(backup_id INTEGER NOT NULL, n INTEGER NOT NULL, data TEXT NOT NULL, ' +
+      'PRIMARY KEY(backup_id, n))')
+  ]);
+  backupTable = true;
+}
+
+async function dropBackups(env, ids) {
+  for (const id of ids) {
+    await env.DB.batch([
+      env.DB.prepare('DELETE FROM backup_parts WHERE backup_id = ?').bind(id),
+      env.DB.prepare('DELETE FROM backups WHERE id = ?').bind(id)
+    ]);
+  }
+}
+
+// Le copie vecchie dei server che non mandano piu' backup (una volta l'ora, dal cron)
+async function pruneBackups(env) {
+  await ensureBackups(env);
+  const old = await env.DB.prepare('SELECT b.id FROM backups b WHERE b.t < ? AND NOT EXISTS ' +
+    '(SELECT 1 FROM backups n WHERE n.sid = b.sid AND n.t > b.t)').bind(now() - BACKUP_AGE).all();
+  await dropBackups(env, old.results.map((r) => r.id));
+}
+
+async function backupRoutes(request, env, srv, path, method) {
+  await ensureBackups(env);
+  if (path === '/server/backup' && method === 'POST') {
+    const b = await body(request);
+    const data = String(b.data || '');
+    const key = String(b.key || '');
+    if (!data || data.length > BACKUP_MAX || !/^[A-Za-z0-9+/]+=*$/.test(data)) fail(400, 'Backup non valido');
+    if (!/^[0-9a-f]{64}$/.test(key)) fail(400, 'Chiave non valida');
+    const t = now();
+    const recent = await env.DB.prepare('SELECT COUNT(*) AS n FROM backups WHERE sid = ? AND t > ?').bind(srv.sid, t - 86400).first('n');
+    if (recent >= BACKUP_DAY) fail(429, 'Troppi backup oggi: riprova domani');
+    const parts = Math.ceil(data.length / BACKUP_PART);
+    const res = await env.DB.prepare('INSERT INTO backups(owner_id, sid, name, server_name, size, t, parts, key) VALUES(?,?,?,?,?,?,?,?)')
+      .bind(srv.owner_id, srv.sid, cleanText(b.name, 80), cleanText(srv.name || b.server_name, 40),
+        Number.isInteger(b.size) ? b.size : 0, t, parts, key).run();
+    const id = res.meta.last_row_id;
+    try {
+      for (let n = 0; n < parts; n++) {
+        await env.DB.prepare('INSERT INTO backup_parts(backup_id, n, data) VALUES(?,?,?)')
+          .bind(id, n, data.slice(n * BACKUP_PART, (n + 1) * BACKUP_PART)).run();
+      }
+    } catch (e) {
+      await dropBackups(env, [id]);
+      throw e;
+    }
+    const extra = await env.DB.prepare('SELECT id FROM backups WHERE sid = ? ORDER BY t DESC LIMIT -1 OFFSET ?')
+      .bind(srv.sid, BACKUP_KEEP).all();
+    await dropBackups(env, extra.results.map((r) => r.id));
+    return json({ ok: true, id, t });
+  }
+  // I backup di tutti i server del proprietario (per ripristinare su un server nuovo)
+  if (path === '/server/backups' && method === 'GET') {
+    const rows = await env.DB.prepare('SELECT id, sid, name, server_name, size, t FROM backups WHERE owner_id = ? ORDER BY t DESC LIMIT 30')
+      .bind(srv.owner_id).all();
+    return json({ backups: rows.results.map((r) => ({ ...r, here: r.sid === srv.sid })) });
+  }
+  if (path === '/server/backup' && method === 'GET') {
+    const id = Number(new URL(request.url).searchParams.get('id'));
+    if (!Number.isInteger(id) || id <= 0) fail(400, 'Backup non valido');
+    const row = await env.DB.prepare('SELECT * FROM backups WHERE id = ?').bind(id).first();
+    if (!row || row.owner_id !== srv.owner_id) fail(404, 'Backup non trovato');
+    const parts = await env.DB.prepare('SELECT data FROM backup_parts WHERE backup_id = ? ORDER BY n').bind(id).all();
+    if (parts.results.length !== row.parts) fail(410, 'Backup incompleto');
+    return json({ id, name: row.name, server_name: row.server_name, sid: row.sid, t: row.t, size: row.size, key: row.key,
+      data: parts.results.map((p) => p.data).join('') });
+  }
+  return null;
+}
+
+// Il server ha gia' la sua credenziale: allora i suoi dati li scrive solo lui
 // Il server ha gia' la sua credenziale: allora i suoi dati li scrive solo lui
 async function hasCredential(env, uid, sid) {
   await ensureCreds(env);
