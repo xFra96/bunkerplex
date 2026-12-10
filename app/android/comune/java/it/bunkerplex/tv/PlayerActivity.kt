@@ -1397,6 +1397,7 @@ class PlayerActivity : AppCompatActivity() {
         finished = true
         val next = data.optInt("next", 0)
         val saga = data.optJSONObject("saga")
+        if (next <= 0) hideCard()       // scheda dei titoli di un film: ora decide la finestra
         if (next <= 0 && saga != null && !sleepAtEnd && !isFinishing) {
             // Fine di un film di una saga: il successivo si propone, non parte da solo
             AlertDialog.Builder(this)
@@ -1624,15 +1625,16 @@ class PlayerActivity : AppCompatActivity() {
             if (p.playWhenReady && pendingSeek < 0 && !finished && now - lastKeyAt > 5000) hideControls()
         }
 
-        // Titoli di coda: la scheda del prossimo episodio (quella di fine video resta fino alla scelta)
+        // Titoli di coda: la scheda del prossimo episodio, del film dopo nella collezione o
+        // «Fine» (quella di fine video resta fino alla scelta)
         val next = data.optInt("next", 0)
         if (card != 2) {
-            val inCredits = next > 0 && creditsS > 0 && pos >= creditsS && !finished && pendingSeek < 0
+            val inCredits = creditsS > 0 && pos >= creditsS && !finished && pendingSeek < 0
             if (inCredits && card == 0 && !cardDismissed && !sleepAtEnd) showCard(1)
-            else if (card == 1 && (pos < creditsS - 1 || next <= 0)) hideCard()
+            else if (card == 1 && pos < creditsS - 1) hideCard()
             if (pos < creditsS - 2) cardDismissed = false
         }
-        if (card > 0 && autoplay()) {
+        if (card > 0 && next > 0 && autoplay()) {
             if (card == 2 || p.isPlaying) cardElapsed += now - cardTickAt
             cardTickAt = now
             nextBtn.fill = (cardElapsed / COUNTDOWN.toFloat()).coerceIn(0f, 1f)
@@ -1683,8 +1685,20 @@ class PlayerActivity : AppCompatActivity() {
         cardTickAt = SystemClock.elapsedRealtime()
         nextBtn.fill = 0f
         creditsBtn.text = if (kind == 1) "Guarda i titoli di coda" else "Esci"
-        val label = data.optString("next_label")
-        nextInfo.text = if (label.isBlank()) "" else "Prossimo episodio · $label"
+        val saga = data.optJSONObject("saga")
+        val label: String
+        if (data.optInt("next", 0) > 0) {
+            nextBtn.text = "Prossimo episodio"
+            label = data.optString("next_label").let { if (it.isBlank()) "" else "Prossimo episodio · $it" }
+        } else if (saga != null) {
+            nextBtn.text = "Film successivo"
+            label = "Prossimo film della collezione · ${sagaLabel(saga)}"
+        } else {
+            // Film (o ultimo episodio) senza seguito: «Fine» lo segna come visto ed esce
+            nextBtn.text = "Fine"
+            label = "Titoli di coda"
+        }
+        nextInfo.text = label
         nextInfo.visibility = if (label.isBlank()) View.GONE else View.VISIBLE
         setVisible(skipBtn, false)
         setVisible(creditsBtn, true)
@@ -1720,7 +1734,14 @@ class PlayerActivity : AppCompatActivity() {
                 cardDismissed = true
                 hideCard()
             }
-            nextBtn -> goNext(data.optInt("next", 0), true)
+            nextBtn -> {
+                val saga = data.optJSONObject("saga")
+                when {
+                    data.optInt("next", 0) > 0 -> goNext(data.optInt("next", 0), true)
+                    saga != null -> goNext(saga.optInt("id"), true)
+                    else -> { report(true); finished = true; hideCard(); finish() }
+                }
+            }
         }
     }
 
@@ -1787,7 +1808,7 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun fetchMarks(id: Int) {
-        if (marksTries >= 8 || id <= 0) return
+        if (marksTries >= 30 || id <= 0) return
         marksTries++
         handler.postDelayed({
             if (data.optInt("id") == id && !isFinishing) {
@@ -1808,7 +1829,8 @@ class PlayerActivity : AppCompatActivity() {
                     }
                 }
             }
-        }, if (marksTries == 1) 6_000L else 10_000L)
+        // I titoli di un film si trovano con calma: dopo i primi tentativi una volta al minuto
+        }, if (marksTries == 1) 6_000L else if (marksTries <= 8) 10_000L else 60_000L)
     }
 
     // ---- Finestre di scelta aperte dalla fila dei bottoni
