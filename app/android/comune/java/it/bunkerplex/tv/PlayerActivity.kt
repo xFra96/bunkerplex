@@ -195,6 +195,9 @@ class PlayerActivity : AppCompatActivity() {
     private var introS = 0.0
     private var introE = 0.0
     private var creditsS = 0.0
+    private var recapS = 0.0            // riassunto «Nelle puntate precedenti»
+    private var recapE = 0.0
+    private var skipEnd = 0.0           // dove porta il bottone «Salta» che si vede adesso
     private var introDismissed = false
     private var card = 0                // scheda del prossimo episodio: 0 no, 1 titoli di coda, 2 fine video
     private var cardDismissed = false
@@ -1492,10 +1495,17 @@ class PlayerActivity : AppCompatActivity() {
             cardTickAt = now
         }
 
-        // Sigla iniziale
-        val inIntro = introE > introS && pos >= introS && pos < introE - 1.5 && !finished && card == 0
-        if (!inIntro && (pos < introS - 1 || pos >= introE)) introDismissed = false
-        setVisible(skipBtn, inIntro && !introDismissed)
+        // Riassunto e sigla iniziale: «Salta riassunto» / «Salta intro»
+        val inRecap = recapE > recapS && pos >= recapS && pos < recapE - 1.5
+        val inIntro = introE > introS && pos >= introS && pos < introE - 1.5
+        val end = if (inRecap) recapE else if (inIntro) introE else 0.0
+        if (end == 0.0 || end != skipEnd) introDismissed = false
+        if (end > 0.0) {
+            skipEnd = end
+            val label = if (inRecap) "Salta riassunto" else "Salta intro"
+            if (skipBtn.text.toString() != label) skipBtn.text = label
+        }
+        setVisible(skipBtn, end > 0.0 && !finished && card == 0 && !introDismissed)
     }
 
     private val COUNTDOWN = 10_000L
@@ -1555,7 +1565,7 @@ class PlayerActivity : AppCompatActivity() {
             skipBtn -> {
                 introDismissed = true
                 setVisible(skipBtn, false)
-                jumpTo((introE * 1000).toLong())
+                jumpTo(((if (skipEnd > 0.0) skipEnd else introE) * 1000).toLong())
             }
             creditsBtn -> if (card == 2) finish() else {
                 cardDismissed = true
@@ -1622,6 +1632,8 @@ class PlayerActivity : AppCompatActivity() {
         introS = d.optDouble("intro_start", 0.0).takeIf { it.isFinite() } ?: 0.0
         introE = d.optDouble("intro_end", 0.0).takeIf { it.isFinite() } ?: 0.0
         creditsS = d.optDouble("credits", 0.0).takeIf { it.isFinite() } ?: 0.0
+        recapS = d.optDouble("recap_start", 0.0).takeIf { it.isFinite() } ?: 0.0
+        recapE = d.optDouble("recap_end", 0.0).takeIf { it.isFinite() } ?: 0.0
     }
 
     private fun fetchMarks(id: Int) {
@@ -1638,7 +1650,7 @@ class PlayerActivity : AppCompatActivity() {
                     runOnUiThread {
                         if (data.optInt("id") != id || isFinishing) return@runOnUiThread
                         if (m != null && !m.optBoolean("marks_pending")) {
-                            for (k in listOf("intro_start", "intro_end", "credits")) data.put(k, m.optDouble(k, 0.0))
+                            for (k in listOf("intro_start", "intro_end", "credits", "recap_start", "recap_end")) data.put(k, m.optDouble(k, 0.0))
                             readMarks(data)
                         } else {
                             fetchMarks(id)

@@ -8379,6 +8379,7 @@ function startPlayer(p) {
     introOn: false, introOff: false, card: false, cardOff: false, cardLeft: 10
   };
   p.intro_start = p.intro_start || 0; p.intro_end = p.intro_end || 0; p.credits = p.credits || 0;
+  p.recap_start = p.recap_start || 0; p.recap_end = p.recap_end || 0;
   // Sottotitoli scelti negli altri episodi della serie (o film della saga)
   var memo = p.group ? langMemo()[p.group] || {} : {};
   if (memo.sub) {
@@ -8476,12 +8477,14 @@ function startPlayer(p) {
     all('.rail .cut').forEach(function (c) { c.parentNode.removeChild(c); });
     var d = dur();
     if (!d) return;
-    [p.intro_end > 0 && p.intro_start > 1 ? p.intro_start : 0, p.intro_end, p.credits].forEach(function (t) {
+    [p.intro_end > 0 && p.intro_start > 1 ? p.intro_start : 0, p.intro_end,
+     p.recap_end > 0 && p.recap_start > 1 ? p.recap_start : 0, p.recap_end, p.credits].forEach(function (t) {
       if (t > 0 && t < d) railEl.insertAdjacentHTML('beforeend', '<i class="cut" style="left:' + (t / d * 100) + '%"></i>');
     });
   }
   function partName(t) {
     if (p.intro_end > 0 && t >= p.intro_start && t < p.intro_end) return 'Sigla';
+    if (p.recap_end > 0 && t >= p.recap_start && t < p.recap_end) return 'Riassunto';
     if (p.credits > 0 && t >= p.credits) return 'Titoli di coda';
     return '';
   }
@@ -8714,10 +8717,16 @@ function startPlayer(p) {
     st.idle = setTimeout(function () { if (!v.paused && modal.hidden && !st.nav && !st.over) root.classList.add('idle'); }, 3200);
   }
 
-  // ---- Sigla e titoli di coda (le trova il PC; vedi /api/marks)
-  // «Salta intro» dall'inizio della sigla fino a poco prima della fine; chiuso con
-  // Indietro torna solo se si esce dalla sigla e ci si rientra.
-  function setIntro(on) {
+  // ---- Sigla, riassunto e titoli di coda (li trova il PC; vedi /api/marks)
+  // «Salta intro» / «Salta riassunto» dall'inizio fino a poco prima della fine; chiuso
+  // con Indietro torna solo se si esce dal tratto e ci si rientra.
+  function skipZone(t) {
+    if (p.recap_end > 0 && t >= p.recap_start && t < p.recap_end - 1.5) return { end: p.recap_end, label: 'Salta riassunto' };
+    if (p.intro_end > 0 && t >= p.intro_start && t < p.intro_end - 1.5) return { end: p.intro_end, label: 'Salta intro' };
+    return null;
+  }
+  function setIntro(on, zone) {
+    if (zone) { st.skipEnd = zone.end; if (introBtn.textContent !== zone.label) introBtn.textContent = zone.label; }
     if (on === st.introOn) return;
     st.introOn = on;
     introBtn.hidden = !on;
@@ -8749,9 +8758,9 @@ function startPlayer(p) {
 
   function checkMarks(t) {
     if (t === undefined) t = pos();
-    var inIntro = p.intro_end > 0 && t >= p.intro_start && t < p.intro_end - 1.5;
-    if (!inIntro) st.introOff = false;
-    setIntro(inIntro && !st.introOff && !st.done);
+    var zone = skipZone(t);
+    if (!zone || zone.end !== st.skipEnd) st.introOff = false;
+    setIntro(!!zone && !st.introOff && !st.done, zone);
     if (card && p.credits > 0 && !st.done) {
       if (t < p.credits - 2) { st.cardOff = false; if (st.card) hideCard(); }
       else if (t >= p.credits && !st.card && !st.cardOff) showCard();
@@ -8765,6 +8774,7 @@ function startPlayer(p) {
       api('/marks/' + p.id).then(function (m) {
         if (player !== st) return;
         p.intro_start = m.intro_start || 0; p.intro_end = m.intro_end || 0; p.credits = m.credits || 0;
+        p.recap_start = m.recap_start || 0; p.recap_end = m.recap_end || 0;
         drawMarks();
         checkMarks();
         if (m.marks_pending && n < 6) fetchMarks(n + 1);
@@ -9178,7 +9188,7 @@ function startPlayer(p) {
       v.pause();
       castPick(p.id, pos(), function () { location.replace('#/cast'); });
     }
-    else if (name === 'intro') { if (st.introOn) { setIntro(false); seekTo(p.intro_end); } }
+    else if (name === 'intro') { if (st.introOn) { setIntro(false); seekTo(st.skipEnd || p.intro_end); } }
     else if (name === 'credits') watchCredits();
     else if (name === 'remain') {
       prefs.remain = !prefs.remain;
@@ -9454,7 +9464,7 @@ function startPlayer(p) {
     else if (k === 's') action('subs');
     else if (k === 'o') action('menu');
     else if (k === 'n') action('next');
-    else if (k === 'i' && p.intro_end > 0) { seekTo(p.intro_end); wake(); }
+    else if (k === 'i' && (skipZone(pos()) || p.intro_end > 0)) { seekTo((skipZone(pos()) || { end: p.intro_end }).end); wake(); }
     else if (k === '>' || k === '.') { setRate(SPEEDS[Math.min(SPEEDS.length - 1, SPEEDS.indexOf(st.rate) + 1)]); wake(); }
     else if (k === '<' || k === ',') { setRate(SPEEDS[Math.max(0, SPEEDS.indexOf(st.rate) - 1)]); wake(); }
     else if (k >= '0' && k <= '9' && k.length === 1 && dur()) { seekTo(dur() * +k / 10); wake(); }

@@ -584,6 +584,9 @@ def init_db():
                           # riconoscimento con cui l'episodio e' stato guardato (0: ancora da fare)
                           ("items", "intro_s REAL"), ("items", "intro_e REAL"), ("items", "credits_s REAL"),
                           ("items", "marks_v INT DEFAULT 0"),
+                          # Riassunto «Nelle puntate precedenti» (vedi sigle_recap); recap_v come marks_v
+                          ("items", "recap_s REAL"), ("items", "recap_e REAL"),
+                          ("items", "recap_v INT DEFAULT 0"),
                           # Fotogrammi al secondo del video: l'app TV porta lo schermo alla stessa
                           # frequenza (dall'MKV il player non li legge). NULL: ancora da misurare
                           ("items", "fps REAL"),
@@ -2773,6 +2776,8 @@ def saga_next(con, r):
 # (legge dal disco dei video e impegna un po' il processore).
 
 MARKS_V = 1                           # aumentarlo fa rifare il riconoscimento a tutti
+RECAP_V = 1                           # lo stesso per il riassunto
+RECAP_BACK = 3                        # episodi precedenti in cui cercare gli spezzoni del riassunto
 SIGLE_DIR = DATA / "sigle"            # impronte dell'audio, per confrontare gli episodi aggiunti dopo
 sigle_wake = threading.Event()
 sigle_urgent = []                     # episodi appena avviati: hanno la precedenza
@@ -2784,9 +2789,16 @@ def marks_missing(r):
     return r["kind"] == "episode" and (r["marks_v"] or 0) < MARKS_V
 
 
+def recap_missing(r):
+    return r["kind"] == "episode" and (r["recap_v"] or 0) < RECAP_V
+
+
 def marks_info(r):
     intro = r["intro_s"] is not None and r["intro_e"] and r["intro_e"] > r["intro_s"]
-    return {"intro_start": round(r["intro_s"], 2) if intro else 0,
+    recap = r["recap_s"] is not None and r["recap_e"] and r["recap_e"] > r["recap_s"]
+    return {"recap_start": round(r["recap_s"], 2) if recap else 0,
+            "recap_end": round(r["recap_e"], 2) if recap else 0,
+            "intro_start": round(r["intro_s"], 2) if intro else 0,
             "intro_end": round(r["intro_e"], 2) if intro else 0,
             "credits": round(r["credits_s"], 2) if r["credits_s"] else 0,
             # Ancora da guardare: il player le richiede tra poco a /api/marks
@@ -2806,10 +2818,60 @@ def sigle_key(r, part):
     return f"{r['id']}-{int(r['size'] or 0)}-{int(r['duration'] or 0)}-{part}"
 
 
-def sigle_points(r, part, nice):
+def sigle_points(r, part, nice, stop=None):
     head, tail = sigle.windows(r["duration"] or 0)
-    start, length = head if part == "h" else tail
-    return sigle.cached(SIGLE_DIR, sigle_key(r, part), r["path"], start, length, nice)
+    # "f": tutto l'audio (solo per gli spezzoni del riassunto, e solo senza fretta)
+    start, length = head if part == "h" else tail if part == "t" else (0.0, float(r["duration"] or 0))
+    return sigle.cached(SIGLE_DIR, sigle_key(r, part), r["path"], start, length, nice, stop)
+
+
+def sigle_stop():
+    """Il riconoscimento senza fretta si ferma se qualcuno guarda o c'e' un episodio urgente."""
+    return bool(sigle_urgent) or updater.busy()
+
+
+def sigle_recap(con, r):
+    """Cerca il riassunto «Nelle puntate precedenti» dell'episodio r tra gli spezzoni
+    degli episodi prima. Pesa sul disco (legge tutto l'audio di quegli episodi, una
+    volta sola): gira solo senza fretta e si ferma se qualcuno inizia a guardare.
+    False = interrotto, da riprendere; None = file non raggiungibile."""
+    if not Path(r["path"]).is_file():
+        return None
+    dur = r["duration"] or 0
+    found = None
+    if dur >= sigle.MIN_EPISODE:
+        prev = con.execute(
+            "SELECT * FROM items WHERE show_id=? AND kind='episode' AND (season<? OR (season=? AND episode<?)) "
+            "ORDER BY season DESC, episode DESC, id LIMIT 12",
+            (r["show_id"], r["season"] or 0, r["season"] or 0, r["episode"] or 0)).fetchall()
+        picked, seen = [], set()
+        for o in prev:
+            key = (o["season"], o["episode"])
+            if key in seen or (o["duration"] or 0) < sigle.MIN_EPISODE or not Path(o["path"]).is_file():
+                continue
+            seen.add(key)
+            picked.append(o)
+            if len(picked) >= RECAP_BACK:
+                break
+        if picked:
+            a = sigle_points(r, "h", True, sigle_stop)
+            others = []
+            for o in picked:
+                b = sigle_points(o, "f", True, sigle_stop)
+                if not b and sigle_stop():
+                    return False
+                skip = []
+                if o["intro_s"] is not None and o["intro_e"]:
+                    skip.append((o["intro_s"], o["intro_e"]))
+                if o["credits_s"]:
+                    skip.append((o["credits_s"], float(o["duration"] or 0) + 1))
+                others.append((b, skip))
+            intro = (r["intro_s"], r["intro_e"]) if r["intro_s"] is not None and r["intro_e"] else None
+            found = sigle.find_recap(a, others, [intro] if intro else [], intro[1] if intro else 0.0)
+    con.execute("UPDATE items SET recap_s=?, recap_e=?, recap_v=? WHERE id=?",
+                (found[0] if found else None, found[1] if found else None, RECAP_V, r["id"]))
+    con.commit()
+    return True
 
 
 def sigle_episode(con, r, season, nice):
@@ -2819,6 +2881,9 @@ def sigle_episode(con, r, season, nice):
         return False
     found = sigle.from_chapters(r["path"])
     intro, credits = found["intro"], found["credits"]
+    if found["recap"]:            # capitolo «Recap»: esatto, niente da cercare nell'audio
+        con.execute("UPDATE items SET recap_s=?, recap_e=?, recap_v=? WHERE id=?",
+                    (found["recap"][0], found["recap"][1], RECAP_V, r["id"]))
     dur = r["duration"] or 0
     if dur >= sigle.MIN_EPISODE and (intro is None or credits is None):
         tail = sigle.windows(dur)[1]
@@ -2867,6 +2932,25 @@ def sigle_season(con, show_id, season_no, only=None, nice=True):
             print("Sigle non riconosciute:", r["path"], repr(ex), flush=True)
             con.execute("UPDATE items SET marks_v=? WHERE id=?", (MARKS_V, r["id"]))
             con.commit()
+    if only is not None:
+        return
+    # Poi il riassunto, con le sigle ormai trovate (servono per non scambiarle per spezzoni)
+    for x in season:
+        r = con.execute("SELECT * FROM items WHERE id=?", (x["id"],)).fetchone()
+        if not r or not recap_missing(r) or marks_missing(r):
+            continue
+        if sigle_stop():
+            return
+        try:
+            done = sigle_recap(con, r)
+            if done is None:
+                sigle_skip[(show_id, season_no)] = time.time() + 3600
+            if not done:
+                return
+        except Exception as ex:
+            print("Riassunto non riconosciuto:", r["path"], repr(ex), flush=True)
+            con.execute("UPDATE items SET recap_v=? WHERE id=?", (RECAP_V, r["id"]))
+            con.commit()
     if missing:
         sigle_skip[(show_id, season_no)] = time.time() + 3600
 
@@ -2893,12 +2977,15 @@ def sigle_loop():
                     sigle_wake.clear()
                     continue
                 now = time.time()
-                # Prima le stagioni che qualcuno sta guardando, poi le aggiunte di recente
+                # Prima le stagioni che qualcuno sta guardando, poi le aggiunte di recente.
+                # Il riassunto (che legge episodi interi) solo nelle serie che si guardano
                 rows = con.execute(
                     "SELECT i.show_id, i.season, MAX(COALESCE(u.lp, 0)) AS lp, MAX(i.id) AS last FROM items i "
                     "LEFT JOIN (SELECT item_id, MAX(last_played) AS lp FROM user_items GROUP BY item_id) u "
-                    "ON u.item_id = i.id WHERE i.kind='episode' AND COALESCE(i.marks_v, 0) < ? "
-                    "GROUP BY i.show_id, i.season ORDER BY lp DESC, last DESC", (MARKS_V,)).fetchall()
+                    "ON u.item_id = i.id WHERE i.kind='episode' AND (COALESCE(i.marks_v, 0) < ? OR "
+                    "(COALESCE(i.recap_v, 0) < ? AND i.show_id IN (SELECT DISTINCT j.show_id FROM items j "
+                    "JOIN user_items w ON w.item_id = j.id WHERE w.last_played > 0))) "
+                    "GROUP BY i.show_id, i.season ORDER BY lp DESC, last DESC", (MARKS_V, RECAP_V)).fetchall()
                 pick = next((x for x in rows if sigle_skip.get((x["show_id"], x["season"]), 0) < now), None)
                 if pick is None:
                     sigle_wake.wait(600)
@@ -11255,7 +11342,8 @@ F_ID = {"id", "show_id", "library_id", "next"}
 F_URL = {"poster", "backdrop", "thumb", "photo", "url", "transcode"}
 F_NUM = {"year", "year_to", "season", "episode", "count", "total", "episodes", "seasons_count",
          "unwatched", "number", "bits", "size", "index", "duration", "position", "added_at",
-         "latest", "rating", "start", "width", "height", "intro_start", "intro_end", "credits"}
+         "latest", "rating", "start", "width", "height", "intro_start", "intro_end", "credits",
+         "recap_start", "recap_end"}
 F_CODE = {"vcodec", "acodec", "codec", "lang"}
 F_KINDS = ("movie", "episode", "show", "collection")
 
