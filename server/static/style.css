@@ -97,6 +97,18 @@ body.playing #rail, body.playing #clock { display: none; }
 .raillabel { height: 2rem; margin-top: .6rem; padding-left: .7rem; display: flex; align-items: center; color: var(--ink3); font-size: .85rem; font-weight: 600; white-space: nowrap; }
 #navlibs { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; }
 .spacer { flex: 1; min-height: .5rem; }
+/* TV: con le voci nuove (Cosa guardo?, Liste, Statistiche) il menu non ci sta piu'
+   in altezza e l'elenco delle raccolte restava schiacciato a zero. Sulla TV scorre
+   tutto il menu (le raccolte a grandezza piena, il telecomando lo porta dove serve)
+   e le voci sono un po' piu' fitte, cosi' a schermo ne stanno di piu' */
+html.tv #rail { overflow-x: hidden; overflow-y: auto; padding-top: .9rem; padding-bottom: .7rem; }
+html.tv #navlibs { flex: none; overflow: visible; }
+html.tv .brand { flex: none; height: 2.4rem; margin-bottom: .5rem; }
+html.tv .railitem { height: 2.6rem; margin-bottom: .15rem; }
+html.tv .railitem svg, html.tv .railitem .avatar, html.tv .railitem .uface { width: 1.8rem; height: 1.8rem; }
+html.tv .railitem svg { padding: .25rem; }
+html.tv .raillabel { flex: none; height: 1.6rem; margin-top: .4rem; }
+html.tv .railitem.on::before { top: .5rem; bottom: .5rem; }
 
 #view { margin-left: var(--rail); min-height: 100vh; padding-bottom: 5rem; }
 body.playing #view { margin-left: 0; }

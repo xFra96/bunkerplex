@@ -3605,8 +3605,7 @@ async function loadLibs(force) {
 
 function markRail(h) {
   var active = '';
-  if (h === '#/home' || h === '#/search' || h === '#/stasera' || h === '#/mylist') active = h;
-  if (h === '#/home' || h === '#/search' || h === '#/mylist' || h === '#/stats') active = h;
+  if (h === '#/home' || h === '#/search' || h === '#/stasera' || h === '#/mylist' || h === '#/stats') active = h;
   else if (h.indexOf('#/lista/') === 0) active = '#/mylist';
   else if (h.indexOf('#/saga') === 0) active = '#/sagas';
   else if (h.indexOf('#/lib/') === 0) active = '#/lib/' + h.slice(6).split('?')[0];
