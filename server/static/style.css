@@ -362,6 +362,12 @@ body.scrolling #view { pointer-events: none; }
 .field:focus { border-color: var(--ink); background: var(--surface2); }
 .searchbox { padding: 0 var(--pad); max-width: 52rem; }
 .searchbox .field { font-size: 1.5rem; padding: 1rem 1.4rem; }
+.searchbox { display: flex; align-items: center; }
+.searchbox .field { flex: 1; min-width: 0; }
+.micbtn { flex: none; margin: 0 0 0 .8rem; width: 3.9rem; height: 3.9rem; padding: 0; border-radius: 50%; justify-content: center; }
+.micbtn .ic { margin: 0; width: 1.6rem; height: 1.6rem; }
+.btn.micbtn.live { background: var(--accent); color: var(--accent-ink); animation: micpulse 1.2s ease-in-out infinite; }
+@keyframes micpulse { 50% { box-shadow: 0 0 0 .55rem #1f8d4e55; } }
 .browse { padding: 1.6rem var(--pad) 0; max-width: 62rem; }
 .browse h2 { font-size: 1.2rem; margin-bottom: .8rem; }
 .panel { margin: 1.4rem var(--pad) 0; padding: 1.6rem 1.8rem; max-width: 60rem; background: var(--surface); border-radius: .7rem; }

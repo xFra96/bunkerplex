@@ -150,7 +150,8 @@ var IC = {
   folder: '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7v11h17V9h-8l-2-2z"/></svg>',
   list: '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6.5h11M4 12h11M4 17.5h7M17.5 14.5v6M14.5 17.5h6"/></svg>',
   undo: '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4.5 4.5 9 9 13.5M4.5 9H14a5.5 5.5 0 0 1 0 11h-3.5"/></svg>',
-  bell: '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 16.5V11a5.5 5.5 0 0 1 11 0v5.5l1.5 1.5H5zM10 20.5h4"/></svg>'
+  bell: '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 16.5V11a5.5 5.5 0 0 1 11 0v5.5l1.5 1.5H5zM10 20.5h4"/></svg>',
+  mic: '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v2.5"/></svg>'
 };
 function callSafe(fn) { try { return fn(); } catch (e) { return true; } }
 var MORE = '<span class="more" data-menu title="Azioni">' + IC.dots + '</span>';
@@ -5763,6 +5764,89 @@ async function quizPage() {
       '<button class="btn f" data-act="quizreset" data-key="quiz-reset">Ricomincia</button></div></div>';
 }
 
+// ---- Ricerca vocale: il microfono accanto al campo di Cerca.
+//  - app Android (telefono, Android TV / Google TV): il riconoscimento di Google (tvApp.voiceSearch),
+//    il testo torna in window.bpVoice; anche «Ok Google, cerca X su BunkerPlex» e il tasto Cerca
+//    del telecomando (MainActivity)
+//  - browser con la voce (Chrome, Edge, Safari): SpeechRecognition
+//  - TV senza (Samsung, Fire TV): la tastiera della TV, che scrive quello che si dice
+//    tenendo premuto il tasto del microfono del telecomando
+var SpeechRec = !APP ? (window.SpeechRecognition || window.webkitSpeechRecognition || null) : null;
+var voiceRec = null;
+function voiceKind() {
+  if (APP && typeof tvApp.voiceSupported === 'function' && callSafe(function () { return tvApp.voiceSupported(); }) === true) return 'app';
+  if (SpeechRec) return 'web';
+  if (TVLOOK) return 'kbd';
+  return '';
+}
+function voiceMic(on) {
+  var b = document.getElementById('micbtn');
+  if (b) b.classList.toggle('live', !!on);
+}
+function voiceStart() {
+  var k = voiceKind();
+  if (k === 'app') {
+    voiceMic(true);
+    try { tvApp.voiceSearch(); } catch (e) { voiceMic(false); toast('La ricerca vocale non è disponibile qui'); }
+    return;
+  }
+  if (k === 'web') {
+    if (voiceRec) { try { voiceRec.stop(); } catch (e) {} return; }
+    var r = voiceRec = new SpeechRec();
+    r.lang = navigator.language || 'it-IT';
+    r.interimResults = false;
+    r.maxAlternatives = 1;
+    var got = false;
+    r.onresult = function (e) { got = true; voiceGot(e.results[0][0].transcript); };
+    r.onerror = function (e) {
+      got = true;
+      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') toast('Per cercare a voce serve il permesso del microfono');
+      else if (e.error !== 'aborted') toast('Non ho sentito bene, riprova');
+    };
+    r.onend = function () { voiceRec = null; voiceMic(false); if (!got) toast('Non ho sentito niente, riprova'); };
+    try { r.start(); voiceMic(true); toast('Parla adesso: dimmi cosa cerchi'); } catch (e) { voiceRec = null; voiceMic(false); }
+    return;
+  }
+  var q = document.getElementById('q');
+  if (q) q.focus();
+  toast('Apri la tastiera con OK, poi tieni premuto il tasto del microfono sul telecomando e di\' cosa cerchi');
+}
+function voiceGot(text) {
+  text = String(text || '').trim();
+  voiceMic(false);
+  if (!text) return;
+  cache.searchQuery = text;
+  cache.voiceFocus = true;
+  if (currentHash === '#/search' && cache.searchRun) {
+    cache.searchRun(text);
+    cache.voiceFocus = false;
+    var c = document.querySelector('#results .card.f');
+    if (c) c.focus();
+  } else location.hash = '#/search';
+}
+// Il testo detto, dall'app Android (err: 1 annullato, 2 non disponibile)
+window.bpVoice = function (text, err) {
+  voiceMic(false);
+  if (String(text || '').trim()) return voiceGot(text);
+  if (err === 2) toast('La ricerca vocale non è disponibile su questo dispositivo');
+  else if (err !== 1) toast('Non ho sentito bene, riprova');
+};
+// Tasto «Cerca» del telecomando (app Android): apre Cerca e ascolta
+window.bpVoiceKey = function () {
+  if (player || !currentHash || currentHash === '#/login') return;
+  closeModal();
+  if (currentHash === '#/search') voiceStart();
+  else { cache.voiceOnOpen = true; location.hash = '#/search'; }
+};
+// «Ok Google, cerca X su BunkerPlex»: l'app tiene da parte la frase finche' si e' entrati
+function voicePending() {
+  if (!APP || typeof tvApp.voiceTake !== 'function' || currentHash === '#/login') return;
+  var q = '';
+  try { q = tvApp.voiceTake() || ''; } catch (e) { return; }
+  if (q) voiceGot(q);
+}
+window.bpVoiceIntent = voicePending;
+
 async function search() {
   var res = await Promise.all([cached('/movies'), cached('/shows'), cached('/collections')]);
   var all = res[2].concat(res[0], res[1]).map(function (x) {
@@ -5771,7 +5855,9 @@ async function search() {
   return {
     html: '<div class="page"><div class="toolbar"><h1>Cerca</h1></div>' +
       '<div class="searchbox" style="margin-top:1rem"><input class="field f" id="q" data-key="search-input" autocomplete="off" aria-label="Cerca" ' +
-      'placeholder="Titolo, regista, attore, genere o anno" value="' + esc(cache.searchQuery) + '"></div><div id="results"></div></div>',
+      'placeholder="Titolo, regista, attore, genere o anno" value="' + esc(cache.searchQuery) + '">' +
+      (voiceKind() ? '<button class="btn f micbtn" id="micbtn" data-act="voice" data-key="search-voice" aria-label="Cerca a voce" title="Cerca a voce">' + IC.mic + '</button>' : '') +
+      '</div><div id="results"></div></div>',
     mount: function () {
       var input = document.getElementById('q'), out = document.getElementById('results');
       function run() {
@@ -5800,6 +5886,16 @@ async function search() {
       var typing = 0;
       input.addEventListener('input', function () { clearTimeout(typing); typing = setTimeout(run, 140); });
       run();
+      // Arrivati qui con la voce: il fuoco sul primo risultato (dopo quello messo da render)
+      if (cache.voiceFocus) {
+        cache.voiceFocus = false;
+        setTimeout(function () { var c = out.querySelector('.card.f'); if (c) c.focus(); }, 0);
+      }
+      // Arrivati qui col tasto «Cerca» del telecomando: si parla subito
+      if (cache.voiceOnOpen) {
+        cache.voiceOnOpen = false;
+        setTimeout(voiceStart, 300);
+      }
     }
   };
 }
@@ -11649,6 +11745,7 @@ var actions = {
   letters: openLetters,
   letter: function (arg) { closeModal(true); goToCard(+arg); },
   lucky: lucky,
+  voice: function () { voiceStart(); },
   searchfor: function (text) {
     if (!cache.searchRun) return;
     cache.searchRun(text);
@@ -12108,7 +12205,9 @@ document.addEventListener('keydown', function (e) {
 
   var dir = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' }[key];
   if (dir) {
-    if (typing && (dir === 'left' || dir === 'right') && t.value) return;
+    // (col cursore in fondo, freccia destra porta al microfono accanto a Cerca)
+    if (typing && (dir === 'left' || dir === 'right') && t.value &&
+        !(dir === 'right' && t.selectionStart === t.value.length && t.nextElementSibling && t.nextElementSibling.id === 'micbtn')) return;
     e.preventDefault();   // anche per le ripetizioni scartate: niente scorrimento del browser
     var now = Date.now();
     // (quelle in ritardo si scartano solo se il fuoco si e' mosso da poco: anche sulla TV
@@ -13242,6 +13341,7 @@ async function render() {
     enterTimer = setTimeout(function () { view.classList.remove('enter'); }, 500);
   }
   if (out.mount) out.mount();
+  if (h !== '#/login') setTimeout(voicePending, 0);
   enhancePasswords(view);
   showAuthErr();
   markRail(h);
