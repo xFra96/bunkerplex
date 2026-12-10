@@ -2099,6 +2099,18 @@ html.avplay .player video { visibility: hidden; }
 .player.subs-xl .avsub { font-size: 8.5vh; }
 .avsurf { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
 
+/* «Cosa guardo?»: una domanda alla volta, risposte grandi (anche col telecomando) */
+.quiz .quizsub { color: var(--ink2); margin: .4rem 0 0; padding: 0 var(--pad); }
+.quiz .quizq { font-size: 1.8rem; margin: 2.2rem 0 1.2rem; padding: 0 var(--pad); }
+.quiz .quizopts { display: flex; flex-wrap: wrap; gap: .8rem; max-width: 52rem; padding: 0 var(--pad); }
+.quiz > .actions { padding: 0 var(--pad); }
+.quiz .quizopts .btn { min-width: 12rem; min-height: 3.4rem; font-size: 1.1rem; justify-content: center; }
+.quiz .grid { margin-top: 1.4rem; }
+.quiz .card .why { display: block; color: var(--accent-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.quiz > .actions { margin-top: 1.6rem; }
+@media (max-width: 720px) { .quiz .quizopts .btn { flex: 1 1 100%; min-width: 0; } .quiz .quizq { font-size: 1.4rem; margin-top: 1.4rem; } }
+@media (max-width: 720px) { #rail .railitem[data-key="nav-stasera"] { min-width: 5rem; } #rail .railitem[data-key="nav-stasera"] span { max-width: 6.4rem; } }
+
 /* Statistiche di visione: riquadri con i numeri, barre semplici (un colore, l'accento) */
 .railitem[hidden] { display: none; }
 .wstats .toolbar { align-items: center; }
