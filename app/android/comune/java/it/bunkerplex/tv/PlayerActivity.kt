@@ -111,6 +111,14 @@ class PlayerActivity : AppCompatActivity() {
     private var abrOff = false         // non e' andata: per questa visione il percorso di sempre
     private val abrTok = java.util.UUID.randomUUID().toString().replace("-", "").take(16) + "-1"
     private var abrHeight = 0
+    // Online, file che la TV legge e linea che lo regge: l'originale, senza conversione.
+    // Si misura una volta per titolo; alla seconda pausa in un minuto si passa all'adattiva.
+    private var origMode = false
+    private var origOff = false
+    private var origFor = -1
+    private var origStalls = mutableListOf<Long>()
+    private var esubsFor = -1
+    private var settledAt = 0L         // ultimo avvio o salto: le attese subito dopo sono normali
 
     // In conversione: true = il PC copia il video cosi' com'e' (la TV lo sa decodificare,
     // andava cambiato solo l'audio o il contenitore). Non impegna il processore del PC.
@@ -892,12 +900,35 @@ class PlayerActivity : AppCompatActivity() {
         d.optString("session").let { if (it.isNotEmpty() && it != Net.session) Net.session = it }
         finished = false
         // Online, con l'elenco a piu' qualita' disponibile: si usa quello (vedi abrMode)
-        val useAbr = d.optBoolean("abr_on") && d.optString("abr").isNotEmpty() && !abrOff
+        val wantAbr = d.optBoolean("abr_on") && d.optString("abr").isNotEmpty() && !abrOff
+        val id = d.optInt("id")
+        if (wantAbr && !useTranscode && origFor != id) {
+            origFor = id
+            origMode = false
+            val kbps = d.optInt("kbps")
+            if (!origOff && d.optBoolean("orig_ok") && kbps > 0) {
+                lastMoveAt = SystemClock.elapsedRealtime()
+                showOsd("Misuro la connessione…", 4000)
+                val url = api("/api/bwtest?kb=4096&r=" + System.currentTimeMillis())
+                thread {
+                    val bw = Net.speedKbps(url)
+                    runOnUiThread {
+                        if (player == null || isFinishing || data.optInt("id") != id) return@runOnUiThread
+                        origMode = bw >= kbps * 3 / 2 + 2000
+                        open(d, startMs, false)
+                    }
+                }
+                return
+            }
+        }
+        if (useTranscode || !wantAbr) origMode = false
+        val useAbr = wantAbr && !origMode
         abrMode = useAbr
         transcoding = useTranscode && !useAbr
         handler.removeCallbacks(applySeek)
         pendingSeek = -1
         lastMoveAt = SystemClock.elapsedRealtime()
+        settledAt = SystemClock.elapsedRealtime()
         val start = (startMs ?: (d.optDouble("start", 0.0) * 1000).toLong()).coerceAtLeast(0)
 
         val title = d.optString("title")
@@ -905,7 +936,8 @@ class PlayerActivity : AppCompatActivity() {
         titleView.text = title
         episodeView.text = subtitle
         episodeView.visibility = if (subtitle.isBlank()) View.GONE else View.VISIBLE
-        val quality = if (useAbr) "Auto" else d.optString("quality")
+        val quality = if (useAbr) "Auto" else if (origMode) "Originale" + d.optString("quality").let { if (it.isBlank()) "" else " · $it" }
+            else d.optString("quality")
         abrHeight = 0
         qualityView.text = quality
         qualityView.visibility = if (quality.isBlank()) View.GONE else View.VISIBLE
@@ -930,8 +962,16 @@ class PlayerActivity : AppCompatActivity() {
         }
 
         val subs = mutableListOf<MediaItem.SubtitleConfiguration>()
-        val list = d.optJSONArray("subs")
-        if (list != null) {
+        val list = JSONArray()
+        d.optJSONArray("subs")?.let { for (i in 0 until it.length()) list.put(it.get(i)) }
+        // Sottotitoli dentro il file letti dal PC come testo: servono quando il video arriva
+        // convertito (dal file originale ExoPlayer li legge da se')
+        if (useAbr || transcoding) d.optJSONArray("esubs")?.let { for (i in 0 until it.length()) list.put(it.get(i)) }
+        if (d.optInt("esubs_pending") > 0 && esubsFor != id) {
+            esubsFor = id
+            waitEsubs(id, 0)
+        }
+        run {
             for (i in 0 until list.length()) {
                 val s = list.getJSONObject(i)
                 var subUrl = abs(s.optString("url"))
@@ -952,6 +992,30 @@ class PlayerActivity : AppCompatActivity() {
         p.setMediaItem(item, if (transcoding) 0L else start)
         p.prepare()
         p.playWhenReady = true
+    }
+
+    /** I sottotitoli del file che il PC sta ancora preparando: quando sono pronti si aggiungono. */
+    private fun waitEsubs(id: Int, n: Int) {
+        if (n >= 60) return
+        handler.postDelayed({
+            if (player == null || isFinishing || data.optInt("id") != id) return@postDelayed
+            thread {
+                val res = try { JSONObject(Net.get(api("/api/esubs/$id"))) } catch (_: Exception) { null }
+                runOnUiThread {
+                    if (player == null || isFinishing || data.optInt("id") != id) return@runOnUiThread
+                    val ready = res?.optJSONArray("subs")
+                    val had = data.optJSONArray("esubs")?.length() ?: 0
+                    if (ready != null && ready.length() > had) {
+                        data.put("esubs", ready)
+                        if (abrMode || transcoding) {
+                            showOsd("Sottotitoli del file pronti", 3000)
+                            open(data, realPosition(), transcoding)
+                        }
+                    }
+                    if (res == null || res.optInt("pending") > 0) waitEsubs(id, n + 1)
+                }
+            }
+        }, 15000)
     }
 
     /** In conversione le lingue non si leggono dal flusso (ne arriva una sola): le elenca il PC. */
@@ -986,6 +1050,21 @@ class PlayerActivity : AppCompatActivity() {
     private val listener = object : Player.Listener {
         override fun onPlaybackStateChanged(state: Int) {
             if (state == Player.STATE_ENDED) onEnded()
+            // Originale online: alla seconda pausa per caricare in un minuto, qualita' adattiva
+            val p = player
+            if (state == Player.STATE_BUFFERING && origMode && p != null && p.playWhenReady &&
+                SystemClock.elapsedRealtime() - settledAt > 10000) {
+                val now = SystemClock.elapsedRealtime()
+                origStalls.removeAll { now - it > 60000 }
+                origStalls.add(now)
+                if (origStalls.size >= 2) {
+                    origStalls.clear()
+                    origOff = true
+                    origMode = false
+                    showOsd("Connessione più lenta: qualità automatica", 4000)
+                    open(data, realPosition(), false)
+                }
+            }
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -1013,6 +1092,12 @@ class PlayerActivity : AppCompatActivity() {
                 // L'elenco adattivo non va (server vecchio, formato): il percorso di sempre
                 abrMode -> {
                     abrOff = true
+                    open(data, at, false)
+                }
+                // L'originale online non va: qualita' adattiva
+                origMode -> {
+                    origOff = true
+                    origMode = false
                     open(data, at, false)
                 }
                 network || missing -> {
@@ -1644,6 +1729,7 @@ class PlayerActivity : AppCompatActivity() {
      *  collegamento nuovo col PC, o fa ripartire la conversione) bloccavano il video. */
     private fun seekAbs(positionMs: Long, arrow: String?) {
         if (player == null) return
+        settledAt = SystemClock.elapsedRealtime()
         val duration = durationMs()
         var target = positionMs.coerceAtLeast(0)
         if (duration > 0) target = target.coerceAtMost((duration - 3000).coerceAtLeast(0))
@@ -2254,6 +2340,7 @@ class PlayerActivity : AppCompatActivity() {
         lines.add(
             when {
                 abrMode -> "Qualità automatica" + (if (abrHeight > 0) " (${abrHeight}p)" else "") + ": segue la connessione, convertita sul PC"
+                origMode -> "File originale online: la connessione lo regge"
                 !transcoding -> "Riproduzione diretta del file"
                 videoCopy -> "Conversione leggera sul PC (video originale)"
                 else -> "Conversione completa sul PC"

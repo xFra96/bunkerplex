@@ -8155,6 +8155,26 @@ function useTvHls() {
   return true;
 }
 
+// L'HLS a piu' qualita' dove il browser non lo legge da se' (Chrome, Edge e Firefox sul
+// computer): hls.js (vendor/, licenza Apache 2.0), caricato solo quando serve
+function hlsJsOk() {
+  return !TIZEN_APP && !APP && !!window.MediaSource && typeof MediaSource.isTypeSupported === 'function' &&
+    MediaSource.isTypeSupported('video/mp4; codecs="avc1.640028,mp4a.40.2"');
+}
+function hlsJs() {
+  if (window.Hls) return Promise.resolve(window.Hls);
+  if (!hlsJs.p) {
+    hlsJs.p = new Promise(function (ok, ko) {
+      var sc = document.createElement('script');
+      sc.src = '/vendor/hls.light.min.js';
+      sc.onload = function () { if (window.Hls) ok(window.Hls); else ko(new Error('hls')); };
+      sc.onerror = function () { hlsJs.p = null; ko(new Error('hls')); };
+      document.head.appendChild(sc);
+    });
+  }
+  return hlsJs.p;
+}
+
 function startPlayer(p) {
   var root = document.getElementById('player');
   var v = root.querySelector('video'), seek = root.querySelector('.seek'), vol = root.querySelector('.vol');
@@ -8182,6 +8202,12 @@ function startPlayer(p) {
     p.browser_direct = avplayDirect(p);
   }
   var all = function (sel) { return Array.prototype.slice.call(root.querySelectorAll(sel)); };
+  // Sottotitoli dentro il file (anche quelli a immagini dei Blu-ray), letti come testo dal PC:
+  // il browser non li vede nel file, e con la conversione non viaggiano col video
+  function newSubs(list) {
+    return (list || []).filter(function (x) { return !p.subs.some(function (y) { return y.url === x.url; }); });
+  }
+  p.subs = p.subs.concat(newSubs(p.esubs));
   var prefs = playerPrefs();
   var LOADING = 'Caricamento…', CONVERTING = 'Conversione in corso…', RECONNECT = 'Riprendo il collegamento…';
   var st = {
@@ -8217,7 +8243,27 @@ function startPlayer(p) {
   // sceglie lui, pezzo per pezzo, quella che la connessione regge: niente pause.
   function abrOk() {
     return !!p.abr && !p.friend && hereReach() === 'net' && !st.abrOff && qualityPref() === 'auto' &&
-      (v.isAvplay || HLS || !!v.canPlayType('application/vnd.apple.mpegurl'));
+      (nativeHls() || hlsJsOk());
+  }
+  function nativeHls() { return v.isAvplay || HLS || !!v.canPlayType('application/vnd.apple.mpegurl'); }
+  // Online, con un file che il browser legge e una linea che lo regge: l'originale, senza conversione
+  function origOk() {
+    return !!p.orig_ok && !!p.browser_direct && p.kbps > 0 && !p.friend && !st.origOff && !v.isAvplay;
+  }
+  // Se la qualita' adattiva non va: il percorso di sempre
+  function abrFallback() {
+    dropHls();
+    st.abr = false;
+    st.abrOff = true;
+    st.transcoding = !p.browser_direct || st.audio > 0;
+    st.loaded = false;
+    showQuality();
+    load(st.at);
+  }
+  function dropHls() {
+    if (!st.hls) return;
+    try { st.hls.destroy(); } catch (e) { /* niente */ }
+    st.hls = null;
   }
   st.abr = false;
   document.body.classList.add('playing');
@@ -8227,6 +8273,7 @@ function startPlayer(p) {
   function showQuality() {
     var el = root.querySelector('.ptitle .pq');
     if (!el) return;
+    if (st.orig) { el.textContent = 'Originale' + (p.quality ? ' · ' + p.quality : ''); el.classList.add('auto'); return; }
     if (!st.abr) { el.textContent = p.quality || ''; el.classList.remove('auto'); return; }
     var h = v.videoHeight ? Math.max(v.videoHeight, Math.round(v.videoWidth * 9 / 16)) : 0;
     var q = h ? [480, 720, 1080].reduce(function (a, b) { return Math.abs(b - h) < Math.abs(a - h) ? b : a; }) : 0;
@@ -8380,6 +8427,34 @@ function startPlayer(p) {
     st.lastMove = Date.now();
     var id = ++st.loadId;
     st.lastLoad = Date.now();
+    if (!st.abr || !st.loaded) dropHls();
+    if (st.abr && !st.loaded && !nativeHls()) {
+      // Chrome, Edge, Firefox sul computer: l'HLS lo legge hls.js (sopra il lettore del browser)
+      st.offset = 0;
+      st.loaded = true;
+      setNote(LOADING);
+      showQuality();
+      hlsJs().then(function (H) {
+        if (player !== st || id !== st.loadId) return;
+        if (!H.isSupported()) throw new Error('hls');
+        var h = st.hls = new H({ maxBufferLength: 30, maxMaxBufferLength: 90, startPosition: at > 1 ? at : -1 });
+        h.on(H.Events.ERROR, function (e, d) {
+          if (!d || !d.fatal || player !== st || st.hls !== h) return;
+          if (d.type === H.ErrorTypes.NETWORK_ERROR && (st.hlsRetry = (st.hlsRetry || 0) + 1) <= 3) { h.startLoad(); return; }
+          if (d.type === H.ErrorTypes.MEDIA_ERROR && !st.hlsMedia) { st.hlsMedia = true; h.recoverMediaError(); return; }
+          abrFallback();
+        });
+        h.on(H.Events.FRAG_LOADED, function () { st.hlsRetry = 0; });
+        h.loadSource(p.abr + '/' + st.hlsId + '-' + id + '/master.m3u8?audio=' + st.audio);
+        h.attachMedia(v);
+        tracks();
+        v.defaultPlaybackRate = st.rate;
+        v.playbackRate = st.rate;
+        var pr2 = v.play();
+        if (pr2 && pr2.catch) pr2.catch(function () { if (id === st.loadId && v.paused) setNote('Premi Play per avviare'); });
+      }).catch(function () { if (player === st && id === st.loadId) abrFallback(); });
+      return;
+    }
     if (st.abr && !st.loaded) {
       st.offset = 0;
       v.src = p.abr + '/' + st.hlsId + '-' + id + '/master.m3u8?audio=' + st.audio;
@@ -8637,6 +8712,7 @@ function startPlayer(p) {
 
   function setAudio(index) {
     if (index === st.audio) return;
+    if (st.orig && index > 0 && abrOk()) { st.orig = false; st.abr = true; showQuality(); }   // altra lingua: dal PC
     if (st.abr) { st.audio = index; st.loaded = false; load(st.at); return; }     // la lingua la sceglie il PC
     // Lettore della TV sul file originale: cambia traccia da se', niente conversione
     if (v.isAvplay && !st.transcoding && v.selectAudio(index)) { st.audio = index; return; }
@@ -8658,17 +8734,17 @@ function startPlayer(p) {
   function qualityLabel(h) { return h ? (h === 2160 ? '4K' : h + 'p') : 'Originale'; }
 
   // Mbit/s verso il PC (0 se non riesce): scarica fino a 512 KB, al massimo 2,5 secondi
-  function measureBw() {
+  function measureBw(kb) {
     return new Promise(function (resolve) {
       if (!window.fetch || !window.AbortController || !window.performance) { resolve(0); return; }
       var ctl = new AbortController(), t0 = performance.now(), got = 0;
-      var timer = setTimeout(function () { ctl.abort(); }, 2500);
+      var timer = setTimeout(function () { ctl.abort(); }, kb ? 3500 : 2500);
       function done() {
         clearTimeout(timer);
         var sec = (performance.now() - t0) / 1000;
         resolve(got > 32768 && sec > 0 ? got * 8 / 1e6 / sec : 0);
       }
-      fetch(apiUrl('/bwtest?kb=512&r=' + Date.now()), apiOpt({ signal: ctl.signal, cache: 'no-store' })).then(function (r) {
+      fetch(apiUrl('/bwtest?kb=' + (kb || 512) + '&r=' + Date.now()), apiOpt({ signal: ctl.signal, cache: 'no-store' })).then(function (r) {
         if (!r.ok || !r.body || !r.body.getReader) return r.arrayBuffer().then(function (b) { got = b.byteLength; done(); });
         var rd = r.body.getReader();
         (function pump() {
@@ -8704,6 +8780,7 @@ function startPlayer(p) {
   function setQuality(choice) {
     prefs.quality = choice;
     savePlayerPrefs(prefs);
+    if (st.orig) { st.orig = false; st.loaded = false; showQuality(); }
     if (choice === 'auto' && abrOk()) {
       st.abr = true; st.transcoding = false; st.height = 0; st.loaded = false;
       toast('Qualità automatica: segue la connessione');
@@ -8729,6 +8806,18 @@ function startPlayer(p) {
 
   // Auto: il video si ferma 3 volte in 40 secondi -> si misura di nuovo e si scende
   function noteStall() {
+    // Originale online: alla seconda pausa in un minuto si passa alla qualita' adattiva
+    if (st.orig && !v.paused && !v.seeking && Date.now() - st.lastLoad > 10000) {
+      var t = Date.now();
+      st.ostalls = (st.ostalls || []).filter(function (x) { return t - x < 60000; }).concat([t]);
+      if (st.ostalls.length >= 2) {
+        st.orig = false;
+        st.origOff = true;
+        if (abrOk()) { st.abr = true; st.loaded = false; toast('Connessione più lenta: qualità automatica, niente pause'); showQuality(); load(pos()); }
+        else showQuality();
+      }
+      return;
+    }
     if (st.abr || qualityPref() !== 'auto' || p.friend || v.paused || v.seeking || st.pending !== null) return;
     var now = Date.now();
     if (now - st.lastLoad < 10000) return;                  // appena (ri)aperto: normale che aspetti
@@ -8839,7 +8928,7 @@ function startPlayer(p) {
       choose('Velocità', SPEEDS.map(function (s) { return { value: s, label: s === 1 ? 'Normale' : s + '×' }; }), st.rate, setRate);
     });
     if (!p.friend) {
-      add('Qualità', st.abr ? 'Auto · ' + (st.abrQ ? st.abrQ + 'p' : 'segue la connessione') : qualityPref() === 'auto' ? 'Auto · ' + qualityLabel(st.height) : qualityLabel(st.height), function () {
+      add('Qualità', st.orig ? 'Auto · originale' : st.abr ? 'Auto · ' + (st.abrQ ? st.abrQ + 'p' : 'segue la connessione') : qualityPref() === 'auto' ? 'Auto · ' + qualityLabel(st.height) : qualityLabel(st.height), function () {
         choose('Qualità', QUALITIES_UI.map(function (x) { return { value: x[0], label: x[1] }; }), qualityPref(), setQuality);
       });
     }
@@ -8956,9 +9045,12 @@ function startPlayer(p) {
       // Collegamento caduto (o intoppo a meta' video): si riprova dallo stesso punto
       setTimeout(function () { if (player === st) recover(); }, 800);
     } else if (st.abr) {              // l'elenco adattivo non va: il percorso di sempre
-      st.abr = false;
-      st.abrOff = true;
-      st.transcoding = !p.browser_direct || st.audio > 0;
+      abrFallback();
+    } else if (st.orig) {             // l'originale online non va: qualita' adattiva
+      st.orig = false;
+      st.origOff = true;
+      st.abr = abrOk();
+      st.transcoding = !st.abr;
       st.loaded = false;
       showQuality();
       load(st.at);
@@ -9214,7 +9306,35 @@ function startPlayer(p) {
   applyLook();
   setToggle(false);
   drawMarks();
-  if (abrOk()) {
+  // Sottotitoli del file che il PC sta ancora preparando: compaiono appena pronti
+  if (p.esubs_pending && !p.friend) (function waitEsubs(n) {
+    setTimeout(function () {
+      if (player !== st) return;
+      api('/esubs/' + p.id).then(function (r) {
+        if (player !== st) return;
+        var add = newSubs(r.subs);
+        if (add.length) {
+          p.subs = p.subs.concat(add);
+          if (st.sub < 0 && memo.sub) { var ms2 = memoSub(p.subs, memo.sub); if (ms2 >= 0) st.sub = ms2; }
+          tracks();
+          toast('Sottotitoli pronti: ' + add.map(function (x) { return x.label.split(' · ')[0]; }).join(', '));
+        }
+        if (r.pending && n < 60) waitEsubs(n + 1);
+      }, function () { if (n < 60) waitEsubs(n + 1); });
+    }, 15000);
+  })(0);
+  if (abrOk() && origOk()) {
+    // Prima una misura della linea (4 MB): se regge il file com'e', niente conversione
+    setNote(LOADING);
+    measureBw(4096).then(function (bw) {
+      if (player !== st) return;
+      st.bw = bw;
+      if (bw * 1000 >= p.kbps * 1.5 + 2000) { st.orig = true; st.transcoding = false; }
+      else { st.abr = true; st.transcoding = false; }
+      showQuality();
+      load(p.start || 0);
+    });
+  } else if (abrOk()) {
     st.abr = true;
     st.transcoding = false;
     load(p.start || 0);
@@ -9309,6 +9429,7 @@ function stopPlayer() {
   clearTimeout(st.seekTimer);
   clearTimeout(st.marksTimer);
   document.removeEventListener('fullscreenchange', st.onfs);
+  if (st.hls) { try { st.hls.destroy(); } catch (e) { /* niente */ } st.hls = null; }
   try { st.v.pause(); st.v.removeAttribute('src'); st.v.load(); } catch (e) { /* niente */ }
   if (st.v.destroy) st.v.destroy();
   if (document.pictureInPictureElement && document.exitPictureInPicture) document.exitPictureInPicture().catch(function () {});
