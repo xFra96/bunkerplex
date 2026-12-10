@@ -41,6 +41,31 @@ object Net {
         }
     }
 
+    /** La velocita' verso il PC in kbit/s (scarica dati a vuoto per al massimo 3,5 s), 0 se non si sa. */
+    fun speedKbps(url: String): Int {
+        val c = open(url)
+        c.connectTimeout = 3000
+        c.readTimeout = 3500
+        try {
+            val buf = ByteArray(64 * 1024)
+            c.inputStream.use { input ->
+                val t0 = System.nanoTime()
+                var got = 0L
+                while (System.nanoTime() - t0 < 3_500_000_000L) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    got += n
+                }
+                val sec = (System.nanoTime() - t0) / 1e9
+                return if (got > 65536 && sec > 0) (got * 8 / 1000 / sec).toInt() else 0
+            }
+        } catch (_: Exception) {
+            return 0
+        } finally {
+            c.disconnect()
+        }
+    }
+
     /** Scarica un file; 'progress' riceve la percentuale (0-100) man mano. */
     fun download(url: String, target: File, auth: Boolean = true, progress: (Int) -> Unit) {
         val c = open(url, auth)

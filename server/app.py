@@ -48,6 +48,11 @@ from fastapi.staticfiles import StaticFiles
 
 import contextvars
 
+try:
+    import pgs          # sottotitoli PGS dei Blu-ray letti come testo
+except ImportError:     # file del programma incompleti: solo senza quella funzione
+    pgs = None
+
 import accounts
 import backup
 import cast
@@ -582,6 +587,9 @@ def init_db():
                           # riconoscimento con cui l'episodio e' stato guardato (0: ancora da fare)
                           ("items", "intro_s REAL"), ("items", "intro_e REAL"), ("items", "credits_s REAL"),
                           ("items", "marks_v INT DEFAULT 0"),
+                          # Riassunto «Nelle puntate precedenti» (vedi sigle_recap); recap_v come marks_v
+                          ("items", "recap_s REAL"), ("items", "recap_e REAL"),
+                          ("items", "recap_v INT DEFAULT 0"),
                           # Fotogrammi al secondo del video: l'app TV porta lo schermo alla stessa
                           # frequenza (dall'MKV il player non li legge). NULL: ancora da misurare
                           ("items", "fps REAL"),
@@ -2514,6 +2522,8 @@ def item_json(r, show=None):
     d["poster"] = img_url(r["poster"]) if r["kind"] == "movie" else None
     d["backdrop"] = img_url(r["backdrop"])
     d["matched"] = bool(r["tmdb_id"])
+    # Il titolo TMDB dei film: per le liste dell'account, uguali su ogni server
+    d["tmdb"] = r["tmdb_id"] if r["kind"] == "movie" and r["tmdb_id"] else None
     d["imdb"] = (r["imdb_id"] if "imdb_id" in r.keys() else None) or None
     d["imdb_rating"] = (r["imdb_rating"] if "imdb_rating" in r.keys() else None) or None
     d["frc"] = frc_json(r)
@@ -2546,6 +2556,7 @@ def show_json(con, r):
     d["poster"] = img_url(r["poster"])
     d["backdrop"] = img_url(r["backdrop"])
     d["matched"] = bool(r["tmdb_id"])
+    d["tmdb"] = r["tmdb_id"] or None
     c = con.execute(
         "SELECT COUNT(*) n, SUM(watched) w, MIN(id) first, MAX(added_at) latest, "
         "COUNT(DISTINCT season) s, MAX(width) width, MAX(height) height "
@@ -2724,6 +2735,8 @@ def play_info(con, r):
             "acodec": r["acodec"] or "",
             "start": 0 if r["watched"] else (r["position"] or 0),
             "duration": r["duration"] or 0, "subs": subs,
+            # Bitrate del file (kbit/s): online, se la linea regge, si guarda l'originale
+            "kbps": int((r["size"] or 0) * 8 / 1000 / r["duration"]) if r["duration"] else 0, "orig_ok": True,
             # Si possono cercare sottotitoli su internet (chiave OpenSubtitles impostata)
             "subs_online": bool(os_conf()["key"]),
             "next": nxt["id"] if nxt else 0,
@@ -2766,6 +2779,8 @@ def saga_next(con, r):
 # (legge dal disco dei video e impegna un po' il processore).
 
 MARKS_V = 1                           # aumentarlo fa rifare il riconoscimento a tutti
+RECAP_V = 1                           # lo stesso per il riassunto
+RECAP_BACK = 3                        # episodi precedenti in cui cercare gli spezzoni del riassunto
 SIGLE_DIR = DATA / "sigle"            # impronte dell'audio, per confrontare gli episodi aggiunti dopo
 sigle_wake = threading.Event()
 sigle_urgent = []                     # episodi appena avviati: hanno la precedenza
@@ -2777,9 +2792,16 @@ def marks_missing(r):
     return r["kind"] == "episode" and (r["marks_v"] or 0) < MARKS_V
 
 
+def recap_missing(r):
+    return r["kind"] == "episode" and (r["recap_v"] or 0) < RECAP_V
+
+
 def marks_info(r):
     intro = r["intro_s"] is not None and r["intro_e"] and r["intro_e"] > r["intro_s"]
-    return {"intro_start": round(r["intro_s"], 2) if intro else 0,
+    recap = r["recap_s"] is not None and r["recap_e"] and r["recap_e"] > r["recap_s"]
+    return {"recap_start": round(r["recap_s"], 2) if recap else 0,
+            "recap_end": round(r["recap_e"], 2) if recap else 0,
+            "intro_start": round(r["intro_s"], 2) if intro else 0,
             "intro_end": round(r["intro_e"], 2) if intro else 0,
             "credits": round(r["credits_s"], 2) if r["credits_s"] else 0,
             # Ancora da guardare: il player le richiede tra poco a /api/marks
@@ -2799,10 +2821,60 @@ def sigle_key(r, part):
     return f"{r['id']}-{int(r['size'] or 0)}-{int(r['duration'] or 0)}-{part}"
 
 
-def sigle_points(r, part, nice):
+def sigle_points(r, part, nice, stop=None):
     head, tail = sigle.windows(r["duration"] or 0)
-    start, length = head if part == "h" else tail
-    return sigle.cached(SIGLE_DIR, sigle_key(r, part), r["path"], start, length, nice)
+    # "f": tutto l'audio (solo per gli spezzoni del riassunto, e solo senza fretta)
+    start, length = head if part == "h" else tail if part == "t" else (0.0, float(r["duration"] or 0))
+    return sigle.cached(SIGLE_DIR, sigle_key(r, part), r["path"], start, length, nice, stop)
+
+
+def sigle_stop():
+    """Il riconoscimento senza fretta si ferma se qualcuno guarda o c'e' un episodio urgente."""
+    return bool(sigle_urgent) or updater.busy()
+
+
+def sigle_recap(con, r):
+    """Cerca il riassunto «Nelle puntate precedenti» dell'episodio r tra gli spezzoni
+    degli episodi prima. Pesa sul disco (legge tutto l'audio di quegli episodi, una
+    volta sola): gira solo senza fretta e si ferma se qualcuno inizia a guardare.
+    False = interrotto, da riprendere; None = file non raggiungibile."""
+    if not Path(r["path"]).is_file():
+        return None
+    dur = r["duration"] or 0
+    found = None
+    if dur >= sigle.MIN_EPISODE:
+        prev = con.execute(
+            "SELECT * FROM items WHERE show_id=? AND kind='episode' AND (season<? OR (season=? AND episode<?)) "
+            "ORDER BY season DESC, episode DESC, id LIMIT 12",
+            (r["show_id"], r["season"] or 0, r["season"] or 0, r["episode"] or 0)).fetchall()
+        picked, seen = [], set()
+        for o in prev:
+            key = (o["season"], o["episode"])
+            if key in seen or (o["duration"] or 0) < sigle.MIN_EPISODE or not Path(o["path"]).is_file():
+                continue
+            seen.add(key)
+            picked.append(o)
+            if len(picked) >= RECAP_BACK:
+                break
+        if picked:
+            a = sigle_points(r, "h", True, sigle_stop)
+            others = []
+            for o in picked:
+                b = sigle_points(o, "f", True, sigle_stop)
+                if not b and sigle_stop():
+                    return False
+                skip = []
+                if o["intro_s"] is not None and o["intro_e"]:
+                    skip.append((o["intro_s"], o["intro_e"]))
+                if o["credits_s"]:
+                    skip.append((o["credits_s"], float(o["duration"] or 0) + 1))
+                others.append((b, skip))
+            intro = (r["intro_s"], r["intro_e"]) if r["intro_s"] is not None and r["intro_e"] else None
+            found = sigle.find_recap(a, others, [intro] if intro else [], intro[1] if intro else 0.0)
+    con.execute("UPDATE items SET recap_s=?, recap_e=?, recap_v=? WHERE id=?",
+                (found[0] if found else None, found[1] if found else None, RECAP_V, r["id"]))
+    con.commit()
+    return True
 
 
 def sigle_episode(con, r, season, nice):
@@ -2812,6 +2884,9 @@ def sigle_episode(con, r, season, nice):
         return False
     found = sigle.from_chapters(r["path"])
     intro, credits = found["intro"], found["credits"]
+    if found["recap"]:            # capitolo «Recap»: esatto, niente da cercare nell'audio
+        con.execute("UPDATE items SET recap_s=?, recap_e=?, recap_v=? WHERE id=?",
+                    (found["recap"][0], found["recap"][1], RECAP_V, r["id"]))
     dur = r["duration"] or 0
     if dur >= sigle.MIN_EPISODE and (intro is None or credits is None):
         tail = sigle.windows(dur)[1]
@@ -2860,6 +2935,25 @@ def sigle_season(con, show_id, season_no, only=None, nice=True):
             print("Sigle non riconosciute:", r["path"], repr(ex), flush=True)
             con.execute("UPDATE items SET marks_v=? WHERE id=?", (MARKS_V, r["id"]))
             con.commit()
+    if only is not None:
+        return
+    # Poi il riassunto, con le sigle ormai trovate (servono per non scambiarle per spezzoni)
+    for x in season:
+        r = con.execute("SELECT * FROM items WHERE id=?", (x["id"],)).fetchone()
+        if not r or not recap_missing(r) or marks_missing(r):
+            continue
+        if sigle_stop():
+            return
+        try:
+            done = sigle_recap(con, r)
+            if done is None:
+                sigle_skip[(show_id, season_no)] = time.time() + 3600
+            if not done:
+                return
+        except Exception as ex:
+            print("Riassunto non riconosciuto:", r["path"], repr(ex), flush=True)
+            con.execute("UPDATE items SET recap_v=? WHERE id=?", (RECAP_V, r["id"]))
+            con.commit()
     if missing:
         sigle_skip[(show_id, season_no)] = time.time() + 3600
 
@@ -2886,12 +2980,15 @@ def sigle_loop():
                     sigle_wake.clear()
                     continue
                 now = time.time()
-                # Prima le stagioni che qualcuno sta guardando, poi le aggiunte di recente
+                # Prima le stagioni che qualcuno sta guardando, poi le aggiunte di recente.
+                # Il riassunto (che legge episodi interi) solo nelle serie che si guardano
                 rows = con.execute(
                     "SELECT i.show_id, i.season, MAX(COALESCE(u.lp, 0)) AS lp, MAX(i.id) AS last FROM items i "
                     "LEFT JOIN (SELECT item_id, MAX(last_played) AS lp FROM user_items GROUP BY item_id) u "
-                    "ON u.item_id = i.id WHERE i.kind='episode' AND COALESCE(i.marks_v, 0) < ? "
-                    "GROUP BY i.show_id, i.season ORDER BY lp DESC, last DESC", (MARKS_V,)).fetchall()
+                    "ON u.item_id = i.id WHERE i.kind='episode' AND (COALESCE(i.marks_v, 0) < ? OR "
+                    "(COALESCE(i.recap_v, 0) < ? AND i.show_id IN (SELECT DISTINCT j.show_id FROM items j "
+                    "JOIN user_items w ON w.item_id = j.id WHERE w.last_played > 0))) "
+                    "GROUP BY i.show_id, i.season ORDER BY lp DESC, last DESC", (MARKS_V, RECAP_V)).fetchall()
                 pick = next((x for x in rows if sigle_skip.get((x["show_id"], x["season"]), 0) < now), None)
                 if pick is None:
                     sigle_wake.wait(600)
@@ -7518,28 +7615,6 @@ def recs_try(key):
         print("Consigli:", key, ex, flush=True)
 
 
-@app.get("/api/bytmdb")
-def by_tmdb(k: str = ""):
-    """Un titolo di qui dal suo id TMDB (m<id> film, s<id> serie): dove aprirlo."""
-    m = re.fullmatch(r"([ms])(\d{1,9})", k or "")
-    if not m:
-        raise HTTPException(400, "Richiesta non valida")
-    con = db()
-    try:
-        if m.group(1) == "m":
-            r = con.execute("SELECT id FROM items WHERE kind='movie' AND tmdb_id=? ORDER BY id LIMIT 1",
-                            (int(m.group(2)),)).fetchone()
-            href = f"#/item/{r['id']}" if r else ""
-        else:
-            r = con.execute("SELECT id FROM shows WHERE tmdb_id=? ORDER BY id LIMIT 1", (int(m.group(2)),)).fetchone()
-            href = f"#/show/{r['id']}" if r else ""
-    finally:
-        con.close()
-    if not href:
-        raise HTTPException(404, "Questo titolo qui non c'è")
-    return {"href": href}
-
-
 # ---- «Cosa guardo?»: poche domande, un punteggio sui titoli di questo catalogo ----
 # Le risposte diventano pesi sui generi (nomi TMDB in italiano, film e serie), sulla
 # durata e su chi guarda; contano anche il voto e se il titolo e' gia' stato visto.
@@ -7698,6 +7773,31 @@ def mylist():
     con = db()
     try:
         return my_list(con)
+    finally:
+        con.close()
+
+
+@app.get("/api/bytmdb")
+def by_tmdb(keys: str = ""):
+    """I titoli delle liste dell'account che ci sono su questo server.
+    keys: m<tmdb> film, s<tmdb> serie, separati da virgole. Risposta: {chiave: {kind, id}}."""
+    movies, shows = [], []
+    for k in keys.split(",")[:1000]:
+        k = k.strip()
+        if len(k) > 1 and k[1:].isdigit():
+            (movies if k[0] == "m" else shows if k[0] == "s" else []).append(int(k[1:]))
+    out = {}
+    con = db()
+    try:
+        for part in chunks(movies, 400):
+            for r in con.execute("SELECT tmdb_id, MIN(id) id FROM items WHERE kind='movie' AND tmdb_id IN (%s) "
+                                 "GROUP BY tmdb_id" % ",".join("?" * len(part)), part):
+                out[f"m{r['tmdb_id']}"] = {"kind": "movie", "id": r["id"]}
+        for part in chunks(shows, 400):
+            for r in con.execute("SELECT tmdb_id, MIN(id) id FROM shows WHERE tmdb_id IN (%s) "
+                                 "GROUP BY tmdb_id" % ",".join("?" * len(part)), part):
+                out[f"s{r['tmdb_id']}"] = {"kind": "show", "id": r["id"]}
+        return out
     finally:
         con.close()
 
@@ -7864,7 +7964,12 @@ def play(item_id: int):
             return JSONResponse({"detail": gone["message"], "missing": gone}, status_code=404)
         if marks_missing(r):
             sigle_now(r)
-        return guest_cap(play_info(con, r), r)
+        out = guest_cap(play_info(con, r), r)
+        # Sottotitoli dentro il file, come testo: servono quando il video arriva convertito
+        out["esubs"], out["esubs_pending"] = esub_info(r)
+        if out["esubs_pending"]:
+            esub_prepare(r)
+        return out
     finally:
         con.close()
 
@@ -7901,6 +8006,7 @@ def guest_cap(out, r):
         return out
     out["quality"] = f"{cap}p"
     out["guest_quality"] = str(cap)
+    out["orig_ok"] = False
     # Come per gli amici di prima: il browser lo capisce da 'browser_direct', l'app TV
     # prova 'url', trova un file che non e' un video e passa da sola alla conversione
     out.update(browser_direct=False, url="/api/friend/convert", vcodec="h264", bits=8)
@@ -7947,7 +8053,9 @@ def save_progress(item_id, pos, dur, ended=False):
         show = get_show(con, r["show_id"]) if r["kind"] == "episode" and r["show_id"] else None
         note_playing({"id": r["id"], "kind": r["kind"], "title": r["title"] or "", "year": r["year"],
                       "show": show["title"] if show else "", "show_id": r["show_id"] if show else None,
-                      "season": r["season"], "episode": r["episode"], "lib": r["library_id"]},
+                      "season": r["season"], "episode": r["episode"], "lib": r["library_id"],
+                      # per le statistiche dell'account: id TMDB e generi (della serie, per gli episodi)
+                      "tmdb": (show or r)["tmdb_id"], "genres": jlist((show or r)["genres"])},
                      pos, dur, finished)
         return {"ok": True, "watched": finished}
     finally:
@@ -8002,9 +8110,11 @@ def activity_entries(uid):
         d = {"title": str(w.get("title") or "")[:120], "kind": w.get("kind") if w.get("kind") in ("movie", "episode") else "movie",
              "show": str(w.get("show") or "")[:120], "paused": v["paused"],
              "position": int(v["pos"]), "duration": int(v["dur"] or 0)}
-        for k in ("year", "season", "episode"):
+        for k in ("year", "season", "episode", "tmdb"):
             if isinstance(w.get(k), int):
                 d[k] = w[k]
+        if w.get("genres"):
+            d["genres"] = [str(g)[:40] for g in w["genres"][:6]]
         out.append(d)
     return out
 
@@ -8212,6 +8322,205 @@ def subs(item_id: int, index: int, offset: float = 0):
     if offset > 0:
         text = shift_vtt(text, offset)
     # Quello da internet si puo' cambiare restando allo stesso indirizzo: niente copie vecchie
+    return Response(text, media_type="text/vtt; charset=utf-8", headers={"Cache-Control": "no-store"})
+
+
+# --------------------------------------------------------------------------
+# Sottotitoli dentro il file (MKV): testo e PGS dei Blu-ray
+# --------------------------------------------------------------------------
+# Quando il video arriva convertito (qualita' adattiva, conversione, browser) le tracce
+# di sottotitoli del file non viaggiano con lui. Il PC le estrae una volta (una sola
+# lettura del file per tutte), le converte in WebVTT e le tiene in data/esubs/<id>/:
+# quelle di testo cosi' come sono, quelle a immagini (PGS) lette con tesseract.
+
+ESUBS_DIR = DATA / "esubs"
+ESUB_TEXT = {"subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text"}
+ESUB_IMAGE = {"hdmv_pgs_subtitle"}
+esub_cache = {}                  # percorso -> tracce di sottotitoli del file
+esub_jobs = {}                   # id del titolo -> "in corso" / "errore"
+esub_lock = threading.Lock()
+esub_pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+ocr_state = {"tried": False}
+
+
+def sub_streams(path):
+    """Le tracce di sottotitoli del file, nell'ordine di ffmpeg (0:s:N), con il tipo."""
+    if path in esub_cache:
+        return esub_cache[path]
+    out = []
+    try:
+        raw = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "s", "-show_entries",
+             "stream=codec_name:stream_tags=language,title:stream_disposition=forced", "-of", "json", path],
+            capture_output=True, text=True, timeout=30).stdout
+        for i, st in enumerate(json.loads(raw).get("streams", [])):
+            codec = st.get("codec_name") or ""
+            kind = "text" if codec in ESUB_TEXT else "image" if codec in ESUB_IMAGE else ""
+            tags = st.get("tags") or {}
+            out.append({"n": i, "codec": codec, "kind": kind, "lang": (tags.get("language") or "").lower(),
+                        "title": tags.get("title") or "",
+                        "forced": bool((st.get("disposition") or {}).get("forced"))
+                        or "forced" in (tags.get("title") or "").lower()})
+    except Exception:
+        return out
+    if len(esub_cache) > 500:
+        esub_cache.clear()
+    esub_cache[path] = out
+    return out
+
+
+def esub_dir(item_id):
+    return ESUBS_DIR / str(int(item_id))
+
+
+def esub_stamp(path):
+    try:
+        st = os.stat(path)
+        return f"{st.st_size}-{int(st.st_mtime)}"
+    except OSError:
+        return ""
+
+
+def esub_ready(r):
+    """Le tracce gia' pronte (numero -> file .vtt) se il file e' sempre quello."""
+    d = esub_dir(r["id"])
+    try:
+        if (d / "stamp").read_text().strip() != esub_stamp(r["path"]):
+            return {}
+    except OSError:
+        return {}
+    return {int(f.stem): f for f in d.glob("*.vtt") if f.stem.isdigit()}
+
+
+def ocr_ok():
+    """tesseract c'e' (se manca, nel container si prova a installarlo una volta)."""
+    if not pgs:
+        return False
+    if pgs.tesseract():
+        return True
+    with esub_lock:
+        if ocr_state["tried"]:
+            return False
+        ocr_state["tried"] = True
+    if os.name == "posix" and hasattr(os, "geteuid") and os.geteuid() == 0 and shutil.which("apt-get"):
+        def install():
+            pk = ["tesseract-ocr"] + [f"tesseract-ocr-{x}" for x in ("ita", "eng", "spa", "fra", "deu")]
+            try:
+                subprocess.run(["apt-get", "update"], capture_output=True, timeout=600)
+                subprocess.run(["apt-get", "install", "-y", "--no-install-recommends"] + pk,
+                               capture_output=True, timeout=1800)
+            except Exception:
+                pass
+        threading.Thread(target=install, daemon=True).start()
+    return False
+
+
+def esub_wanted(r):
+    """Le tracce che si possono offrire come testo."""
+    ocr = ocr_ok()
+    return [t for t in sub_streams(r["path"]) if t["kind"] == "text" or (t["kind"] == "image" and ocr)]
+
+
+def esub_prepare(r):
+    """Avvia (una volta) l'estrazione delle tracce del file che mancano."""
+    want = esub_wanted(r)
+    if not want:
+        return
+    have = esub_ready(r)
+    if all(t["n"] in have for t in want):
+        return
+    with esub_lock:
+        if esub_jobs.get(r["id"]) == "in corso":
+            return
+        esub_jobs[r["id"]] = "in corso"
+    esub_pool.submit(esub_job, dict(r), want)
+
+
+def esub_job(r, want):
+    d = esub_dir(r["id"])
+    try:
+        stamp = esub_stamp(r["path"])
+        old = esub_ready(r)
+        if not old:
+            shutil.rmtree(d, ignore_errors=True)
+        d.mkdir(parents=True, exist_ok=True)
+        todo = [t for t in want if t["n"] not in old]
+        # Una sola lettura del file: tutte le tracce insieme (testo -> .vtt, PGS -> .sup)
+        cmd = ["nice", "-n", "15", "ffmpeg", "-v", "error", "-nostdin", "-y", "-i", r["path"], "-vn", "-an", "-dn"]
+        for t in todo:
+            if t["kind"] == "text":
+                cmd += ["-map", f"0:s:{t['n']}", "-c:s", "webvtt", str(d / f"{t['n']}.tmp.vtt")]
+            else:
+                cmd += ["-map", f"0:s:{t['n']}", "-c:s", "copy", "-f", "sup", str(d / f"{t['n']}.sup")]
+        subprocess.run(cmd, capture_output=True, timeout=4 * 3600)
+        (d / "stamp").write_text(stamp)
+        for t in todo:
+            if t["kind"] == "text":
+                tmp = d / f"{t['n']}.tmp.vtt"
+                if tmp.is_file():
+                    tmp.replace(d / f"{t['n']}.vtt")
+        for t in todo:
+            sup = d / f"{t['n']}.sup"
+            if t["kind"] != "image" or not sup.is_file():
+                continue
+            vtt = pgs.sup_to_vtt(sup.read_bytes(), pgs.lang_for(t["lang"], pgs.tess_langs()))
+            (d / f"{t['n']}.vtt.tmp").write_text(vtt, encoding="utf-8")
+            (d / f"{t['n']}.vtt.tmp").replace(d / f"{t['n']}.vtt")
+            sup.unlink(missing_ok=True)
+        with esub_lock:
+            esub_jobs.pop(r["id"], None)
+    except Exception as ex:
+        print(f"[sottotitoli] {r['path']}: {ex}", flush=True)
+        with esub_lock:
+            esub_jobs[r["id"]] = "errore"
+
+
+def esub_info(r):
+    """Per il player: le tracce pronte (come i sottotitoli accanto al video) e quante mancano."""
+    try:
+        want = esub_wanted(r)
+    except Exception:
+        return [], 0
+    have = esub_ready(r) if want else {}
+    out = []
+    for t in want:
+        if t["n"] not in have:
+            continue
+        name = LANGS.get(t["lang"], t["lang"].upper() if t["lang"] and t["lang"] != "und" else "Sottotitoli")
+        out.append({"url": f"/api/esubs/{r['id']}/{t['n']}", "label": name + (" · forzati" if t["forced"] else "")
+                    + (" · " + t["title"] if t["title"] and not t["forced"] and len(t["title"]) < 30 else "")
+                    + " · nel file", "lang": t["lang"][:2] if t["lang"] in LANGS else "", "online": False,
+                    "forced": t["forced"], "embedded": True})
+    pending = 0 if esub_jobs.get(r["id"]) == "errore" else len([t for t in want if t["n"] not in have])
+    return out, pending
+
+
+@app.get("/api/esubs/{item_id}")
+def esubs_list(item_id: int):
+    con = db()
+    try:
+        r = get_item(con, item_id)
+    finally:
+        con.close()
+    subs, pending = esub_info(r)
+    if pending:
+        esub_prepare(r)
+    return {"subs": subs, "pending": pending}
+
+
+@app.get("/api/esubs/{item_id}/{n}")
+def esubs_file(item_id: int, n: int, offset: float = 0):
+    con = db()
+    try:
+        r = get_item(con, item_id)
+    finally:
+        con.close()
+    f = esub_ready(r).get(n)
+    if not f:
+        raise HTTPException(404, "Sottotitoli non ancora pronti")
+    text = f.read_text(encoding="utf-8", errors="replace")
+    if offset > 0:
+        text = shift_vtt(text, offset)
     return Response(text, media_type="text/vtt; charset=utf-8", headers={"Cache-Control": "no-store"})
 
 
@@ -8782,13 +9091,13 @@ def transcode(item_id: int, start: float = 0, vcopy: int = 0, audio: int = 0, ao
     return run_transcode(item_id, start, vcopy, audio, height, aout)
 
 
-_BW_BLOB = os.urandom(1024 * 1024)      # casuale: la compressione gzip non lo accorcia
+_BW_BLOB = os.urandom(4 * 1024 * 1024)  # casuale: la compressione gzip non lo accorcia
 
 
 @app.get("/api/bwtest")
 def bwtest(kb: int = 512):
     """Dati a vuoto per misurare la banda tra il dispositivo e il PC (qualita' adattiva)."""
-    kb = max(16, min(kb, 1024))
+    kb = max(16, min(kb, 4096))           # 4 MB: per decidere se l'originale regge online
     return Response(_BW_BLOB[:kb * 1024], media_type="application/octet-stream",
                     headers={"Cache-Control": "no-store"})
 
@@ -11346,7 +11655,8 @@ F_ID = {"id", "show_id", "library_id", "next"}
 F_URL = {"poster", "backdrop", "thumb", "photo", "url", "transcode"}
 F_NUM = {"year", "year_to", "season", "episode", "count", "total", "episodes", "seasons_count",
          "unwatched", "number", "bits", "size", "index", "duration", "position", "added_at",
-         "latest", "rating", "start", "width", "height", "intro_start", "intro_end", "credits"}
+         "latest", "rating", "start", "width", "height", "intro_start", "intro_end", "credits",
+         "recap_start", "recap_end"}
 F_CODE = {"vcodec", "acodec", "codec", "lang"}
 F_KINDS = ("movie", "episode", "show", "collection")
 

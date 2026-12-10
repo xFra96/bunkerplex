@@ -336,3 +336,30 @@ CREATE TABLE IF NOT EXISTS catalogs(
   shared TEXT NOT NULL,
   t REAL NOT NULL
 );
+
+-- Statistiche di visione: secondi guardati per giorno e ora (all'ora italiana) e titolo.
+-- Le scrive il servizio dalle notizie «sta guardando» dei server; done = arrivato alla fine.
+CREATE TABLE IF NOT EXISTS watch_log(
+  user_id INTEGER NOT NULL,
+  day TEXT NOT NULL,                 -- AAAA-MM-GG
+  hour INTEGER NOT NULL,             -- 0-23
+  k TEXT NOT NULL,                   -- m<tmdb> film, e<tmdb serie>:<stagione>:<episodio>, t... senza TMDB
+  kind TEXT NOT NULL,                -- movie / episode
+  title TEXT,
+  show TEXT,
+  season INTEGER,
+  episode INTEGER,
+  genres TEXT,                       -- JSON ["Commedia", ...]
+  secs REAL NOT NULL DEFAULT 0,
+  done INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(user_id, day, hour, k)
+);
+CREATE INDEX IF NOT EXISTS watch_log_day ON watch_log(user_id, day);
+-- Liste personali dell'account (o di un suo profilo, pid). «Da vedere» non sta qui:
+-- e' fav dei visti (state/pstate), cosi' i server la ricevono come prima.
+CREATE TABLE IF NOT EXISTS lists(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, pid INTEGER NOT NULL DEFAULT 0,
+  name TEXT NOT NULL, created REAL NOT NULL, updated REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS lists_user ON lists(user_id, pid);
+CREATE TABLE IF NOT EXISTS list_items(list_id INTEGER NOT NULL, k TEXT NOT NULL, added REAL NOT NULL, PRIMARY KEY(list_id, k));
+-- Titolo, anno e locandina (TMDB) dei titoli nelle liste: si vedono da qualunque server
+CREATE TABLE IF NOT EXISTS titles(k TEXT PRIMARY KEY, title TEXT, year INTEGER, poster TEXT, t REAL NOT NULL);

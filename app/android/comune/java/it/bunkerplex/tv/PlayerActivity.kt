@@ -85,6 +85,8 @@ class PlayerActivity : AppCompatActivity() {
     companion object {
         /** «Trasmetti» premuto nel player del telefono: {id, at} per la pagina, che apre la scelta della TV. */
         @Volatile var castFrom: String? = null
+        /** Il player ha lasciato la visione insieme: la pagina lo dimentica. */
+        @Volatile var partyEnded = false
     }
 
     private lateinit var server: String
@@ -111,6 +113,14 @@ class PlayerActivity : AppCompatActivity() {
     private var abrOff = false         // non e' andata: per questa visione il percorso di sempre
     private val abrTok = java.util.UUID.randomUUID().toString().replace("-", "").take(16) + "-1"
     private var abrHeight = 0
+    // Online, file che la TV legge e linea che lo regge: l'originale, senza conversione.
+    // Si misura una volta per titolo; alla seconda pausa in un minuto si passa all'adattiva.
+    private var origMode = false
+    private var origOff = false
+    private var origFor = -1
+    private var origStalls = mutableListOf<Long>()
+    private var esubsFor = -1
+    private var settledAt = 0L         // ultimo avvio o salto: le attese subito dopo sono normali
 
     // In conversione: true = il PC copia il video cosi' com'e' (la TV lo sa decodificare,
     // andava cambiato solo l'audio o il contenitore). Non impegna il processore del PC.
@@ -187,6 +197,9 @@ class PlayerActivity : AppCompatActivity() {
     private var introS = 0.0
     private var introE = 0.0
     private var creditsS = 0.0
+    private var recapS = 0.0            // riassunto «Nelle puntate precedenti»
+    private var recapE = 0.0
+    private var skipEnd = 0.0           // dove porta il bottone «Salta» che si vede adesso
     private var introDismissed = false
     private var card = 0                // scheda del prossimo episodio: 0 no, 1 titoli di coda, 2 fine video
     private var cardDismissed = false
@@ -212,6 +225,9 @@ class PlayerActivity : AppCompatActivity() {
         val target = pendingSeek
         pendingSeek = -1
         val p = player
+        // Insieme: un salto di qui vale per tutti (non quelli per allinearsi alla sala)
+        if (target >= 0 && !partyQuiet) partyAct("seek", target)
+        partyQuiet = false
         if (target >= 0 && p != null) {
             lastMoveAt = SystemClock.elapsedRealtime()
             if (transcoding) open(data, target, true) else p.seekTo(target)
@@ -347,6 +363,150 @@ class PlayerActivity : AppCompatActivity() {
         castAuth = first.optString("cast_auth")
         castSid = first.optString("cast_sid")
         startCastLink()
+        startParty(first.optJSONObject("party"))
+    }
+
+    // ---- Guardare insieme: con un amico, a distanza. Ogni secondo e mezzo il player dice
+    // alla sala (servizio account) dove si trova e si allinea a lei: comandi degli altri,
+    // ritardi oltre 3 secondi, episodio cambiato. I comandi di qui valgono per tutti.
+
+    private var partyUrl = ""
+    private var partyAuth = ""
+    private var partyMe = 0
+    @Volatile private var partyVer = 0
+    @Volatile private var partyOn = false
+    @Volatile private var partySnap = "{}"
+    @Volatile private var partyActAt = 0L
+    private var partyQuiet = false
+    private var partyFixAt = 0L
+    private var partyNames = listOf<String>()
+
+    private val partyTick = object : Runnable {
+        override fun run() {
+            partySnap = partyState().toString()
+            handler.postDelayed(this, 1000)
+        }
+    }
+
+    private fun partyState(): JSONObject {
+        val p = player
+        val state = when {
+            p == null -> "loading"
+            pendingSeek >= 0 || finished -> "loading"
+            !p.playWhenReady -> "paused"
+            p.playbackState == Player.STATE_READY -> "playing"
+            else -> "loading"
+        }
+        return JSONObject().put("item", data.optInt("id")).put("pos", realPosition() / 1000.0)
+            .put("state", state).put("ver", partyVer)
+    }
+
+    private fun startParty(o: JSONObject?) {
+        if (o == null || partyOn) return
+        partyUrl = o.optString("url")
+        partyAuth = o.optString("auth")
+        partyMe = o.optInt("me")
+        partyVer = o.optInt("ver")
+        if (partyUrl.isEmpty()) return
+        partyOn = true
+        partyFixAt = SystemClock.elapsedRealtime()
+        partySnap = partyState().toString()
+        handler.post(partyTick)
+        thread {
+            while (partyOn) {
+                try {
+                    val sent = SystemClock.elapsedRealtime()
+                    val res = JSONObject(Net.post("$partyUrl/tick", partySnap, 8000, partyAuth))
+                    val half = (SystemClock.elapsedRealtime() - sent) / 2000.0
+                    runOnUiThread { partyApply(res, half) }
+                    Thread.sleep(1500)
+                } catch (e: Exception) {
+                    if (e is java.io.FileNotFoundException || (e.message ?: "").contains(" 403")) {
+                        partyOn = false
+                        runOnUiThread { showOsd("La visione insieme è finita", 3000) }
+                        PlayerActivity.partyEnded = true
+                        break
+                    }
+                    try { Thread.sleep(4000) } catch (_: InterruptedException) { }
+                }
+            }
+        }
+    }
+
+    private fun partyVerb(r: JSONObject): String = when (r.optString("act")) {
+        "pause" -> "ha messo in pausa"
+        "play" -> "ha fatto ripartire"
+        "seek" -> "è andato a " + format((r.optDouble("pos") * 1000).toLong())
+        "item" -> "è passato a " + r.optString("title") + r.optString("subtitle").let { if (it.isEmpty()) "" else " · $it" }
+        else -> ""
+    }
+
+    private fun partyApply(r: JSONObject, half: Double) {
+        val p = player ?: return
+        if (!partyOn || isFinishing || !visible) return
+        // Chi entra e chi esce
+        val members = r.optJSONArray("members") ?: JSONArray()
+        val names = (0 until members.length()).map { members.getJSONObject(it) }.filter { !it.optBoolean("me") }.map { it.optString("name") }
+        names.filter { it !in partyNames }.forEach { showOsd("$it guarda con te", 2500) }
+        partyNames.filter { it !in names }.forEach { showOsd("$it ha smesso di guardare", 2500) }
+        partyNames = names
+        val ver = r.optInt("ver")
+        // Risposte vecchie, o un comando appena dato qui che la sala non ha ancora
+        if (ver < partyVer || SystemClock.elapsedRealtime() - partyActAt < 3000) return
+        val fresh = ver > partyVer
+        if (fresh) partyVer = ver
+        val playing = r.optBoolean("playing")
+        val wantMs = ((r.optDouble("pos") + if (playing) half else 0.0) * 1000).toLong()
+        val mine = r.optInt("by") == partyMe
+        if (r.optInt("item") != data.optInt("id")) {
+            if (!fresh) return
+            // Un altro episodio per tutti: si apre qui, dal punto della sala
+            report(false)
+            finished = true
+            hideCard()
+            p.pause()
+            playNext(r.optInt("item"), wantMs, if (mine) "Avvio il successivo" else r.optString("by_name") + " " + partyVerb(r), true)
+            return
+        }
+        if (fresh && !mine) showOsd(r.optString("by_name") + " " + partyVerb(r), 2500)
+        val now = SystemClock.elapsedRealtime()
+        if (fresh || now - partyFixAt > 4000) {
+            if (playing && !p.playWhenReady && !finished) { lastMoveAt = now; p.play() }
+            else if (!playing && p.playWhenReady) p.pause()
+        }
+        // Stesso punto: dopo un comando subito, poi solo se si resta indietro (o avanti) di oltre 3 s
+        val gap = kotlin.math.abs(realPosition() - wantMs)
+        val loading = p.playbackState != Player.STATE_READY
+        if (pendingSeek < 0 && ((fresh && gap > 1500) || (!loading && gap > 3000 && now - partyFixAt > 12_000))) {
+            partyFixAt = now
+            partyQuiet = true
+            jumpTo(wantMs)
+        }
+    }
+
+    /** Un comando di qui: vale per tutti. */
+    private fun partyAct(act: String, posMs: Long, item: JSONObject? = null) {
+        if (!partyOn) return
+        partyActAt = SystemClock.elapsedRealtime()
+        val b = JSONObject().put("act", act).put("pos", posMs / 1000.0)
+        if (item != null) b.put("item", item.optInt("id")).put("title", item.optString("title")).put("subtitle", item.optString("subtitle"))
+        val url = partyUrl
+        val auth = partyAuth
+        thread {
+            try {
+                val r = JSONObject(Net.post("$url/act", b.toString(), 8000, auth))
+                val v = r.optInt("ver")
+                if (v > partyVer) partyVer = v
+            } catch (_: Exception) { }
+        }
+    }
+
+    private fun stopParty() {
+        if (!partyOn) return
+        partyOn = false
+        handler.removeCallbacks(partyTick)
+        Net.postAsync("$partyUrl/leave", "{}", partyAuth)
+        PlayerActivity.partyEnded = true
     }
 
     // ---- Guarda su: dal telefono si comanda questo player
@@ -892,12 +1052,35 @@ class PlayerActivity : AppCompatActivity() {
         d.optString("session").let { if (it.isNotEmpty() && it != Net.session) Net.session = it }
         finished = false
         // Online, con l'elenco a piu' qualita' disponibile: si usa quello (vedi abrMode)
-        val useAbr = d.optBoolean("abr_on") && d.optString("abr").isNotEmpty() && !abrOff
+        val wantAbr = d.optBoolean("abr_on") && d.optString("abr").isNotEmpty() && !abrOff
+        val id = d.optInt("id")
+        if (wantAbr && !useTranscode && origFor != id) {
+            origFor = id
+            origMode = false
+            val kbps = d.optInt("kbps")
+            if (!origOff && d.optBoolean("orig_ok") && kbps > 0) {
+                lastMoveAt = SystemClock.elapsedRealtime()
+                showOsd("Misuro la connessione…", 4000)
+                val url = api("/api/bwtest?kb=4096&r=" + System.currentTimeMillis())
+                thread {
+                    val bw = Net.speedKbps(url)
+                    runOnUiThread {
+                        if (player == null || isFinishing || data.optInt("id") != id) return@runOnUiThread
+                        origMode = bw >= kbps * 3 / 2 + 2000
+                        open(d, startMs, false)
+                    }
+                }
+                return
+            }
+        }
+        if (useTranscode || !wantAbr) origMode = false
+        val useAbr = wantAbr && !origMode
         abrMode = useAbr
         transcoding = useTranscode && !useAbr
         handler.removeCallbacks(applySeek)
         pendingSeek = -1
         lastMoveAt = SystemClock.elapsedRealtime()
+        settledAt = SystemClock.elapsedRealtime()
         val start = (startMs ?: (d.optDouble("start", 0.0) * 1000).toLong()).coerceAtLeast(0)
 
         val title = d.optString("title")
@@ -905,7 +1088,8 @@ class PlayerActivity : AppCompatActivity() {
         titleView.text = title
         episodeView.text = subtitle
         episodeView.visibility = if (subtitle.isBlank()) View.GONE else View.VISIBLE
-        val quality = if (useAbr) "Auto" else d.optString("quality")
+        val quality = if (useAbr) "Auto" else if (origMode) "Originale" + d.optString("quality").let { if (it.isBlank()) "" else " · $it" }
+            else d.optString("quality")
         abrHeight = 0
         qualityView.text = quality
         qualityView.visibility = if (quality.isBlank()) View.GONE else View.VISIBLE
@@ -930,8 +1114,16 @@ class PlayerActivity : AppCompatActivity() {
         }
 
         val subs = mutableListOf<MediaItem.SubtitleConfiguration>()
-        val list = d.optJSONArray("subs")
-        if (list != null) {
+        val list = JSONArray()
+        d.optJSONArray("subs")?.let { for (i in 0 until it.length()) list.put(it.get(i)) }
+        // Sottotitoli dentro il file letti dal PC come testo: servono quando il video arriva
+        // convertito (dal file originale ExoPlayer li legge da se')
+        if (useAbr || transcoding) d.optJSONArray("esubs")?.let { for (i in 0 until it.length()) list.put(it.get(i)) }
+        if (d.optInt("esubs_pending") > 0 && esubsFor != id) {
+            esubsFor = id
+            waitEsubs(id, 0)
+        }
+        run {
             for (i in 0 until list.length()) {
                 val s = list.getJSONObject(i)
                 var subUrl = abs(s.optString("url"))
@@ -952,6 +1144,30 @@ class PlayerActivity : AppCompatActivity() {
         p.setMediaItem(item, if (transcoding) 0L else start)
         p.prepare()
         p.playWhenReady = true
+    }
+
+    /** I sottotitoli del file che il PC sta ancora preparando: quando sono pronti si aggiungono. */
+    private fun waitEsubs(id: Int, n: Int) {
+        if (n >= 60) return
+        handler.postDelayed({
+            if (player == null || isFinishing || data.optInt("id") != id) return@postDelayed
+            thread {
+                val res = try { JSONObject(Net.get(api("/api/esubs/$id"))) } catch (_: Exception) { null }
+                runOnUiThread {
+                    if (player == null || isFinishing || data.optInt("id") != id) return@runOnUiThread
+                    val ready = res?.optJSONArray("subs")
+                    val had = data.optJSONArray("esubs")?.length() ?: 0
+                    if (ready != null && ready.length() > had) {
+                        data.put("esubs", ready)
+                        if (abrMode || transcoding) {
+                            showOsd("Sottotitoli del file pronti", 3000)
+                            open(data, realPosition(), transcoding)
+                        }
+                    }
+                    if (res == null || res.optInt("pending") > 0) waitEsubs(id, n + 1)
+                }
+            }
+        }, 15000)
     }
 
     /** In conversione le lingue non si leggono dal flusso (ne arriva una sola): le elenca il PC. */
@@ -986,6 +1202,21 @@ class PlayerActivity : AppCompatActivity() {
     private val listener = object : Player.Listener {
         override fun onPlaybackStateChanged(state: Int) {
             if (state == Player.STATE_ENDED) onEnded()
+            // Originale online: alla seconda pausa per caricare in un minuto, qualita' adattiva
+            val p = player
+            if (state == Player.STATE_BUFFERING && origMode && p != null && p.playWhenReady &&
+                SystemClock.elapsedRealtime() - settledAt > 10000) {
+                val now = SystemClock.elapsedRealtime()
+                origStalls.removeAll { now - it > 60000 }
+                origStalls.add(now)
+                if (origStalls.size >= 2) {
+                    origStalls.clear()
+                    origOff = true
+                    origMode = false
+                    showOsd("Connessione più lenta: qualità automatica", 4000)
+                    open(data, realPosition(), false)
+                }
+            }
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -1013,6 +1244,12 @@ class PlayerActivity : AppCompatActivity() {
                 // L'elenco adattivo non va (server vecchio, formato): il percorso di sempre
                 abrMode -> {
                     abrOff = true
+                    open(data, at, false)
+                }
+                // L'originale online non va: qualita' adattiva
+                origMode -> {
+                    origOff = true
+                    origMode = false
                     open(data, at, false)
                 }
                 network || missing -> {
@@ -1407,10 +1644,17 @@ class PlayerActivity : AppCompatActivity() {
             cardTickAt = now
         }
 
-        // Sigla iniziale
-        val inIntro = introE > introS && pos >= introS && pos < introE - 1.5 && !finished && card == 0
-        if (!inIntro && (pos < introS - 1 || pos >= introE)) introDismissed = false
-        setVisible(skipBtn, inIntro && !introDismissed)
+        // Riassunto e sigla iniziale: «Salta riassunto» / «Salta intro»
+        val inRecap = recapE > recapS && pos >= recapS && pos < recapE - 1.5
+        val inIntro = introE > introS && pos >= introS && pos < introE - 1.5
+        val end = if (inRecap) recapE else if (inIntro) introE else 0.0
+        if (end == 0.0 || end != skipEnd) introDismissed = false
+        if (end > 0.0) {
+            skipEnd = end
+            val label = if (inRecap) "Salta riassunto" else "Salta intro"
+            if (skipBtn.text.toString() != label) skipBtn.text = label
+        }
+        setVisible(skipBtn, end > 0.0 && !finished && card == 0 && !introDismissed)
     }
 
     private val COUNTDOWN = 10_000L
@@ -1470,7 +1714,7 @@ class PlayerActivity : AppCompatActivity() {
             skipBtn -> {
                 introDismissed = true
                 setVisible(skipBtn, false)
-                jumpTo((introE * 1000).toLong())
+                jumpTo(((if (skipEnd > 0.0) skipEnd else introE) * 1000).toLong())
             }
             creditsBtn -> if (card == 2) finish() else {
                 cardDismissed = true
@@ -1522,10 +1766,11 @@ class PlayerActivity : AppCompatActivity() {
                 if (!finished) open(data, realPosition(), transcoding)
             // Si guarda cosa e' stato chiesto (play o pausa), non se il video sta scorrendo
             // in questo istante: mentre caricava, OK non faceva nulla.
-            p.playWhenReady -> p.pause()
+            p.playWhenReady -> { p.pause(); partyAct("pause", realPosition()) }
             else -> {
                 lastMoveAt = SystemClock.elapsedRealtime()
                 p.play()
+                partyAct("play", realPosition())
             }
         }
     }
@@ -1537,6 +1782,8 @@ class PlayerActivity : AppCompatActivity() {
         introS = d.optDouble("intro_start", 0.0).takeIf { it.isFinite() } ?: 0.0
         introE = d.optDouble("intro_end", 0.0).takeIf { it.isFinite() } ?: 0.0
         creditsS = d.optDouble("credits", 0.0).takeIf { it.isFinite() } ?: 0.0
+        recapS = d.optDouble("recap_start", 0.0).takeIf { it.isFinite() } ?: 0.0
+        recapE = d.optDouble("recap_end", 0.0).takeIf { it.isFinite() } ?: 0.0
     }
 
     private fun fetchMarks(id: Int) {
@@ -1553,7 +1800,7 @@ class PlayerActivity : AppCompatActivity() {
                     runOnUiThread {
                         if (data.optInt("id") != id || isFinishing) return@runOnUiThread
                         if (m != null && !m.optBoolean("marks_pending")) {
-                            for (k in listOf("intro_start", "intro_end", "credits")) data.put(k, m.optDouble(k, 0.0))
+                            for (k in listOf("intro_start", "intro_end", "credits", "recap_start", "recap_end")) data.put(k, m.optDouble(k, 0.0))
                             readMarks(data)
                         } else {
                             fetchMarks(id)
@@ -1589,7 +1836,7 @@ class PlayerActivity : AppCompatActivity() {
     private fun sagaLabel(saga: JSONObject): String =
         "«${saga.optString("title")}»" + (if (saga.optInt("year") > 0) " (${saga.optInt("year")})" else "")
 
-    private fun playNext(next: Int, startMs: Long? = 0L, message: String = "Avvio il successivo") {
+    private fun playNext(next: Int, startMs: Long? = 0L, message: String = "Avvio il successivo", fromParty: Boolean = false) {
         thread {
             try {
                 val info = JSONObject(Net.get(api("/api/play/$next")))
@@ -1611,6 +1858,8 @@ class PlayerActivity : AppCompatActivity() {
                         if (info.optString("group") == data.optString("group") && data.has("lang_memo"))
                             info.put("lang_memo", data.optJSONObject("lang_memo"))
                         open(info, startMs, false)
+                        // Insieme: l'episodio dopo (o il titolo scelto) vale per tutti
+                        if (!fromParty) partyAct("item", startMs ?: 0L, info)
                     }
                 }
             } catch (_: Exception) {
@@ -1644,6 +1893,7 @@ class PlayerActivity : AppCompatActivity() {
      *  collegamento nuovo col PC, o fa ripartire la conversione) bloccavano il video. */
     private fun seekAbs(positionMs: Long, arrow: String?) {
         if (player == null) return
+        settledAt = SystemClock.elapsedRealtime()
         val duration = durationMs()
         var target = positionMs.coerceAtLeast(0)
         if (duration > 0) target = target.coerceAtMost((duration - 3000).coerceAtLeast(0))
@@ -2254,6 +2504,7 @@ class PlayerActivity : AppCompatActivity() {
         lines.add(
             when {
                 abrMode -> "Qualità automatica" + (if (abrHeight > 0) " (${abrHeight}p)" else "") + ": segue la connessione, convertita sul PC"
+                origMode -> "File originale online: la connessione lo regge"
                 !transcoding -> "Riproduzione diretta del file"
                 videoCopy -> "Conversione leggera sul PC (video originale)"
                 else -> "Conversione completa sul PC"
@@ -2453,6 +2704,7 @@ class PlayerActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         stopCastLink()
+        stopParty()
         resumeAfterSwitch = false
         endRefreshSwitch()
         handler.removeCallbacksAndMessages(null)

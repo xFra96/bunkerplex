@@ -89,12 +89,7 @@ class Consigli(unittest.TestCase):
         self.assertNotIn("m605", keys)
 
     def test_apri_da_id_tmdb(self):
-        self.assertEqual(app.by_tmdb("m604"), {"href": "#/item/2"})
-        self.assertEqual(app.by_tmdb("s1399"), {"href": "#/show/9"})
-        with self.assertRaises(app.HTTPException):
-            app.by_tmdb("m999")
-        with self.assertRaises(app.HTTPException):
-            app.by_tmdb("x1")
+        self.assertEqual(app.by_tmdb("m604,s1399,m999"), {"m604": {"kind": "movie", "id": 2}, "s1399": {"kind": "show", "id": 9}})
 
     def test_elenco_titoli_per_il_servizio(self):
         self.assertEqual(app.catalog_keys([1]), ["m603", "m604", "m606", "s1399"])
