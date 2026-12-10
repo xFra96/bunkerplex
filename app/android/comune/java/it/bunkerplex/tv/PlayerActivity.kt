@@ -173,7 +173,8 @@ class PlayerActivity : AppCompatActivity() {
     /** Telefono o tablet: niente telecomando, i comandi si usano col dito (vedi "Tocco"). */
     private val touch by lazy {
         !((getSystemService(UI_MODE_SERVICE) as? UiModeManager)?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION ||
-            packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK))
+            packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
+            packageManager.hasSystemFeature("amazon.hardware.fire_tv"))
     }
     private val rowActions = mutableListOf<() -> Unit>()
     private lateinit var floatWrap: LinearLayout
