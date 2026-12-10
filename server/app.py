@@ -5885,7 +5885,7 @@ async def notices_prefs(request: Request):
     _, token = profile_token()
     body = await read_json(request)
     return await cloud("PUT", "/notices/prefs", {k: bool(v) for k, v in body.items()
-                                                 if k in ("titles", "friends_titles", "friends", "update")}, token)
+                                                 if k in ("titles", "friends_titles", "watchlist", "friends", "update")}, token)
 
 
 @app.post("/api/notices/devices")

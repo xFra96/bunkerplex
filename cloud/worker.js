@@ -268,6 +268,79 @@ function catalogKeys(list) {
   return [...out];
 }
 
+// ---- Novità degli amici: un titolo della tua lista «Da vedere» arriva sul server di un amico.
+// Si vede confrontando l'elenco condiviso nuovo (/server/catalog) con quello di prima:
+// la prima volta che un server manda l'elenco non c'e' un «prima», e non si avvisa
+// (sarebbe tutta la sua raccolta). Ogni titolo si annuncia a un account una volta
+// sola in WATCH_ALERT_DAYS, cosi' un disco che si stacca e torna non rimanda gli avvisi.
+const WATCH_ALERT_DAYS = 60;
+const WATCH_ALERT_MAX = 3;         // avvisi singoli per amico a ogni elenco, poi uno riassuntivo
+let watchAlertTable = false;
+async function ensureWatchAlerts(env) {
+  if (watchAlertTable) return;
+  await env.DB.prepare('CREATE TABLE IF NOT EXISTS watch_alerts(user_id INTEGER NOT NULL, k TEXT NOT NULL, t REAL NOT NULL, ' +
+    'PRIMARY KEY(user_id, k))').run();
+  watchAlertTable = true;
+}
+
+async function watchlistArrivals(env, srv, added) {
+  if (!added.length) return 0;
+  await ensureServerCols(env);
+  const s = await env.DB.prepare('SELECT name, friends FROM servers WHERE sid = ? AND user_id = ?').bind(srv.sid, srv.owner_id).first();
+  if (!s || !s.friends) return 0;
+  // Gia' su un altro server condiviso dello stesso amico: non e' una novita'
+  const others = (await env.DB.prepare('SELECT k.shared FROM catalogs k JOIN servers v ON v.sid = k.sid ' +
+    'WHERE v.user_id = ? AND v.sid != ? AND v.friends = 1').bind(srv.owner_id, srv.sid).all()).results;
+  if (others.length) {
+    const there = new Set(others.flatMap((r) => (r.shared || '').split(' ')));
+    added = added.filter((k) => !there.has(k));
+    if (!added.length) return 0;
+  }
+  const fids = await friendIds(env, srv.owner_id);
+  if (!fids.length) return 0;
+  await ensureProfiles(env);
+  await ensureWatchAlerts(env);
+  const t = now();
+  let sent = 0;
+  for (let i = 0; i < added.length; i += 90) {
+    const part = added.slice(i, i + 90);
+    const marks = part.map(() => '?').join(',');
+    const ids = fids.map(() => '?').join(',');
+    // «Da vedere» di ogni profilo dell'amico (principale in state, gli altri in pstate)
+    const rows = (await env.DB.prepare('SELECT user_id, k FROM state WHERE fav > 0 AND user_id IN (' + ids + ') AND k IN (' + marks + ') ' +
+      'UNION SELECT user_id, k FROM pstate WHERE fav > 0 AND user_id IN (' + ids + ') AND k IN (' + marks + ')')
+      .bind(...fids, ...part, ...fids, ...part).all()).results;
+    if (!rows.length) continue;
+    const by = new Map();
+    for (const r of rows) (by.get(r.user_id) || by.set(r.user_id, new Set()).get(r.user_id)).add(r.k);
+    const meta = await titlesFor(env, [...new Set(rows.map((r) => r.k))]);
+    const who = srv.owner.username;
+    for (const [uid, set] of by) {
+      const keys = [...set];
+      const old = new Set((await env.DB.prepare('SELECT k FROM watch_alerts WHERE user_id = ? AND t > ? AND k IN (' +
+        keys.map(() => '?').join(',') + ')').bind(uid, t - WATCH_ALERT_DAYS * 86400, ...keys).all()).results.map((r) => r.k));
+      const fresh = keys.filter((k) => !old.has(k));
+      if (!fresh.length) continue;
+      await env.DB.batch(fresh.map((k) => env.DB.prepare('INSERT INTO watch_alerts(user_id, k, t) VALUES(?,?,?) ' +
+        'ON CONFLICT(user_id, k) DO UPDATE SET t = excluded.t').bind(uid, k, t)));
+      const name = (k) => (meta[k] && meta[k].title) || (k[0] === 's' ? 'Una serie' : 'Un film');
+      if (fresh.length <= WATCH_ALERT_MAX) {
+        for (const k of fresh) {
+          await notifySafe(env, uid, 'watchlist', '«' + cleanText(name(k), 60) + '» è arrivato',
+            'Era nella tua lista «Da vedere»: ora lo trovi da ' + who + '.', srv.owner_id);
+          sent++;
+        }
+      } else {
+        const list = fresh.slice(0, 4).map((k) => cleanText(name(k), 40)).join(', ');
+        await notifySafe(env, uid, 'watchlist', fresh.length + ' titoli da vedere sono arrivati',
+          'Da ' + who + ': ' + list + (fresh.length > 4 ? ' e altri.' : '.'), srv.owner_id);
+        sent++;
+      }
+    }
+  }
+  return sent;
+}
+
 // ---- Statistiche di visione: quanto e cosa guarda un account, su qualsiasi server.
 // Nascono dalle notizie «sta guardando» dei server (/server/activity, ogni ~45 s
 // mentre si guarda): tra una notizia e l'altra il punto del titolo e' andato avanti
@@ -909,8 +982,14 @@ async function serverRoutes(request, env, path, method) {
     const b = await body(request);
     await ensureCatalogs(env);
     const own = catalogKeys(b.own), shared = catalogKeys(b.shared);
+    const before = await env.DB.prepare('SELECT shared FROM catalogs WHERE sid = ?').bind(srv.sid).first('shared');
     await env.DB.prepare('INSERT INTO catalogs(sid, own, shared, t) VALUES(?,?,?,?) ON CONFLICT(sid) DO UPDATE SET ' +
       'own = excluded.own, shared = excluded.shared, t = excluded.t').bind(srv.sid, own.join(' '), shared.join(' '), now()).run();
+    // Titoli appena arrivati tra quelli condivisi: avviso agli amici che li hanno in «Da vedere»
+    if (typeof before === 'string') {
+      const had = new Set(before ? before.split(' ') : []);
+      try { await watchlistArrivals(env, srv, shared.filter((k) => !had.has(k))); } catch (e) { /* l'elenco e' salvato comunque */ }
+    }
     return json({ ok: true, own: own.length, shared: shared.length });
   }
 
@@ -3435,7 +3514,7 @@ const NOTICE_KEEP = 100;        // avvisi tenuti per account
 const NOTICE_DAYS = 30;         // e per quanti giorni al massimo
 const NOTICE_RATE = 40;         // avvisi all'ora che un account puo' mandare
 const NOTICE_DEVICES = 10;      // telefoni e tablet per account
-const NOTICE_KINDS = ['titles', 'friends_titles', 'friends', 'update', 'samsung', 'health'];
+const NOTICE_KINDS = ['titles', 'friends_titles', 'watchlist', 'friends', 'update', 'samsung', 'health'];
 const ICON_PNG = 'iVBORw0KGgoAAAANSUhEUgAAALQAAAC0CAIAAACyr5FlAAADm0lEQVR42u3czYtVZQDH8fOcc+/cGbkOOeMomArZC7ZoY5ugNi2EpI2zKUHBhQsj99KmRIgW7QoqRi2oZUWrIKQX2qgbN7Y2WrgIxMbxpav33vM8T5s0Ria4KDN453y+f8F5zvPhx11cTth2Ym8hrVTpFQgOwSE4BIfgEByCQ3AIDsEhwSE4BIfgEByCQ3AIDsEhOCQ4BIfgEByCQ3AIDsEhOASHBIfgEByCQ3AIDsEhOASH4BAcEhyCQ3AIDsEhOASH4BAcgkOCQ3AIjhULIYQQ3DEcK8gY1MN+PWiVlWuGY5mMfj3YtXn707Pbr95erMqyNCFw/HuqEO4O+89u3vHD0U8Ovfj6Uu9Wvx6aEDju+yjvDPubpqZPv/nelwff39Kd+at3w4TA8Z+PnPMw1vMvvPrLsVMH9+wzIXAs+/FRlWVMcUt3ZuGNd78yIXA8UFVWOeeY0n4TAocJgcOEwGFC4DAhcJgQOEwIHCYEDhMChwn5nwlp5v9C4BhpQupYN3BC4BhpQqYnu4u9G62yatSEwDHShJx969N9z79y7e+lmGJzJgSOkSbkqZknvz784cfzxydbnet3bjZkQuAYaUJSzimnIy/N//z2qdd2v9yQCYFjtNcUQhnKmOKu2QZNCBwmBA4TAocJgcOEwGFC4DAhcJgQOEzIepkQOEwIHCYEjsd5Qq7eXhzUwzHyAcfaTcgXB05u3ThbxzguPuBY/e5ReG5u51S7k4s0Lg/ecnerV8455tQqq1v93gc/nvns3Detqppqd1LOcDS6mFJVlq1Q/Xr54jvff/Tbn5dnN0wXRTEuMuBY/cH46fOF89+GEOa6m+pYj9dB4FibwQhjJwOONRuMPI4ngsNgwGEw4DAYcBgMOAwGHAYDDoMBh8GAw2Cs18GAw2DAYTDgMBhwGAw4DAYcBgMOgwGHwYDDYMBhMNQ8HAYDDoMBh8GAw2DAsQqDUeQ6xYmqbTDgWFbKKRRhomobDDgekJEn253e8O7JswunL3xnMB6isO3E3nV4qhD6w8Ezczs3tDvn/rg0132iKELKyX1bjiLn3GlP/H7tSsxp68aZOkWDAccyHxOtdihCnaJrhmMFH9lgPEK+CSY4BIfgEByCQ3AIDsEhOASHBIfgEByCQ3AIDsEhOASH4JDgEByCQ3AIDsEhOASH4BAcEhyCQ3AIDsEhOASH4BAcgkNwSHAIDsEhOASH4BAcgkNwCA4JDsGhR+kfx6aAFawJ73gAAAAASUVORK5CYII=';
 
 let noticeTables = false;
