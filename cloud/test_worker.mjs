@@ -1571,3 +1571,48 @@ test('liste: «Da vedere» nei visti e liste personali, per account e profilo', 
   await t.call('DELETE', `/profiles/${leo.id}`, undefined, anna);
   assert.equal(t.env.DB.raw.prepare('SELECT COUNT(*) n FROM lists').get().n, 0);
 });
+
+test('richieste: chiedere a un amico un titolo, evasa da sola col catalogo', async () => {
+  const t = await twoFriends();
+  t.addUser('carla');
+  const annaPc = await t.login('anna', 'server', 'PC di Anna');
+  const cred = (await t.call('POST', `/servers/${SID}/claim`, { name: 'PC Anna' }, annaPc)).body.credential;
+  await t.call('POST', '/server/heartbeat', { name: 'Cinema di Anna', url: 'https://a.example', pin: PIN, friends: true }, cred);
+  await t.call('POST', '/server/catalog', { own: ['m603', 'm1'], shared: ['m603'] }, cred);
+  const anna = await t.login('anna', 'app');
+  const bob = await t.login('bob', 'app');
+  const carla = await t.login('carla', 'app');
+  // Bob puo' chiedere ad Anna (ha un server condiviso), Anna a Bob no (non ne ha)
+  const g = (await t.call('GET', '/requests', undefined, bob)).body;
+  assert.deepEqual(g.friends.map((f) => f.name), ['anna']);
+  assert.deepEqual((await t.call('GET', '/requests', undefined, anna)).body.friends, []);
+  assert.equal((await t.call('POST', '/requests', { k: 'm2', to: t.bob }, anna)).status, 409);
+  // Solo agli amici, titoli validi, non quello che ha gia'
+  assert.equal((await t.call('POST', '/requests', { k: 'm2', to: t.anna }, carla)).status, 403);
+  assert.equal((await t.call('POST', '/requests', { k: 'x2', to: t.anna }, bob)).status, 400);
+  const dup = await t.call('POST', '/requests', { k: 'm603', to: t.anna, title: 'Matrix' }, bob);
+  assert.equal(dup.status, 409);
+  assert.match(dup.body.detail || dup.body.error || JSON.stringify(dup.body), /Cinema di Anna/);
+  const r = await t.call('POST', '/requests', { k: 'm2', to: t.anna, title: 'Ariel', year: 1988, note: 'in italiano' }, bob);
+  assert.equal(r.status, 200);
+  assert.equal((await t.call('POST', '/requests', { k: 'm2', to: t.anna }, bob)).status, 409);
+  const n = t.env.DB.raw.prepare("SELECT title FROM notices WHERE user_id = ? ORDER BY id DESC").get(t.anna);
+  assert.match(n.title, /bob ti chiede «Ariel»/);
+  const rec = (await t.call('GET', '/requests', undefined, anna)).body.received;
+  assert.deepEqual([rec.length, rec[0].state, rec[0].from.name, rec[0].note], [1, 'open', 'bob', 'in italiano']);
+  // Bob non puo' segnarla fatta, Anna non puo' annullarla
+  assert.equal((await t.call('POST', `/requests/${r.body.id}`, { act: 'done' }, bob)).status, 400);
+  assert.equal((await t.call('POST', `/requests/${r.body.id}`, { act: 'cancel' }, anna)).status, 400);
+  // Il film arriva nel catalogo condiviso: evasa da sola, avviso a Bob
+  await t.call('POST', '/server/catalog', { own: ['m603', 'm2'], shared: ['m603', 'm2'] }, cred);
+  const s = (await t.call('GET', '/requests', undefined, bob)).body.sent;
+  assert.deepEqual([s[0].state, s[0].where.sid, s[0].where.owner], ['done', SID, t.anna]);
+  const nb = t.env.DB.raw.prepare("SELECT title FROM notices WHERE user_id = ? ORDER BY id DESC").get(t.bob);
+  assert.match(nb.title, /«Ariel» è arrivato/);
+  // «Non posso» e annulla
+  const r2 = await t.call('POST', '/requests', { k: 's5', to: t.anna, title: 'Serie' }, bob);
+  assert.equal((await t.call('POST', `/requests/${r2.body.id}`, { act: 'no' }, anna)).status, 200);
+  assert.equal((await t.call('GET', '/requests', undefined, bob)).body.sent.find((x) => x.id === r2.body.id).state, 'no');
+  assert.equal((await t.call('POST', `/requests/${r2.body.id}`, { act: 'cancel' }, bob)).status, 200);
+  assert.equal((await t.call('GET', '/requests', undefined, bob)).body.sent.length, 1);
+});
