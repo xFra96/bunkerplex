@@ -2,6 +2,7 @@ package it.bunkerplex.tv
 
 import android.annotation.SuppressLint
 import android.app.PendingIntent
+import android.app.SearchManager
 import android.app.UiModeManager
 import android.content.ActivityNotFoundException
 import android.content.BroadcastReceiver
@@ -19,6 +20,8 @@ import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
+import android.speech.RecognizerIntent
+import android.view.KeyEvent
 import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -74,6 +77,33 @@ class MainActivity : AppCompatActivity() {
         fileCallback?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(r.resultCode, r.data))
         fileCallback = null
     }
+    /** Ricerca vocale: il riconoscimento di Google (anche sulle Android TV / Google TV);
+     *  il testo detto va alla pagina in window.bpVoice(testo, errore) */
+    private val voiceAsk = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        val text = r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim() ?: ""
+        js("window.bpVoice&&bpVoice(${JSONObject.quote(text)},${if (r.resultCode == RESULT_OK) 0 else 1})")
+    }
+
+    private fun voiceIntent() = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+        .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_WEB_SEARCH)
+        .putExtra(RecognizerIntent.EXTRA_LANGUAGE, java.util.Locale.getDefault().toLanguageTag())
+        .putExtra(RecognizerIntent.EXTRA_PROMPT, "Cosa vuoi guardare?")
+        .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+
+    /** «Ok Google, cerca X su BunkerPlex»: la frase resta qui finche' la pagina e' pronta
+     *  (dopo l'accesso) e la prende con voiceTake. */
+    @Volatile
+    private var voicePending: String? = null
+
+    private fun takeSearch(intent: Intent?) {
+        val a = intent?.action ?: return
+        if (a != Intent.ACTION_SEARCH && a != "com.google.android.gms.actions.SEARCH_ACTION") return
+        val q = intent.getStringExtra(SearchManager.QUERY)?.trim()
+        if (q.isNullOrEmpty()) return
+        voicePending = q
+        js("window.bpVoiceIntent&&bpVoiceIntent()")
+    }
+
     private var clearHistoryOnLoad = false
     private var cameFromPlayer = false
     private var lastPlay = 0L
@@ -254,6 +284,8 @@ class MainActivity : AppCompatActivity() {
         // Gettone FCM arrivato al servizio account: la pagina mostra subito «istantanee»
         Notices.changed = { js("window.fpNoticePerm&&fpNoticePerm()") }
         Notices.ensure(this)
+        // Aperta da «Ok Google, cerca X su BunkerPlex»
+        takeSearch(intent)
         // Tasti della notifica di Trasmetti: li fa la pagina, come il telecomando
         CastService.onAction = { a -> if (a in setOf("back", "toggle", "stop", "open")) js("window.fpCastAction&&fpCastAction('$a')") }
         // L'app si aggiorna da sola dalle sue release su GitHub (app-v*), senza il server:
@@ -275,9 +307,19 @@ class MainActivity : AppCompatActivity() {
      *  propone subito, anche dopo un «Più tardi» (all'avvio lo propone gia' da sola). */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        takeSearch(intent)
         if (intent.getBooleanExtra(AppUpdates.EXTRA, false)) js("window.fpOfferUpdate&&fpOfferUpdate()")
         // Notifica di Trasmetti toccata: il telecomando
         if (intent.getBooleanExtra(CastService.EXTRA_OPEN, false)) js("window.fpCastAction&&fpCastAction('open')")
+    }
+
+    /** Tasto «Cerca» del telecomando (dove arriva all'app): Cerca e si parla subito */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_SEARCH) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) js("window.bpVoiceKey&&bpVoiceKey()")
+            return true
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     private val isTelevision by lazy {
@@ -567,6 +609,26 @@ class MainActivity : AppCompatActivity() {
     private val cloudHost by lazy { Uri.parse(Remote.cloud(this)).host ?: "" }
 
     inner class Bridge {
+        /** Ricerca vocale: c'e' chi riconosce la voce (Google) su questo dispositivo? */
+        @JavascriptInterface
+        fun voiceSupported(): Boolean = try {
+            voiceIntent().resolveActivity(packageManager) != null
+        } catch (_: Exception) { false }
+
+        /** Ascolta: il testo arriva in window.bpVoice(testo, errore) (1 annullato, 2 non disponibile) */
+        @JavascriptInterface
+        fun voiceSearch() = runOnUiThread {
+            try { voiceAsk.launch(voiceIntent()) } catch (_: Exception) { js("window.bpVoice&&bpVoice('',2)") }
+        }
+
+        /** La frase di «Ok Google, cerca X su BunkerPlex» ancora da cercare ("" se nessuna) */
+        @JavascriptInterface
+        fun voiceTake(): String {
+            val q = voicePending ?: ""
+            voicePending = null
+            return q
+        }
+
         /** Sblocco con impronta: on, off o none (vedi BioLock) */
         @JavascriptInterface
         fun bioState(): String = bio.state()
