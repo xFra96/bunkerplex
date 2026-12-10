@@ -10,6 +10,10 @@ Due fonti, in quest'ordine:
      l'"impronta" (chromaprint, dentro ffmpeg) dell'inizio e della fine di ogni
      episodio e si cerca il tratto che due episodi hanno in comune.
 
+Nei film (e negli episodi in cui l'audio non basta) i titoli di coda si
+riconoscono dall'immagine: scritte chiare su fondo nero fino alla fine. Si
+guardano pochi fotogrammi chiave negli ultimi minuti, uno alla volta.
+
 Il riassunto e' fatto di spezzoni degli episodi prima: si cerca all'inizio
 dell'episodio un gruppo di tratti brevi, ognuno uguale a un punto diverso
 degli episodi precedenti (impronta di tutto il loro audio).
@@ -80,6 +84,107 @@ def from_chapters(path):
         elif out["credits"] is None and CREDITS_NAMES.match(name) and end - start >= 5:
             out["credits"] = start
     return out
+
+
+# ---- Titoli di coda dall'immagine ---------------------------------------------
+# Un fotogramma ogni CRED_STEP secondi negli ultimi minuti, rimpicciolito a 96x54 in
+# grigi. "Titoli": quasi tutto nero con un po' di scritte chiare. Il primo tratto
+# di titoli che dura almeno un minuto e copre gran parte di quello che resta del
+# video (le scene dopo i titoli non lo rompono) e' l'inizio dei titoli di coda.
+
+CRED_W, CRED_H = 96, 54
+CRED_STEP = 10                   # secondi tra un fotogramma e l'altro (poi si affina a 2 s)
+CRED_MAX = 20 * 60               # al massimo gli ultimi 20 minuti...
+CRED_SHARE = 0.2                 # ...e non oltre l'ultimo 20% del video
+CRED_RUN = 6                     # fotogrammi di fila (quasi tutti titoli) per iniziare: ~1 minuto
+CRED_COVER = 0.6                 # da li' alla fine almeno il 60% e' titoli o nero
+
+
+def frame_at(path, t, nice=True):
+    """Fotogramma chiave vicino al secondo t (quello prima): 96x54 grigi, o None."""
+    cmd = ["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-skip_frame", "nokey",
+           "-noaccurate_seek", "-ss", f"{max(0.0, t):.2f}", "-i", str(path), "-map", "0:v:0",
+           "-an", "-sn", "-dn", "-frames:v", "1", "-vf", f"scale={CRED_W}:{CRED_H},format=gray",
+           "-f", "rawvideo", "-"]
+    if nice and hasattr(os, "nice"):
+        cmd = ["nice", "-n", "15"] + cmd
+        if shutil.which("ionice"):
+            cmd = ["ionice", "-c", "3"] + cmd
+    try:
+        out = subprocess.run(cmd, capture_output=True, timeout=60).stdout
+    except Exception:
+        return None
+    return out if len(out) >= CRED_W * CRED_H else None
+
+
+def frame_kind(px):
+    """'c' scritte chiare su nero, 'b' tutto nero, 'n' una scena qualunque.
+    Si guarda solo la parte centrale: le bande nere dei film larghi non contano."""
+    top, bottom = int(CRED_H * 0.14), int(CRED_H * 0.86)
+    area = px[top * CRED_W:bottom * CRED_W]
+    dark = sum(1 for v in area if v < 40)
+    bright = sum(1 for v in area if v > 95)
+    n = len(area)
+    if dark < n * 0.8:
+        return "n"
+    return "c" if n * 0.002 <= bright <= n * 0.2 else "b"
+
+
+def credits_from_kinds(times, kinds):
+    """Il primo istante in cui partono i titoli (o None): CRED_RUN fotogrammi di fila
+    con almeno 2 su 3 di titoli (il nero conta come titoli, ma ci vuole qualche scritta)
+    e da li' alla fine almeno CRED_COVER di titoli o nero."""
+    ok = [k in "cb" for k in kinds]
+    for i in range(len(kinds)):
+        if kinds[i] != "c" or i + CRED_RUN > len(kinds):
+            continue
+        run = kinds[i:i + CRED_RUN]
+        if sum(1 for k in run if k in "cb") < CRED_RUN - 1 or run.count("c") < CRED_RUN // 2:
+            continue
+        rest = ok[i:]
+        if sum(rest) >= len(rest) * CRED_COVER:
+            return i
+    return None
+
+
+def credits_by_image(path, duration, nice=True, stop=None, window=None):
+    """Inizio dei titoli di coda guardando i fotogrammi (secondi) o None.
+    window: quanti secondi finali guardare (di serie CRED_MAX / CRED_SHARE)."""
+    if duration <= 0:
+        return None
+    span = window or min(CRED_MAX, duration * CRED_SHARE)
+    start = max(0.0, duration - span)
+    times, kinds = [], []
+    t = start
+    while t < duration - 3:
+        if stop and stop():
+            return None
+        px = frame_at(path, t, nice)
+        if px is None:
+            if not times and t > start + 3 * CRED_STEP:
+                return None              # il video non si legge
+        else:
+            times.append(t)
+            kinds.append(frame_kind(px))
+        t += CRED_STEP
+    i = credits_from_kinds(times, kinds)
+    if i is None:
+        return None
+    # Si affina tra il fotogramma prima (scena) e il primo dei titoli: il primo punto da
+    # cui in poi sono tutti titoli o nero. Il fotogramma preso e' quello chiave prima di t,
+    # quindi i titoli sono gia' partiti: la scheda non arriva mai in anticipo.
+    best = times[i]
+    lo = times[i - 1] if i > 0 else max(0.0, times[i] - CRED_STEP)
+    t = best - 2
+    while t > lo:
+        if stop and stop():
+            return best
+        px = frame_at(path, t, nice)
+        if px is None or frame_kind(px) == "n":
+            break
+        best = t
+        t -= 2
+    return best
 
 
 # ---- Impronte dell'audio ------------------------------------------------------

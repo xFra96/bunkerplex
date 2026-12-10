@@ -2779,6 +2779,7 @@ def saga_next(con, r):
 # (legge dal disco dei video e impegna un po' il processore).
 
 MARKS_V = 1                           # aumentarlo fa rifare il riconoscimento a tutti
+MOVIE_MARKS_V = 1                     # lo stesso per i titoli di coda dei film
 RECAP_V = 1                           # lo stesso per il riassunto
 RECAP_BACK = 3                        # episodi precedenti in cui cercare gli spezzoni del riassunto
 SIGLE_DIR = DATA / "sigle"            # impronte dell'audio, per confrontare gli episodi aggiunti dopo
@@ -2789,6 +2790,8 @@ sigle_skip = {}                       # (serie, stagione) con file non raggiungi
 
 
 def marks_missing(r):
+    if r["kind"] == "movie":
+        return (r["marks_v"] or 0) < MOVIE_MARKS_V
     return r["kind"] == "episode" and (r["marks_v"] or 0) < MARKS_V
 
 
@@ -2909,6 +2912,9 @@ def sigle_episode(con, r, season, nice):
                 credits = c if c is not None and c > tail[0] + 2 else None
             if intro is not None and credits is not None:
                 break
+    # L'audio non basta (episodio da solo, sigla finale diversa): titoli dall'immagine
+    if credits is None and dur >= sigle.MIN_EPISODE:
+        credits = sigle.credits_by_image(r["path"], dur, True, window=sigle.windows(dur)[1][1])
     # Una sigla finale che parte a meta' episodio non e' una sigla finale
     if credits is not None and (credits < dur * 0.6 or credits > dur - 5):
         credits = None
@@ -2916,6 +2922,36 @@ def sigle_episode(con, r, season, nice):
                 (intro[0] if intro else None, intro[1] if intro else None, credits, MARKS_V, r["id"]))
     con.commit()
     return True
+
+
+def sigle_movie(con, r, stop=None):
+    """Titoli di coda di un film: dal capitolo «Credits» se c'e', altrimenti
+    dall'immagine. Sempre senza fretta (il film puo' essere in riproduzione: il disco
+    e il processore restano a chi guarda). False se il file non si raggiunge o se ci
+    si e' fermati a meta'."""
+    if not Path(r["path"]).is_file():
+        return False
+    dur = float(r["duration"] or 0)
+    credits = sigle.from_chapters(r["path"])["credits"]
+    if credits is None and dur >= 20 * 60:
+        credits = sigle.credits_by_image(r["path"], dur, True, stop)
+        if credits is None and stop and stop():
+            return False
+    if credits is not None and (credits < dur * 0.6 or credits > dur - 5):
+        credits = None
+    con.execute("UPDATE items SET credits_s=?, marks_v=? WHERE id=?", (credits, MOVIE_MARKS_V, r["id"]))
+    con.commit()
+    return True
+
+
+def sigle_film(con, r, stop=None):
+    try:
+        if not sigle_movie(con, r, stop) and not (stop and stop()):
+            sigle_skip[("movie", r["id"])] = time.time() + 3600
+    except Exception as ex:
+        print("Titoli di coda non riconosciuti:", r["path"], repr(ex), flush=True)
+        con.execute("UPDATE items SET marks_v=? WHERE id=?", (MOVIE_MARKS_V, r["id"]))
+        con.commit()
 
 
 def sigle_season(con, show_id, season_no, only=None, nice=True):
@@ -2968,7 +3004,10 @@ def sigle_loop():
             try:
                 if urgent is not None:
                     r = con.execute("SELECT * FROM items WHERE id=?", (urgent,)).fetchone()
-                    if r and marks_missing(r):
+                    if r and r["kind"] == "movie" and marks_missing(r):
+                        # Un film appena avviato: i titoli servono alla fine, c'e' tempo
+                        sigle_film(con, r)
+                    elif r and marks_missing(r):
                         sigle_season(con, r["show_id"], r["season"], only={r["id"]}, nice=False)
                         # Anche il prossimo episodio: sara' pronto quando parte
                         nxt = next_episode(con, r)
@@ -2990,6 +3029,16 @@ def sigle_loop():
                     "JOIN user_items w ON w.item_id = j.id WHERE w.last_played > 0))) "
                     "GROUP BY i.show_id, i.season ORDER BY lp DESC, last DESC", (MARKS_V, RECAP_V)).fetchall()
                 pick = next((x for x in rows if sigle_skip.get((x["show_id"], x["season"]), 0) < now), None)
+                if pick is None:
+                    # Poi i film: prima quelli guardati di recente, poi gli ultimi aggiunti
+                    films = con.execute(
+                        "SELECT i.* FROM items i LEFT JOIN (SELECT item_id, MAX(last_played) AS lp FROM user_items "
+                        "GROUP BY item_id) u ON u.item_id = i.id WHERE i.kind='movie' AND COALESCE(i.marks_v, 0) < ? "
+                        "ORDER BY COALESCE(u.lp, 0) DESC, i.id DESC LIMIT 50", (MOVIE_MARKS_V,)).fetchall()
+                    film = next((x for x in films if sigle_skip.get(("movie", x["id"]), 0) < now), None)
+                    if film is not None:
+                        sigle_film(con, film, sigle_stop)
+                        continue
                 if pick is None:
                     sigle_wake.wait(600)
                     sigle_wake.clear()
@@ -8015,7 +8064,8 @@ def guest_cap(out, r):
 
 @app.get("/api/marks/{item_id}")
 def marks(item_id: int):
-    """Le sigle di un episodio: il player le richiede se all'avvio non erano pronte."""
+    """Le sigle di un episodio (o i titoli di coda di un film): il player le richiede
+    se all'avvio non erano pronte."""
     if item_id >= FRIEND_BASE:
         return {"marks_pending": False}
     con = db()

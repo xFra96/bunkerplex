@@ -8540,9 +8540,12 @@ async function playRoute(id) {
         '<button class="pbtn main" data-p="toggle" aria-label="Play o pausa">' + IC.pause + '</button>' +
         '<button class="pbtn" data-p="fwd">' + skipIcon('fwd') + '</button></div>' +
       '<button class="pskip" data-p="intro" hidden>Salta intro</button>' +
-      (p.next ? '<div class="pcard" hidden><small>Prossimo episodio</small><b>' + esc(p.next_label || '') + '</b>' +
+      // Scheda dei titoli di coda: prossimo episodio, film dopo nella collezione o fine
+      '<div class="pcard" hidden><small>' + (p.next ? 'Prossimo episodio' : p.saga ? 'Prossimo film della collezione' : 'Titoli di coda') +
+        '</small><b>' + esc(p.next ? p.next_label || '' : p.saga ? p.saga.title || '' : p.title || '') + '</b>' +
         '<div class="pcard-b"><button class="pcb" data-p="credits">Guarda i titoli di coda</button>' +
-        '<button class="pcb go" data-p="next"><i></i><span>Episodio successivo</span></button></div></div>' : '') +
+        '<button class="pcb go" data-p="cardgo"><i></i><span>' + (p.next ? 'Episodio successivo' : p.saga ? 'Film successivo' : 'Fine') +
+        '</span></button></div></div>' +
       '<div class="bottom">' +
         '<div class="pbar"><span class="ptime cur">0:00</span>' +
           '<div class="ptrack"><input class="seek" type="range" min="0" max="' + Math.max(1, Math.floor(p.duration)) + '" step="1" value="0" aria-label="Posizione nel video">' +
@@ -9247,7 +9250,8 @@ function startPlayer(p) {
     st.card = true;
     st.cardLeft = 10;
     card.hidden = false;
-    card.classList.toggle('auto', prefs.autoplay !== false && !st.sleepEnd);
+    // Il conto alla rovescia solo verso il prossimo episodio: film e fine aspettano la scelta
+    card.classList.toggle('auto', !!p.next && prefs.autoplay !== false && !st.sleepEnd);
     cardFill.style.transform = 'scaleX(0)';
     if (st.nav) leaveRow();
     card.querySelector('.go').focus();
@@ -9284,9 +9288,9 @@ function startPlayer(p) {
         p.recap_start = m.recap_start || 0; p.recap_end = m.recap_end || 0;
         drawMarks();
         checkMarks();
-        if (m.marks_pending && n < 6) fetchMarks(n + 1);
+        if (m.marks_pending && n < 30) fetchMarks(n + 1);
       }, function () { if (n < 6) fetchMarks(n + 1); });
-    }, 10000);
+    }, n > 6 ? 60000 : 10000);     // i titoli di un film si trovano con calma: poi una volta al minuto
   }
 
   // ---- Fila dei bottoni col telecomando: ↓ ci entra, ← → si sposta, OK sceglie,
@@ -9703,6 +9707,10 @@ function startPlayer(p) {
     }
     else if (name === 'intro') { if (st.introOn) { setIntro(false); seekTo(st.skipEnd || p.intro_end); } }
     else if (name === 'credits') watchCredits();
+    else if (name === 'cardgo') {
+      if (p.next || p.saga) goNext();
+      else { report(true); st.done = true; hideCard(); history.back(); }    // «Fine»: visto, si esce
+    }
     else if (name === 'remain') {
       prefs.remain = !prefs.remain;
       savePlayerPrefs(prefs);
@@ -9919,7 +9927,7 @@ function startPlayer(p) {
       toast('Spegnimento automatico: video in pausa');
     }
     // Scheda dei titoli di coda: il riempimento conta solo mentre il video va
-    if (st.card && !st.done && !v.paused && modal.hidden && prefs.autoplay !== false && !st.sleepEnd) {
+    if (st.card && p.next && !st.done && !v.paused && modal.hidden && prefs.autoplay !== false && !st.sleepEnd) {
       st.cardLeft--;
       cardFill.style.transform = 'scaleX(' + (10 - st.cardLeft) / 10 + ')';
       if (st.cardLeft <= 0) goNext();
