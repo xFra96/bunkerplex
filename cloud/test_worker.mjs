@@ -1342,3 +1342,30 @@ test("trasmetti con l'account: la TV si fa viva, il telefono la vede e la comand
   await t.call('POST', '/cast/tv', { id: 'tv1', source: 'web', state: 'gone' }, tv);
   assert.equal((await t.call('GET', '/cast/tvs', undefined, phone)).body.tvs.length, 0);
 });
+
+test('backup del server: si salva a pezzi, si elenca e si riprende solo dal proprietario', async () => {
+  const t = await twoFriends();
+  const claim = await t.call('POST', `/servers/${SID}/claim`, { name: 'PC Anna' }, await t.login('anna', 'server', 'PC di Anna'));
+  const cred = claim.body.credential;
+  const data = Buffer.alloc(2000000, 7).toString('base64');   // ~2,7 MB: piu' righe
+  const key = 'f'.repeat(64);
+  const up = await t.call('POST', '/server/backup', { name: 'bunkerplex-1.zip', size: 2000000, key, data }, cred);
+  assert.equal(up.status, 200);
+  assert.ok(t.env.DB.raw.prepare('SELECT COUNT(*) AS n FROM backup_parts').get().n > 1);
+  const list = await t.call('GET', '/server/backups', undefined, cred);
+  assert.equal(list.body.backups.length, 1);
+  assert.equal(list.body.backups[0].here, true);
+  const got = await t.call('GET', '/server/backup?id=' + up.body.id, undefined, cred);
+  assert.equal(got.body.data, data);
+  assert.equal(got.body.key, key);
+  // Un server di un altro account non lo vede
+  t.known(t.bob, 'bbbbbbbb');
+  const bobCred = (await t.call('POST', '/servers/bbbbbbbb/claim', { name: 'PC Bob' }, await t.login('bob', 'server', 'PC di Bob'))).body.credential;
+  assert.equal((await t.call('GET', '/server/backup?id=' + up.body.id, undefined, bobCred)).status, 404);
+  assert.equal((await t.call('GET', '/server/backups', undefined, bobCred)).body.backups.length, 0);
+  // Se ne tengono 3 per server
+  for (let i = 0; i < 4; i++) await t.call('POST', '/server/backup', { name: 'b' + i, key, data: 'QUJD' }, cred);
+  assert.equal((await t.call('GET', '/server/backups', undefined, cred)).body.backups.length, 3);
+  assert.equal(t.env.DB.raw.prepare('SELECT COUNT(*) AS n FROM backup_parts').get().n, 3);
+  assert.equal((await t.call('POST', '/server/backup', { key, data: '!!' }, cred)).status, 400);
+});
