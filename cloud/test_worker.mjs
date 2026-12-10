@@ -1450,6 +1450,37 @@ test('consigli: il server dice quali titoli ha, l’account e gli amici li ritro
   assert.deepEqual(s, {});
 });
 
+test('novità degli amici: avviso quando un titolo «Da vedere» arriva sul server di un amico', async () => {
+  const t = await twoFriends();
+  const annaPc = await t.login('anna', 'server', 'PC di Anna');
+  const cred = (await t.call('POST', `/servers/${SID}/claim`, { name: 'PC Anna' }, annaPc)).body.credential;
+  await t.call('POST', '/server/heartbeat', { name: 'Cinema di Anna', url: 'https://a.example', pin: PIN, friends: true }, cred);
+  const bob = await t.login('bob', 'app');
+  await t.call('POST', '/me/lists/watch/items', { k: 'm10', on: true, title: 'Dune', year: 2021 }, bob);
+  await t.call('POST', '/me/lists/watch/items', { k: 's20', on: true, title: 'Dark', year: 2017 }, bob);
+  const mine = () => t.env.DB.raw.prepare("SELECT title, body FROM notices WHERE user_id = ? AND kind = 'watchlist' ORDER BY id")
+    .all(t.bob).map((r) => ({ ...r }));
+  // Il primo elenco del server non avvisa (sarebbe tutta la raccolta)
+  await t.call('POST', '/server/catalog', { own: ['m10', 'm1'], shared: ['m10', 'm1'] }, cred);
+  assert.equal(mine().length, 0);
+  // Arriva Dark (era in «Da vedere» di bob): un avviso; m2 non e' nella lista
+  await t.call('POST', '/server/catalog', { own: ['m10', 'm1', 's20', 'm2'], shared: ['m10', 'm1', 's20', 'm2'] }, cred);
+  assert.deepEqual(mine().map((n) => n.title), ['«Dark» è arrivato']);
+  assert.match(mine()[0].body, /anna/);
+  // Sparisce e torna (disco staccato): niente secondo avviso
+  await t.call('POST', '/server/catalog', { own: ['m1'], shared: ['m1'] }, cred);
+  await t.call('POST', '/server/catalog', { own: ['m1', 's20'], shared: ['m1', 's20'] }, cred);
+  assert.equal(mine().length, 1);
+  // Solo per il proprietario (non condiviso con gli amici): niente avviso
+  await t.call('POST', '/me/lists/watch/items', { k: 'm30', on: true, title: 'Alien' }, bob);
+  await t.call('POST', '/server/catalog', { own: ['m1', 's20', 'm30'], shared: ['m1', 's20'] }, cred);
+  assert.equal(mine().length, 1);
+  // Si puo' spegnere da Impostazioni → Notifiche
+  await t.call('PUT', '/notices/prefs', { watchlist: false }, bob);
+  await t.call('POST', '/server/catalog', { own: ['m1', 's20', 'm30'], shared: ['m1', 's20', 'm30'] }, cred);
+  assert.equal(mine().length, 1);
+});
+
 test('guardare insieme: invito, entrata, comandi condivisi e orologio della sala', async () => {
   const t = await twoFriends();
   const carla = t.addUser('carla');
