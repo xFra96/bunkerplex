@@ -12469,6 +12469,26 @@ def release_local():
     print("Server ceduto dal proprietario: torna alla schermata di adozione", flush=True)
 
 
+def disk_report():
+    """Lo spazio dei dischi che usa BunkerPlex (le raccolte e la cartella del catalogo),
+    nella presenza: il servizio account avvisa il proprietario se uno si riempie.
+    Ogni disco una volta sola; quelli scollegati no."""
+    with config_lock:
+        folders = [p for lib in config.get("libraries") or [] for p in lib.get("folders") or []]
+    off = set(offline_roots())
+    out = []
+    for path in [f for f in folders if f not in off] + [str(DATA)]:
+        try:
+            u = shutil.disk_usage(path)
+        except OSError:
+            continue
+        if u.total <= 0 or any(d["total"] == u.total and abs(d["free"] - u.free) < 2 ** 30 for d in out):
+            continue
+        name = disk_of(path)[0] if path != str(DATA) else ""
+        out.append({"name": name or "di BunkerPlex", "free": u.free, "total": u.total})
+    return out[:12]
+
+
 def heartbeat_body(uid):
     friends = bool(friends_shared(uid) and share_on())
     pin = share_tls["pin"] if share_tls["on"] else ""
@@ -12478,7 +12498,8 @@ def heartbeat_body(uid):
             "release": updater.release(), "commit": updater.current_commit()[:12],
             "secure_port": SECURE_PORT if secure["on"] else 0,
             # Da fuori casa: l'indirizzo pubblico (Funnel), se acceso. Lo usa la PWA.
-            "public": public["url"] if public["on"] and public["url"].startswith("https://") else ""}
+            "public": public["url"] if public["on"] and public["url"].startswith("https://") else "",
+            "disks": disk_report()}
 
 
 # ---- Collegamento all'account --------------------------------------------------------

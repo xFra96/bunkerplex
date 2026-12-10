@@ -7332,6 +7332,7 @@ document.addEventListener('click', function (e) {
 // La vecchia pagina «BP Avvisi» continua a funzionare per chi l'aveva, ma non si propone piu'.
 var NOTICE_KINDS = [['titles', 'Nuovi film ed episodi sui tuoi PC'], ['friends_titles', 'Novità sui PC dei tuoi amici'],
   ['friends', 'Richieste di amicizia'], ['update', 'Aggiornamenti del server'],
+  ['health', 'Server spento o disco quasi pieno'],
   ['samsung', 'TV Samsung in attesa del certificato', 'admin']];
 
 function noticeWhen(t) {

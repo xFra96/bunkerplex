@@ -1540,3 +1540,53 @@ test('liste: «Da vedere» nei visti e liste personali, per account e profilo', 
   await t.call('DELETE', `/profiles/${leo.id}`, undefined, anna);
   assert.equal(t.env.DB.raw.prepare('SELECT COUNT(*) n FROM lists').get().n, 0);
 });
+
+test('salute: avvisi «non risponde», «di nuovo acceso» e disco quasi pieno', async () => {
+  const t = await twoFriends();
+  const annaPc = await t.login('anna', 'server', 'PC di Anna');
+  const cred = (await t.call('POST', `/servers/${SID}/claim`, { name: 'PC Anna' }, annaPc)).body.credential;
+  const anna = await t.login('anna', 'app');
+  const notes = async () => (await t.call('GET', '/notices', undefined, anna)).body.notices.filter((n) => n.kind === 'health');
+  const disks = (free) => [{ name: 'G:', free: free * 1e9, total: 4000e9 }, { name: 'di BunkerPlex', free: 300e9, total: 500e9 }];
+  const hb = (free) => t.call('POST', '/server/heartbeat', { name: 'Fra Server', pin: PIN, disks: disks(free) }, cred);
+  assert.equal((await hb(800)).status, 200);
+  assert.equal((await notes()).length, 0);
+  // Disco G: sotto il 5%: un avviso solo, anche alla presenza dopo
+  await hb(150);
+  await hb(140);
+  let n = await notes();
+  assert.equal(n.length, 1);
+  assert.equal(n[0].title, 'Fra Server: disco G: quasi pieno');
+  assert.match(n[0].body, /150 GB liberi su 4,0 TB/);
+  // Sale poco (6%): resta segnalato; torna sopra l'8% e poi scende: nuovo avviso
+  await hb(240);
+  await hb(400);
+  await hb(100);
+  assert.equal((await notes()).length, 2);
+  // Spento: il cron avvisa solo se era acceso di continuo da almeno 6 ore
+  const db = t.env.DB.raw;
+  const ago = (s) => Date.now() / 1000 - s;
+  db.prepare('UPDATE server_creds SET last_seen = ? WHERE sid = ?').run(ago(30 * 60), SID);
+  db.prepare('UPDATE server_health SET up_since = ? WHERE sid = ?').run(ago(3 * 3600), SID);
+  await worker.scheduled({ cron: '*/10 * * * *' }, t.env);
+  assert.equal((await notes()).length, 2);
+  db.prepare('UPDATE server_health SET up_since = ? WHERE sid = ?').run(ago(30 * 3600), SID);
+  await worker.scheduled({ cron: '*/10 * * * *' }, t.env);
+  await worker.scheduled({ cron: '*/10 * * * *' }, t.env);
+  n = await notes();
+  assert.equal(n.length, 3);
+  assert.equal(n[0].title, 'Fra Server non risponde');
+  assert.match(n[0].body, /da 30 minuti/);
+  // Torna: avviso «di nuovo acceso», e il conto «acceso da» riparte
+  await hb(100);
+  n = await notes();
+  assert.equal(n.length, 4);
+  assert.equal(n[0].title, 'Fra Server è di nuovo acceso');
+  assert.ok(db.prepare('SELECT up_since FROM server_health WHERE sid = ?').get(SID).up_since > ago(60));
+  // Chi le spegne non le riceve
+  await t.call('PUT', '/notices/prefs', { health: false }, anna);
+  db.prepare('UPDATE server_creds SET last_seen = ? WHERE sid = ?').run(ago(30 * 60), SID);
+  db.prepare('UPDATE server_health SET up_since = ? WHERE sid = ?').run(ago(30 * 3600), SID);
+  await worker.scheduled({ cron: '*/10 * * * *' }, t.env);
+  assert.equal((await notes()).length, 4);
+});

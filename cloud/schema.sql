@@ -280,6 +280,17 @@ CREATE TABLE IF NOT EXISTS notice_seen(
   v TEXT
 );
 
+-- Salute dei server (avvisi «non risponde», «di nuovo acceso», «disco quasi pieno»):
+-- acceso di continuo da up_since; down_sent = avviso di spegnimento mandato (0 = no);
+-- disks = ultimo resoconto dei dischi (JSON); disk_low = dischi gia' segnalati.
+CREATE TABLE IF NOT EXISTS server_health(
+  sid TEXT PRIMARY KEY,
+  up_since REAL,
+  down_sent REAL NOT NULL DEFAULT 0,
+  disks TEXT,
+  disk_low TEXT
+);
+
 -- Valori del servizio (chiavi VAPID delle web push, chiave dei gettoni d'accesso 'access',
 -- account presso Let's Encrypt 'acme').
 CREATE TABLE IF NOT EXISTS kv(
