@@ -3605,7 +3605,7 @@ async function loadLibs(force) {
 
 function markRail(h) {
   var active = '';
-  if (h === '#/home' || h === '#/search' || h === '#/stasera' || h === '#/mylist' || h === '#/stats') active = h;
+  if (h === '#/home' || h === '#/search' || h === '#/stasera' || h === '#/mylist' || h === '#/stats' || h === '#/richieste') active = h;
   else if (h.indexOf('#/lista/') === 0) active = '#/mylist';
   else if (h.indexOf('#/saga') === 0) active = '#/sagas';
   else if (h.indexOf('#/lib/') === 0) active = '#/lib/' + h.slice(6).split('?')[0];
@@ -4351,12 +4351,15 @@ async function listsPicker(kind, id) {
 }
 
 // Un nome da scrivere (nuova lista, rinomina): finestra con un campo
-function nameBox(title, value, onOk) {
+// opt: {empty: si puo' lasciare vuoto, max, ok: testo del pulsante, placeholder}
+function nameBox(title, value, onOk, opt) {
+  opt = opt || {};
   modal.classList.remove('corner', 'friendsnow');
-  modalState = { options: [], onPick: function () {}, onName: onOk, returnFocus: document.activeElement };
+  modalState = { options: [], onPick: function () {}, onName: onOk, empty: !!opt.empty, returnFocus: document.activeElement };
   modal.innerHTML = '<div class="sheet"><h3>' + esc(title) + '</h3>' +
-    '<input class="field f" id="namebox" data-key="namebox" maxlength="40" autocomplete="off" data-enter="nameok" value="' + esc(value) + '">' +
-    '<div class="actions"><button class="btn primary f" data-act="nameok" data-arg="" data-key="nameok">Salva</button>' +
+    '<input class="field f" id="namebox" data-key="namebox" maxlength="' + (opt.max || 40) + '" autocomplete="off" data-enter="nameok"' +
+    (opt.placeholder ? ' placeholder="' + esc(opt.placeholder) + '"' : '') + ' value="' + esc(value) + '">' +
+    '<div class="actions"><button class="btn primary f" data-act="nameok" data-arg="" data-key="nameok">' + esc(opt.ok || 'Salva') + '</button>' +
     '<button class="btn f" data-act="namecancel" data-key="namecancel">Annulla</button></div></div>';
   modal.hidden = false;
   var f = document.getElementById('namebox');
@@ -5598,6 +5601,124 @@ async function show(id) {
     '</div></div></header>' + '<section class="eplist">' + epHead + '<div class="eps">' + eps + '</div></section>' + faces;
 }
 
+// ---------------------------------------------------------------- Richieste agli amici
+
+// Chiedere a un amico un film o una serie che non ha: si cerca il titolo (TMDB, dal
+// servizio account), si sceglie l'amico (solo chi ha un server condiviso) e lui riceve
+// un avviso. Quando lo aggiunge al server la richiesta si chiude da sola e arriva un
+// avviso a chi l'ha chiesta, con «Guarda» che apre il server dell'amico.
+function reqOn() { return CENTRAL && !!C.token; }
+var REQ_STATE = { open: 'In attesa', done: 'Aggiunto', no: 'Non può aggiungerlo' };
+
+function reqRow(r, mine) {
+  var who = mine ? 'Chiesto a ' + r.to.name : 'Da ' + r.from.name;
+  var btns = '';
+  if (mine && r.state === 'done' && r.where) {
+    btns += '<button class="btn primary f" data-act="recopen" data-arg="' + esc(r.where.sid + ':' + r.where.owner + ':' + r.k) +
+      '" data-key="rq-go' + r.id + '">' + IC.play + 'Guarda</button>';
+  }
+  if (mine) btns += '<button class="btn f" data-act="reqact" data-arg="' + r.id + ':cancel" data-key="rq-x' + r.id + '">' +
+    (r.state === 'open' ? 'Annulla' : 'Togli') + '</button>';
+  if (!mine && r.state === 'open') {
+    btns += '<button class="btn primary f" data-act="reqact" data-arg="' + r.id + ':done" data-key="rq-ok' + r.id + '">' + IC.check + 'L\'ho aggiunto</button>' +
+      '<button class="btn f" data-act="reqact" data-arg="' + r.id + ':no" data-key="rq-no' + r.id + '">Non posso</button>';
+  }
+  if (!mine && r.state !== 'open') btns += '<button class="btn f" data-act="reqact" data-arg="' + r.id + ':open" data-key="rq-re' + r.id + '">Riapri</button>';
+  return '<div class="result reqrow' + (r.state === 'open' ? '' : ' closed') + '">' +
+    (r.poster ? '<img src="' + esc(r.poster) + '" alt="" loading="lazy">' : '<span class="noimg"></span>') +
+    '<span><b>' + esc(r.title || 'Titolo') + '</b>' + (r.year ? ' (' + r.year + ')' : '') +
+    '<p>' + esc(who) + ' · <span class="rqst ' + r.state + '">' + REQ_STATE[r.state] + '</span>' +
+    (r.state === 'done' && mine && r.where ? ' su ' + esc(r.where.name) : '') + '</p>' +
+    (r.note ? '<p class="rqnote">«' + esc(r.note) + '»</p>' : '') +
+    '<span class="actions">' + btns + '</span></span></div>';
+}
+
+async function reqPage() {
+  if (!reqOn()) return '<div class="page"><div class="empty"><p>Le richieste agli amici si usano con il tuo account BunkerPlex.</p></div></div>';
+  var r = await cloud('GET', '/requests');
+  cache.reqFriends = r.friends || [];
+  var openIn = r.received.filter(function (x) { return x.state === 'open'; });
+  var ask = '<div class="panel"><h2>Chiedi un titolo</h2>' +
+    (cache.reqFriends.length
+      ? '<p>Non trovi un film o una serie? Cercalo e chiedi a un amico di aggiungerlo al suo server. Quando lo aggiunge ti arriva un avviso.</p>' +
+        '<div class="inline"><input class="field f" id="rq" data-key="rq-input" data-enter="reqsearch" autocomplete="off" placeholder="Titolo del film o della serie" value="' +
+        esc(cache.reqQuery || '') + '"><button class="btn primary f" data-act="reqsearch" data-key="rq-go">Cerca</button></div>' +
+        '<div id="rqres" style="margin-top:1rem"></div>'
+      : '<p>Per chiedere un titolo serve un amico con un server condiviso. Aggiungi gli amici da «Cosa guardi oggi?».</p>') +
+    '</div>';
+  var rec = r.received.length ? '<section class="section"><h2>Chieste a te' +
+    (openIn.length ? '<small>' + openIn.length + ' in attesa · si chiudono da sole quando aggiungi il titolo</small>' : '') + '</h2>' +
+    r.received.map(function (x) { return reqRow(x, false); }).join('') + '</section>' : '';
+  var sent = r.sent.length ? '<section class="section"><h2>Le tue richieste</h2>' +
+    r.sent.map(function (x) { return reqRow(x, true); }).join('') + '</section>' : '';
+  return {
+    html: '<div class="page reqs"><div class="toolbar"><h1>Richieste</h1></div>' + rec + ask + sent + '</div>',
+    mount: function () { if (cache.reqQuery && cache.reqFriends.length) { reqSearch(); cache.reqQuery = ''; } }
+  };
+}
+
+async function reqSearch() {
+  var input = document.getElementById('rq'), out = document.getElementById('rqres');
+  if (!input || !input.value.trim()) return;
+  out.innerHTML = '<p>Cerco…</p>';
+  try {
+    var res = (await cloud('GET', '/requests/search?q=' + encodeURIComponent(input.value.trim()))).results;
+    cache.reqFound = {};
+    out.innerHTML = res.length ? res.map(function (x) {
+      cache.reqFound[x.k] = x;
+      return '<button class="result f" data-act="reqpick" data-arg="' + x.k + '" data-key="rqr-' + x.k + '">' +
+        (x.poster ? '<img src="' + esc(x.poster) + '" alt="">' : '<span class="noimg"></span>') +
+        '<span><b>' + esc(x.title) + '</b>' + (x.year ? ' (' + x.year + ')' : '') + (x.kind === 'show' ? ' · Serie' : '') +
+        '<p>' + esc(x.overview) + '</p></span></button>';
+    }).join('') : '<p>Nessun risultato.</p>';
+  } catch (e) {
+    out.innerHTML = '<p>' + esc(e.message) + '</p>';
+  }
+}
+
+// Un titolo da chiedere ({k, title, year}): a quale amico, con un messaggio facoltativo
+async function reqAsk(t) {
+  var friends = cache.reqFriends;
+  if (!friends) {
+    try { friends = cache.reqFriends = (await cloud('GET', '/requests')).friends || []; } catch (e) { toast(e.message); return; }
+  }
+  if (!friends.length) { toast('Nessun amico con un server condiviso a cui chiederlo'); return; }
+  openPicker('A chi chiedi «' + t.title + '»?', friends.map(function (f) {
+    return { value: String(f.id), label: f.name + ' · ' + f.servers.join(', ') };
+  }), null, function (v) {
+    var f = friends.filter(function (x) { return String(x.id) === v; })[0];
+    if (!f) return;
+    nameBox('Un messaggio per ' + f.name + ' (se vuoi)', '', function (note) {
+      return cloud('POST', '/requests', { k: t.k, to: f.id, title: t.title, year: t.year, note: note }).then(function () {
+        toast('Chiesto a ' + f.name + ': ti avviso quando lo aggiunge');
+        if (location.hash !== '#/richieste') location.hash = '#/richieste';
+      });
+    }, { empty: true, max: 200, ok: 'Chiedi', placeholder: 'es. in italiano, se puoi' });
+  });
+}
+
+var reqActions = {
+  reqsearch: reqSearch,
+  reqpick: function (k) { var t = (cache.reqFound || {})[k]; if (t) reqAsk(t); },
+  reqask: function (key) { var i = cardData[key]; if (i) reqAsk({ k: i.k, title: i.title, year: i.year }); },
+  reqfind: function () {
+    var q = document.getElementById('q');
+    cache.reqQuery = q ? q.value : '';
+    location.hash = '#/richieste';
+  },
+  reqact: function (arg) {
+    var p = String(arg).split(':');
+    var go = function () {
+      cloud('POST', '/requests/' + p[0], { act: p[1] }).then(function () {
+        toast({ done: 'Fatto: gli arriva un avviso', no: 'Gli arriva un avviso', cancel: 'Richiesta tolta', open: 'Richiesta riaperta' }[p[1]]);
+        render();
+      }, function (e) { toast(e.message); });
+    };
+    if (p[1] === 'no') confirmBox('Dire che non puoi aggiungerlo?', 'Sì, non posso', go);
+    else go();
+  }
+};
+
 // ---------------------------------------------------------------- Saghe
 
 async function sagasPage() {
@@ -5791,7 +5912,8 @@ async function search() {
         }).map(function (e) { return e.x; });
         out.innerHTML = found.length
           ? gridHtml(found, 'search', focusMemory[location.hash]).replace(' data-autofocus', '')
-          : '<div class="empty"><p>Nessun risultato per «' + esc(input.value) + '».</p></div>';
+          : '<div class="empty"><p>Nessun risultato per «' + esc(input.value) + '».</p>' +
+            (reqOn() ? '<div class="actions"><button class="btn f" data-act="reqfind" data-key="reqfind">Chiedilo a un amico</button></div>' : '') + '</div>';
       }
       cache.searchRun = function (text) { input.value = text; run(); };
       // Si cerca quando si smette di scrivere per un attimo, non a ogni lettera:
@@ -5951,6 +6073,8 @@ function markMe() {
   // Le statistiche stanno nell'account: solo con il servizio account
   var ns = document.getElementById('navstats');
   if (ns) ns.hidden = !(CENTRAL && C.token);
+  var nr = document.getElementById('navreq');
+  if (nr) nr.hidden = !reqOn();
   var el = document.getElementById('navme');
   if (!el) return;
   var u = auth && auth.user;
@@ -11597,7 +11721,7 @@ var actions = {
     var st = modalState, f = document.getElementById('namebox');
     if (!st || !st.onName || !f) return;
     var v = f.value.replace(/\s+/g, ' ').trim();
-    if (!v) { toast('Scrivi un nome'); return; }
+    if (!v && !st.empty) { toast('Scrivi un nome'); return; }
     closeModal();
     Promise.resolve(st.onName(v)).then(function () { render(); }, function (e) { toast(e.message); });
   },
@@ -11631,10 +11755,12 @@ var actions = {
     var listId = String(key).split('-')[0].slice(1) || 'watch';
     openPicker('«' + i.title + '» non è su questo server', [
       { value: 'srv', label: 'Scegli un altro server' },
+      reqOn() ? { value: 'ask', label: 'Chiedilo a un amico' } : null,
       { value: 'rm', label: 'Togli dalla lista' },
       { value: 'no', label: 'Chiudi' }
-    ], 'srv', function (v) {
+    ].filter(Boolean), 'srv', function (v) {
       if (v === 'srv') location.hash = '#/server';
+      if (v === 'ask') reqAsk({ k: i.k, title: i.title, year: i.year });
       if (v === 'rm') listToggle(listId, i, false).then(function () { toast('Tolto dalla lista'); render(); }, function (e) { toast(e.message); });
     });
   },
@@ -12395,6 +12521,7 @@ var routes = [
   [/^#\/stasera$/, quizPage],
   [/^#\/sagas$/, sagasPage],
   [/^#\/mylist$/, myListPage],
+  [/^#\/richieste$/, reqPage],
   [/^#\/lista\/(watch|\d+)$/, listPage],
   [/^#\/saga\/(\d+)$/, sagaPage],
   [/^#\/settings$/, settings],
@@ -13876,6 +14003,7 @@ function pollActivity() {
 if (CENTRAL) Object.assign(actions, cActions(), cAuthActions());
 Object.assign(actions, secActions());
 Object.assign(actions, statsActions);
+Object.assign(actions, reqActions);
 // Dall'indirizzo pubblico del server (*.ts.net) in un browser: c'e' un solo BunkerPlex,
 // la PWA centrale, che si apre con questo server gia' scelto (Francesco 09/12). Le app
 // (Android, Samsung) restano dove sono; senza servizio account si resta qui.

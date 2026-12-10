@@ -374,3 +374,9 @@ CREATE INDEX IF NOT EXISTS lists_user ON lists(user_id, pid);
 CREATE TABLE IF NOT EXISTS list_items(list_id INTEGER NOT NULL, k TEXT NOT NULL, added REAL NOT NULL, PRIMARY KEY(list_id, k));
 -- Titolo, anno e locandina (TMDB) dei titoli nelle liste: si vedono da qualunque server
 CREATE TABLE IF NOT EXISTS titles(k TEXT PRIMARY KEY, title TEXT, year INTEGER, poster TEXT, t REAL NOT NULL);
+-- Richieste a un amico: un film o una serie (m<tmdb>/s<tmdb>) che non ha. state: open, done
+-- (aggiunto: anche da solo, quando compare nel catalogo condiviso di un suo server), no.
+CREATE TABLE IF NOT EXISTS requests(id INTEGER PRIMARY KEY, from_id INTEGER NOT NULL, to_id INTEGER NOT NULL,
+  k TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', state TEXT NOT NULL, sid TEXT, created REAL NOT NULL, t REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS requests_to ON requests(to_id, state);
+CREATE INDEX IF NOT EXISTS requests_from ON requests(from_id, state);
