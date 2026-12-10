@@ -328,3 +328,22 @@ CREATE TABLE IF NOT EXISTS backups(
 CREATE INDEX IF NOT EXISTS backups_owner ON backups(owner_id, t);
 CREATE TABLE IF NOT EXISTS backup_parts(
   backup_id INTEGER NOT NULL, n INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(backup_id, n));
+
+-- Statistiche di visione: secondi guardati per giorno e ora (all'ora italiana) e titolo.
+-- Le scrive il servizio dalle notizie «sta guardando» dei server; done = arrivato alla fine.
+CREATE TABLE IF NOT EXISTS watch_log(
+  user_id INTEGER NOT NULL,
+  day TEXT NOT NULL,                 -- AAAA-MM-GG
+  hour INTEGER NOT NULL,             -- 0-23
+  k TEXT NOT NULL,                   -- m<tmdb> film, e<tmdb serie>:<stagione>:<episodio>, t... senza TMDB
+  kind TEXT NOT NULL,                -- movie / episode
+  title TEXT,
+  show TEXT,
+  season INTEGER,
+  episode INTEGER,
+  genres TEXT,                       -- JSON ["Commedia", ...]
+  secs REAL NOT NULL DEFAULT 0,
+  done INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(user_id, day, hour, k)
+);
+CREATE INDEX IF NOT EXISTS watch_log_day ON watch_log(user_id, day);

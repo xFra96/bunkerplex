@@ -154,6 +154,12 @@ class NelServizio(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
 
+    def test_manda_id_tmdb_e_generi_per_le_statistiche(self):
+        gioca(5, dict(EPISODIO, tmdb=4607, genres=["Commedia", "Dramma"]), 100)
+        w = self.mandati[0][1]["now"][0]
+        self.assertEqual((w["tmdb"], w["genres"]), (4607, ["Commedia", "Dramma"]))
+        self.assertNotIn("id", w)
+
     def test_manda_quando_cambia_e_quando_smette(self):
         gioca(5, EPISODIO, 100)
         self.assertEqual(len(self.mandati), 1)

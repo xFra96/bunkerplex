@@ -3579,7 +3579,7 @@ async function loadLibs(force) {
 
 function markRail(h) {
   var active = '';
-  if (h === '#/home' || h === '#/search' || h === '#/mylist') active = h;
+  if (h === '#/home' || h === '#/search' || h === '#/mylist' || h === '#/stats') active = h;
   else if (h.indexOf('#/saga') === 0) active = '#/sagas';
   else if (h.indexOf('#/lib/') === 0) active = '#/lib/' + h.slice(6).split('?')[0];
   else if ((h.indexOf('#/item/') === 0 || h.indexOf('#/show/') === 0) && cache.navLib) active = '#/lib/' + cache.navLib;
@@ -5513,6 +5513,9 @@ function markMe() {
   document.body.classList.toggle('guest', !!(auth && auth.user && auth.user.guest));
   // Profilo bambini: niente impostazioni ne' raccolte nuove nel menu
   document.body.classList.toggle('kids', kidsNow());
+  // Le statistiche stanno nell'account: solo con il servizio account
+  var ns = document.getElementById('navstats');
+  if (ns) ns.hidden = !(CENTRAL && C.token);
   var el = document.getElementById('navme');
   if (!el) return;
   var u = auth && auth.user;
@@ -11649,7 +11652,146 @@ if (TVLOOK && clockEl) { tickClock(); setInterval(tickClock, 20000); }
 
 // ---------------------------------------------------------------- Pagine
 
+// ---------------------------------------------------------------- statistiche
+// Quanto e cosa guardi, e i tuoi amici: le tiene il servizio account (su qualsiasi
+// server si guardi). Gli amici le vedono solo se mostri loro cosa guardi.
+var STATS_PERIODS = [[7, '7 giorni'], [30, '30 giorni'], [365, 'Un anno'], [0, 'Da sempre']];
+var WEEKDAYS = ['Lun', 'Mar', 'Mer', 'Gio', 'Ven', 'Sab', 'Dom'];
+var MONTHS = ['gen', 'feb', 'mar', 'apr', 'mag', 'giu', 'lug', 'ago', 'set', 'ott', 'nov', 'dic'];
+if (!cache.stats) cache.stats = { days: 30, user: 0 };
+
+function statDur(s, long) {
+  s = Math.round(s || 0);
+  if (s < 60) return s ? 'meno di un minuto' : '0 min';
+  var m = Math.round(s / 60), h = Math.floor(m / 60);
+  if (!h) return m + ' min';
+  if (h >= 100 || !long && h >= 10) return h + ' h';
+  return h + ' h' + (m % 60 ? ' ' + (m % 60) + ' min' : '');
+}
+
+function statBars(list, labels, title, cls) {
+  var max = Math.max.apply(null, list.map(function (x) { return x.secs; }).concat([1]));
+  return '<div class="stchart ' + (cls || '') + '" role="img" aria-label="' + esc(title) + '">' + list.map(function (x, i) {
+    var h = x.secs ? Math.max(3, Math.round(x.secs / max * 100)) : 0;
+    return '<div class="stcol" title="' + esc(x.label + ': ' + statDur(x.secs, true)) + '"><div class="stbarbox"><i style="height:' + h + '%"></i></div>' +
+      '<small>' + (labels(i, x) || '&nbsp;') + '</small></div>';
+  }).join('') + '</div>';
+}
+
+function statList(list, unit) {
+  if (!list.length) return '<p class="kvnote">Ancora niente in questo periodo.</p>';
+  var max = Math.max.apply(null, list.map(function (x) { return x.secs; }).concat([1]));
+  return '<ol class="strank">' + list.map(function (x) {
+    return '<li><div class="stline"><b>' + esc(x.title || x.name) + '</b><span>' + statDur(x.secs) + (unit ? unit(x) : '') + '</span></div>' +
+      '<div class="sttrack"><i style="width:' + Math.max(2, Math.round(x.secs / max * 100)) + '%"></i></div></li>';
+  }).join('') + '</ol>';
+}
+
+function statSeries(st) {
+  var daily = st.days && st.days <= 31;
+  var list = st.series.map(function (p) {
+    var lab;
+    if (daily) {
+      var d = new Date(p.k + 'T12:00:00Z');
+      lab = WEEKDAYS[(d.getUTCDay() + 6) % 7] + ' ' + d.getUTCDate() + ' ' + MONTHS[d.getUTCMonth()];
+    } else lab = MONTHS[+p.k.slice(5, 7) - 1] + ' ' + p.k.slice(0, 4);
+    return { secs: p.secs, label: lab };
+  });
+  var every = list.length > 12 ? Math.ceil(list.length / 8) : 1;
+  return statBars(list, function (i, x) {
+    if ((list.length - 1 - i) % every) return '';
+    return daily ? x.label.split(' ').slice(1, 2).join(' ') + (list.length <= 7 ? ' ' + x.label.split(' ')[0] : '') : x.label.split(' ')[0];
+  }, 'Tempo guardato nel periodo', 'wide');
+}
+
+async function statsPage() {
+  if (!CENTRAL || !C.token) {
+    return '<div class="page"><div class="panel"><h1>Statistiche</h1><p>Le statistiche stanno nel tuo account BunkerPlex: aprile dall\'app o da ' +
+      'bunkerplex-account.bunkerplex.workers.dev dopo essere entrato.</p></div></div>';
+  }
+  var q = cache.stats;
+  var res;
+  try {
+    res = await Promise.all([cloud('GET', '/stats?days=' + q.days + (q.user ? '&user=' + q.user : '')),
+      cloud('GET', '/stats/friends?days=' + q.days).catch(function () { return { people: [] }; })]);
+  } catch (e) {
+    if (q.user) { q.user = 0; return statsPage(); }
+    return '<div class="page"><div class="panel"><h1>Statistiche</h1><p>' + esc(e.message) + '</p></div></div>';
+  }
+  var st = res[0], people = res[1].people || [];
+  var me = st.user.me;
+  var periods = STATS_PERIODS.map(function (p) {
+    var on = p[0] === st.days;
+    return '<button class="chip f' + (on ? ' on' : '') + '"' + (on ? ' aria-pressed="true"' : '') + ' data-act="stperiod" data-arg="' + p[0] +
+      '" data-key="st-p' + p[0] + '">' + p[1] + '</button>';
+  }).join('');
+  var head = '<div class="toolbar"><h1>' + (me ? 'Statistiche' : 'Statistiche di ' + esc(st.user.username)) + '</h1>' +
+    (me ? '' : '<button class="btn f" data-act="stuser" data-arg="0" data-key="st-me" style="margin-right:1rem">‹ Le tue</button>') +
+    '<div class="stperiods">' + periods + '</div></div>';
+  var tiles = [[statDur(st.total, true), 'guardati'], [st.movies, st.movies === 1 ? 'film finito' : 'film finiti'],
+    [st.episodes, st.episodes === 1 ? 'episodio finito' : 'episodi finiti'],
+    [st.active_days, st.active_days === 1 ? 'giorno davanti allo schermo' : 'giorni davanti allo schermo']];
+  var tileHtml = '<div class="sttiles">' + tiles.map(function (x) {
+    return '<div class="sttile"><b>' + esc(String(x[0])) + '</b><span>' + x[1] + '</span></div>';
+  }).join('') + '</div>';
+  var empty = !st.total;
+  var body;
+  if (empty) {
+    body = '<div class="panel"><p>' + (me ? 'Ancora niente da contare in questo periodo. Le statistiche si riempiono da sole mentre guardi film ' +
+      'e serie, su qualsiasi server e dispositivo.' : esc(st.user.username) + ' non ha guardato niente in questo periodo.') + '</p></div>';
+  } else {
+    var hours = st.hours.map(function (s, h) { return { secs: s, label: 'Dalle ' + h + ' alle ' + (h + 1) }; });
+    var wd = st.weekdays.map(function (s, i) { return { secs: s, label: WEEKDAYS[i] }; });
+    body = '<div class="panel stwide"><h2>Andamento</h2>' + statSeries(st) + '</div>' +
+      '<div class="stgrid">' +
+      '<div class="panel"><h2>Serie più guardate</h2>' + statList(st.shows, function (x) {
+        return x.episodes ? ' · ' + x.episodes + (x.episodes === 1 ? ' episodio' : ' episodi') : '';
+      }) + '</div>' +
+      '<div class="panel"><h2>Film</h2>' + statList(st.films, function (x) { return x.done ? ' · finito' : ''; }) + '</div>' +
+      '<div class="panel"><h2>Generi</h2>' + statList(st.genres, function (x) {
+        return ' · ' + Math.round(x.secs / Math.max(1, st.total) * 100) + '%';
+      }) + '</div>' +
+      '<div class="panel"><h2>Quando guardi</h2>' +
+        statBars(hours, function (h) { return h % 6 ? '' : h + ':00'; }, 'Ore del giorno', 'hours') +
+        statBars(wd, function (i, x) { return x.label; }, 'Giorni della settimana', 'week') + '</div>' +
+      '</div>';
+  }
+  var board = '';
+  if (me && people.length > 1) {
+    board = '<div class="panel stwide"><h2>Tu e i tuoi amici</h2><ol class="stboard">' + people.map(function (p, i) {
+      var right = p.shared ? '<b>' + statDur(p.secs) + '</b>' + (p.top ? '<small>soprattutto ' + esc(p.top) + '</small>' : '')
+        : '<small>non mostra cosa guarda</small>';
+      var inner = face(p.username) + '<span class="stwho">' + esc(p.username) + (p.me ? ' (tu)' : '') + '</span><span class="stval">' + right + '</span>';
+      return '<li>' + (p.shared && !p.me ? '<button class="stperson f" data-act="stuser" data-arg="' + p.id + '" data-key="st-u' + p.id + '">' + inner + '</button>'
+        : '<div class="stperson">' + inner + '</div>') + '</li>';
+    }).join('') + '</ol></div>';
+  }
+  var foot = '';
+  if (me) {
+    var w = st.watched || {};
+    foot = '<div class="panel stwide"><p>' + (st.since ? 'Le statistiche contano da ' + esc(new Date(st.since + 'T12:00:00Z').toLocaleDateString('it-IT',
+      { day: 'numeric', month: 'long', year: 'numeric' })) + '. ' : '') +
+      (w.movies || w.episodes ? 'Nel tuo account risultano visti in tutto ' + w.movies + ' film e ' + w.episodes + ' episodi. ' : '') +
+      (C.user && C.user.share_activity === false ? 'Gli amici non le vedono: hai spento «Mostra agli amici cosa stai guardando».'
+        : 'I tuoi amici le vedono, come vedono cosa stai guardando: lo cambi in Impostazioni → Amici.') + '</p>' +
+      '<div class="actions"><a class="btn f" href="#/settings/friends" data-key="st-share">Impostazioni → Amici</a>' +
+      (st.since ? '<button class="btn danger f" data-act="stclear" data-key="st-clear">Cancella le mie statistiche</button>' : '') + '</div></div>';
+  }
+  return '<div class="page wstats">' + head + tileHtml + body + board + foot + '</div>';
+}
+
+var statsActions = {
+  stperiod: function (arg) { cache.stats.days = +arg; render(); },
+  stuser: function (arg) { cache.stats.user = +arg || 0; render(); window.scrollTo(0, 0); },
+  stclear: function () {
+    confirmBox('Cancellare tutte le tue statistiche di visione? Visti e punti di ripresa restano.', 'Sì, cancella', function () {
+      cloud('DELETE', '/stats').then(function () { toast('Statistiche cancellate'); render(); }, function (e) { toast(e.message); });
+    });
+  }
+};
+
 var routes = [
+  [/^#\/stats$/, statsPage],
   [/^#\/home$/, home],
   [/^#\/lib\/(\d+)(?:\?.*)?$/, libraryPage],
   [/^#\/show\/(\d+)(?:\?.*)?$/, show],
@@ -13138,6 +13280,7 @@ function pollActivity() {
 
 if (CENTRAL) Object.assign(actions, cActions(), cAuthActions());
 Object.assign(actions, secActions());
+Object.assign(actions, statsActions);
 // Dall'indirizzo pubblico del server (*.ts.net) in un browser: c'e' un solo BunkerPlex,
 // la PWA centrale, che si apre con questo server gia' scelto (Francesco 09/12). Le app
 // (Android, Samsung) restano dove sono; senza servizio account si resta qui.
