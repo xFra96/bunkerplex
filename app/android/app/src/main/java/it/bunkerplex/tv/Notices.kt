@@ -214,7 +214,7 @@ object Notices {
         )
         val note = NotificationCompat.Builder(c, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_bp)
-            .setColor(0xFF1A7F45.toInt())
+            .setColor(0xFFFF6B4A.toInt())
             .setContentTitle(title.ifEmpty { "BunkerPlex" })
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))

@@ -110,7 +110,7 @@ object AppUpdates {
         val body = "È uscita la versione$name dell'app per telefono e tablet. Tocca per aggiornarla."
         val note = NotificationCompat.Builder(c, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_bp)
-            .setColor(0xFF1A7F45.toInt())
+            .setColor(0xFFFF6B4A.toInt())
             .setContentTitle("App Android BunkerPlex: aggiornamento disponibile")
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))

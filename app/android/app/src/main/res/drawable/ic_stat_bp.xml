@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Icona piccola delle notifiche (Android la mostra in bianco): il triangolo di BunkerPlex -->
+<!-- Icona piccola delle notifiche (Android la mostra in bianco): le quattro tessere di BunkerPlex, il play nell'ultima -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
@@ -7,5 +7,6 @@
     android:viewportHeight="24">
     <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M8,5.5L19,12L8,18.5Z" />
+        android:fillType="evenOdd"
+        android:pathData="M4.5,2H8.5A2.5,2.5 0 0,1 11,4.5V8.5A2.5,2.5 0 0,1 8.5,11H4.5A2.5,2.5 0 0,1 2,8.5V4.5A2.5,2.5 0 0,1 4.5,2Z M17.5,2A4.5,4.5 0 1,1 17.5,11A4.5,4.5 0 1,1 17.5,2Z M4.5,13H8.5A2.5,2.5 0 0,1 11,15.5V19.5A2.5,2.5 0 0,1 8.5,22H4.5A2.5,2.5 0 0,1 2,19.5V15.5A2.5,2.5 0 0,1 4.5,13Z M15.5,13H19.5A2.5,2.5 0 0,1 22,15.5V19.5A2.5,2.5 0 0,1 19.5,22H15.5A2.5,2.5 0 0,1 13,19.5V15.5A2.5,2.5 0 0,1 15.5,13Z M16.2,15.3V19.7L19.8,17.5Z" />
 </vector>

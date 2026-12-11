@@ -162,7 +162,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         web = WebView(this)
-        web.setBackgroundColor(Color.parseColor("#060A07"))
+        web.setBackgroundColor(Color.parseColor("#0B0A0E"))
         web.isFocusable = true
         web.isFocusableInTouchMode = true
         bio = BioLock(this, prefs, !isTelevision) { st -> js("window.fpBio&&fpBio('$st')") }

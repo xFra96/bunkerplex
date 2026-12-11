@@ -3119,7 +3119,7 @@ def migrate_catalog():
 NO_DATA_PAGE = """<!doctype html><html lang="it"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>BunkerPlex</title>
 <body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
-background:#060a07;color:#f2f5f2;font-family:system-ui,sans-serif;text-align:center">
+background:#0b0a0e;color:#f6f2ff;font-family:system-ui,sans-serif;text-align:center">
 <div style="max-width:34rem;padding:2rem"><h1 style="color:#4cbf7f">Catalogo non raggiungibile</h1>
 <p style="font-size:1.2rem;line-height:1.6">%s</p>
 <p style="color:#9a9aa8">La tua libreria non è persa: è sul disco. Questa pagina si riaggiorna da sola.</p></div>
@@ -5019,8 +5019,8 @@ def qr_svg(url):
         import io
         import segno
         buf = io.BytesIO()
-        segno.make(url, error="m").save(buf, kind="svg", scale=1, border=2, dark="#060a07",
-                                        light="#f2f5f2", xmldecl=False, omitsize=True, nl=False)
+        segno.make(url, error="m").save(buf, kind="svg", scale=1, border=2, dark="#0b0a0e",
+                                        light="#f6f2ff", xmldecl=False, omitsize=True, nl=False)
         return buf.getvalue().decode("utf-8")
     except Exception as ex:          # pacchetto non ancora installato (immagine vecchia)
         print("QR non disponibile:", repr(ex), flush=True)
@@ -13322,8 +13322,8 @@ def apk_link(request: Request):
         import io
         import segno
         buf = io.BytesIO()
-        segno.make(url, error="m").save(buf, kind="svg", scale=1, border=2, dark="#060a07",
-                                        light="#f2f5f2", xmldecl=False, omitsize=True, nl=False)
+        segno.make(url, error="m").save(buf, kind="svg", scale=1, border=2, dark="#0b0a0e",
+                                        light="#f6f2ff", xmldecl=False, omitsize=True, nl=False)
         svg = buf.getvalue().decode("utf-8")
     except Exception as ex:          # pacchetto non ancora installato (immagine vecchia)
         print("QR non disponibile:", repr(ex), flush=True)
