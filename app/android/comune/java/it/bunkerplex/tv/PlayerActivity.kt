@@ -12,6 +12,9 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
 import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.os.Build
@@ -61,6 +64,7 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
@@ -113,6 +117,11 @@ class PlayerActivity : AppCompatActivity() {
     private var abrOff = false         // non e' andata: per questa visione il percorso di sempre
     private val abrTok = java.util.UUID.randomUUID().toString().replace("-", "").take(16) + "-1"
     private var abrHeight = 0
+    // Riquadro della qualita' (sempre automatica): ultimo testo mostrato e quando e' partito il video
+    private var qualityShown = ""
+    private var qualityRes = ""
+    private var qualityAt = 0L
+    private var openedAt = 0L
     // Online, file che la TV legge e linea che lo regge: l'originale, senza conversione.
     // Si misura una volta per titolo; alla seconda pausa in un minuto si passa all'adattiva.
     private var origMode = false
@@ -802,13 +811,14 @@ class PlayerActivity : AppCompatActivity() {
         subRow.orientation = LinearLayout.HORIZONTAL
         subRow.gravity = Gravity.CENTER_VERTICAL
         subRow.addView(episodeView, LinearLayout.LayoutParams(-2, -2, 1f))
+        // Capsula verde come nella web app: puntino, risoluzione, HDR in giallo, velocita'
         qualityView = label(13f, true)
-        qualityView.setTextColor(Color.rgb(205, 209, 218))
+        qualityView.setTextColor(Color.WHITE)
         qualityView.setShadowLayer(0f, 0f, 0f, 0)
-        qualityView.setPadding(dp(7), dp(1), dp(7), dp(1))
+        qualityView.setPadding(dp(10), dp(2), dp(11), dp(2))
         qualityView.background = GradientDrawable().apply {
-            setStroke(dp(1), Color.rgb(205, 209, 218))
-            cornerRadius = dp(4).toFloat()
+            setColor(Color.argb(34, 47, 227, 154))
+            cornerRadius = dp(99).toFloat()
         }
         subRow.addView(qualityView, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(10) })
         controls.addView(subRow, LinearLayout.LayoutParams(-2, -2))
@@ -1088,13 +1098,13 @@ class PlayerActivity : AppCompatActivity() {
         titleView.text = title
         episodeView.text = subtitle
         episodeView.visibility = if (subtitle.isBlank()) View.GONE else View.VISIBLE
-        val quality = if (useAbr) "Auto" else if (origMode) "Originale" + d.optString("quality").let { if (it.isBlank()) "" else " · $it" }
-            else d.optString("quality")
         abrHeight = 0
-        qualityView.text = quality
-        qualityView.visibility = if (quality.isBlank()) View.GONE else View.VISIBLE
+        qualityShown = ""
+        qualityRes = ""
+        openedAt = SystemClock.elapsedRealtime()
+        showQuality(d.optString("quality"))
         (qualityView.layoutParams as LinearLayout.LayoutParams).marginStart = if (subtitle.isBlank()) 0 else dp(10)
-        subRow.visibility = if (subtitle.isBlank() && quality.isBlank()) View.GONE else View.VISIBLE
+        subRow.visibility = if (subtitle.isBlank() && qualityView.visibility != View.VISIBLE) View.GONE else View.VISIBLE
         buildRow()
 
         val uri: String
@@ -1213,7 +1223,6 @@ class PlayerActivity : AppCompatActivity() {
                     origStalls.clear()
                     origOff = true
                     origMode = false
-                    showOsd("Connessione più lenta: qualità automatica", 4000)
                     open(data, realPosition(), false)
                 }
             }
@@ -1287,18 +1296,14 @@ class PlayerActivity : AppCompatActivity() {
             }
         }
 
-        // Qualita' automatica: accanto al titolo quella che arriva adesso, e un avviso quando cambia
+        // Qualita' automatica: accanto al titolo quella che arriva adesso (vedi showQuality)
         override fun onVideoSizeChanged(videoSize: VideoSize) {
-            if (!abrMode || videoSize.height <= 0) return
+            if (videoSize.height <= 0) return
+            showQuality()
+            if (qualityView.visibility == View.VISIBLE) subRow.visibility = View.VISIBLE
+            if (!abrMode) return
             val cls = maxOf(videoSize.height, videoSize.width * 9 / 16)       // 1920x800 e' un 1080p
-            val h = listOf(480, 720, 1080).minByOrNull { kotlin.math.abs(it - cls) } ?: cls
-            if (h == abrHeight) return
-            val before = abrHeight
-            abrHeight = h
-            qualityView.text = "Auto · ${h}p"
-            qualityView.visibility = View.VISIBLE
-            subRow.visibility = View.VISIBLE
-            if (before > 0) showOsd(if (h > before) "Qualità ${h}p: la connessione regge di più" else "Qualità ${h}p: connessione più lenta, niente pause", 2500)
+            abrHeight = listOf(480, 720, 1080).minByOrNull { kotlin.math.abs(it - cls) } ?: cls
         }
 
         override fun onTracksChanged(tracks: Tracks) {
@@ -1609,6 +1614,7 @@ class PlayerActivity : AppCompatActivity() {
         val posMs = realPosition()
         val pos = posMs / 1000.0
         if (shown) {
+            if (now - qualityAt > 1000) showQuality()
             bar.invalidate()
             val d = durationMs()
             remainView.text = if (d > 0) format(posMs) + " / \u2212" + format((d - posMs).coerceAtLeast(0)) else format(posMs)
@@ -2512,6 +2518,48 @@ class PlayerActivity : AppCompatActivity() {
         AlertDialog.Builder(this).setTitle("Opzioni")
             .setItems(items.map { it.first }.toTypedArray()) { _, i -> items[i].second() }
             .show()
+    }
+
+    // La qualita' accanto al titolo, sempre automatica: la risoluzione che arriva adesso,
+    // HDR se il video arriva HDR allo schermo e la velocita' stimata dal lettore (dopo
+    // qualche secondo di video: prima e' solo una stima a caso). Quando la risoluzione
+    // cambia la capsula pulsa un attimo, senza scritte sopra il film.
+    private fun showQuality(fallback: String = "") {
+        qualityAt = SystemClock.elapsedRealtime()
+        val f = player?.videoFormat
+        val res = if (f != null && f.height > 0) {
+            val cls = maxOf(f.height, f.width * 9 / 16)
+            when (listOf(480, 720, 1080, 2160).minByOrNull { kotlin.math.abs(it - cls) }) {
+                2160 -> "4K"; 1080 -> "1080p"; 720 -> "720p"; else -> "480p"
+            }
+        } else fallback.ifBlank { data.optString("quality") }
+        val hdr = f?.colorInfo?.colorTransfer.let { it == C.COLOR_TRANSFER_ST2084 || it == C.COLOR_TRANSFER_HLG }
+        val bps = if (qualityAt - openedAt > 5000 && (player?.totalBufferedDuration ?: 0L) > 0)
+            DefaultBandwidthMeter.getSingletonInstance(this).bitrateEstimate else 0L
+        val mb = bps / 1e6
+        val bw = if (mb >= 1) String.format(Locale.ITALY, if (mb < 10) "%.1f" else "%.0f", mb) + " Mbit/s" else ""
+        val key = "$res|$hdr|$bw"
+        if (key == qualityShown) return
+        qualityShown = key
+        if (res.isBlank() && bw.isBlank()) { qualityView.visibility = View.GONE; return }
+        val t = SpannableStringBuilder()
+        fun add(text: String, color: Int) {
+            val a = t.length
+            t.append(text)
+            t.setSpan(ForegroundColorSpan(color), a, t.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        add("\u25CF  ", Color.rgb(47, 227, 154))
+        add(res, Color.WHITE)
+        if (hdr) add("  HDR", Color.rgb(255, 209, 102))
+        if (bw.isNotBlank()) { add("   \u2193 ", Color.rgb(47, 227, 154)); add(bw, Color.rgb(207, 224, 214)) }
+        qualityView.text = t
+        qualityView.visibility = View.VISIBLE
+        if (qualityRes.isNotBlank() && res.isNotBlank() && res != qualityRes) {
+            qualityView.animate().cancel()
+            qualityView.scaleX = 1.12f; qualityView.scaleY = 1.12f
+            qualityView.animate().scaleX(1f).scaleY(1f).setDuration(600).start()
+        }
+        if (res.isNotBlank()) qualityRes = res
     }
 
     private fun showInfo() {
