@@ -148,7 +148,7 @@ class BioLock(
         val box = LinearLayout(act).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setBackgroundColor(Color.parseColor("#0B0A0E"))
+            setBackgroundColor(Color.parseColor("#06100b"))
             isClickable = true          // niente tocchi alla pagina sotto
             isFocusable = true
         }

@@ -539,7 +539,7 @@ function gStatusShow(g) {
 // 2) quale server guardare (questo, i tuoi altri PC, quelli degli amici),
 // 3) «Chi guarda?» se l'account ha piu' profili.
 
-var LOGO = '<svg viewBox="0 0 64 64" aria-hidden="true"><rect x="6" y="6" width="24" height="24" rx="7" fill="#ff6b4a"/><rect x="34" y="6" width="24" height="24" rx="12" fill="#b88cff"/><rect x="6" y="34" width="24" height="24" rx="7" fill="#7fd1c7"/><rect x="34" y="34" width="24" height="24" rx="7" fill="#ffd166"/><path d="M41.5 39.5v13l10.5-6.5z" fill="#0b0a0e"/></svg>';
+var LOGO = '<svg viewBox="0 0 64 64" aria-hidden="true"><rect x="6" y="6" width="24" height="24" rx="7" fill="#2fe39a"/><rect x="34" y="6" width="24" height="24" rx="12" fill="#b88cff"/><rect x="6" y="34" width="24" height="24" rx="7" fill="#5cc8ff"/><rect x="34" y="34" width="24" height="24" rx="7" fill="#ffd166"/><path d="M41.5 39.5v13l10.5-6.5z" fill="#06100b"/></svg>';
 var GOOGLE_G = '<svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>';
 var SRV_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>';
 var FRIEND_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-3.6 3.2-5.5 6.5-5.5s5.9 1.9 6.5 5.5"/><circle cx="17" cy="9" r="2.6"/><path d="M16.5 14.6c2.6.2 4.4 1.9 5 4.9"/></svg>';
@@ -2704,7 +2704,7 @@ function qrSvgRows(rows) {
     for (var x = 0; x < row.length; x++) if (row.charAt(x) === '1') d += 'M' + (x + 2) + ' ' + (y + 2) + 'h1v1h-1z';
   });
   return '<svg viewBox="0 0 ' + n + ' ' + n + '" shape-rendering="crispEdges" aria-hidden="true"><rect width="' + n + '" height="' + n +
-    '" fill="#f6f2ff"/><path d="' + d + '" fill="#0b0a0e"/></svg>';
+    '" fill="#effaf4"/><path d="' + d + '" fill="#06100b"/></svg>';
 }
 
 // Lo stato del pannello: dati dal servizio e il passo in corso

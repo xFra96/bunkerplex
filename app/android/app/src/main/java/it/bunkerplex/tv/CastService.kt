@@ -81,7 +81,7 @@ class CastService : Service() {
             )
             return NotificationCompat.Builder(c, CHANNEL)
                 .setSmallIcon(R.drawable.ic_stat_bp)
-                .setColor(0xFFFF6B4A.toInt())
+                .setColor(0xFF2FE39A.toInt())
                 .setContentTitle(o.optString("title").ifEmpty { "Trasmetti su $tv" })
                 .setContentText(text)
                 .setSubText("Trasmetti")
