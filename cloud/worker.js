@@ -3113,21 +3113,21 @@ function esc(s) {
 function page(title, inner, status = 200) {
   const html = '<!doctype html><html lang="it"><head><meta charset="utf-8">' +
     '<meta name="viewport" content="width=device-width,initial-scale=1"><title>' + esc(title) + ' · BunkerPlex</title>' +
-    '<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#060a07;' +
-    'color:#f2f5f2;font:16px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}main{max-width:26rem;padding:2rem 1.2rem}' +
-    'h1{font-size:1.5rem;margin:0 0 .8rem}p{color:#c9d3cc}b{color:#f2f5f2}.code{font:700 1.8rem/1 ui-monospace,monospace;letter-spacing:.15em;margin:1rem 0}' +
+    '<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0b0a0e;' +
+    'color:#f6f2ff;font:16px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}main{max-width:26rem;padding:2rem 1.2rem}' +
+    'h1{font-size:1.5rem;margin:0 0 .8rem}p{color:#c9d3cc}b{color:#f6f2ff}.code{font:700 1.8rem/1 ui-monospace,monospace;letter-spacing:.15em;margin:1rem 0}' +
     'input{box-sizing:border-box;width:100%;font:700 1.4rem ui-monospace,monospace;letter-spacing:.12em;text-transform:uppercase;' +
-    'padding:.7rem;border-radius:.5rem;border:1px solid #2c3a30;background:#0e1510;color:#f2f5f2;margin:.4rem 0 1rem}' +
+    'padding:.7rem;border-radius:.5rem;border:1px solid #2c3a30;background:#0e1510;color:#f6f2ff;margin:.4rem 0 1rem}' +
     '.btn{display:inline-block;border:0;border-radius:.5rem;padding:.8rem 1.3rem;font:600 1rem system-ui,sans-serif;' +
-    'background:#1a7f45;color:#fff;text-decoration:none;cursor:pointer}.err{color:#ff8f80}small{color:#9fada3}' +
-    '.btn.ghost{background:transparent;border:1px solid #2c3a30;color:#f2f5f2}' +
+    'background:#ff6b4a;color:#0b0a0e;text-decoration:none;cursor:pointer}.err{color:#ff8f80}small{color:#b3adc2}' +
+    '.btn.ghost{background:transparent;border:1px solid #2c3a30;color:#f6f2ff}' +
     '.gbtn{display:flex;align-items:center;justify-content:center;gap:.7rem;width:100%;box-sizing:border-box;border:1px solid #dadce0;' +
     'border-radius:.5rem;padding:.8rem 1.2rem;background:#fff;color:#1f1f1f;font:600 1rem system-ui,sans-serif;cursor:pointer;margin:.4rem 0 1rem}' +
     '.gbtn:hover{background:#f1f3f4}.gbtn svg{width:1.25rem;height:1.25rem}' +
     '.brand{display:flex;align-items:center;gap:.55rem;margin-bottom:1.6rem;font:700 1.1rem system-ui,sans-serif}' +
-    '.brand i{width:1.6rem;height:1.6rem;border-radius:.4rem;background:#1a7f45;display:inline-flex;align-items:center;justify-content:center}' +
-    '.brand i:after{content:"";border-left:.55rem solid #fff;border-top:.35rem solid transparent;border-bottom:.35rem solid transparent;margin-left:.15rem}' +
-    '.ok{width:3rem;height:3rem;border-radius:50%;background:#1a7f45;color:#fff;font:700 1.5rem/3rem system-ui;text-align:center;margin-bottom:1rem}' +
+    '.brand i{width:1.6rem;height:1.6rem;border-radius:.4rem;background:#ff6b4a;display:inline-flex;align-items:center;justify-content:center}' +
+    '.brand i:after{content:"";border-left:.55rem solid #0b0a0e;border-top:.35rem solid transparent;border-bottom:.35rem solid transparent;margin-left:.15rem}' +
+    '.ok{width:3rem;height:3rem;border-radius:50%;background:#ff6b4a;color:#0b0a0e;font:700 1.5rem/3rem system-ui;text-align:center;margin-bottom:1rem}' +
     'button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid #7fd6a0;outline-offset:2px}</style></head>' +
     '<body><main><div class="brand"><i></i><span>BunkerPlex</span></div>' + inner + '</main></body></html>';
   return new Response(html, { status, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store',
@@ -3203,7 +3203,7 @@ function mailPage(preview, inner) {
     '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#eef1ef"><tr><td align="center" style="padding:40px 16px">' +
     '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:480px">' +
     '<tr><td style="padding:0 4px 18px;font:700 20px/1 ' + font + ';letter-spacing:-.3px;color:#0f1a13">' +
-    '<span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:#1a7f45;margin-right:8px;vertical-align:1px"></span>BunkerPlex</td></tr>' +
+    '<span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:#ff6b4a;margin-right:8px;vertical-align:1px"></span>BunkerPlex</td></tr>' +
     '<tr><td style="background:#ffffff;border-radius:14px;border:1px solid #e1e6e2;padding:36px 32px;font:16px/1.55 ' + font + ';color:#1d2420">' +
     inner + '</td></tr>' +
     '<tr><td style="padding:20px 4px 0;font:13px/1.5 ' + font + ';color:#7d8882">' +
@@ -3218,8 +3218,8 @@ function mailLink(origin, page, params) {
 
 function mailButton(href, label) {
   return '<table role="presentation" cellpadding="0" cellspacing="0" style="margin:24px 0 0"><tr>' +
-    '<td style="border-radius:10px;background:#1a7f45"><a href="' + esc(href) + '" style="display:inline-block;padding:13px 22px;' +
-    'font:700 15px/1 -apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,Helvetica,Arial,sans-serif;color:#ffffff;text-decoration:none;border-radius:10px">' +
+    '<td style="border-radius:10px;background:#ff6b4a"><a href="' + esc(href) + '" style="display:inline-block;padding:13px 22px;' +
+    'font:700 15px/1 -apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,Helvetica,Arial,sans-serif;color:#0b0a0e;text-decoration:none;border-radius:10px">' +
     esc(label) + '</a></td></tr></table>';
 }
 
@@ -4197,15 +4197,15 @@ function avvisiPage(token, dev, keys) {
   const cfg = JSON.stringify({ base, key: keys.pub, open: dev.open_url || '' }).replace(/</g, '\\u003c');
   const html = '<!doctype html><html lang="it"><head><meta charset="utf-8">' +
     '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">' +
-    '<meta name="theme-color" content="#060a07"><title>BunkerPlex Avvisi</title>' +
+    '<meta name="theme-color" content="#0b0a0e"><title>BunkerPlex Avvisi</title>' +
     '<link rel="manifest" href="' + base + '/manifest.json"><link rel="apple-touch-icon" href="/avvisi/icon.png">' +
     '<meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="BP Avvisi">' +
     '<meta name="apple-mobile-web-app-status-bar-style" content="black">' +
-    '<style>body{margin:0;background:#060a07;color:#f2f5f2;font:16px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}' +
+    '<style>body{margin:0;background:#0b0a0e;color:#f6f2ff;font:16px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}' +
     'main{max-width:34rem;margin:0 auto;padding:calc(env(safe-area-inset-top) + 1.2rem) 1rem 2rem}h1{font-size:1.4rem;margin:0 0 .3rem}' +
     'h1 b{color:#38c172}p{color:#c9d3cc;margin:.4rem 0}.box{background:#0e1510;border:1px solid #1f2b23;border-radius:.8rem;padding:1rem;margin:1rem 0}' +
-    '.btn{display:inline-block;border:0;border-radius:.6rem;padding:.75rem 1.2rem;font:600 1rem system-ui,sans-serif;background:#1a7f45;' +
-    'color:#fff;text-decoration:none;cursor:pointer;margin:.3rem .4rem .3rem 0}.btn.alt{background:#1f2b23}' +
+    '.btn{display:inline-block;border:0;border-radius:.6rem;padding:.75rem 1.2rem;font:600 1rem system-ui,sans-serif;background:#ff6b4a;' +
+    'color:#0b0a0e;text-decoration:none;cursor:pointer;margin:.3rem .4rem .3rem 0}.btn.alt{background:#24212c}' +
     'ol{padding-left:1.2rem;color:#c9d3cc}.n{padding:.7rem 0;border-top:1px solid #1f2b23}.n:first-child{border:0}' +
     '.n b{display:block}.n.new b:before{content:"● ";color:#38c172}.n small{color:#8b9a90}.err{color:#ff8f80}.ok{color:#38c172}</style></head><body><main>' +
     '<h1><b>BunkerPlex</b> Avvisi</h1><p>Le notifiche di BunkerPlex su questo dispositivo.</p>' +
@@ -4299,7 +4299,7 @@ async function noticeDeviceCall(request, env, url, m, method) {
   if (m[2] === '/manifest.json' && method === 'GET') {
     return new Response(JSON.stringify({
       name: 'BunkerPlex Avvisi', short_name: 'BP Avvisi', start_url: base, scope: '/avvisi/', id: base, display: 'standalone',
-      background_color: '#060a07', theme_color: '#060a07',
+      background_color: '#0b0a0e', theme_color: '#0b0a0e',
       icons: [{ src: '/avvisi/icon.png', sizes: '180x180', type: 'image/png', purpose: 'any' }]
     }), { headers: { 'Content-Type': 'application/manifest+json', 'Cache-Control': 'no-store' } });
   }
@@ -4432,7 +4432,7 @@ async function noticeAccountRoutes(request, env, url, path, method, user) {
 // collegamento diretto al server). GET / con Accept: application/json resta lo
 // stato del servizio (lo chiedono i server e le app).
 
-const PWA_FILES = /^\/(app\.js|style\.css|sw\.js|manifest\.json|icons\/[A-Za-z0-9._-]+|vendor\/[A-Za-z0-9._-]+\.js)$/;
+const PWA_FILES = /^\/(app\.js|style\.css|sw\.js|manifest\.json|icons\/[A-Za-z0-9._-]+|vendor\/[A-Za-z0-9._-]+\.(js|woff2))$/;
 
 async function pwaAsset(request, env, path) {
   if (!env.ASSETS) return null;
@@ -4443,7 +4443,13 @@ async function pwaAsset(request, env, path) {
     const html = (await res.text()).replace('<head>', '<head>\n<meta name="bp-central" content="1">');
     return new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' } });
   }
-  return PWA_FILES.test(path) || path === '/index.html' ? env.ASSETS.fetch(request) : null;
+  if (!PWA_FILES.test(path) && path !== '/index.html') return null;
+  const res = await env.ASSETS.fetch(request);
+  // Il carattere lo chiedono anche pagine di altre origini (l'app Samsung, file://): i font vogliono il CORS
+  if (!path.endsWith('.woff2')) return res;
+  const out = new Response(res.body, res);
+  out.headers.set('Access-Control-Allow-Origin', '*');
+  return out;
 }
 
 async function route(request, env) {

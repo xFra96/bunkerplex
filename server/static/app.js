@@ -124,6 +124,8 @@ var stageMap = null;                 // Home: scheda -> dati per l'anteprima gra
 var stageKey = '';
 var stageTimer = 0;
 var stageFlip = false;
+var stageFeat = [];                  // Home: i titoli in primo piano a rotazione
+var stageRot = 0;
 var lastAutoRefresh = Date.now();
 var cardData = {};                   // scheda -> dati del titolo (per il menu delle azioni)
 var okRelease = false;               // OK appena rilasciato dopo una pressione lunga
@@ -537,7 +539,7 @@ function gStatusShow(g) {
 // 2) quale server guardare (questo, i tuoi altri PC, quelli degli amici),
 // 3) «Chi guarda?» se l'account ha piu' profili.
 
-var LOGO = '<svg viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="#1a7f45"/><path d="M25 18l22 14-22 14z" fill="#ffffff"/></svg>';
+var LOGO = '<svg viewBox="0 0 64 64" aria-hidden="true"><rect x="6" y="6" width="24" height="24" rx="7" fill="#ff6b4a"/><rect x="34" y="6" width="24" height="24" rx="12" fill="#b88cff"/><rect x="6" y="34" width="24" height="24" rx="7" fill="#7fd1c7"/><rect x="34" y="34" width="24" height="24" rx="7" fill="#ffd166"/><path d="M41.5 39.5v13l10.5-6.5z" fill="#0b0a0e"/></svg>';
 var GOOGLE_G = '<svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>';
 var SRV_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>';
 var FRIEND_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-3.6 3.2-5.5 6.5-5.5s5.9 1.9 6.5 5.5"/><circle cx="17" cy="9" r="2.6"/><path d="M16.5 14.6c2.6.2 4.4 1.9 5 4.9"/></svg>';
@@ -2702,7 +2704,7 @@ function qrSvgRows(rows) {
     for (var x = 0; x < row.length; x++) if (row.charAt(x) === '1') d += 'M' + (x + 2) + ' ' + (y + 2) + 'h1v1h-1z';
   });
   return '<svg viewBox="0 0 ' + n + ' ' + n + '" shape-rendering="crispEdges" aria-hidden="true"><rect width="' + n + '" height="' + n +
-    '" fill="#f2f5f2"/><path d="' + d + '" fill="#060a07"/></svg>';
+    '" fill="#f6f2ff"/><path d="' + d + '" fill="#0b0a0e"/></svg>';
 }
 
 // Lo stato del pannello: dati dal servizio e il passo in corso
@@ -3842,13 +3844,35 @@ async function home() {
   if (want) parts.forEach(function (html, n) { if (html.indexOf('data-key="' + want + '"') >= 0) first = Math.max(first, n + 1); });
   var later = parts.slice(first).join('');
 
+  // In primo piano (a rotazione finche' il fuoco sta sui pulsanti grandi): quello da
+  // riprendere, poi i prossimi episodi, poi le novita'
+  var feat = Object.keys(map).filter(function (k) { return /^(cont|next)-/.test(k); });
+  if (feat.length < 3) feat = feat.concat(Object.keys(map).filter(function (k) { return /^lib/.test(k) && map[k].x.backdrop; }).slice(0, 5 - feat.length));
+  feat = feat.slice(0, 5);
+
   return {
-    html: '<div class="home"><div class="stage" id="stage"><div class="bg"></div><div class="bg"></div>' +
-      '<div class="shade"></div><div class="info"></div></div><div class="rows" id="rows" data-later="' + later.length + ':' + hue(later) + '">' +
+    html: '<div class="home"><div class="amb" id="amb" aria-hidden="true"><i></i><i></i></div>' +
+      '<div class="stage" id="stage"><div class="htile"><div class="bg"></div><div class="bg"></div>' +
+      '<div class="shade"></div><div class="info"></div>' +
+      '<div class="hacts"><button class="btn primary f" data-act="stageplay" data-key="stage-play">' + IC.play + '<span>Guarda</span></button>' +
+      '<button class="btn f" data-act="stageinfo" data-key="stage-info">Scheda</button></div>' +
+      (feat.length > 1 ? '<div class="dots" id="sdots">' + feat.map(function () { return '<i></i>'; }).join('') + '</div>' : '') +
+      '</div>' + homeTiles(d) + '</div><div class="rows" id="rows" data-later="' + later.length + ':' + hue(later) + '">' +
       parts.slice(0, first).join('') + '</div></div>',
     mount: function () {
       stageMap = map;
       stageKey = '';
+      stageFeat = feat;
+      clearInterval(stageRot);
+      stageRot = setInterval(function () {
+        if (stageMap !== map) { clearInterval(stageRot); return; }
+        var a = document.activeElement;
+        // gira solo se si sta guardando l'anteprima (fuoco sui suoi pulsanti, o da nessuna parte)
+        if (a && a !== document.body && !(a.closest && a.closest('#stage .hacts'))) return;
+        if (feat.length < 2 || document.hidden) return;
+        var at = feat.indexOf(stageKey);
+        setStage(feat[(at + 1) % feat.length]);
+      }, 9000);
       var box = document.getElementById('rows');
       if (later) {
         requestAnimationFrame(function () {
@@ -3943,6 +3967,72 @@ function recCard(x, at, prefix, who) {
     '<div class="cap"><b>' + esc(x.title) + '</b><small>' + [x.year || '', esc(who)].filter(Boolean).join(' · ') + '</small></div></button>';
 }
 
+// Riquadri colorati accanto all'anteprima: scorciatoie del Mosaico (solo quelle che il menu ha)
+function homeTiles(d) {
+  var mine = (d.mylist || []).length;
+  var tiles = [
+    ['#/stasera', 'lilac', 'Cosa guardo?', '4 domande,<br>1 titolo per te'],
+    ['#/mylist', 'mint', 'Da vedere', mine ? mine + (mine === 1 ? ' titolo' : ' titoli') : 'La tua lista'],
+    ['#/search', 'dark', 'Cerca', 'Titoli, attori,<br>registi']
+  ].filter(function (t) {
+    var r = rail.querySelector('a[href="' + t[0] + '"]');
+    return r && getComputedStyle(r).display !== 'none';
+  });
+  if (!tiles.length) return '';
+  return '<div class="htiles">' + tiles.map(function (t) {
+    return '<a class="htl f ' + t[1] + '" href="' + t[0] + '" data-key="tile-' + t[0].slice(2) + '"><small>' + t[2] + '</small><b>' + t[3] + '</b></a>';
+  }).join('') + '</div>';
+}
+
+// Il titolo in primo piano: guardarlo o aprirne la scheda
+function stageHref(x) {
+  return x.kind === 'show' ? '#/show/' + x.id : x.kind === 'collection' ? '#/saga/' + x.id
+    : x.kind === 'episode' ? '#/show/' + x.show_id : '#/item/' + x.id;
+}
+
+// Luce ambiente: lo sfondo della Home prende il colore dell'immagine in primo piano
+// (media dei pixel di una copia minuscola; immagini di altri server: colore dal titolo)
+var ambFlip = false;
+function ambColor(img, title) {
+  try {
+    var cv = document.createElement('canvas');
+    cv.width = 12; cv.height = 7;
+    var g = cv.getContext('2d');
+    g.drawImage(img, 0, 0, 12, 7);
+    var px = g.getImageData(0, 0, 12, 7).data, r = 0, gr = 0, b = 0, n = 0;
+    for (var i = 0; i < px.length; i += 4) {
+      var w = Math.max(px[i], px[i + 1], px[i + 2]) - Math.min(px[i], px[i + 1], px[i + 2]) + 8;   // pesano i colori vivi
+      r += px[i] * w; gr += px[i + 1] * w; b += px[i + 2] * w; n += w;
+    }
+    r /= n; gr /= n; b /= n;
+    var k = 190 / Math.max(r, gr, b, 1);             // immagini scure: stesso colore, piu' luce
+    if (k < 1) k = 1;
+    return 'rgb(' + Math.round(Math.min(255, r * k)) + ',' + Math.round(Math.min(255, gr * k)) + ',' + Math.round(Math.min(255, b * k)) + ')';
+  } catch (e) {
+    return 'hsl(' + hue(title) + ',65%,50%)';
+  }
+}
+function ambFrom(key, x, img) {
+  var fallback = 'hsl(' + hue(x.title) + ',65%,50%)';
+  if (document.documentElement.classList.contains('lite')) { paintAmb(fallback); return; }
+  // una copia piccola, chiesta col CORS: senza, il colore non si puo' leggere (resta quello del titolo)
+  var c = new Image();
+  c.crossOrigin = 'anonymous';
+  c.onload = function () { if (key === stageKey) paintAmb(ambColor(c, x.title)); };
+  c.onerror = function () { if (key === stageKey) paintAmb(fallback); };
+  c.src = small(img, 300);
+}
+function paintAmb(color) {
+  var el = document.getElementById('amb');
+  if (!el) return;
+  var l = el.children, next = l[ambFlip ? 0 : 1], prev = l[ambFlip ? 1 : 0];
+  next.style.background = 'radial-gradient(ellipse 70% 60% at 22% 0%, ' + color + ', transparent 72%), ' +
+    'radial-gradient(ellipse 60% 50% at 100% 100%, ' + color + ', transparent 75%)';
+  next.className = 'on';
+  prev.className = '';
+  ambFlip = !ambFlip;
+}
+
 // Anteprima grande in alto: segue la scheda selezionata (o sotto il mouse)
 function setStage(key) {
   if (!stageMap || !stageMap[key] || key === stageKey) return;
@@ -3956,6 +4046,10 @@ function paintStage(key) {
   if (!s || !el || key !== stageKey) return;
   var x = s.x, isEp = x.kind === 'episode', isShow = x.kind === 'show', isSaga = x.kind === 'collection';
   var info = el.querySelector('.info');
+  var pb = el.querySelector('[data-act="stageplay"] span');
+  if (pb) pb.textContent = isShow || isSaga ? 'Apri' : x.position > 20 && !x.watched ? 'Riprendi' : 'Guarda';
+  var dots = document.getElementById('sdots');
+  if (dots) Array.prototype.forEach.call(dots.children, function (d, n) { d.className = stageFeat[n] === key ? 'on' : ''; });
   info.classList.remove('in');
   void info.offsetWidth;               // fa ripartire l'animazione del testo
   info.classList.add('in');
@@ -3983,6 +4077,7 @@ function paintStage(key) {
   var pre = new Image();
   pre.onload = function () {
     if (key !== stageKey) return;
+    ambFrom(key, x, img);
     next.style.backgroundImage = 'url("' + img + '")';
     next.classList.add('on');
     prev.classList.remove('on');
@@ -11526,6 +11621,17 @@ var actions = {
   },
 
   play: function (arg) { play(arg, false); },
+  // Home: i pulsanti dell'anteprima grande agiscono sul titolo in primo piano
+  stageplay: function () {
+    var s = stageMap && stageMap[stageKey];
+    if (!s) return;
+    if (s.x.kind === 'show' || s.x.kind === 'collection') location.hash = stageHref(s.x);
+    else play(s.x.id, false);
+  },
+  stageinfo: function () {
+    var s = stageMap && stageMap[stageKey];
+    if (s) location.hash = stageHref(s.x);
+  },
   playstart: function (arg) { play(arg, true); },
   cast: function (id) { castPick(id, null); },
   together: function (id) { partyStart(id); },
@@ -12144,6 +12250,28 @@ function move(dir) {
     var at = Array.prototype.indexOf.call(grid.children, cur);
     list = Array.prototype.slice.call(grid.children, Math.max(0, at - 40), at + 41)
       .concat(list.filter(function (el) { return el.parentNode !== grid; }));
+  }
+  // Home: l'anteprima e le tessere stanno ferme in alto, le file scorrono sotto (quelle gia'
+  // passate restano nascoste dietro l'anteprima). Dalle file si sale prima nelle file; dall'alto
+  // si va a destra/sinistra solo tra anteprima e tessere, e in giu' solo nelle file in vista.
+  var stageEl = scope === view && document.getElementById('stage'), rowsEl = stageEl && document.getElementById('rows');
+  if (stageEl && rowsEl) {
+    var rowsTop = rowsEl.getBoundingClientRect().top;
+    // dalle tessere a sinistra: ai pulsanti dell'anteprima (non al menu)
+    if (dir === 'left' && cur.closest('.htiles')) {
+      var hb = stageEl.querySelectorAll('.hacts .f');
+      if (hb.length) { hb[hb.length - 1].focus(); return; }
+    }
+    if (stageEl.contains(cur)) {
+      var inHero = cur.closest('.htile');
+      list = list.filter(function (el) {
+        if (inHero && dir === 'up') return inHero.contains(el);
+        return horizontal ? stageEl.contains(el) : !rowsEl.contains(el) || el.getBoundingClientRect().bottom > rowsTop + 4;
+      });
+    } else if (rowsEl.contains(cur) && dir === 'up') {
+      var inRows = list.filter(function (el) { return rowsEl.contains(el); });
+      if (inRows.some(function (el) { return el !== cur && el.getBoundingClientRect().bottom <= a.top + 4; })) list = inRows;
+    }
   }
   for (var i = 0; i < list.length; i++) {
     var el = list[i];
@@ -13504,7 +13632,7 @@ async function render() {
     window.scrollTo(0, samePage ? keepScroll : (scrollMemory[h] || 0));
   }
   // L'anteprima della Home parte subito, anche se la finestra non ha ancora il fuoco
-  if (stageMap) setStage((el && el.getAttribute('data-key')) || Object.keys(stageMap)[0]);
+  if (stageMap) setStage(el && stageMap[el.getAttribute('data-key')] ? el.getAttribute('data-key') : stageFeat[0] || Object.keys(stageMap)[0]);
 }
 
 window.addEventListener('hashchange', render);
