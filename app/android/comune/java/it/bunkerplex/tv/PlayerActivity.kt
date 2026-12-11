@@ -640,12 +640,10 @@ class PlayerActivity : AppCompatActivity() {
     /** Un telefono si collega o se ne va: per qualche secondo (e con i comandi aperti)
      *  si vede quanti telefoni fanno da telecomando. */
     private fun showRemotes(n: Int) {
-        val was = remotesN
         remotesN = n
         handler.removeCallbacks(hideRemotes)
         if (n <= 0) {
             remotesView.visibility = View.GONE
-            if (was > 0) showOsd("Telefono scollegato", 2500)
             return
         }
         remotesView.text = if (n == 1) "1 telefono collegato" else "$n telefoni collegati"
