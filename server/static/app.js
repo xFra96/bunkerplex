@@ -5412,7 +5412,6 @@ function castRemotesBadge(n) {
   b.title = n === 1 ? 'Un telefono collegato' : n + ' telefoni collegati';
   b.innerHTML = IC.cast + '<b class="num">' + n + '</b>';
   if (n > was) toast(n === 1 ? 'Telefono collegato' : 'Telefono collegato · ' + n + ' in tutto');
-  else if (n < was) toast('Telefono scollegato');
 }
 
 function castListen() {
