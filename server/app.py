@@ -2731,6 +2731,8 @@ def play_info(con, r):
             # Qualita' adattiva online: + /<gettone del player>/master.m3u8?audio=N
             "abr": f"/api/abr/{r['id']}" if abr_ok(r) else "",
             "browser_direct": direct, "vcodec": vcodec, "bits": 10 if "10" in pix else 8,
+            # Video HDR: il player lo scrive accanto alla qualita' quando arriva com'e' allo schermo
+            "hdr": "10" in pix and is_hdr(r["path"]),
             # Audio del file: l'app Samsung (lettore della TV) legge l'originale se non e' DTS/TrueHD
             "acodec": r["acodec"] or "",
             "start": 0 if r["watched"] else (r["position"] or 0),
@@ -8058,7 +8060,7 @@ def guest_cap(out, r):
     out["orig_ok"] = False
     # Come per gli amici di prima: il browser lo capisce da 'browser_direct', l'app TV
     # prova 'url', trova un file che non e' un video e passa da sola alla conversione
-    out.update(browser_direct=False, url="/api/friend/convert", vcodec="h264", bits=8)
+    out.update(browser_direct=False, url="/api/friend/convert", vcodec="h264", bits=8, hdr=False)
     return out
 
 
@@ -11941,7 +11943,7 @@ def friend_play(vid):
             out["quality"] = quality + "p"
         # Sempre convertito. Il browser lo capisce da 'browser_direct'; l'app TV prova
         # prima 'url': li' trova un file che non e' un video e passa da sola alla conversione.
-        out.update(browser_direct=False, url="/api/friend/convert", vcodec="h264", bits=8)
+        out.update(browser_direct=False, url="/api/friend/convert", vcodec="h264", bits=8, hdr=False)
     return out
 
 

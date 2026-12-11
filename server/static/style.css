@@ -494,9 +494,22 @@ body.scrolling #view { pointer-events: none; }
 .ptitle b { display: block; font-size: 1.5rem; font-weight: 700; letter-spacing: -.015em; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ptitle span { display: flex; align-items: center; gap: .55rem; margin-top: .15rem; color: var(--p-ink2); font-size: 1rem; white-space: nowrap; }
 .ptitle span em { min-width: 0; font-style: normal; overflow: hidden; text-overflow: ellipsis; }
-/* Qualita' accanto all'anno: come il badge delle copertine, ma in linea col testo */
-.ptitle .pq { flex: none; padding: .1em .45em; border: 1px solid currentColor; border-radius: .3em; font-style: normal; font-size: .78em; font-weight: 700; letter-spacing: .03em; line-height: 1.2; opacity: .9; }
-.ptitle .pq.auto { color: #7fd1c7; }
+/* Qualita' accanto all'anno, sempre automatica: capsula verde col puntino «dal vivo»,
+   risoluzione, HDR in giallo e la velocita' della linea. Solo anelli pieni (TV lente). */
+.ptitle .pq { flex: none; display: inline-flex; align-items: center; gap: .5em; padding: .22em .7em .22em .6em; border-radius: 99px;
+  background: rgba(47, 227, 154, .13); color: var(--p-ink); font-style: normal; font-size: .78em; font-weight: 700; letter-spacing: .02em; line-height: 1.25;
+  font-variant-numeric: tabular-nums; transition: background .4s; }
+.ptitle .pq::before { content: ''; width: .45em; height: .45em; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 .2em rgba(47, 227, 154, .22); }
+.ptitle .pq i { font-style: normal; }
+.ptitle .pq i:empty, .ptitle .pq.empty { display: none; }
+.ptitle .pq .pqh { color: #ffd166; font-weight: 800; letter-spacing: .08em; font-size: .9em; }
+.ptitle .pq .pqb { color: var(--p-ink2); font-weight: 500; padding-left: .55em; border-left: 1px solid rgba(255, 255, 255, .2); }
+.ptitle .pq .pqb::before { content: '\2193\00a0'; color: var(--accent); font-weight: 700; }
+.ptitle .pq.bump { animation: pqbump 1.2s ease-out; }
+@keyframes pqbump {
+  0% { background: rgba(47, 227, 154, .45); box-shadow: 0 0 0 0 rgba(47, 227, 154, .5); }
+  100% { background: rgba(47, 227, 154, .13); box-shadow: 0 0 0 .5em rgba(47, 227, 154, 0); }
+}
 .pends { margin-left: auto; padding: .7rem 0 0 1.5rem; color: var(--p-ink2); font-size: .95rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
 /* Guardare insieme: con chi si guarda */
 .pparty { margin: .7rem 0 0 auto; padding: .25rem .7rem; border-radius: 99px; background: rgba(255,255,255,.14); color: var(--p-ink); font-size: .85rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40vw; }
