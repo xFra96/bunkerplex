@@ -2905,13 +2905,14 @@ def saga_next(con, r):
 
 MARKS_V = 1                           # aumentarlo fa rifare il riconoscimento a tutti
 MOVIE_MARKS_V = 1                     # lo stesso per i titoli di coda dei film
-RECAP_V = 1                           # lo stesso per il riassunto
+RECAP_V = 2                           # lo stesso per il riassunto (2: anche dai sottotitoli)
 RECAP_BACK = 3                        # episodi precedenti in cui cercare gli spezzoni del riassunto
 SIGLE_DIR = DATA / "sigle"            # impronte dell'audio, per confrontare gli episodi aggiunti dopo
 sigle_wake = threading.Event()
 sigle_urgent = []                     # episodi appena avviati: hanno la precedenza
 sigle_lock = threading.Lock()
 sigle_skip = {}                       # (serie, stagione) con file non raggiungibili -> quando riprovare
+sigle_recap_soon = set()              # episodi avviati (e i loro successivi) a cui cercare subito il riassunto
 
 
 def marks_missing(r):
@@ -2933,7 +2934,9 @@ def marks_info(r):
             "intro_end": round(r["intro_e"], 2) if intro else 0,
             "credits": round(r["credits_s"], 2) if r["credits_s"] else 0,
             # Ancora da guardare: il player le richiede tra poco a /api/marks
-            "marks_pending": marks_missing(r)}
+            "marks_pending": marks_missing(r),
+            # Il riassunto arriva dopo le sigle (legge gli episodi prima): anche lui si richiede
+            "recap_pending": recap_missing(r) and r["id"] in sigle_recap_soon}
 
 
 def sigle_now(r):
@@ -2942,6 +2945,17 @@ def sigle_now(r):
         if r["id"] not in sigle_urgent:
             sigle_urgent.append(r["id"])
     sigle_wake.set()
+
+
+def sigle_recap_now(con, r):
+    """Episodio avviato senza riassunto cercato: lo si cerca adesso, per lui e per il
+    successivo (cosi' quando parte e' gia' pronto), anche mentre si guarda."""
+    if not recap_missing(r):
+        nxt = next_episode(con, r)
+        if not nxt or not recap_missing(nxt):
+            return
+    sigle_recap_soon.add(r["id"])
+    sigle_now(r)
 
 
 def sigle_key(r, part):
@@ -2961,11 +2975,38 @@ def sigle_stop():
     return bool(sigle_urgent) or updater.busy()
 
 
-def sigle_recap(con, r):
-    """Cerca il riassunto «Nelle puntate precedenti» dell'episodio r tra gli spezzoni
-    degli episodi prima. Pesa sul disco (legge tutto l'audio di quegli episodi, una
-    volta sola): gira solo senza fretta e si ferma se qualcuno inizia a guardare.
+def sigle_recap_subs(r, picked, after, stop):
+    """Il riassunto dai sottotitoli di testo (vedi sigle.find_recap_subs).
+    (inizio, fine), None se non c'e' o non si puo' dire, False se interrotto."""
+    tracks = sigle.sub_tracks(r["path"])
+    if not tracks:
+        return None
+    idx, lang = tracks[0]
+    tag = re.sub(r"[^a-z0-9]", "", lang)[:8] or "und"
+    cues = sigle.subs_cached(SIGLE_DIR, sigle_key(r, f"s{tag}h"), r["path"], idx, sigle.SUB_HEAD + 60, True, stop)
+    if cues is None:
+        return False
+    if len(cues) < 5:
+        return None
+    lines = set()
+    for o in picked:
+        same = [i for i, x in sigle.sub_tracks(o["path"]) if x == lang]
+        if not same:
+            continue
+        got = sigle.subs_cached(SIGLE_DIR, sigle_key(o, f"s{tag}"), o["path"], same[0], None, True, stop)
+        if got is None:
+            return False
+        lines.update(t for _, _, t in got)
+    return sigle.find_recap_subs(cues, lines, after) if lines else None
+
+
+def sigle_recap(con, r, stop=None):
+    """Cerca il riassunto «Nelle puntate precedenti» dell'episodio r: prima nei
+    sottotitoli (battute uguali a quelle degli episodi prima), poi tra gli spezzoni
+    di audio degli episodi prima. Pesa sul disco (legge tutto quegli episodi, una
+    volta sola): gira senza fretta e si ferma se stop() diventa vero.
     False = interrotto, da riprendere; None = file non raggiungibile."""
+    stop = stop or sigle_stop
     if not Path(r["path"]).is_file():
         return None
     dur = r["duration"] or 0
@@ -2984,12 +3025,17 @@ def sigle_recap(con, r):
             picked.append(o)
             if len(picked) >= RECAP_BACK:
                 break
+        after = r["intro_e"] if r["intro_s"] is not None and r["intro_e"] else 0.0
         if picked:
-            a = sigle_points(r, "h", True, sigle_stop)
+            found = sigle_recap_subs(r, picked, after, stop)
+            if found is False:
+                return False
+        if picked and not found:
+            a = sigle_points(r, "h", True, stop)
             others = []
             for o in picked:
-                b = sigle_points(o, "f", True, sigle_stop)
-                if not b and sigle_stop():
+                b = sigle_points(o, "f", True, stop)
+                if not b and stop():
                     return False
                 skip = []
                 if o["intro_s"] is not None and o["intro_e"]:
@@ -3073,10 +3119,37 @@ def sigle_film(con, r, stop=None):
     try:
         if not sigle_movie(con, r, stop) and not (stop and stop()):
             sigle_skip[("movie", r["id"])] = time.time() + 3600
+    except OSError as ex:
+        print("Titoli di coda rimandati (file non raggiungibile):", r["path"], repr(ex), flush=True)
+        sigle_skip[("movie", r["id"])] = time.time() + 3600
     except Exception as ex:
         print("Titoli di coda non riconosciuti:", r["path"], repr(ex), flush=True)
         con.execute("UPDATE items SET marks_v=? WHERE id=?", (MOVIE_MARKS_V, r["id"]))
         con.commit()
+
+
+def sigle_recap_urgent(con, r, nxt):
+    """Il riassunto dell'episodio avviato e del successivo, subito ma senza fretta
+    (a bassa priorita': chi guarda non se ne accorge). Si ferma solo se arriva un
+    altro episodio da analizzare."""
+    sigle_recap_soon.add(r["id"])
+    try:
+        for x in (r, nxt):
+            x = x and con.execute("SELECT * FROM items WHERE id=?", (x["id"],)).fetchone()
+            if not x or not recap_missing(x) or marks_missing(x):
+                continue
+            try:
+                if sigle_recap(con, x, lambda: bool(sigle_urgent)) is None:
+                    break
+            except OSError as ex:
+                print("Riassunto rimandato (file non raggiungibile):", x["path"], repr(ex), flush=True)
+                break
+            except Exception as ex:
+                print("Riassunto non riconosciuto:", x["path"], repr(ex), flush=True)
+                con.execute("UPDATE items SET recap_v=? WHERE id=?", (RECAP_V, x["id"]))
+                con.commit()
+    finally:
+        sigle_recap_soon.discard(r["id"])
 
 
 def sigle_season(con, show_id, season_no, only=None, nice=True):
@@ -3092,6 +3165,11 @@ def sigle_season(con, show_id, season_no, only=None, nice=True):
         try:
             if not sigle_episode(con, r, season, nice):
                 missing = True
+        except OSError as ex:
+            # Disco staccato o file non leggibile: non e' "fatto", si riprova piu' tardi
+            print("Sigle rimandate (file non raggiungibile):", r["path"], repr(ex), flush=True)
+            sigle_skip[(show_id, season_no)] = time.time() + 3600
+            return
         except Exception as ex:
             print("Sigle non riconosciute:", r["path"], repr(ex), flush=True)
             con.execute("UPDATE items SET marks_v=? WHERE id=?", (MARKS_V, r["id"]))
@@ -3111,6 +3189,10 @@ def sigle_season(con, show_id, season_no, only=None, nice=True):
                 sigle_skip[(show_id, season_no)] = time.time() + 3600
             if not done:
                 return
+        except OSError as ex:
+            print("Riassunto rimandato (file non raggiungibile):", r["path"], repr(ex), flush=True)
+            sigle_skip[(show_id, season_no)] = time.time() + 3600
+            return
         except Exception as ex:
             print("Riassunto non riconosciuto:", r["path"], repr(ex), flush=True)
             con.execute("UPDATE items SET recap_v=? WHERE id=?", (RECAP_V, r["id"]))
@@ -3132,12 +3214,14 @@ def sigle_loop():
                     if r and r["kind"] == "movie" and marks_missing(r):
                         # Un film appena avviato: i titoli servono alla fine, c'e' tempo
                         sigle_film(con, r)
-                    elif r and marks_missing(r):
-                        sigle_season(con, r["show_id"], r["season"], only={r["id"]}, nice=False)
+                    elif r and r["kind"] == "episode":
+                        if marks_missing(r):
+                            sigle_season(con, r["show_id"], r["season"], only={r["id"]}, nice=False)
                         # Anche il prossimo episodio: sara' pronto quando parte
                         nxt = next_episode(con, r)
                         if nxt and marks_missing(nxt):
                             sigle_season(con, nxt["show_id"], nxt["season"], only={nxt["id"]}, nice=False)
+                        sigle_recap_urgent(con, r, nxt)
                     continue
                 if updater.busy():
                     sigle_wake.wait(120)
@@ -8413,6 +8497,8 @@ def play(item_id: int):
             return JSONResponse({"detail": gone["message"], "missing": gone}, status_code=404)
         if marks_missing(r):
             sigle_now(r)
+        elif r["kind"] == "episode":
+            sigle_recap_now(con, r)
         out = guest_cap(play_info(con, r), r)
         # Sottotitoli dentro il file, come testo: servono quando il video arriva convertito
         out["esubs"], out["esubs_pending"] = esub_info(r)

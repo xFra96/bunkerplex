@@ -68,6 +68,61 @@ class Riassunto(unittest.TestCase):
         self.assertEqual(got[0], 50)
         self.assertAlmostEqual(got[1], end, delta=3)
 
+    def test_spezzoni_radi(self):
+        """Riassunto montato con musica sopra: si riconoscono solo pochi pezzi, lontani."""
+        rng = self.rng
+        head = noise(rng, 15)
+        for start, gap in [(200, 18), (420, 3), (650, 45)]:
+            head += blur(rng, at(self.prev, start, 3.5)) + noise(rng, gap)
+        end = len(head) * P - 45
+        head += noise(rng, 500)
+        got = sigle.find_recap(head, [(self.prev, self.prev_skip)])
+        self.assertIsNotNone(got)
+        self.assertEqual(got[0], 0.0)
+        self.assertAlmostEqual(got[1], end, delta=3)
+
+    def test_rumore_dallo_stesso_punto_non_e_riassunto(self):
+        """Lo stesso suono ripreso piu' volte da un solo punto (non un montaggio)."""
+        rng = self.rng
+        head = noise(rng, 4)
+        for d in (0, 1.5, 3, 4.5):
+            head += blur(rng, at(self.prev, 500 + d, 3)) + noise(rng, 0.5)
+        head += noise(rng, 500)
+        self.assertIsNone(sigle.find_recap(head, [(self.prev, [])]))
+
+    def test_riassunto_prima_della_sigla(self):
+        """Riassunto all'inizio e sigla dopo: la fine non viene prima dell'inizio."""
+        head, recap, _ = self.head_with_recap()
+        got = sigle.find_recap(head, [(self.prev, self.prev_skip)], [(400, 414)], 414)
+        self.assertIsNotNone(got)
+        self.assertLess(got[0], got[1])
+        self.assertEqual(got[0], 0.0)
+
+    def test_sottotitoli(self):
+        prev = {sigle.sub_norm(t) for t in (
+            "Nelle puntate precedenti di Lost", "Dobbiamo tornare sull'isola, Kate!",
+            "Non ti lascero' mai, te lo prometto.", "Chi sono le persone sulla nave?",
+            "Il pilota e' morto nell'incidente.", "Si.")}
+        cues = [(1.9, 4.0, "Nelle puntate precedenti di Lost"), (7.0, 9.8, "Qualcosa di nuovo detto qui"),
+                (9.8, 11.0, "Dobbiamo tornare sull'isola, Kate!"), (15.4, 19.0, "Non ti lascero' mai, te lo prometto."),
+                (24.9, 27.1, "Chi sono le persone sulla nave?"), (43.1, 44.7, "Il pilota e' morto nell'incidente."),
+                (62.1, 63.5, "Si."), (70.0, 72.0, "Una battuta del nuovo episodio")]
+        cues = [(s, e, sigle.sub_norm(t)) for s, e, t in cues]
+        self.assertEqual(sigle.find_recap_subs(cues, prev), (0.0, 45.7))
+        # Senza battute ripetute: niente
+        self.assertIsNone(sigle.find_recap_subs(cues[6:], prev))
+        # Senza la formula servono 3 battute
+        got = sigle.find_recap_subs(cues[1:], prev)
+        self.assertIsNotNone(got)
+        self.assertAlmostEqual(got[1], 45.7)
+        self.assertIsNone(sigle.find_recap_subs(cues[1:4] + cues[6:], prev))
+
+    def test_formula(self):
+        for t in ("Nelle puntate precedenti di Lost", "Precedentemente in Dexter", "Previously on Lost",
+                  "Nell'episodio precedente", "Negli episodi precedenti"):
+            self.assertTrue(sigle.RECAP_SAY.match(sigle.sub_norm(t)), t)
+        self.assertFalse(sigle.RECAP_SAY.match(sigle.sub_norm("Ci vediamo nelle prossime puntate")))
+
     def test_nomi_dei_capitoli(self):
         for name in ("Recap", "Previously on", "Riassunto", "Nelle puntate precedenti", "previously"):
             self.assertTrue(sigle.RECAP_NAMES.match(name), name)
