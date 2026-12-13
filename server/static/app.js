@@ -4122,11 +4122,10 @@ var SORTS = {
   year_asc: 'Anno, dal più vecchio',
   rating: 'Voto più alto',
   imdb: 'Voto IMDb più alto',
+  frc: 'FRC più alto',
   duration: 'Durata, dal più breve',
   duration_desc: 'Durata, dal più lungo'
 };
-var STATES = { '': 'Tutti', unwatched: 'Non visti', fresh: 'Mai iniziati', started: 'Iniziati', watched: 'Già visti', fav: 'In «Da vedere»' };
-var TYPES = { '': 'Tutto', movie: 'Film', show: 'Serie TV' };
 // Fasce di durata: per i film la durata intera (come in «Cosa guardo?»), per le serie una puntata
 var LENS = {
   corto: { label: 'Meno di 1 h 30', show: false, min: 0, max: 90 },
@@ -4137,10 +4136,11 @@ var LENS = {
   ep_medio: { label: 'Puntate da 30 a 50 min', show: true, min: 30, max: 50 },
   ep_lungo: { label: 'Puntate oltre i 50 min', show: true, min: 50, max: 0 }
 };
-var RATINGS = { '8': 'Almeno 8', '7.5': 'Almeno 7,5', '7': 'Almeno 7', '6.5': 'Almeno 6,5', '6': 'Almeno 6' };
-var QUALS = { '4K': '4K', '1080p': 'Full HD (1080p)', '720p': 'HD (720p)', 'SD': 'Sotto l\'HD' };
-var SEASONS = { '1': 'Una stagione (miniserie)', '2': 'Da 2 a 4 stagioni', '5': '5 stagioni o più' };
-var FILTER_KEYS = ['type', 'genre', 'year', 'len', 'vote', 'state', 'qual', 'seasons', 'director', 'actor'];
+var LANGS = { ita: 'Italiano', eng: 'Inglese', spa: 'Spagnolo', fre: 'Francese', fra: 'Francese', ger: 'Tedesco', deu: 'Tedesco',
+  jpn: 'Giapponese', kor: 'Coreano', chi: 'Cinese', zho: 'Cinese', por: 'Portoghese', rus: 'Russo', dut: 'Olandese', nld: 'Olandese',
+  swe: 'Svedese', dan: 'Danese', nor: 'Norvegese', fin: 'Finlandese', pol: 'Polacco', tur: 'Turco', ara: 'Arabo', hin: 'Hindi',
+  gre: 'Greco', ell: 'Greco', heb: 'Ebraico', cze: 'Ceco', ces: 'Ceco', hun: 'Ungherese', rum: 'Rumeno', ron: 'Rumeno', tha: 'Thailandese' };
+function langName(c) { return LANGS[c] || c.toUpperCase(); }
 
 function countBy(list, getValues) {
   var map = {};
@@ -4161,6 +4161,7 @@ function yearLabel(v) {
 
 // Il voto di un titolo: quello delle schede, altrimenti IMDb
 function voteOf(x) { return x.rating || x.imdb_rating || 0; }
+function frcOf(x) { return x.frc && typeof x.frc.value === 'number' ? x.frc.value : -1; }
 
 // La fascia di durata di un titolo (film: intero; serie: una puntata media)
 function lenOf(x) {
@@ -4174,35 +4175,95 @@ function lenOf(x) {
   return '';
 }
 
-function seasonsOf(x) {
-  if (x.kind !== 'show' || !x.seasons_count) return '';
-  return x.seasons_count === 1 ? '1' : x.seasons_count < 5 ? '2' : '5';
+function listOf(s) { return s ? String(s).split(',').filter(function (v) { return v && v !== 'und'; }) : []; }
+
+// I filtri della raccolta. In ognuno si possono scegliere piu' valori (basta uno qualsiasi:
+// «Commedia» e «Animazione» = i titoli che sono l'uno o l'altro); filtri diversi si sommano.
+// values(x): i valori del titolo; opts(pool): le scelte in ordine; min: soglia (una sola scelta);
+// has(all): se mostrarlo per questa raccolta.
+function byCount(map) {
+  return Object.keys(map).sort(function (a, b) { return map[b] - map[a] || norm(a).localeCompare(norm(b)); });
+}
+function fixed(obj) { return function () { return Object.keys(obj); }; }
+var FILTERS = [
+  { key: 'type', label: 'Tipo', all: 'Tutto', names: { movie: 'Film', show: 'Serie TV' },
+    values: function (x) { return [x.kind]; }, opts: fixed({ movie: 1, show: 1 }),
+    has: function (all, mixed) { return mixed; } },
+  { key: 'genre', label: 'Genere', all: 'Tutti', values: function (x) { return x.genres || []; },
+    opts: function (pool) { return Object.keys(countBy(pool, function (x) { return x.genres || []; })).sort(function (a, b) { return norm(a).localeCompare(norm(b)); }); } },
+  { key: 'year', label: 'Anno', all: 'Tutti', name: yearLabel,
+    values: function (x) { return x.year ? [String(x.year), 'd' + Math.floor(x.year / 10) * 10] : []; },
+    opts: function (pool) {
+      var ys = Object.keys(countBy(pool, function (x) { return x.year ? [String(x.year)] : []; })).sort().reverse();
+      var ds = Object.keys(countBy(pool, function (x) { return x.year ? ['d' + Math.floor(x.year / 10) * 10] : []; })).sort().reverse();
+      return ds.concat(ys);
+    } },
+  { key: 'added', label: 'Aggiunti', all: 'Sempre', min: true,
+    names: { '7': 'Nell\'ultima settimana', '30': 'Nell\'ultimo mese', '90': 'Negli ultimi 3 mesi', '365': 'Nell\'ultimo anno' },
+    test: function (x, v) { var t = x.latest || x.added_at || 0; return t && t >= Date.now() / 1000 - (+v) * 86400; },
+    opts: fixed({ '7': 1, '30': 1, '90': 1, '365': 1 }) },
+  { key: 'len', label: 'Durata', all: 'Tutte', names: LENS, values: function (x) { return [lenOf(x)]; },
+    opts: function (pool) { var m = countBy(pool, function (x) { return [lenOf(x)]; }); return Object.keys(LENS).filter(function (k) { return m[k]; }); },
+    has: function (all) { return all.some(lenOf); } },
+  { key: 'vote', label: 'Voto', all: 'Tutti', min: true,
+    names: { '8': 'Almeno 8', '7.5': 'Almeno 7,5', '7': 'Almeno 7', '6.5': 'Almeno 6,5', '6': 'Almeno 6' },
+    test: function (x, v) { return voteOf(x) >= parseFloat(v); }, opts: function () { return ['8', '7.5', '7', '6.5', '6']; } },
+  { key: 'frc', label: 'FRC', all: 'Tutti', names: { '75': 'Dal 75% in su', '50': 'Dal 50 al 74%', '25': 'Dal 25 al 49%', '0': 'Sotto il 25%' },
+    values: function (x) { var v = frcOf(x); return v < 0 ? [] : [v >= 75 ? '75' : v >= 50 ? '50' : v >= 25 ? '25' : '0']; },
+    opts: fixed({ '75': 1, '50': 1, '25': 1, '0': 1 }), has: function (all) { return all.some(function (x) { return frcOf(x) >= 0; }); } },
+  { key: 'state', label: 'Stato', all: 'Tutti',
+    names: { unwatched: 'Non visti', fresh: 'Mai iniziati', started: 'Iniziati', watched: 'Già visti', fav: 'In «Da vedere»' },
+    values: function (x) {
+      var started = x.kind === 'show' ? x.unwatched > 0 && x.unwatched < x.episodes : x.position > 20 && !x.watched;
+      var out = [x.watched ? 'watched' : 'unwatched'];
+      if (started) out.push('started'); else if (!x.watched) out.push('fresh');
+      if (x.fav) out.push('fav');
+      return out;
+    }, opts: fixed({ unwatched: 1, fresh: 1, started: 1, watched: 1, fav: 1 }) },
+  { key: 'qual', label: 'Qualità', all: 'Tutte', names: { '4K': '4K', '1080p': 'Full HD (1080p)', '720p': 'HD (720p)', 'SD': 'Sotto l\'HD' },
+    values: function (x) { return [x.quality]; },
+    opts: function (pool) { var m = countBy(pool, function (x) { return [x.quality]; }); return ['4K', '1080p', '720p', 'SD'].filter(function (k) { return m[k]; }); },
+    has: function (all) { return Object.keys(countBy(all, function (x) { return [x.quality]; })).length > 1; } },
+  { key: 'hdr', label: 'HDR', all: 'Tutti', names: { DV: 'Dolby Vision', HDR10: 'HDR10', HLG: 'HLG', SDR: 'Senza HDR' },
+    values: function (x) { return x.hdr === undefined || x.hdr === null ? [] : x.hdr ? String(x.hdr).split(',') : ['SDR']; },
+    opts: fixed({ DV: 1, HDR10: 1, HLG: 1, SDR: 1 }),
+    has: function (all) { return all.some(function (x) { return x.hdr; }); } },
+  { key: 'alang', label: 'Audio', all: 'Tutte', name: langName, values: function (x) { return listOf(x.alangs); },
+    opts: function (pool) { return byCount(countBy(pool, function (x) { return listOf(x.alangs); })); },
+    has: function (all) { return all.some(function (x) { return x.alangs; }); } },
+  { key: 'slang', label: 'Sottotitoli', all: 'Tutti', name: function (v) { return v === 'none' ? 'Senza sottotitoli' : langName(v); },
+    values: function (x) { if (x.slangs === undefined || x.slangs === null) return []; var l = listOf(x.slangs); return l.length ? l : ['none']; },
+    opts: function (pool) { return byCount(countBy(pool, function (x) { return listOf(x.slangs); })).concat(['none']); },
+    has: function (all) { return all.some(function (x) { return x.slangs; }); } },
+  { key: 'seasons', label: 'Stagioni', all: 'Tutte', names: { '1': 'Una stagione (miniserie)', '2': 'Da 2 a 4 stagioni', '5': '5 stagioni o più' },
+    values: function (x) { return x.kind !== 'show' || !x.seasons_count ? [] : [x.seasons_count === 1 ? '1' : x.seasons_count < 5 ? '2' : '5']; },
+    opts: fixed({ '1': 1, '2': 1, '5': 1 }), has: function (all) { return all.some(function (x) { return x.kind === 'show'; }); } },
+  { key: 'avail', label: 'Disco', all: 'Tutti', names: { on: 'Pronti da guardare', off: 'Su un disco scollegato' },
+    values: function (x) { return [x.offline ? 'off' : 'on']; }, opts: fixed({ on: 1, off: 1 }),
+    has: function (all) { return all.some(function (x) { return x.offline; }); } },
+  { key: 'director', label: 'Regia', all: 'Tutti', values: directorsOf,
+    opts: function (pool) { return byCount(countBy(pool, directorsOf)); } },
+  { key: 'actor', label: 'Attore', all: 'Tutti', values: function (x) { return x.actors || []; },
+    opts: function (pool) { return byCount(countBy(pool, function (x) { return x.actors || []; })).slice(0, 300); } }
+];
+var FILTER_KEYS = FILTERS.map(function (f) { return f.key; });
+function filterDef(key) { return FILTERS.filter(function (f) { return f.key === key; })[0]; }
+function filterName(f, v) { return f.name ? f.name(v) : f.names ? (f.names[v] && f.names[v].label) || f.names[v] || v : v; }
+// I valori scelti stanno nell'indirizzo separati da «|» (es. genre=Commedia|Animazione)
+function picked(q, key) { return q[key] ? String(q[key]).split('|').filter(Boolean) : []; }
+
+function filterMatch(f, x, vals) {
+  if (f.min) return f.test(x, vals[0]);
+  var have = f.values(x);
+  for (var i = 0; i < vals.length; i++) if (have.indexOf(vals[i]) >= 0) return true;
+  return false;
 }
 
 function libraryFilter(list, q) {
+  var active = FILTERS.map(function (f) { return [f, picked(q, f.key)]; }).filter(function (p) { return p[1].length; });
+  if (!active.length) return list;
   return list.filter(function (x) {
-    var isShow = x.kind === 'show';
-    if (q.type && q.type !== x.kind) return false;
-    if (q.genre && (x.genres || []).indexOf(q.genre) < 0) return false;
-    if (q.director && directorsOf(x).indexOf(q.director) < 0) return false;
-    if (q.actor && (x.actors || []).indexOf(q.actor) < 0) return false;
-    if (q.year) {
-      if (!x.year) return false;
-      if (q.year.charAt(0) === 'd') {
-        var d = parseInt(q.year.slice(1), 10);
-        if (x.year < d || x.year > d + 9) return false;
-      } else if (String(x.year) !== q.year) return false;
-    }
-    if (q.len && lenOf(x) !== q.len) return false;
-    if (q.vote && voteOf(x) < parseFloat(q.vote)) return false;
-    if (q.qual && x.quality !== q.qual) return false;
-    if (q.seasons && seasonsOf(x) !== q.seasons) return false;
-    var started = isShow ? x.unwatched > 0 && x.unwatched < x.episodes : x.position > 20 && !x.watched;
-    if (q.state === 'watched' && !x.watched) return false;
-    if (q.state === 'unwatched' && x.watched) return false;
-    if (q.state === 'fresh' && (x.watched || started)) return false;
-    if (q.state === 'started' && !started) return false;
-    if (q.state === 'fav' && !x.fav) return false;
+    for (var i = 0; i < active.length; i++) if (!filterMatch(active[i][0], x, active[i][1])) return false;
     return true;
   });
 }
@@ -4219,6 +4280,7 @@ function librarySort(list, sort) {
     year_asc: function (a, b) { return (a.year || 9999) - (b.year || 9999) || byTitle(a, b); },
     rating: function (a, b) { return voteOf(b) - voteOf(a) || byTitle(a, b); },
     imdb: function (a, b) { return (b.imdb_rating || 0) - (a.imdb_rating || 0) || byTitle(a, b); },
+    frc: function (a, b) { return frcOf(b) - frcOf(a) || byTitle(a, b); },
     duration: function (a, b) { return (len(a) || 1e9) - (len(b) || 1e9) || byTitle(a, b); },
     duration_desc: function (a, b) { return (len(b) || 0) - (len(a) || 0) || byTitle(a, b); }
   }[sort] || byTitle;
@@ -4271,9 +4333,6 @@ async function libraryPage(id) {
 
   var hasFilters = FILTER_KEYS.some(function (k) { return q[k]; });
   var byTitle = !q.sort || q.sort === 'title';
-  var hasShows = all.some(function (x) { return x.kind === 'show'; });
-  var hasLens = all.some(function (x) { return lenOf(x); });
-  var hasQual = Object.keys(countBy(all, function (x) { return [x.quality]; })).length > 1;
   cache.libView = { id: lib.id, list: list };
   // Riassunto: con i filtri attivi prima quanti ne restano, poi il totale diviso per tipo
   var nMovies = 0, nShows = 0, nTodo = 0;
@@ -4293,18 +4352,11 @@ async function libraryPage(id) {
     (lib.friend ? '' : '<button class="btn tool f" data-act="refreshmenu" data-arg="' + lib.id + '" data-key="lib-refresh">' + IC.refresh + 'Aggiorna</button>');
   // I filtri attivi vengono per primi, subito dopo «Azzera filtri»: sul telefono la fila
   // scorre di lato e cosi' quello che si e' scelto resta sempre in vista
-  var pills = [
-    mixed && [!!q.type, fbtn('type', 'Tipo', TYPES[q.type || ''], !!q.type)],
-    [!!q.genre, fbtn('genre', 'Genere', q.genre || 'Tutti', !!q.genre)],
-    [!!q.year, fbtn('year', 'Anno', yearLabel(q.year), !!q.year)],
-    hasLens && [!!q.len, fbtn('len', 'Durata', q.len && LENS[q.len] ? LENS[q.len].label : 'Tutte', !!q.len)],
-    [!!q.vote, fbtn('vote', 'Voto', RATINGS[q.vote] || 'Tutti', !!q.vote)],
-    [!!q.state, fbtn('state', 'Stato', STATES[q.state || ''] || 'Tutti', !!q.state)],
-    hasQual && [!!q.qual, fbtn('qual', 'Qualità', QUALS[q.qual] || 'Tutte', !!q.qual)],
-    hasShows && [!!q.seasons, fbtn('seasons', 'Stagioni', SEASONS[q.seasons] || 'Tutte', !!q.seasons)],
-    [!!q.director, fbtn('director', 'Regia', q.director || 'Tutti', !!q.director)],
-    [!!q.actor, fbtn('actor', 'Attore', q.actor || 'Tutti', !!q.actor)]
-  ].filter(Boolean);
+  var pills = FILTERS.filter(function (f) { return !f.has || f.has(all, mixed) || picked(q, f.key).length; }).map(function (f) {
+    var vals = picked(q, f.key);
+    var value = !vals.length ? f.all : filterName(f, vals[0]) + (vals.length > 1 ? ' +' + (vals.length - 1) : '');
+    return [vals.length > 0, fbtn(f.key, f.label, value, vals.length > 0)];
+  });
   pills = (hasFilters ? '<button class="filter clear f" data-act="clearfilters" data-arg="' + lib.id + '" data-key="filter-clear">' + IC.close + '<b>Azzera filtri</b></button>' : '') +
     pills.filter(function (x) { return x[0]; }).concat(pills.filter(function (x) { return !x[0]; }))
       .map(function (x) { return x[1]; }).join('');
@@ -4363,78 +4415,70 @@ function openFilter(arg) {
   var parts = arg.split(':'), libId = parts[0], key = parts[1];
   var q = parseQuery(location.hash);
   var all = cache['lib' + libId] || [];
-  // I conteggi tengono conto degli altri filtri gia' attivi
-  var others = {};
-  Object.keys(q).forEach(function (k) { if (k !== key) others[k] = q[k]; });
-  var pool = libraryFilter(all, others);
-  var opts = [], title = '';
-
-  function fromCounts(map, sorter) {
-    return Object.keys(map).sort(sorter).map(function (v) { return { value: v, label: v, count: map[v] }; });
-  }
-  var alpha = function (a, b) { return norm(a).localeCompare(norm(b)); };
-
-  if (key === 'sort') {
-    title = 'Ordina per';
-    opts = Object.keys(SORTS).map(function (k) { return { value: k === 'title' ? '' : k, label: SORTS[k] }; });
-  } else if (key === 'state') {
-    title = 'Stato';
-    opts = Object.keys(STATES).map(function (k) {
-      return { value: k, label: STATES[k], count: libraryFilter(pool, { state: k }).length };
-    });
-  } else if (key === 'type') {
-    title = 'Tipo';
-    var tm = countBy(pool, function (x) { return [x.kind]; });
-    opts = Object.keys(TYPES).map(function (k) { return { value: k, label: TYPES[k], count: k ? (tm[k] || 0) : pool.length }; });
-  } else if (key === 'genre') {
-    title = 'Genere';
-    opts = fromCounts(countBy(pool, function (x) { return x.genres || []; }), alpha);
-  } else if (key === 'director') {
-    title = 'Regia';
-    var dm = countBy(pool, directorsOf);
-    opts = fromCounts(dm, function (a, b) { return dm[b] - dm[a] || alpha(a, b); });
-  } else if (key === 'actor') {
-    title = 'Attore';
-    var am = countBy(pool, function (x) { return x.actors || []; });
-    opts = fromCounts(am, function (a, b) { return am[b] - am[a] || alpha(a, b); }).slice(0, 300);
-  } else if (key === 'len') {
-    title = 'Durata';
-    var lm = countBy(pool, function (x) { return [lenOf(x)]; });
-    opts = Object.keys(LENS).filter(function (k) { return lm[k]; }).map(function (k) {
-      return { value: k, label: LENS[k].label, count: lm[k] };
-    });
-  } else if (key === 'vote') {
-    title = 'Voto minimo';
-    opts = Object.keys(RATINGS).sort().reverse().map(function (k) {
-      return { value: k, label: RATINGS[k], count: pool.filter(function (x) { return voteOf(x) >= parseFloat(k); }).length };
-    });
-  } else if (key === 'qual') {
-    title = 'Qualità del video';
-    var qm = countBy(pool, function (x) { return [x.quality]; });
-    opts = Object.keys(QUALS).filter(function (k) { return qm[k]; }).map(function (k) { return { value: k, label: QUALS[k], count: qm[k] }; });
-  } else if (key === 'seasons') {
-    title = 'Stagioni';
-    var sm = countBy(pool, function (x) { return [seasonsOf(x)]; });
-    opts = Object.keys(SEASONS).map(function (k) { return { value: k, label: SEASONS[k], count: sm[k] || 0 }; });
-  } else if (key === 'year') {
-    title = 'Anno';
-    var ym = countBy(pool, function (x) { return x.year ? [String(x.year)] : []; });
-    var dec = countBy(pool, function (x) { return x.year ? ['d' + Math.floor(x.year / 10) * 10] : []; });
-    opts = Object.keys(dec).sort().reverse().map(function (v) { return { value: v, label: yearLabel(v), count: dec[v] }; })
-      .concat(Object.keys(ym).sort().reverse().map(function (v) { return { value: v, label: v, count: ym[v] }; }));
-  }
-  if (key === 'len' || key === 'qual' || key === 'seasons') {
-    opts.unshift({ value: '', label: 'Tutte', count: pool.length });
-  } else if (key === 'genre' || key === 'director' || key === 'actor' || key === 'year' || key === 'vote') {
-    opts.unshift({ value: '', label: 'Tutti', count: pool.length });
-  }
-
-  openPicker(title, opts, q[key] || '', function (value) {
+  function apply(value) {
     q[key] = value;
     var target = '#/lib/' + libId + buildQuery(q);
     focusMemory[target] = 'filter-' + key;
     if (target === location.hash) render(); else location.replace(target);
+  }
+  if (key === 'sort') {
+    openPicker('Ordina per', Object.keys(SORTS).map(function (k) { return { value: k === 'title' ? '' : k, label: SORTS[k] }; }),
+      q.sort || '', apply);
+    return;
+  }
+  var f = filterDef(key);
+  if (!f) return;
+  // I conteggi tengono conto degli altri filtri gia' attivi
+  var others = {};
+  Object.keys(q).forEach(function (k) { if (k !== key) others[k] = q[k]; });
+  var pool = libraryFilter(all, others);
+  var cur = picked(q, key);
+  var opts = f.opts(pool).map(function (v) {
+    var n = 0;
+    pool.forEach(function (x) { if (filterMatch(f, x, [v])) n++; });
+    return { value: v, label: filterName(f, v), count: n };
   });
+  cur.forEach(function (v) {   // una scelta che coi filtri di adesso non c'e' piu' resta in elenco, per toglierla
+    if (!opts.some(function (o) { return o.value === v; })) opts.unshift({ value: v, label: filterName(f, v), count: 0 });
+  });
+  if (f.min) {   // una soglia: si sceglie un valore solo
+    opts.unshift({ value: '', label: f.all, count: pool.length });
+    openPicker(f.label === 'Voto' ? 'Voto minimo' : f.label, opts, cur[0] || '', apply);
+    return;
+  }
+  openMulti(f.label, opts, cur, function (vals) { if (vals.join('|') !== cur.join('|')) apply(vals.join('|')); });
+}
+
+// Scelta di piu' valori: OK (o clic) accende e spegne, «Mostra» applica.
+// Anche Indietro applica quello che si e' scelto: non si perde niente.
+function openMulti(title, options, current, onApply) {
+  modal.classList.remove('corner', 'friendsnow');
+  var sel = current.slice();
+  modalState = { options: options, multi: sel, returnFocus: document.activeElement, onPick: function () {},
+    onClose: function () { onApply(sel); } };
+  function body() {
+    return options.map(function (o, i) {
+      var on = sel.indexOf(o.value) >= 0;
+      return '<button class="opt f' + (on ? ' sel' : '') + '" data-act="mopt" data-arg="' + i + '" data-key="mopt-' + i + '">' +
+        '<span class="box' + (on ? ' on' : '') + '">' + (on ? IC.check : '') + '</span>' + esc(o.label) +
+        (o.count !== undefined ? '<small>' + o.count + '</small>' : '') + '</button>';
+    }).join('');
+  }
+  modal.innerHTML = '<div class="sheet multi"><h3>' + esc(title) + '<small>puoi sceglierne più di uno</small></h3>' +
+    '<div class="opts">' + body() + '</div><div class="sheetbar">' +
+    '<button class="btn f" data-act="mclear" data-key="mclear">Nessuno</button>' +
+    '<button class="btn primary f" data-act="mdone" data-key="mdone">Mostra</button></div></div>';
+  modal.hidden = false;
+  modalState.redraw = function () {
+    var focus = document.activeElement && document.activeElement.getAttribute('data-key');
+    var box = modal.querySelector('.opts'), top = box.scrollTop;
+    box.innerHTML = body();
+    box.scrollTop = top;
+    var el = focus && modal.querySelector('[data-key="' + focus + '"]');
+    if (el) el.focus();
+  };
+  var first = modal.querySelector('.opt.sel') || modal.querySelector('.opt');
+  if (first) first.focus();
 }
 
 // ---------------------------------------------------------------- Scheda film / episodio
@@ -10903,12 +10947,13 @@ function checkServerUpdate() {
 
 function closeModal(silent) {
   if (modal.hidden) return false;
-  var back = modalState && modalState.returnFocus;
+  var back = modalState && modalState.returnFocus, after = modalState && modalState.onClose;
   modal.hidden = true;
   modal.innerHTML = '';
   modal.classList.remove('corner', 'friendsnow');
   modalState = null;
   if (!silent && back && document.body.contains(back)) back.focus();
+  if (after && !silent) after();
   return true;
 }
 
@@ -11808,6 +11853,20 @@ var actions = {
         count: x.episodes.length + ' ep.' + (left === 0 ? ' · visti' : left < x.episodes.length ? ' · ' + left + ' da vedere' : '') };
     }), current, function (n) { actions.season(id + ':' + n); });
   },
+  mopt: function (arg) {
+    var st = modalState;
+    if (!st || !st.multi) return;
+    var v = st.options[+arg].value, i = st.multi.indexOf(v);
+    if (i >= 0) st.multi.splice(i, 1); else st.multi.push(v);
+    st.redraw();
+  },
+  mclear: function () {
+    var st = modalState;
+    if (!st || !st.multi) return;
+    st.multi.length = 0;
+    closeModal();
+  },
+  mdone: function () { closeModal(); },
   opt: function (arg) {
     var st = modalState;
     if (!st) return;
