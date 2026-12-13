@@ -136,6 +136,9 @@ var enterTimer = 0;
 
 // Icone disegnate (non caratteri speciali: su certe TV diventano emoji colorate)
 var IC = {
+  close: '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></svg>',
+  refresh: '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4h-4"/></svg>',
+  az: '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 17.5 7 6.5l3.5 11M4.8 13.5h4.4M13.5 7h6l-6 10.5h6"/></svg>',
   play: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.2v15.6L20.5 12z"/></svg>',
   pause: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4.5h4.2v15H6zM13.8 4.5H18v15h-4.2z"/></svg>',
   check: '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>',
@@ -4113,14 +4116,31 @@ function emptyLibrary(hasLibraries) {
 
 var SORTS = {
   title: 'Titolo (A–Z)',
+  title_desc: 'Titolo (Z–A)',
   added: 'Aggiunti di recente',
   year_desc: 'Anno, dal più recente',
   year_asc: 'Anno, dal più vecchio',
   rating: 'Voto più alto',
-  duration: 'Durata, dal più breve'
+  imdb: 'Voto IMDb più alto',
+  duration: 'Durata, dal più breve',
+  duration_desc: 'Durata, dal più lungo'
 };
-var STATES = { '': 'Tutti', unwatched: 'Da vedere', started: 'Iniziati', watched: 'Già visti' };
+var STATES = { '': 'Tutti', unwatched: 'Non visti', fresh: 'Mai iniziati', started: 'Iniziati', watched: 'Già visti', fav: 'In «Da vedere»' };
 var TYPES = { '': 'Tutto', movie: 'Film', show: 'Serie TV' };
+// Fasce di durata: per i film la durata intera (come in «Cosa guardo?»), per le serie una puntata
+var LENS = {
+  corto: { label: 'Meno di 1 h 30', show: false, min: 0, max: 90 },
+  medio: { label: 'Da 1 h 30 a 2 ore', show: false, min: 90, max: 120 },
+  due: { label: 'Da 2 ore a 2 h 30', show: false, min: 120, max: 150 },
+  lungo: { label: 'Più di 2 h 30', show: false, min: 150, max: 0 },
+  ep_corto: { label: 'Puntate sotto i 30 min', show: true, min: 0, max: 30 },
+  ep_medio: { label: 'Puntate da 30 a 50 min', show: true, min: 30, max: 50 },
+  ep_lungo: { label: 'Puntate oltre i 50 min', show: true, min: 50, max: 0 }
+};
+var RATINGS = { '8': 'Almeno 8', '7.5': 'Almeno 7,5', '7': 'Almeno 7', '6.5': 'Almeno 6,5', '6': 'Almeno 6' };
+var QUALS = { '4K': '4K', '1080p': 'Full HD (1080p)', '720p': 'HD (720p)', 'SD': 'Sotto l\'HD' };
+var SEASONS = { '1': 'Una stagione (miniserie)', '2': 'Da 2 a 4 stagioni', '5': '5 stagioni o più' };
+var FILTER_KEYS = ['type', 'genre', 'year', 'len', 'vote', 'state', 'qual', 'seasons', 'director', 'actor'];
 
 function countBy(list, getValues) {
   var map = {};
@@ -4139,6 +4159,26 @@ function yearLabel(v) {
   return v.charAt(0) === 'd' ? 'Anni ' + v.slice(1) : v;
 }
 
+// Il voto di un titolo: quello delle schede, altrimenti IMDb
+function voteOf(x) { return x.rating || x.imdb_rating || 0; }
+
+// La fascia di durata di un titolo (film: intero; serie: una puntata media)
+function lenOf(x) {
+  var show = x.kind === 'show', sec = show ? x.ep_duration : x.duration;
+  if (!sec) return '';
+  var m = sec / 60;
+  for (var k in LENS) {
+    var b = LENS[k];
+    if (b.show === show && m >= b.min && (!b.max || m < b.max)) return k;
+  }
+  return '';
+}
+
+function seasonsOf(x) {
+  if (x.kind !== 'show' || !x.seasons_count) return '';
+  return x.seasons_count === 1 ? '1' : x.seasons_count < 5 ? '2' : '5';
+}
+
 function libraryFilter(list, q) {
   return list.filter(function (x) {
     var isShow = x.kind === 'show';
@@ -4153,11 +4193,16 @@ function libraryFilter(list, q) {
         if (x.year < d || x.year > d + 9) return false;
       } else if (String(x.year) !== q.year) return false;
     }
+    if (q.len && lenOf(x) !== q.len) return false;
+    if (q.vote && voteOf(x) < parseFloat(q.vote)) return false;
+    if (q.qual && x.quality !== q.qual) return false;
+    if (q.seasons && seasonsOf(x) !== q.seasons) return false;
+    var started = isShow ? x.unwatched > 0 && x.unwatched < x.episodes : x.position > 20 && !x.watched;
     if (q.state === 'watched' && !x.watched) return false;
     if (q.state === 'unwatched' && x.watched) return false;
-    if (q.state === 'started') {
-      if (isShow ? !(x.unwatched > 0 && x.unwatched < x.episodes) : !(x.position > 20 && !x.watched)) return false;
-    }
+    if (q.state === 'fresh' && (x.watched || started)) return false;
+    if (q.state === 'started' && !started) return false;
+    if (q.state === 'fav' && !x.fav) return false;
     return true;
   });
 }
@@ -4165,13 +4210,17 @@ function libraryFilter(list, q) {
 function librarySort(list, sort) {
   var byTitle = function (a, b) { return norm(a.title).localeCompare(norm(b.title)); };
   var when = function (x) { return x.latest || x.added_at || 0; };
+  var len = function (x) { return x.kind === 'show' ? x.ep_duration : x.duration; };
   var cmp = {
     title: byTitle,
+    title_desc: function (a, b) { return byTitle(b, a); },
     added: function (a, b) { return when(b) - when(a); },
     year_desc: function (a, b) { return (b.year || 0) - (a.year || 0) || byTitle(a, b); },
     year_asc: function (a, b) { return (a.year || 9999) - (b.year || 9999) || byTitle(a, b); },
-    rating: function (a, b) { return (b.rating || 0) - (a.rating || 0) || byTitle(a, b); },
-    duration: function (a, b) { return (a.duration || 1e9) - (b.duration || 1e9) || byTitle(a, b); }
+    rating: function (a, b) { return voteOf(b) - voteOf(a) || byTitle(a, b); },
+    imdb: function (a, b) { return (b.imdb_rating || 0) - (a.imdb_rating || 0) || byTitle(a, b); },
+    duration: function (a, b) { return (len(a) || 1e9) - (len(b) || 1e9) || byTitle(a, b); },
+    duration_desc: function (a, b) { return (len(b) || 0) - (len(a) || 0) || byTitle(a, b); }
   }[sort] || byTitle;
   return list.slice().sort(cmp);
 }
@@ -4220,8 +4269,11 @@ async function libraryPage(id) {
       '" data-key="filter-' + key + '"><span>' + label + '</span><b>' + esc(value) + '</b></button>';
   }
 
-  var hasFilters = q.type || q.genre || q.director || q.actor || q.year || q.state;
+  var hasFilters = FILTER_KEYS.some(function (k) { return q[k]; });
   var byTitle = !q.sort || q.sort === 'title';
+  var hasShows = all.some(function (x) { return x.kind === 'show'; });
+  var hasLens = all.some(function (x) { return lenOf(x); });
+  var hasQual = Object.keys(countBy(all, function (x) { return [x.quality]; })).length > 1;
   cache.libView = { id: lib.id, list: list };
   // Riassunto: con i filtri attivi prima quanti ne restano, poi il totale diviso per tipo
   var nMovies = 0, nShows = 0, nTodo = 0;
@@ -4235,20 +4287,32 @@ async function libraryPage(id) {
   if (mixed && list.length === all.length) parts.push(plural(nMovies, 'film', 'film'), plural(nShows, 'serie TV', 'serie TV'));
   if (nTodo && nTodo < all.length) parts.push(nTodo + ' da vedere');
   else if (!nTodo) parts.push('tutto già visto');
+  // Due file ben distinte: sopra le azioni (pulsanti con icona), sotto i filtri (capsule)
+  var tools = (list.length > 1 ? '<button class="btn tool f" data-act="lucky" data-key="lib-lucky">' + IC.shuffle + 'Titolo a caso</button>' : '') +
+    (byTitle && list.length > 30 ? '<button class="btn tool f" data-act="letters" data-key="lib-letters">' + IC.az + 'Vai alla lettera</button>' : '') +
+    (lib.friend ? '' : '<button class="btn tool f" data-act="refreshmenu" data-arg="' + lib.id + '" data-key="lib-refresh">' + IC.refresh + 'Aggiorna</button>');
+  // I filtri attivi vengono per primi, subito dopo «Azzera filtri»: sul telefono la fila
+  // scorre di lato e cosi' quello che si e' scelto resta sempre in vista
+  var pills = [
+    mixed && [!!q.type, fbtn('type', 'Tipo', TYPES[q.type || ''], !!q.type)],
+    [!!q.genre, fbtn('genre', 'Genere', q.genre || 'Tutti', !!q.genre)],
+    [!!q.year, fbtn('year', 'Anno', yearLabel(q.year), !!q.year)],
+    hasLens && [!!q.len, fbtn('len', 'Durata', q.len && LENS[q.len] ? LENS[q.len].label : 'Tutte', !!q.len)],
+    [!!q.vote, fbtn('vote', 'Voto', RATINGS[q.vote] || 'Tutti', !!q.vote)],
+    [!!q.state, fbtn('state', 'Stato', STATES[q.state || ''] || 'Tutti', !!q.state)],
+    hasQual && [!!q.qual, fbtn('qual', 'Qualità', QUALS[q.qual] || 'Tutte', !!q.qual)],
+    hasShows && [!!q.seasons, fbtn('seasons', 'Stagioni', SEASONS[q.seasons] || 'Tutte', !!q.seasons)],
+    [!!q.director, fbtn('director', 'Regia', q.director || 'Tutti', !!q.director)],
+    [!!q.actor, fbtn('actor', 'Attore', q.actor || 'Tutti', !!q.actor)]
+  ].filter(Boolean);
+  pills = (hasFilters ? '<button class="filter clear f" data-act="clearfilters" data-arg="' + lib.id + '" data-key="filter-clear">' + IC.close + '<b>Azzera filtri</b></button>' : '') +
+    pills.filter(function (x) { return x[0]; }).concat(pills.filter(function (x) { return !x[0]; }))
+      .map(function (x) { return x[1]; }).join('');
   var html = '<div class="page">' + libHeader(lib, parts, true) +
-    '<div class="filters">' +
+    (tools ? '<div class="libtools">' + tools + '</div>' : '') +
+    '<div class="filters" role="group" aria-label="Filtri">' +
     fbtn('sort', 'Ordina', SORTS[q.sort || 'title'], !!q.sort && q.sort !== 'title') +
-    (byTitle && list.length > 30 ? '<button class="filter f" data-act="letters" data-key="lib-letters"><b>Vai alla lettera</b></button>' : '') +
-    (mixed ? fbtn('type', 'Tipo', TYPES[q.type || ''], !!q.type) : '') +
-    fbtn('genre', 'Genere', q.genre || 'Tutti', !!q.genre) +
-    fbtn('year', 'Anno', yearLabel(q.year), !!q.year) +
-    fbtn('director', 'Regia', q.director || 'Tutti', !!q.director) +
-    fbtn('actor', 'Attore', q.actor || 'Tutti', !!q.actor) +
-    fbtn('state', 'Stato', STATES[q.state || ''], !!q.state) +
-    (hasFilters ? '<button class="filter f" data-act="clearfilters" data-arg="' + lib.id + '" data-key="filter-clear"><b>Azzera filtri</b></button>' : '') +
-    (list.length > 1 ? '<button class="filter f" data-act="lucky" data-key="lib-lucky"><b>Scegli tu</b></button>' : '') +
-    (lib.friend ? '' : '<button class="filter f" data-act="refreshmenu" data-arg="' + lib.id + '" data-key="lib-refresh"><b>Aggiorna</b></button>') +
-    '</div>';
+    '<i class="fsep" aria-hidden="true"></i>' + pills + '</div>';
   html += list.length
     ? gridHtml(list, 'lib', focusMemory[location.hash])
     : '<div class="empty"><h2>Nessun risultato</h2><p>Nessun titolo corrisponde ai filtri scelti.</p></div>';
@@ -4315,7 +4379,9 @@ function openFilter(arg) {
     opts = Object.keys(SORTS).map(function (k) { return { value: k === 'title' ? '' : k, label: SORTS[k] }; });
   } else if (key === 'state') {
     title = 'Stato';
-    opts = Object.keys(STATES).map(function (k) { return { value: k, label: STATES[k] }; });
+    opts = Object.keys(STATES).map(function (k) {
+      return { value: k, label: STATES[k], count: libraryFilter(pool, { state: k }).length };
+    });
   } else if (key === 'type') {
     title = 'Tipo';
     var tm = countBy(pool, function (x) { return [x.kind]; });
@@ -4331,6 +4397,25 @@ function openFilter(arg) {
     title = 'Attore';
     var am = countBy(pool, function (x) { return x.actors || []; });
     opts = fromCounts(am, function (a, b) { return am[b] - am[a] || alpha(a, b); }).slice(0, 300);
+  } else if (key === 'len') {
+    title = 'Durata';
+    var lm = countBy(pool, function (x) { return [lenOf(x)]; });
+    opts = Object.keys(LENS).filter(function (k) { return lm[k]; }).map(function (k) {
+      return { value: k, label: LENS[k].label, count: lm[k] };
+    });
+  } else if (key === 'vote') {
+    title = 'Voto minimo';
+    opts = Object.keys(RATINGS).sort().reverse().map(function (k) {
+      return { value: k, label: RATINGS[k], count: pool.filter(function (x) { return voteOf(x) >= parseFloat(k); }).length };
+    });
+  } else if (key === 'qual') {
+    title = 'Qualità del video';
+    var qm = countBy(pool, function (x) { return [x.quality]; });
+    opts = Object.keys(QUALS).filter(function (k) { return qm[k]; }).map(function (k) { return { value: k, label: QUALS[k], count: qm[k] }; });
+  } else if (key === 'seasons') {
+    title = 'Stagioni';
+    var sm = countBy(pool, function (x) { return [seasonsOf(x)]; });
+    opts = Object.keys(SEASONS).map(function (k) { return { value: k, label: SEASONS[k], count: sm[k] || 0 }; });
   } else if (key === 'year') {
     title = 'Anno';
     var ym = countBy(pool, function (x) { return x.year ? [String(x.year)] : []; });
@@ -4338,7 +4423,9 @@ function openFilter(arg) {
     opts = Object.keys(dec).sort().reverse().map(function (v) { return { value: v, label: yearLabel(v), count: dec[v] }; })
       .concat(Object.keys(ym).sort().reverse().map(function (v) { return { value: v, label: v, count: ym[v] }; }));
   }
-  if (key === 'genre' || key === 'director' || key === 'actor' || key === 'year') {
+  if (key === 'len' || key === 'qual' || key === 'seasons') {
+    opts.unshift({ value: '', label: 'Tutte', count: pool.length });
+  } else if (key === 'genre' || key === 'director' || key === 'actor' || key === 'year' || key === 'vote') {
     opts.unshift({ value: '', label: 'Tutti', count: pool.length });
   }
 
