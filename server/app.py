@@ -7667,74 +7667,54 @@ def recs_try(key):
 
 
 # ---- «Cosa guardo?»: poche domande, un punteggio sui titoli di questo catalogo ----
-# Le risposte diventano pesi sui generi (nomi TMDB in italiano, film e serie), sulla
-# durata e su chi guarda; contano anche il voto e se il titolo e' gia' stato visto.
-# Un po' di caso (seed) fa uscire idee diverse a ogni «Altre idee».
-QUIZ_MOODS = {
-    "ridere": ({"Commedia"}, {"Animazione", "Famiglia", "Romance"}),
-    "emozionarmi": ({"Dramma", "Romance"}, {"Musica", "Storia"}),
-    "tensione": ({"Thriller", "Mistero", "Crimine", "Crime", "Horror"}, {"Giallo"}),
-    "azione": ({"Azione", "Avventura", "Action & Adventure"}, {"Guerra", "Western", "War & Politics"}),
-    "sognare": ({"Fantascienza", "Fantasy", "Sci-Fi & Fantasy"}, {"Animazione", "Avventura"}),
-    "scoprire": ({"Documentario", "Storia", "War & Politics"}, {"Dramma", "Guerra"}),
+# Ogni risposta e' un vincolo preciso (fascia di durata, durata delle puntate, numero
+# di stagioni, epoca, voto minimo, genere): i titoli che li rispettano tutti vengono
+# prima; se sono pochi si aggiungono quelli che ci vanno vicino, con scritto cosa manca.
+# Dentro, l'ordine lo danno il genere, chi guarda, il voto e un po' di caso (seed),
+# cosi' «Altre idee» fa uscire titoli diversi.
+QUIZ_MOODS = {   # voglia: (generi giusti, generi vicini, generi da evitare)
+    "ridere": ({"Commedia"}, {"Animazione", "Famiglia", "Romance"}, {"Horror", "Guerra"}),
+    "emozionarmi": ({"Dramma"}, {"Romance", "Musica", "Storia"}, {"Horror"}),
+    "romantico": ({"Romance"}, {"Commedia", "Dramma", "Soap"}, {"Horror", "Guerra"}),
+    "tensione": ({"Thriller", "Mistero", "Crimine", "Crime"}, {"Giallo", "Azione"}, set()),
+    "paura": ({"Horror"}, {"Thriller", "Mistero"}, {"Animazione", "Famiglia", "Kids"}),
+    "azione": ({"Azione", "Avventura", "Action & Adventure"}, {"Guerra", "Western", "War & Politics"}, set()),
+    "fantascienza": ({"Fantascienza", "Sci-Fi & Fantasy"}, {"Avventura", "Azione"}, set()),
+    "fantasy": ({"Fantasy", "Sci-Fi & Fantasy"}, {"Avventura", "Animazione", "Famiglia"}, set()),
+    "animazione": ({"Animazione"}, {"Famiglia", "Kids"}, set()),
+    "scoprire": ({"Documentario", "Storia", "War & Politics"}, {"Dramma", "Guerra"}, {"Fantasy", "Fantascienza"}),
+    # (vecchio nome della risposta, prima del 13/12/2026)
+    "sognare": ({"Fantascienza", "Fantasy", "Sci-Fi & Fantasy"}, {"Animazione", "Avventura"}, set()),
 }
-QUIZ_WITH = {
-    "famiglia": ({"Animazione", "Famiglia", "Kids", "Avventura", "Commedia"}, {"Horror", "Thriller", "Crime", "Crimine"}),
+KIDS = {"Animazione", "Famiglia", "Kids"}
+QUIZ_WITH = {   # con chi: (generi adatti, generi da evitare)
+    "bambini": (KIDS, {"Horror", "Thriller", "Crime", "Crimine", "Guerra", "War & Politics"}),
+    "famiglia": (KIDS | {"Avventura", "Commedia", "Fantasy"}, {"Horror"}),
     "coppia": ({"Romance", "Commedia", "Dramma"}, set()),
     "amici": ({"Commedia", "Azione", "Horror", "Action & Adventure"}, {"Documentario"}),
     "solo": (set(), set()),
 }
-QUIZ_TIME = {"breve": 105 * 60, "normale": 135 * 60, "lunga": 0}
+QUIZ_TIME = {   # minuti del film: (da, a); per le serie conta la durata di una puntata
+    "corto": (0, 95), "medio": (90, 125), "due": (120, 155), "lungo": (150, 0),   # ~5 min di tolleranza
+    "breve": (0, 105), "normale": (0, 135), "lunga": (0, 0),          # vecchie risposte
+}
+QUIZ_EP = {"corti": (0, 32), "medi": (33, 55), "lunghi": (50, 0)}   # minuti di una puntata
+QUIZ_SEASONS = {"mini": (1, 1), "poche": (2, 3), "tante": (4, 0)}
+QUIZ_RATING = {"top": 7.5, "buoni": 6.8}
 
 
-def quiz_score(x, mood, who, length, rnd):
-    genres = set(x.get("genres") or [])
-    score, why = 0.0, []
-    if mood in QUIZ_MOODS:
-        main, near = QUIZ_MOODS[mood]
-        hit = genres & main
-        if hit:
-            score += 4 + len(hit)
-            why.append(sorted(hit)[0])
-        elif genres & near:
-            score += 1.5
-            why.append(sorted(genres & near)[0])
-        else:
-            score -= 4
-    if who in QUIZ_WITH:
-        good, bad = QUIZ_WITH[who]
-        score += 1.2 * len(genres & good)
-        if genres & bad:
-            score -= 5 if who == "famiglia" else 1.5
-        if who == "famiglia" and genres & {"Animazione", "Famiglia", "Kids"}:
-            score += 3                                            # adatto a tutti: vale piu' del genere
-    is_show = x["kind"] == "show"
-    dur = x.get("duration") or 0
-    if length in QUIZ_TIME:
-        limit = QUIZ_TIME[length]
-        if is_show:
-            score += 1.5 if length in ("breve", "lunga") else 0   # una puntata, o una maratona
-        elif limit and dur:
-            score += 1.5 if dur <= limit else -min(4.0, 0.5 + (dur - limit) / 600)
-        elif not limit and dur >= 130 * 60:
-            score += 1
-    rating = x.get("rating") or 0
-    if rating:
-        score += (rating - 6.5) * 0.9
-        if rating >= 7.5:
-            why.append("voto " + f"{rating:.1f}".replace(".", ","))
-    if is_show and 0 < x.get("unwatched", 0) < x.get("episodes", 0):
-        score += 1                                                # serie gia' iniziata
-        why.append("da continuare")
-    if x.get("fav"):
-        score += 1.5
-        why.append("nella tua lista")
-    score += rnd.random() * 2.2
-    if not is_show and dur:
-        why.append(fmt_minutes(dur))
-    elif is_show:
-        why.append("serie")
-    return score, " · ".join(why[:3])
+def quiz_era(era, year):
+    """True se l'anno va bene per la risposta sull'epoca (anno ignoto: va bene)."""
+    if not era or not year:
+        return True
+    now = time.localtime().tm_year
+    return {"nuovo": year >= now - 3, "recente": year >= 2010,
+            "duemila": 1990 <= year < 2010, "classico": year < 1990}.get(era, True)
+
+
+def in_band(minutes, band):
+    lo, hi = band
+    return minutes >= lo and (not hi or minutes <= hi)
 
 
 def fmt_minutes(sec):
@@ -7742,20 +7722,117 @@ def fmt_minutes(sec):
     return f"{h} h {m:02d} min" if h else f"{m} min"
 
 
+def quiz_score(x, a, rnd):
+    """Punteggio di un titolo per le risposte 'a' (kind, time, ep, seasons, era, mood, who,
+    rating). Torna (punteggio, vincoli mancati, perche', cosa manca)."""
+    genres = set(x.get("genres") or [])
+    is_show = x["kind"] == "show"
+    score, why, miss = 0.0, [], []
+    mood, who = a.get("mood", ""), a.get("who", "")
+    if mood in QUIZ_MOODS:
+        main, near, avoid = QUIZ_MOODS[mood]
+        hit = genres & main
+        if hit:
+            score += 4 + len(hit)
+            why.append(sorted(hit)[0])
+        elif genres & near:
+            score += 1
+            why.append(sorted(genres & near)[0])
+            miss.append("genere vicino")
+        else:
+            miss.append("altro genere")
+        if genres & avoid:
+            score -= 4
+    elif genres:
+        why.append(sorted(genres)[0])
+    if who in QUIZ_WITH:
+        good, bad = QUIZ_WITH[who]
+        score += 1.2 * len(genres & good)
+        if genres & bad:
+            score -= 3
+        if who == "bambini":
+            if genres & KIDS and not genres & bad:
+                score += 3
+            else:
+                miss.append("non per bambini")
+    dur = x.get("duration") or 0                 # film: tutto; serie: una puntata
+    mins = dur / 60
+    t = QUIZ_TIME.get(a.get("time", ""))
+    if t and dur:
+        if in_band(mins, t):
+            score += 1.5
+        elif is_show and mins <= (t[1] or 999):
+            pass                                  # una puntata ci sta comunque
+        else:
+            miss.append(("dura " if not is_show else "puntate da ") + fmt_minutes(dur))
+    if is_show:
+        ep = QUIZ_EP.get(a.get("ep", ""))
+        if ep and dur and not in_band(mins, ep):
+            miss.append("puntate da " + fmt_minutes(dur))
+        seasons = x.get("seasons_count") or 0
+        started = 0 < x.get("unwatched", 0) < x.get("episodes", 0)
+        want = a.get("seasons", "")
+        if want == "iniziata":
+            if not started:
+                miss.append("non ancora iniziata")
+        elif want in QUIZ_SEASONS and seasons and not in_band(seasons, QUIZ_SEASONS[want]):
+            miss.append(f"{seasons} stagion{'e' if seasons == 1 else 'i'}")
+        if started:
+            score += 1
+    year = x.get("year") or 0
+    if not quiz_era(a.get("era", ""), year):
+        miss.append(f"del {year}")
+    rating = x.get("rating") or 0
+    need = QUIZ_RATING.get(a.get("rating", ""))
+    if need and rating < need:
+        miss.append("voto " + (f"{rating:.1f}".replace(".", ",") if rating else "assente"))
+    if rating:
+        score += (rating - 6.5) * 0.9
+    if x.get("fav"):
+        score += 1.5
+    score += rnd.random() * 2.2
+    # Il perche', preciso: genere, durata (o puntate e stagioni), voto, anno
+    if is_show:
+        if dur:
+            why.append("puntate da " + fmt_minutes(dur))
+        seasons = x.get("seasons_count") or 0
+        if 0 < x.get("unwatched", 0) < x.get("episodes", 0):
+            why.append("da continuare")
+        elif seasons:
+            why.append(f"{seasons} stagion{'e' if seasons == 1 else 'i'}")
+    elif dur:
+        why.append(fmt_minutes(dur))
+    if rating >= 7:
+        why.append("voto " + f"{rating:.1f}".replace(".", ","))
+    elif year:
+        why.append(str(year))
+    return score, len(miss), " · ".join(why[:3]), ", ".join(miss[:2])
+
+
 @app.get("/api/stasera")
 def stasera(kind: str = "", time_: str = Query("", alias="time"), mood: str = "", who: str = "",
+            ep: str = "", seasons: str = "", era: str = "", rating: str = "",
             seen: str = "", seed: int = 0):
-    """Le idee per stasera: kind movie/show/'' (tutto), time breve/normale/lunga, mood
-    (vedi QUIZ_MOODS), who solo/coppia/amici/famiglia, seen=1 anche i gia' visti."""
+    """Le idee per stasera. kind movie/show/'' (tutto); time corto/medio/due/lungo (minuti
+    del film, vedi QUIZ_TIME); ep corti/medi/lunghi e seasons mini/poche/tante/iniziata
+    (serie); era nuovo/recente/duemila/classico; mood (QUIZ_MOODS); who solo/coppia/amici/
+    famiglia/bambini; rating top/buoni; seen=1 anche i gia' visti.
+    'exact': quanti titoli rispettano tutte le risposte (gli altri hanno 'miss')."""
     con = db()
     try:
         pool = []
         if kind in ("", "movie"):
             pool += [item_json(r) for r in con.execute("SELECT * FROM items WHERE kind='movie'")]
         if kind in ("", "show"):
-            pool += [show_json(con, r) for r in con.execute("SELECT * FROM shows").fetchall()]
+            eps = {r[0]: r[1] for r in con.execute(
+                "SELECT show_id, AVG(duration) FROM items WHERE kind='episode' AND duration>0 GROUP BY show_id")}
+            for r in con.execute("SELECT * FROM shows").fetchall():
+                d = show_json(con, r)
+                d["duration"] = eps.get(r["id"]) or 0
+                pool.append(d)
     finally:
         con.close()
+    a = {"time": time_, "mood": mood, "who": who, "ep": ep, "seasons": seasons, "era": era, "rating": rating}
     rnd = random.Random(seed)
     scored = []
     for x in pool:
@@ -7763,13 +7840,19 @@ def stasera(kind: str = "", time_: str = Query("", alias="time"), mood: str = ""
             continue
         if not seen and x.get("watched"):
             continue
-        sc, why = quiz_score(x, mood, who, time_, rnd)
-        scored.append((sc, x, why))
-    scored.sort(key=lambda t: t[0], reverse=True)
+        sc, misses, why, miss = quiz_score(x, a, rnd)
+        scored.append((misses, -sc, rnd.random(), x, why, miss))
+    scored.sort(key=lambda t: t[:3])
+    exact = sum(1 for t in scored if t[0] == 0)
     out = []
-    for sc, x, why in scored[:12]:
-        out.append(dict(x, why=why))
-    return {"items": out, "total": len(pool)}
+    for misses, _, _, x, why, miss in scored[:max(12, min(exact, 24))]:
+        if misses and len(out) >= 12:
+            break
+        d = dict(x, why=why)
+        if misses:
+            d["miss"] = miss
+        out.append(d)
+    return {"items": out, "total": len(pool), "exact": exact}
 
 
 # ---- Quali titoli ci sono qui, per i consigli sugli altri server -----------

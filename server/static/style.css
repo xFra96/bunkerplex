@@ -118,7 +118,7 @@ html.tv .raillabel { flex: none; height: 1.6rem; margin-top: .4rem; }
 
 #view { margin-left: var(--rail); min-height: 100vh; padding-bottom: 5rem; }
 body.playing #view { margin-left: 0; }
-.page { padding-top: 3rem; }
+.page { padding-top: 4.2rem; }   /* sotto i pulsanti in alto a destra, con aria */
 
 #clock { display: none; position: fixed; top: 1.3rem; right: var(--pad); z-index: 20; padding: .2rem .6rem; border-radius: var(--r); background: #06100bb3; color: var(--ink); font-size: 1.05rem; font-weight: 600; font-variant-numeric: tabular-nums; }
 html.tv #clock { display: block; }
@@ -739,7 +739,7 @@ body:not(.kb) .letter:focus { background: var(--surface2); color: inherit; }
 
 /* ---------- Telefono ---------- */
 @media (max-width: 720px) {
-  :root { --pad: 1.1rem; --rail: 0rem; --poster: 6.6rem; --stage: 46vh; }
+  :root { --pad: 1.4rem; --rail: 0rem; --poster: 6.6rem; --stage: 46vh; }
   html, html.tv { font-size: 15px; }
   #rail, #rail:hover, #rail:focus-within { top: auto; left: 0; right: 0; bottom: 0; width: auto; height: 4.2rem; padding: .3rem .4rem; flex-direction: row; align-items: stretch; overflow-x: auto; background: var(--surface); border-width: 1px 0 0; border-radius: 1.4rem 1.4rem 0 0; }
   .brand, .raillabel, .spacer { display: none; }
@@ -764,6 +764,8 @@ body:not(.kb) .letter:focus { background: var(--surface2); color: inherit; }
   .hero { padding-top: 4rem; }
   .hero .cover { display: none; }
   .toolbar h1 { font-size: 2rem; }
+  .page { padding-top: 4.6rem; }
+  .toolbar { row-gap: .3rem; }
   .libhead > .avatar { width: 2.9rem; height: 2.9rem; margin-right: .9rem; font-size: 1rem; }
   .libmeta { font-size: .9rem; }
   .grid { grid-gap: 1.2rem .8rem; gap: 1.2rem .8rem; }
@@ -2174,15 +2176,23 @@ html.avplay .player video { visibility: hidden; }
 .avsurf { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
 
 /* «Cosa guardo?»: una domanda alla volta, risposte grandi (anche col telecomando) */
-.quiz .quizsub { color: var(--ink2); margin: .4rem 0 0; padding: 0 var(--pad); }
-.quiz .quizq { font-size: 1.8rem; margin: 2.2rem 0 1.2rem; padding: 0 var(--pad); }
-.quiz .quizopts { display: flex; flex-wrap: wrap; gap: .8rem; max-width: 52rem; padding: 0 var(--pad); }
-.quiz > .actions { padding: 0 var(--pad); }
-.quiz .quizopts .btn { min-width: 12rem; min-height: 3.4rem; font-size: 1.1rem; justify-content: center; }
-.quiz .grid { margin-top: 1.4rem; }
-.quiz .card .why { display: block; color: var(--accent-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.quiz > .actions { margin-top: 1.6rem; }
-@media (max-width: 720px) { .quiz .quizopts .btn { flex: 1 1 100%; min-width: 0; } .quiz .quizq { font-size: 1.4rem; margin-top: 1.4rem; } }
+.quiz .quizsub { color: var(--ink2); margin: .8rem 0 0; padding: 0 var(--pad); line-height: 1.5; max-width: 52rem; }
+.quiz .quizq { font-size: 1.8rem; margin: 2.4rem 0 .4rem; padding: 0 var(--pad); }
+.quiz .quizhint { color: var(--ink3); margin: .5rem 0 0; padding: 0 var(--pad); line-height: 1.5; max-width: 52rem; }
+.quiz .quizopts { display: flex; flex-wrap: wrap; gap: .9rem; max-width: 56rem; margin-top: 1.4rem; padding: 0 var(--pad); }
+.quiz .quizopts .btn { min-width: 12rem; min-height: 3.4rem; font-size: 1.1rem; justify-content: center; text-align: center; white-space: normal; line-height: 1.25; margin: 0; }
+.quiz .grid { margin-top: .6rem; }
+.quiz .card .why, .quiz .card .miss { display: -webkit-box; white-space: normal; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; line-height: 1.3; margin-top: .15rem; }
+.quiz .card .why { color: var(--accent-text); }
+.quiz .card .miss { color: var(--warn); }
+.quiz > .actions { padding: 0 var(--pad); margin-top: 2rem; gap: .8rem; flex-wrap: wrap; }
+.quiz > .actions .btn { margin: 0; }
+@media (max-width: 720px) {
+  .quiz .quizopts { display: grid; grid-template-columns: 1fr 1fr; gap: .7rem; }
+  .quiz .quizopts.few { grid-template-columns: 1fr; }
+  .quiz .quizopts .btn { min-width: 0; min-height: 3.6rem; padding: .6rem .8rem; font-size: 1rem; }
+  .quiz .quizq { font-size: 1.45rem; margin-top: 1.8rem; }
+}
 @media (max-width: 720px) { #rail .railitem[data-key="nav-stasera"] { min-width: 5rem; } #rail .railitem[data-key="nav-stasera"] span { max-width: 6.4rem; } }
 
 /* Statistiche di visione: riquadri con i numeri, barre semplici (un colore, l'accento) */

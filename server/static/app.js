@@ -5930,14 +5930,40 @@ function topGenres(all) {
 // ---------------------------------------------------------------- Cerca
 
 // ---- «Cosa guardo?»: poche domande, poi le idee tra i titoli di questo server -----
+// Ogni risposta e' un vincolo preciso: prima i titoli che li rispettano tutti, poi quelli
+// che ci vanno vicino (con scritto cosa manca)
+function quizNotShow(a) { return a.kind === 'show'; }
+function quizOnlyShow(a) { return a.kind !== 'show'; }
 var QUIZ = [
   { k: 'kind', q: 'Film o serie?', opts: [['movie', 'Un film'], ['show', 'Una serie'], ['', 'Va bene tutto']] },
-  { k: 'time', q: 'Quanto tempo hai?', skip: function (a) { return a.kind === 'show'; },
-    opts: [['breve', 'Poco, meno di un\'ora e mezza'], ['normale', 'Circa due ore'], ['lunga', 'Tutta la sera']] },
-  { k: 'mood', q: 'Che voglia hai?', opts: [['ridere', 'Ridere'], ['emozionarmi', 'Emozionarmi'], ['tensione', 'Un po\' di tensione'],
-    ['azione', 'Azione e avventura'], ['sognare', 'Mondi fantastici'], ['scoprire', 'Storie vere'], ['', 'Sorprendimi']] },
-  { k: 'who', q: 'Con chi guardi?', opts: [['solo', 'Da solo'], ['coppia', 'In coppia'], ['amici', 'Con gli amici'], ['famiglia', 'In famiglia']] }
+  { k: 'time', q: 'Quanto deve durare?', sub: function (a) { return a.kind === '' ? 'Per le serie conta una puntata.' : ''; },
+    skip: quizNotShow,
+    opts: [['corto', 'Meno di 1 ora e 30'], ['medio', 'Da 1 ora e 30 a 2 ore'], ['due', 'Da 2 ore a 2 ore e 30'],
+      ['lungo', 'Più di 2 ore e 30'], ['', 'Non importa']] },
+  { k: 'ep', q: 'Quanto durano le puntate?', skip: quizOnlyShow,
+    opts: [['corti', 'Corte, fino a mezz\'ora'], ['medi', 'Normali, 35-55 minuti'], ['lunghi', 'Lunghe, quasi un film'], ['', 'Non importa']] },
+  { k: 'seasons', q: 'Che serie cerchi?', skip: quizOnlyShow,
+    opts: [['iniziata', 'Una che ho già iniziato'], ['mini', 'Una sola stagione'], ['poche', 'Da 2 a 3 stagioni'],
+      ['tante', 'Lunga, 4 stagioni o più'], ['', 'Non importa']] },
+  { k: 'mood', q: 'Che voglia hai?', opts: [['ridere', 'Ridere'], ['emozionarmi', 'Emozionarmi'], ['romantico', 'Una storia d\'amore'],
+    ['tensione', 'Thriller e gialli'], ['paura', 'Avere paura'], ['azione', 'Azione e avventura'], ['fantascienza', 'Fantascienza'],
+    ['fantasy', 'Fantasy e magia'], ['animazione', 'Animazione'], ['scoprire', 'Storie vere e documentari'], ['', 'Sorprendimi']] },
+  { k: 'era', q: 'Di che periodo?', opts: [['nuovo', 'Uscito negli ultimi 3 anni'], ['recente', 'Dal 2010 in poi'],
+    ['duemila', 'Anni \'90 e 2000'], ['classico', 'Un classico, prima del 1990'], ['', 'Non importa']] },
+  { k: 'rating', q: 'Quanto deve essere bello?', opts: [['top', 'Solo i migliori, voto 7,5 o più'], ['buoni', 'Buono, voto 6,8 o più'],
+    ['', 'Non importa, mi fido']] },
+  { k: 'who', q: 'Con chi guardi?', opts: [['solo', 'Da solo'], ['coppia', 'In coppia'], ['amici', 'Con gli amici'],
+    ['famiglia', 'In famiglia, con ragazzi'], ['bambini', 'Con bambini piccoli']] }
 ];
+var QUIZ_KEYS = QUIZ.map(function (q) { return q.k; });
+
+// Le risposte date, in una riga: «Film · 1 h 30-2 h · Ridere · In coppia»
+function quizSummary(a) {
+  return QUIZ.filter(function (q) { return !(q.skip && q.skip(a)) && a[q.k]; }).map(function (q) {
+    var o = q.opts.filter(function (o) { return o[0] === a[q.k]; })[0];
+    return o ? o[1] : '';
+  }).filter(Boolean).join(' · ') || 'Nessuna preferenza';
+}
 
 function quizState() {
   if (!cache.quiz) cache.quiz = { step: 0, a: {}, seed: 1 };
@@ -5958,7 +5984,8 @@ async function quizPage() {
     var n = asked.indexOf(q) + 1;
     return head + '<span class="count">Domanda ' + n + ' di ' + asked.length + '</span></div>' +
       '<p class="quizsub">Rispondi a poche domande: scelgo io tra i titoli che hai qui.</p>' +
-      '<h2 class="quizq">' + q.q + '</h2><div class="quizopts">' +
+      '<h2 class="quizq">' + q.q + '</h2>' + (q.sub && q.sub(st.a) ? '<p class="quizhint">' + esc(q.sub(st.a)) + '</p>' : '') +
+      '<div class="quizopts' + (q.opts.length <= 3 ? ' few' : '') + '">' +
       q.opts.map(function (o, i) {
         return '<button class="btn f' + (i === 0 ? '' : '') + '"' + (i === 0 ? ' data-autofocus' : '') + ' data-act="quizpick" data-arg="' + o[0] +
           '" data-key="quiz-' + q.k + '-' + (o[0] || 'any') + '">' + esc(o[1]) + '</button>';
@@ -5967,15 +5994,21 @@ async function quizPage() {
       '</div>';
   }
   var a = st.a;
-  var res = await api('/stasera?' + ['kind', 'time', 'mood', 'who'].map(function (k) {
-    return k + '=' + encodeURIComponent(a[k] || '');
+  var res = await api('/stasera?' + QUIZ_KEYS.map(function (k) {
+    return k + '=' + encodeURIComponent(QUIZ[QUIZ_KEYS.indexOf(k)].skip && QUIZ[QUIZ_KEYS.indexOf(k)].skip(a) ? '' : (a[k] || ''));
   }).join('&') + '&seen=' + (a.seen ? 1 : '') + '&seed=' + st.seed);
   var list = res.items || [];
   var cards = list.map(function (x, i) {
-    var html = posterCard(x, 'quiz', true).replace(/<\/div><\/a>$/, (x.why ? '<small class="why">' + esc(x.why) + '</small>' : '') + '</div></a>');
+    var html = posterCard(x, 'quiz', true).replace(/<\/div><\/a>$/, (x.why ? '<small class="why">' + esc(x.why) + '</small>' : '') +
+      (x.miss ? '<small class="miss">Ma: ' + esc(x.miss) + '</small>' : '') + '</div></a>');
     return i === 0 ? html.replace('class="card', 'data-autofocus class="card') : html;
   });
+  var exact = res.exact == null ? list.length : res.exact;
+  var note = !list.length ? '' : exact === 0 ? 'Nessun titolo rispetta tutte le risposte: ecco i più vicini, con scritto cosa cambia.'
+    : exact < list.length ? (exact === 1 ? 'Solo 1 titolo rispetta tutte le risposte' : 'Solo ' + exact + ' titoli rispettano tutte le risposte') +
+      ': dopo trovi quelli che ci vanno vicino.' : '';
   return head + '<span class="count">Le mie idee per te</span></div>' +
+    '<p class="quizsub">' + esc(quizSummary(a)) + '</p>' + (note ? '<p class="quizhint">' + esc(note) + '</p>' : '') +
     (cards.length ? '<div class="grid">' + cards.join('') + '</div>'
       : '<div class="empty"><p>Qui non trovo niente che vada bene: prova a cambiare qualche risposta.</p></div>') +
     '<div class="actions">' +
