@@ -614,6 +614,12 @@ function hereReach() {
   return reachOf(CENTRAL ? C.base : location.href);
 }
 
+// In locale (stesso PC o stessa rete del server): il player non mostra la velocita' della linea
+function hereLocal(p) {
+  var r = hereReach();
+  return !(p && p.friend) && (r === 'pc' || r === 'lan');
+}
+
 function reachTag(kind) {
   var r = REACH[kind];
   return r ? '<span class="reach ' + r.cls + '">' + r.tag + '</span>' : '';
@@ -8506,6 +8512,8 @@ async function play(id, fromStart, at, viaParty) {
   }
   // Online: qualita' adattiva nel player nativo (elenco HLS a piu' qualita', vedi abrOk)
   p.abr_on = !!p.abr && !p.friend && hereReach() === 'net';
+  // In locale (stesso PC o stessa rete del server) la velocita' della linea non si mostra
+  p.local = hereLocal(p);
   if (APP) {
     if (CENTRAL) p.server_base = C.base;
     // Lingue scelte per questa serie o saga sugli altri dispositivi dell'account
@@ -9054,7 +9062,7 @@ function startPlayer(p) {
     var q = vClass();
     var res = q ? qualityLabel(q) : (p.quality || '');
     var hdr = !!p.hdr && (st.orig || (!st.abr && (!st.transcoding || (st.vcopy && !st.height))));
-    return { res: res, hdr: hdr, bw: fmtBw(bwNow()) };
+    return { res: res, hdr: hdr, bw: hereLocal(p) ? '' : fmtBw(bwNow()) };
   }
   function showQuality() {
     var el = root.querySelector('.ptitle .pq');
@@ -10131,7 +10139,7 @@ function startPlayer(p) {
   // Con l'elenco HLS letto dal lettore del dispositivo (Safari, TV) la velocita' non si
   // vede: una misura leggera poco dopo la partenza, solo per il riquadro della qualita'
   if (!p.friend) setTimeout(function () {
-    if (player !== st || st.bw || st.hls) return;
+    if (player !== st || st.bw || st.hls || hereLocal(p)) return;
     measureBw().then(function (bw) { if (player === st && bw) { st.bw = bw; showQuality(); } });
   }, 6000);
   wake();

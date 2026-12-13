@@ -1868,6 +1868,7 @@ class PlayerActivity : AppCompatActivity() {
                 val info = JSONObject(Net.get(api("/api/play/$next")))
                 // Online con la qualita' automatica anche l'episodio dopo
                 if (data.optBoolean("abr_on") && info.optString("abr").isNotEmpty()) info.put("abr_on", true)
+                if (data.optBoolean("local")) info.put("local", true)
                 runOnUiThread {
                     if (!isFinishing && player != null) {
                         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
@@ -2532,7 +2533,8 @@ class PlayerActivity : AppCompatActivity() {
             }
         } else fallback.ifBlank { data.optString("quality") }
         val hdr = f?.colorInfo?.colorTransfer.let { it == C.COLOR_TRANSFER_ST2084 || it == C.COLOR_TRANSFER_HLG }
-        val bps = if (qualityAt - openedAt > 5000 && (player?.totalBufferedDuration ?: 0L) > 0)
+        // In locale (flag "local" dalla pagina) la velocita' non si mostra
+        val bps = if (!data.optBoolean("local") && qualityAt - openedAt > 5000 && (player?.totalBufferedDuration ?: 0L) > 0)
             DefaultBandwidthMeter.getSingletonInstance(this).bitrateEstimate else 0L
         val mb = bps / 1e6
         val bw = if (mb >= 1) String.format(Locale.ITALY, if (mb < 10) "%.1f" else "%.0f", mb) + " Mbit/s" else ""
