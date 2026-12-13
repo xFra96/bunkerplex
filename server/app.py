@@ -2559,7 +2559,8 @@ def show_json(con, r):
     d["tmdb"] = r["tmdb_id"] or None
     c = con.execute(
         "SELECT COUNT(*) n, SUM(watched) w, MIN(id) first, MAX(added_at) latest, "
-        "COUNT(DISTINCT season) s, MAX(width) width, MAX(height) height "
+        "COUNT(DISTINCT season) s, MAX(width) width, MAX(height) height, "
+        "AVG(CASE WHEN duration>0 THEN duration END) ep "
         "FROM items WHERE show_id=?", (r["id"],)).fetchone()
     d["episodes"] = c["n"]
     d["seasons_count"] = c["s"]
@@ -2567,6 +2568,7 @@ def show_json(con, r):
     d["watched"] = c["n"] > 0 and d["unwatched"] == 0
     d["latest"] = c["latest"]
     d["quality"] = quality(c)  # la migliore tra gli episodi
+    d["ep_duration"] = round(c["ep"]) if c["ep"] else 0   # durata media di una puntata (secondi)
     d["thumb"] = f"/api/thumb/{c['first']}" if c["first"] else None
     return d
 
