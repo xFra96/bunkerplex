@@ -5952,8 +5952,7 @@ var QUIZ = [
     ['duemila', 'Anni \'90 e 2000'], ['classico', 'Un classico, prima del 1990'], ['', 'Non importa']] },
   { k: 'rating', q: 'Quanto deve essere bello?', opts: [['top', 'Solo i migliori, voto 7,5 o più'], ['buoni', 'Buono, voto 6,8 o più'],
     ['', 'Non importa, mi fido']] },
-  { k: 'who', q: 'Con chi guardi?', opts: [['solo', 'Da solo'], ['coppia', 'In coppia'], ['amici', 'Con gli amici'],
-    ['famiglia', 'In famiglia, con ragazzi'], ['bambini', 'Con bambini piccoli']] }
+  { k: 'who', q: 'Con chi guardi?', opts: [['solo', 'Da solo'], ['coppia', 'In coppia'], ['amici', 'Con gli amici']] }
 ];
 var QUIZ_KEYS = QUIZ.map(function (q) { return q.k; });
 
