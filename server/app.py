@@ -628,7 +628,11 @@ def init_db():
                           # FRC Meter 0-100 (vedi frc_index), NULL = non ancora calcolato;
                           # frc_parts = i voti 0-10 dei singoli criteri (JSON)
                           ("items", "frc INT"), ("items", "frc_parts TEXT"),
-                          ("shows", "frc INT"), ("shows", "frc_parts TEXT")):
+                          ("shows", "frc INT"), ("shows", "frc_parts TEXT"),
+                          # Per i filtri delle raccolte (vedi tracks_fill): hdr = '' (niente),
+                          # 'HDR10', 'HLG', 'DV' (anche 'DV,HDR10'); lingue audio e sottotitoli del
+                          # file come codici ISO separati da virgole. NULL = file non ancora letto
+                          ("items", "hdr TEXT"), ("items", "alangs TEXT"), ("items", "slangs TEXT")):
         if column.split()[0] not in {r[1] for r in con.execute(f"PRAGMA table_info({table})")}:
             con.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
     con.execute("CREATE INDEX IF NOT EXISTS items_collection ON items(collection_id)")
@@ -1901,6 +1905,89 @@ def probe(path):
     return info
 
 
+SUB_EXTS = (".srt", ".ass", ".ssa", ".vtt", ".sub")
+LANG3 = {"it": "ita", "en": "eng", "es": "spa", "fr": "fre", "de": "ger", "ja": "jpn", "ko": "kor", "zh": "chi",
+         "pt": "por", "ru": "rus", "nl": "dut", "sv": "swe", "da": "dan", "no": "nor", "fi": "fin", "pl": "pol",
+         "tr": "tur", "ar": "ara", "el": "gre", "he": "heb", "cs": "cze", "hu": "hun", "ro": "rum"}
+LANG_ALIAS = {"fra": "fre", "deu": "ger", "zho": "chi", "nld": "dut", "ell": "gre", "ces": "cze", "ron": "rum",
+              "ita": "ita", "eng": "eng"}
+
+
+def _lang(code):
+    c = (code or "").strip().lower()
+    if len(c) == 2:
+        c = LANG3.get(c, c)
+    c = LANG_ALIAS.get(c, c)
+    return c if c.isalpha() and 2 <= len(c) <= 3 and c != "und" else ""
+
+
+def probe_tracks(path):
+    """HDR / Dolby Vision e lingue di audio e sottotitoli (anche dei file .srt accanto al video).
+    None se il file non si legge."""
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries",
+             "stream=codec_type,codec_tag_string,color_transfer:stream_tags=language:stream_side_data=side_data_type",
+             "-of", "json", path], capture_output=True, text=True, timeout=60)
+        if out.returncode != 0:
+            return None
+        streams = json.loads(out.stdout or "{}").get("streams", [])
+    except Exception:
+        return None
+    hdr, audio, subs = [], [], []
+    for st in streams:
+        kind = st.get("codec_type")
+        lang = _lang((st.get("tags") or {}).get("language"))
+        if kind == "video" and not hdr:
+            side = " ".join(d.get("side_data_type", "") for d in st.get("side_data_list") or [])
+            if "DOVI" in side.upper() or st.get("codec_tag_string") in ("dvh1", "dvhe", "dva1", "dvav"):
+                hdr.append("DV")
+            tr = st.get("color_transfer") or ""
+            if tr == "smpte2084":
+                hdr.append("HDR10")
+            elif tr == "arib-std-b67":
+                hdr.append("HLG")
+        elif kind == "audio" and lang and lang not in audio:
+            audio.append(lang)
+        elif kind == "subtitle" and lang and lang not in subs:
+            subs.append(lang)
+    # Sottotitoli esterni: Film.it.srt, Film.ita.forced.srt...
+    try:
+        base = os.path.splitext(os.path.basename(path))[0].lower()
+        for name in os.listdir(os.path.dirname(path)):
+            low = name.lower()
+            if low.endswith(SUB_EXTS) and low.startswith(base):
+                for part in low[len(base):].split(".")[:-1]:
+                    lang = _lang(part) if len(part) in (2, 3) else ""
+                    if lang and lang not in subs:
+                        subs.append(lang)
+    except OSError:
+        pass
+    return {"hdr": ",".join(hdr), "alangs": ",".join(audio), "slangs": ",".join(subs)}
+
+
+def tracks_fill(limit=400):
+    """Legge HDR e lingue dei file che ancora non li hanno (quelli gia' in catalogo
+    prima dei filtri): qualche centinaio per giro, saltando i dischi scollegati."""
+    con = db(raw=True)
+    try:
+        rows = con.execute("SELECT id, path FROM items WHERE hdr IS NULL AND kind IN ('movie', 'episode') "
+                           "ORDER BY added_at DESC LIMIT ?", (limit,)).fetchall()
+        for r in rows:
+            if is_offline(r["path"]):
+                continue
+            t = probe_tracks(r["path"])
+            if t is None:
+                if not os.path.exists(r["path"]):
+                    continue
+                t = {"hdr": "", "alangs": "", "slangs": ""}   # file che ffprobe non legge: non si riprova
+            con.execute("UPDATE items SET hdr=?, alangs=?, slangs=? WHERE id=?",
+                        (t["hdr"], t["alangs"], t["slangs"], r["id"]))
+            con.commit()
+    finally:
+        con.close()
+
+
 def scan():
     if not scan_lock.acquire(blocking=False):
         return
@@ -2466,6 +2553,10 @@ def scan_loop():
             frc_fill()
         except Exception as ex:   # TMDB non raggiungibile: si riprova al prossimo giro
             print("FRC Meter non calcolati:", repr(ex), flush=True)
+        try:
+            tracks_fill()
+        except Exception as ex:
+            print("HDR e lingue dei file non letti:", repr(ex), flush=True)
         time.sleep(max(1, SCAN_INTERVAL_MIN) * 60)
 
 
@@ -2527,6 +2618,9 @@ def item_json(r, show=None):
     d["imdb"] = (r["imdb_id"] if "imdb_id" in r.keys() else None) or None
     d["imdb_rating"] = (r["imdb_rating"] if "imdb_rating" in r.keys() else None) or None
     d["frc"] = frc_json(r)
+    keys = r.keys()
+    for k in ("hdr", "alangs", "slangs"):   # None = file non ancora letto
+        d[k] = r[k] if k in keys else None
     # Su un disco scollegato: la scheda resta, con il posto dove dovrebbe trovarsi il file
     path = r["path"] if "path" in r.keys() else None
     if path and is_offline(path):
@@ -2560,7 +2654,8 @@ def show_json(con, r):
     c = con.execute(
         "SELECT COUNT(*) n, SUM(watched) w, MIN(id) first, MAX(added_at) latest, "
         "COUNT(DISTINCT season) s, MAX(width) width, MAX(height) height, "
-        "AVG(CASE WHEN duration>0 THEN duration END) ep "
+        "AVG(CASE WHEN duration>0 THEN duration END) ep, COUNT(hdr) probed, "
+        "GROUP_CONCAT(NULLIF(hdr, '')) hdr, GROUP_CONCAT(NULLIF(alangs, '')) al, GROUP_CONCAT(NULLIF(slangs, '')) sl "
         "FROM items WHERE show_id=?", (r["id"],)).fetchone()
     d["episodes"] = c["n"]
     d["seasons_count"] = c["s"]
@@ -2569,6 +2664,17 @@ def show_json(con, r):
     d["latest"] = c["latest"]
     d["quality"] = quality(c)  # la migliore tra gli episodi
     d["ep_duration"] = round(c["ep"]) if c["ep"] else 0   # durata media di una puntata (secondi)
+    # HDR e lingue: l'unione di quelle degli episodi gia' letti (None = nessuno ancora letto)
+    def union(text):
+        out = []
+        for v in (text or "").split(","):
+            if v and v not in out:
+                out.append(v)
+        return ",".join(out)
+    probed = c["probed"] if "probed" in c.keys() else 0
+    d["hdr"] = union(c["hdr"]) if probed else None
+    d["alangs"] = union(c["al"]) if probed else None
+    d["slangs"] = union(c["sl"]) if probed else None
     d["thumb"] = f"/api/thumb/{c['first']}" if c["first"] else None
     return d
 
