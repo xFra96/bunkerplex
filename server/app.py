@@ -547,6 +547,9 @@ def init_db():
     -- alla prossima sincronizzazione, anche se intanto mancava Internet
     CREATE TABLE IF NOT EXISTS notice_out(
         id INTEGER PRIMARY KEY, user_id INT, body TEXT, t REAL);
+    -- Titoli gia' passati dal catalogo, anche se poi tolti (m:<tmdb>, e:<serie>:<s>:<e>,
+    -- f:<nome file>): un titolo riletto (disco sostituito, nuova scansione) non e' una novita'
+    CREATE TABLE IF NOT EXISTS seen_titles(k TEXT PRIMARY KEY, t REAL);
     -- (la copia del catalogo nell'account non c'e' piu': il catalogo resta sui dischi)
     DROP TABLE IF EXISTS cloud_catalog;
     """)
@@ -2007,11 +2010,13 @@ def scan():
         try:
             if new_ids:
                 announce_new(new_ids, lib_before, gone_names)
+            remember_titles()
         except Exception as ex:
             print("Notifiche dei titoli nuovi non preparate:", repr(ex), flush=True)
 
     try:
         now = time.time()
+        remember_titles()   # prima di togliere i file spariti: restano «gia' visti»
         seen = set()
         known = {r["path"]: r["library_id"] for r in con.execute("SELECT path, library_id FROM items")}
         libs = get_libraries()
@@ -5869,18 +5874,69 @@ def new_titles_notices(rows):
     return out[:NOTICE_SCAN_MAX]
 
 
+_SEEN_SQL = (
+    "SELECT i.kind, i.path, i.season, i.episode, i.tmdb_id, s.tmdb_id AS show_tmdb, s.folder AS show_key "
+    "FROM items i LEFT JOIN shows s ON s.id = i.show_id")
+
+
+def title_keys(r):
+    """Chiavi con cui si riconosce un titolo gia' passato dal catalogo: la scheda TMDB
+    (film, o serie + stagione + episodio) e, per i film, anche il nome del file."""
+    keys = []
+    if r["kind"] == "movie":
+        if r["tmdb_id"]:
+            keys.append(f"m:{r['tmdb_id']}")
+        keys.append("f:" + os.path.basename(r["path"]).lower())
+    elif r["kind"] == "episode" and r["season"] is not None and r["episode"] is not None:
+        if r["show_tmdb"]:
+            keys.append(f"e:{r['show_tmdb']}:{r['season']}:{r['episode']}")
+        if r["show_key"]:
+            keys.append(f"e:{r['show_key']}:{r['season']}:{r['episode']}")
+    return keys
+
+
+def remember_titles():
+    """Segna come gia' visti tutti i titoli ora in catalogo (anche quelli che poi
+    spariranno), cosi' se tornano non si annunciano di nuovo."""
+    t = time.time()
+    con = db(raw=True)
+    try:
+        rows = con.execute(_SEEN_SQL).fetchall()
+        con.executemany("INSERT OR IGNORE INTO seen_titles(k, t) VALUES(?,?)",
+                        [(k, t) for r in rows for k in title_keys(r)])
+        con.commit()
+    finally:
+        con.close()
+
+
+def already_seen(con, rows):
+    """Gli id dei titoli che il catalogo aveva gia' avuto in passato."""
+    keys = {r["id"]: title_keys(r) for r in rows}
+    every = list({k for ks in keys.values() for k in ks})
+    known = set()
+    for part in chunks(every, 400):
+        known.update(x["k"] for x in con.execute(
+            f"SELECT k FROM seen_titles WHERE k IN ({','.join('?' * len(part))})", part))
+    return {i for i, ks in keys.items() if any(k in known for k in ks)}
+
+
 def announce_new(ids, lib_before, gone_names):
     """Fine della lettura delle raccolte: avvisa il padrone di ogni raccolta (e i suoi
     amici, se condivide) dei titoli nuovi. Niente avvisi per una raccolta appena
-    creata (sarebbero tutti i suoi titoli) ne' per i file solo spostati di cartella."""
+    creata (sarebbero tutti i suoi titoli), per i file solo spostati di cartella, ne'
+    per i titoli che il catalogo aveva gia' avuto (riletti dopo un disco sostituito o
+    una nuova scansione): solo cose davvero nuove."""
     con = db(raw=True)
     try:
         rows = []
         for part in chunks(ids, 400):
             rows += con.execute(
-                "SELECT i.id, i.kind, i.path, i.title, i.year, i.season, i.episode, i.library_id, "
-                "s.title AS show FROM items i LEFT JOIN shows s ON s.id = i.show_id "
+                "SELECT i.id, i.kind, i.path, i.title, i.year, i.season, i.episode, i.library_id, i.tmdb_id, "
+                "s.title AS show, s.tmdb_id AS show_tmdb, s.folder AS show_key "
+                "FROM items i LEFT JOIN shows s ON s.id = i.show_id "
                 f"WHERE i.id IN ({','.join('?' * len(part))})", part).fetchall()
+        old = already_seen(con, rows)
+        rows = [r for r in rows if r["id"] not in old]
     finally:
         con.close()
     with config_lock:
