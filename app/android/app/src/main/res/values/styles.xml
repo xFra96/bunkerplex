@@ -33,7 +33,7 @@
         <item name="android:textColorAlertDialogListItem">@color/ink</item>
         <item name="fontFamily">@font/bricolage_medium</item>
         <item name="android:fontFamily">@font/bricolage_medium</item>
-        <item name="windowTitleStyle">@style/BpDialogTitle</item>
+        <item name="android:windowTitleStyle">@style/BpDialogTitle</item>
         <item name="buttonBarButtonStyle">@style/BpDialogButton</item>
     </style>
     <style name="BpDialogTitle" parent="RtlOverlay.DialogWindowTitle.AppCompat">
