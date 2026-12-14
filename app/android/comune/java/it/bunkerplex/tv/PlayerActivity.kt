@@ -6,6 +6,7 @@ import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Canvas
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.graphics.Color
 import android.graphics.Paint
@@ -63,6 +64,8 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.ExoPlayer
@@ -701,11 +704,25 @@ class PlayerActivity : AppCompatActivity() {
             if (noDv && mime == MimeTypes.VIDEO_DOLBY_VISION) emptyList()
             else MediaCodecUtil.getDecoderInfos(mime, secure, tunneling)
         }
-        val renderers = DefaultRenderersFactory(this)
+        // "Voci chiare": l'audio lo decodifica l'app (anche il Dolby/DTS che andrebbe
+        // alla TV o alla soundbar cosi' com'e') e il 5.1 diventa stereo con i dialoghi
+        // in primo piano e il volume livellato (VociChiare).
+        val voci = vociOn()
+        val renderers = object : DefaultRenderersFactory(this@PlayerActivity) {
+            override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink? {
+                if (!voci) return super.buildAudioSink(context, enableFloatOutput, enableAudioTrackPlaybackParams)
+                // Senza Context: niente passthrough, all'uscita va solo audio gia' decodificato
+                @Suppress("DEPRECATION")
+                return DefaultAudioSink.Builder()
+                    .setAudioProcessors(arrayOf(VociChiare()))
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .build()
+            }
+        }
             .setMediaCodecSelector(selector)
             .setEnableDecoderFallback(true)
             .setExtensionRendererMode(
-                if (audioCompat) DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
+                if (audioCompat || voci) DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
                 else DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
             )
         // Partenza e ripresa dopo un salto appena c'e' un secondo di video pronto,
@@ -2509,6 +2526,25 @@ class PlayerActivity : AppCompatActivity() {
                 .show()
         })
 
+        val vc = vociOn()
+        items.add("Voci chiare:  " + (if (vc) "Sì" else "No") to {
+            AlertDialog.Builder(this).setTitle("Voci chiare")
+                .setMessage(
+                    "Per i film in 5.1 e 7.1 sentiti dalle casse della TV, del telefono o in cuffia: " +
+                        "le voci passano in primo piano rispetto a effetti e musica e il volume diventa " +
+                        "più alto e uniforme (le esplosioni non coprono più i dialoghi). " +
+                        "Spegnilo se hai una soundbar o un impianto 5.1: con l'opzione accesa ricevono " +
+                        "solo due canali. Vale per tutti i video su questo dispositivo."
+                )
+                .setPositiveButton(if (vc) "Spegni" else "Accendi") { _, _ ->
+                    prefs.edit().putBoolean("p_voci", !vc).apply()
+                    rebuildPlayer()
+                    showOsd(if (vc) "Voci chiare spento" else "Voci chiare acceso", 3000)
+                }
+                .setNegativeButton("Annulla", null)
+                .show()
+        })
+
         // Solo sulle TV
         if (!touch) {
             val tun = tunnelOn()
@@ -2719,6 +2755,19 @@ class PlayerActivity : AppCompatActivity() {
             val k = r.roundToInt()
             k >= 1 && fabs(r - k) / k < 0.0015f
         }
+    }
+
+    /** Voci chiare: scelto a mano; se mai toccato, acceso quando l'audio esce dalle casse
+     *  del dispositivo o in cuffia, spento se c'e' una soundbar/impianto (HDMI ARC/eARC,
+     *  o l'uscita HDMI di un box) che il 5.1 lo sa riprodurre. */
+    private fun vociOn(): Boolean {
+        if (prefs.contains("p_voci")) return prefs.getBoolean("p_voci", false)
+        if (Build.VERSION.SDK_INT < 23) return false
+        val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val outs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { it.type }
+        val hdmi = setOf(AudioDeviceInfo.TYPE_HDMI, AudioDeviceInfo.TYPE_HDMI_ARC) +
+            (if (Build.VERSION.SDK_INT >= 31) setOf(AudioDeviceInfo.TYPE_HDMI_EARC) else emptySet())
+        return outs.none { it in hdmi }
     }
 
     /** Scorrimento fluido: scelto a mano, o da solo sulle TV senza modi a 24 Hz. */
