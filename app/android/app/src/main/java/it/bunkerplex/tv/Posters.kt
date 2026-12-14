@@ -86,6 +86,18 @@ object Posters {
     /** Collegamento al server, o null se non risponde 200. */
     private fun open(url: String): HttpURLConnection? = connect(url)
 
+    /** La locandina come immagine (per la notifica di Trasmetti), o null. Da un thread. */
+    fun bitmap(url: String): android.graphics.Bitmap? {
+        val c = connect(url) ?: return null
+        return try {
+            c.inputStream.use { BitmapFactory.decodeStream(it) }
+        } catch (e: Exception) {
+            null
+        } finally {
+            c.disconnect()
+        }
+    }
+
     private fun connect(url: String): HttpURLConnection? {
         var c: HttpURLConnection? = null
         return try {

@@ -556,16 +556,30 @@ async function statsRoutes(request, env, url, path, method, user) {
 const CAST_ONLINE = 45;           // secondi: oltre, la TV e' spenta o chiusa
 const CAST_CMD_TTL = 60;          // un comando non preso entro un minuto non vale piu'
 const CAST_CMDS = ['load', 'play', 'pause', 'seek', 'stop', 'volume', 'audio', 'sub'];
-let castTables = false;
+const castTables = new WeakSet();     // per database (nei test ognuno ha il suo)
 async function ensureCast(env) {
-  if (castTables) return;
+  if (castTables.has(env.DB)) return;
   await env.DB.prepare('CREATE TABLE IF NOT EXISTS cast_tvs(user_id INTEGER NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, ' +
     'data TEXT NOT NULL, t REAL NOT NULL, PRIMARY KEY(user_id, id))').run();
   await env.DB.prepare('CREATE TABLE IF NOT EXISTS cast_cmds(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, ' +
     'tv TEXT NOT NULL, data TEXT NOT NULL, t REAL NOT NULL)').run();
-  castTables = true;
+  castTables.add(env.DB);
 }
 const castId = (raw) => String(raw || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
+
+// Stessa casa? L'indirizzo da cui la TV e il telefono escono su Internet (IPv6: la rete
+// /64), o quello nella rete di casa che dice l'app (stessa /24). Non si mandano a nessuno:
+// il telefono sa solo se la TV e' «vicina» (near), per collegarsi da solo a cosa guarda.
+function castNet(request) {
+  const ip = String(request.headers.get('CF-Connecting-IP') || '');
+  if (!ip) return '';
+  return ip.includes(':') ? ip.split(':').slice(0, 4).join(':') : ip;
+}
+function castLan(ip) {
+  const m = /^(10|172|192)\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(String(ip || ''));
+  if (!m || (m[1] === '192' && m[2] !== '168') || (m[1] === '172' && (+m[2] < 16 || +m[2] > 31))) return '';
+  return m[1] + '.' + m[2] + '.' + m[3];
+}
 
 // Lo stato mandato dalla TV, solo i campi che servono
 function castSnap(b) {
@@ -592,6 +606,8 @@ async function castRoutes(request, env, path, method, user) {
     const id = castId(b.id);
     if (!id) fail(400, 'TV senza nome');
     const snap = castSnap(b);
+    snap.net = castNet(request);
+    snap.lan = castLan(b.ip);
     const row = await env.DB.prepare('SELECT data, t FROM cast_tvs WHERE user_id = ? AND id = ?').bind(user.id, id).first();
     const old = row ? JSON.parse(row.data) : null;
     // Le pagine non coprono il player che sta andando (l'app ha il player davanti)
@@ -625,7 +641,12 @@ async function castRoutes(request, env, path, method, user) {
     const rows = (await env.DB.prepare('SELECT id, name, data, t FROM cast_tvs WHERE user_id = ? AND t > ? ORDER BY name')
       .bind(user.id, t - CAST_ONLINE).all()).results;
     await env.DB.prepare('DELETE FROM cast_tvs WHERE user_id = ? AND t < ?').bind(user.id, t - 30 * 86400).run();
-    const tvs = rows.map((r) => ({ id: r.id, name: r.name, age: Math.round((t - r.t) * 10) / 10, ...JSON.parse(r.data) }));
+    const net = castNet(request), lan = castLan(new URL(request.url).searchParams.get('lan'));
+    const tvs = rows.map((r) => {
+      const { net: tnet, lan: tlan, ...d } = JSON.parse(r.data);
+      const near = !!((net && tnet === net) || (lan && tlan === lan));
+      return { id: r.id, name: r.name, age: Math.round((t - r.t) * 10) / 10, ...d, near };
+    });
     return json({ tvs: tvs.filter((x) => x.state !== 'gone') });
   }
   const m = /^\/cast\/tvs\/([A-Za-z0-9_-]{1,40})\/cmd$/.exec(path);

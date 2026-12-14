@@ -13705,7 +13705,8 @@ def cast_available(request: Request):
     if not cast_here(request, u):
         return {"any": False, "here": False}
     cast_note_host(request)
-    return {"any": cast.available(), "here": True}
+    # playing: le TV di casa che guardano qualcosa, il telefono ci si collega da solo
+    return {"any": cast.available(), "here": True, "playing": cast.playing()}
 
 
 @app.post("/api/cast/start")
@@ -13776,7 +13777,7 @@ def cast_status(request: Request, device: str = "", client: str = "", bye: int =
     # Il telefono collegato a una TV lo dice a ogni controllo: la TV sa quanti telefoni ha
     if device and client:
         cast.note_remote(device, client, bool(bye))
-    return {"sessions": cast.status(u["id"])}
+    return {"sessions": cast.status(u["id"], device or None)}
 
 
 @app.post("/api/cast/phone")

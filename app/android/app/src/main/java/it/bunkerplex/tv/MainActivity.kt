@@ -59,6 +59,8 @@ class MainActivity : AppCompatActivity() {
         private const val ACTION_INSTALL_RESULT = "it.bunkerplex.tv.INSTALL_RESULT"
         /** Linea delle release di questa app su GitHub (app-v1.0, app-v1.1...) */
         private const val RELEASES = "app-v"
+        /** I tasti della notifica di Trasmetti che arrivano alla pagina */
+        private val CAST_ACTION = Regex("^(back|fwd|toggle|play|pause|stop|next|open|seek:\\d{1,6})$")
         /** Le impostazioni dell'app quando il servizio account non risponde */
         private const val APP_SETTINGS = "file:///android_asset/appsettings.html"
         /** Richiesta del permesso delle notifiche (Android 13+) */
@@ -287,7 +289,7 @@ class MainActivity : AppCompatActivity() {
         // Aperta da «Ok Google, cerca X su BunkerPlex»
         takeSearch(intent)
         // Tasti della notifica di Trasmetti: li fa la pagina, come il telecomando
-        CastService.onAction = { a -> if (a in setOf("back", "toggle", "stop", "open")) js("window.fpCastAction&&fpCastAction('$a')") }
+        CastService.onAction = { a -> if (CAST_ACTION.matches(a)) js("window.fpCastAction&&fpCastAction('$a')") }
         // L'app si aggiorna da sola dalle sue release su GitHub (app-v*), senza il server:
         // a ogni apertura si chiede subito, e la pagina propone la versione nuova (checkUpdate)
         thread { try { Releases.check(this, RELEASES, "BunkerPlex.apk", true) } catch (_: Exception) {} }
@@ -707,7 +709,8 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun castNote(json: String) {
             if (isTelevision) return
-            if (json.isEmpty()) CastService.hide(this@MainActivity) else CastService.show(this@MainActivity, json)
+            // Sessione multimediale e notifica sempre dal thread principale (anche la locandina arriva li')
+            runOnUiThread { if (json.isEmpty()) CastService.hide(this@MainActivity) else CastService.show(this@MainActivity, json) }
         }
 
         /** Numero di versione di questa app: la pagina lo confronta con quello dell'APK sul PC. */
