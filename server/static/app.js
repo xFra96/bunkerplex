@@ -1791,7 +1791,7 @@ function cPollServers() {
 var GEAR_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>';
 function cAppLink() {
   if (!CENTRAL || !APP || location.hash === '#/app') return '';
-  return '<a class="authgear f" href="#/app" data-key="capp" aria-label="Impostazioni dell\'app" title="Impostazioni dell\'app">' + GEAR_ICON + '</a>';
+  return '<a class="authgear f" href="#/app" data-key="capp" aria-label="Impostazioni dell\'app" title="Impostazioni dell\'app">' + GEAR_ICON + '<span class="gearlabel">Impostazioni</span></a>';
 }
 
 async function cAppPage() {
@@ -14421,7 +14421,8 @@ function renderFriendsButton(btn) {
     : friends.filter(function (f) { return f.online !== false; }).length;
   var show = cFriendsSheet() || friends.length > 0 || !!(auth && auth.cloud);
   btn.hidden = !show;
-  var html = ICON_FRIENDS + (on ? '<span class="frcount">' + on + '</span>' : '');
+  // Passandoci sopra si allarga e dice cos'e' (il numero = amici online adesso)
+  var html = ICON_FRIENDS + '<span class="frlabel">' + (on ? 'Amici online: ' + on : 'Amici') + '</span>' + (on ? '<span class="frcount">' + on + '</span>' : '');
   if (btn.getAttribute('data-sig') !== html) {
     btn.innerHTML = html;
     btn.setAttribute('data-sig', html);
@@ -14505,7 +14506,7 @@ function renderActivity() {
   var unseen = unseenNotes(st).length + unreadNotices(st.news);
   var html = op
     ? '<span class="spin" aria-hidden="true"></span><span class="acttext">' + esc(op.title) + (op.pct === null ? '' : ' ' + op.pct + '%') + '</span>'
-    : IC.bell;
+    : IC.bell + '<span class="acttext">Notifiche</span>';
   if (unseen) html += '<span class="actcount">' + unseen + '</span>';
   renderServerButton(box.querySelector('.srvbtn'));
   renderFriendsButton(box.querySelector('.friendsbtn'));
