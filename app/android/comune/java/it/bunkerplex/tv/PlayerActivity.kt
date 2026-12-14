@@ -67,6 +67,7 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
@@ -728,7 +729,15 @@ class PlayerActivity : AppCompatActivity() {
             .setLoadErrorHandlingPolicy(loadPolicy)
             // Sottotitoli ASS degli anime: senza i disegni, che apparivano come "m 0 0 l..."
             .setSubtitleParserFactory(AssDrawingsFilter())
+        // "Scorrimento fluido": i fotogrammi vanno dritti al circuito video della TV
+        // (tunneling, come Netflix e YouTube), che li mostra al ritmo del film anche se
+        // Android resta a 60 Hz. Serve sulle TV che non offrono i 24 Hz alle app
+        // (TCL 55" Android 12, 14/12/2026): senza, un film a 23,976 fps scatta.
+        // Se il decodificatore non lo permette, Media3 riproduce come sempre.
+        val selectorTracks = DefaultTrackSelector(this)
+        selectorTracks.setParameters(selectorTracks.buildUponParameters().setTunnelingEnabled(tunnelOn()))
         val p = ExoPlayer.Builder(this, renderers)
+            .setTrackSelector(selectorTracks)
             .setMediaSourceFactory(sources)
             .setLoadControl(load)
             .build()
@@ -2500,6 +2509,26 @@ class PlayerActivity : AppCompatActivity() {
                 .show()
         })
 
+        // Solo sulle TV
+        if (!touch) {
+            val tun = tunnelOn()
+            items.add("Scorrimento fluido:  " + (if (tun) "Sì" else "No") to {
+                AlertDialog.Builder(this).setTitle("Scorrimento fluido")
+                    .setMessage(
+                        "Il video va direttamente al circuito video della TV, che mostra i film al loro ritmo " +
+                            "(24 fotogrammi al secondo): le panoramiche non scattano. Spegnilo se il video " +
+                            "resta nero, l'audio va fuori sincrono o i salti si bloccano. Vale per tutti i video su questa TV."
+                    )
+                    .setPositiveButton(if (tun) "Spegni" else "Accendi") { _, _ ->
+                        prefs.edit().putBoolean("p_tunnel", !tun).apply()
+                        rebuildPlayer()
+                        showOsd(if (tun) "Scorrimento fluido spento" else "Scorrimento fluido acceso", 3000)
+                    }
+                    .setNegativeButton("Annulla", null)
+                    .show()
+            })
+        }
+
         items.add("Ricomincia dall'inizio" to { seekAbs(0, null) })
         if (next > 0) {
             items.add("Vai all'episodio successivo" to {
@@ -2681,6 +2710,22 @@ class PlayerActivity : AppCompatActivity() {
         showControls(Zone.BAR)
     }
 
+    /** Lo schermo ha un modo per i film a 24 fps (24, 48, 120 Hz...)? */
+    private fun displayHas24(): Boolean {
+        if (Build.VERSION.SDK_INT < 23) return false
+        @Suppress("DEPRECATION")
+        return windowManager.defaultDisplay.supportedModes.any {
+            val r = it.refreshRate / 23.976f
+            val k = r.roundToInt()
+            k >= 1 && fabs(r - k) / k < 0.0015f
+        }
+    }
+
+    /** Scorrimento fluido: scelto a mano, o da solo sulle TV senza modi a 24 Hz. */
+    private fun tunnelOn(): Boolean =
+        if (prefs.contains("p_tunnel")) prefs.getBoolean("p_tunnel", false)
+        else !touch && !displayHas24()
+
     // ---- Frequenza dello schermo come quella del film
     // Un film a 23,976 fps su una TV a 60 Hz va a scatti: i fotogrammi restano a schermo
     // un po' 3 e un po' 2 refresh (pulldown 3:2) e nelle panoramiche si vede il microlag.
@@ -2732,8 +2777,8 @@ class PlayerActivity : AppCompatActivity() {
             Log.i("BunkerPlex", "[hz] nessun modo a ${fps} fps: chiesto alla superficie")
             handler.postDelayed({
                 @Suppress("DEPRECATION")
-                if (!finished && error(windowManager.defaultDisplay.mode) >= good)
-                    showOsd("La TV non offre i 24 Hz: attiva «Adatta frequenza» nelle impostazioni dello schermo", 6000)
+                if (!finished && !tunnelOn() && error(windowManager.defaultDisplay.mode) >= good)
+                    showOsd("La TV resta a 60 Hz: se le panoramiche scattano, accendi «Scorrimento fluido» in Altre opzioni", 6000)
             }, 4000)
             return
         }
