@@ -6,7 +6,6 @@ import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Canvas
-import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.graphics.Color
 import android.graphics.Paint
@@ -170,6 +169,8 @@ class PlayerActivity : AppCompatActivity() {
 
     // Opzioni
     private var audioCompat = false     // audio decodificato dall'app invece che dalla TV
+    private var vociBuilt = false       // il lettore attuale e' fatto con «Voci chiare»
+    private var multiCh = false         // la traccia audio in uso ha 6 canali o piu'
     private var sleepAt = 0L
     private var sleepAtEnd = false
     private var visible = false
@@ -706,7 +707,8 @@ class PlayerActivity : AppCompatActivity() {
         // "Voci chiare": l'audio lo decodifica l'app (anche il Dolby/DTS che andrebbe
         // alla TV o alla soundbar cosi' com'e') e il 5.1 diventa stereo con i dialoghi
         // in primo piano e il volume livellato (VociChiare).
-        val voci = vociOn()
+        val voci = vociOn(data)
+        vociBuilt = voci
         val renderers = object : DefaultRenderersFactory(this@PlayerActivity) {
             override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink? {
                 if (!voci) return super.buildAudioSink(context, enableFloatOutput, enableAudioTrackPlaybackParams)
@@ -776,16 +778,21 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     /** Ricrea il player (serve per cambiare il modo dell'audio) e riparte dallo stesso punto. */
-    private fun rebuildPlayer() {
+    private fun dropPlayer() {
         val old = player ?: return
-        val at = realPosition()
-        val speed = old.playbackParameters.speed
         handler.removeCallbacks(applySeek)
         pendingSeek = -1
         old.removeListener(listener)
         playerView.player = null
         old.release()
         player = null
+    }
+
+    private fun rebuildPlayer() {
+        val old = player ?: return
+        val at = realPosition()
+        val speed = old.playbackParameters.speed
+        dropPlayer()
         buildPlayer()
         autoSubs = true      // il lettore nuovo parte coi sottotitoli spenti: si rimettono i forzati
         player?.setPlaybackSpeed(speed)
@@ -1061,6 +1068,13 @@ class PlayerActivity : AppCompatActivity() {
 
     /** Avvia un video. startMs = null usa il punto salvato sul server. */
     private fun open(d: JSONObject, startMs: Long?, useTranscode: Boolean) {
+        // «Voci chiare» si ricorda per film o serie: se per questo video e' diversa da
+        // come e' fatto il lettore, si rifà il lettore
+        if (player != null && vociOn(d) != vociBuilt) {
+            data = d
+            dropPlayer()
+            buildPlayer()
+        }
         val p = player ?: return
         if (d.optInt("id") != data.optInt("id")) {      // un altro video: si riparte puliti
             serverAudio = 0
@@ -1337,6 +1351,7 @@ class PlayerActivity : AppCompatActivity() {
             var videoOk = false
             var hasAudio = false
             var audioOk = false
+            var multi = false
             for (group in tracks.groups) {
                 when (group.type) {
                     C.TRACK_TYPE_VIDEO -> {
@@ -1346,8 +1361,14 @@ class PlayerActivity : AppCompatActivity() {
                     C.TRACK_TYPE_AUDIO -> {
                         hasAudio = true
                         if (group.isSupported) audioOk = true
+                        for (i in 0 until group.length)
+                            if (group.isTrackSelected(i) && group.getTrackFormat(i).channelCount >= 6) multi = true
                     }
                 }
+            }
+            if (multi != multiCh) {
+                multiCh = multi
+                buildRow()
             }
             // Video o audio in un formato che questa TV non sa decodificare
             if (transcoding) {
@@ -1616,6 +1637,8 @@ class PlayerActivity : AppCompatActivity() {
             castFrom = JSONObject().put("id", data.optInt("id")).put("at", realPosition() / 1000.0).toString()
             finish()
         }
+        // Solo con l'audio 5.1/7.1 (o se e' gia' acceso, per poterlo spegnere)
+        if (multiCh || vociBuilt) add("Voci chiare: " + (if (vociBuilt) "Sì" else "No")) { toggleVoci() }
         add("Velocità") { showSpeed() }
         val next = data.optInt("next", 0)
         val saga = data.optJSONObject("saga")
@@ -2517,25 +2540,6 @@ class PlayerActivity : AppCompatActivity() {
                 .show()
         })
 
-        val vc = vociOn()
-        items.add("Voci chiare:  " + (if (vc) "Sì" else "No") to {
-            AlertDialog.Builder(this).setTitle("Voci chiare")
-                .setMessage(
-                    "Per i film in 5.1 e 7.1 sentiti dalle casse della TV, del telefono o in cuffia: " +
-                        "le voci passano in primo piano rispetto a effetti e musica e il volume diventa " +
-                        "più alto e uniforme (le esplosioni non coprono più i dialoghi). " +
-                        "Spegnilo se hai una soundbar o un impianto 5.1: con l'opzione accesa ricevono " +
-                        "solo due canali. Vale per tutti i video su questo dispositivo."
-                )
-                .setPositiveButton(if (vc) "Spegni" else "Accendi") { _, _ ->
-                    prefs.edit().putBoolean("p_voci", !vc).apply()
-                    rebuildPlayer()
-                    showOsd(if (vc) "Voci chiare spento" else "Voci chiare acceso", 3000)
-                }
-                .setNegativeButton("Annulla", null)
-                .show()
-        })
-
         items.add("Ricomincia dall'inizio" to { seekAbs(0, null) })
         if (next > 0) {
             items.add("Vai all'episodio successivo" to {
@@ -2717,17 +2721,24 @@ class PlayerActivity : AppCompatActivity() {
         showControls(Zone.BAR)
     }
 
-    /** Voci chiare: scelto a mano; se mai toccato, acceso quando l'audio esce dalle casse
-     *  del dispositivo o in cuffia, spento se c'e' una soundbar/impianto (HDMI ARC/eARC,
-     *  o l'uscita HDMI di un box) che il 5.1 lo sa riprodurre. */
-    private fun vociOn(): Boolean {
-        if (prefs.contains("p_voci")) return prefs.getBoolean("p_voci", false)
-        if (Build.VERSION.SDK_INT < 23) return false
-        val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        val outs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { it.type }
-        val hdmi = setOf(AudioDeviceInfo.TYPE_HDMI, AudioDeviceInfo.TYPE_HDMI_ARC) +
-            (if (Build.VERSION.SDK_INT >= 31) setOf(AudioDeviceInfo.TYPE_HDMI_EARC) else emptySet())
-        return outs.none { it in hdmi }
+    /** «Voci chiare» si ricorda per serie (tutte le puntate) o per film, su questo
+     *  dispositivo; parte spenta: molti film si sentono gia' bene. */
+    private fun vociKey(d: JSONObject): String {
+        val g = d.optString("group")
+        if (g.startsWith("show:")) return "voci:$g"
+        if (d.optInt("show_id") > 0 && d.optString("title").isNotBlank())
+            return "voci:show:" + d.optString("title").trim().lowercase(Locale.ROOT)
+        return "voci:id:" + d.optInt("id")
+    }
+
+    private fun vociOn(d: JSONObject): Boolean = prefs.getBoolean(vociKey(d), false)
+
+    private fun toggleVoci() {
+        val on = !vociBuilt
+        prefs.edit().apply { if (on) putBoolean(vociKey(data), true) else remove(vociKey(data)) }.apply()
+        rebuildPlayer()
+        buildRow()
+        showOsd(if (on) "Voci chiare: dialoghi in primo piano" else "Voci chiare spento", 3000)
     }
 
     // ---- Frequenza dello schermo come quella del film
