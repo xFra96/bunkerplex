@@ -22,12 +22,15 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
 import android.util.TypedValue
 import android.view.Display
 import android.view.GestureDetector
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.Surface
+import android.view.SurfaceView
 import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -739,6 +742,9 @@ class PlayerActivity : AppCompatActivity() {
         // I salti partono dal fotogramma chiave precedente: niente attese a decodificare
         // secondi di video (pesante con i 4K) solo per arrivare al punto esatto.
         p.setSeekParameters(SeekParameters.PREVIOUS_SYNC)
+        // La frequenza dello schermo la decide matchRefresh: Media3 la chiederebbe solo
+        // "se senza schermo nero", e sulle TV non succede mai
+        p.videoChangeFrameRateStrategy = C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF
         // Se il file ha piu' lingue, parte con quella della TV. I sottotitoli partono
         // spenti, anche se il file ne segna una traccia come predefinita: si accendono
         // dal menu. Solo quelli forzati si accendono da soli (applyAutoSubs).
@@ -2706,13 +2712,31 @@ class PlayerActivity : AppCompatActivity() {
             val k = ratio.roundToInt()
             return if (k < 1) 1f else fabs(ratio - k) / k
         }
+        // In logcat (tag BunkerPlex) i modi che la TV offre: servono a capire gli scatti
+        Log.i("BunkerPlex", "[hz] film $fps fps, schermo ${current.physicalWidth}x${current.physicalHeight}@${current.refreshRate}, modi: " +
+            display.supportedModes.joinToString { "${it.physicalWidth}x${it.physicalHeight}@${it.refreshRate}" })
         // 24 Hz per un film a 23,976 va bene: un fotogramma ripetuto ogni 40 secondi circa
         val good = 0.0015f
         if (error(current) < good) return
-        val best = display.supportedModes
-            .filter { it.physicalWidth == current.physicalWidth && it.physicalHeight == current.physicalHeight && error(it) < good }
+        // Prima la stessa risoluzione dello schermo; se a quella la TV non ha i 24 Hz
+        // (alcune TCL li danno solo in 4K o solo in 1080p), anche un'altra.
+        val fit = display.supportedModes.filter { error(it) < good }
+        val best = fit.filter { it.physicalWidth == current.physicalWidth && it.physicalHeight == current.physicalHeight }
             .minWithOrNull(compareBy<Display.Mode>({ (error(it) * 10000).roundToInt() }, { it.refreshRate }))
-            ?: return
+            ?: fit.maxWithOrNull(compareBy<Display.Mode>({ it.physicalHeight }, { -(error(it) * 10000).roundToInt() }, { -it.refreshRate }))
+        if (best == null) {
+            // La TV non elenca modi adatti all'app: le si chiede la frequenza del film
+            // dalla superficie del video (Android 11+). Molte Google TV cosi' cambiano
+            // lo stesso, se «Adatta frequenza» nelle impostazioni non e' su «Mai».
+            askSurfaceFrameRate(fps)
+            Log.i("BunkerPlex", "[hz] nessun modo a ${fps} fps: chiesto alla superficie")
+            handler.postDelayed({
+                @Suppress("DEPRECATION")
+                if (!finished && error(windowManager.defaultDisplay.mode) >= good)
+                    showOsd("La TV non offre i 24 Hz: attiva «Adatta frequenza» nelle impostazioni dello schermo", 6000)
+            }, 4000)
+            return
+        }
         val p = player ?: return
         endRefreshSwitch()
         resumeAfterSwitch = p.playWhenReady
@@ -2738,6 +2762,22 @@ class PlayerActivity : AppCompatActivity() {
         val label = if (fabs(hz - hz.roundToInt()) < 0.01f) hz.roundToInt().toString()
                     else String.format(Locale.ITALY, "%.3f", hz)
         showOsd("Schermo a $label Hz, come il film", 3000)
+    }
+
+    /** Frequenza del film chiesta alla superficie del video (Android 11+): sempre, non solo
+     *  se il cambio e' senza schermo nero, come farebbe Media3 da solo. */
+    private fun askSurfaceFrameRate(fps: Float) {
+        if (Build.VERSION.SDK_INT < 30) return
+        val surface = (playerView.videoSurfaceView as? SurfaceView)?.holder?.surface ?: return
+        if (!surface.isValid) return
+        try {
+            if (Build.VERSION.SDK_INT >= 31)
+                surface.setFrameRate(fps, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE, Surface.CHANGE_FRAME_RATE_ALWAYS)
+            else
+                surface.setFrameRate(fps, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
+        } catch (e: Exception) {
+            Log.w("BunkerPlex", "[hz] setFrameRate: ${e.message}")
+        }
     }
 
     private fun endRefreshSwitch() {
