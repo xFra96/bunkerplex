@@ -1164,10 +1164,17 @@ html.tv #modal.corner { padding-right: calc(var(--pad) + 5.4rem); }
 .frcount { font-variant-numeric: tabular-nums; color: var(--accent-text); }
 .actbtn:focus .frcount { color: var(--bg); }
 /* Il server scelto, a se' accanto agli amici: icona e nome, solo icona sul telefono */
+/* Il server scelto, sempre solo icona (anche su PC e TV): il nome e locale / online stanno nel
+   tooltip e nella voce del lettore schermo, cosi' la barra non si accavalla. Il pallino azzurro
+   dice come ci si arriva: pieno = locale (stessa rete o questo PC), vuoto = online (via Internet) */
 .srvname { max-width: 11rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.actbtn.srvbtn { padding: 0; width: 2.5rem; }
+.srvbtn .srvname { display: none; }
 .srvbtn .ic { color: var(--accent-text); }
 .srvbtn:focus .ic { color: inherit; }
-.srvbtn .reach { margin-left: -.1rem; }
+.srvbtn .reach, .srvbtn .reach.local, .srvbtn .reach.net { position: absolute; top: .1rem; right: .1rem; padding: 0; font-size: 0; background: none; color: #4cc9ff; }
+.srvbtn .reach::before { width: .62rem; height: .62rem; box-shadow: 0 0 0 .15rem var(--surface2); }
+.srvbtn .reach.net::before { background: var(--surface2); box-shadow: inset 0 0 0 .14rem currentColor, 0 0 0 .15rem var(--surface2); }
 
 /* Locale / online: come arriva questo dispositivo a un server. Stesse parole e colori
    ovunque (scelta del server, impostazioni, PC e dispositivi): verde = locale (stessa
@@ -1232,9 +1239,6 @@ body:not(.kb) .actrow.watching:focus .acttxt small:first-child, body:not(.kb) .a
 @media (max-width: 720px) {
   #activity { top: .55rem; right: .8rem; }
   .acttext, .srvname { display: none; }
-  /* Sul telefono il pulsante del server e' solo icona: di locale / online resta il pallino */
-  .srvbtn .reach { position: absolute; top: .1rem; right: .1rem; padding: 0; font-size: 0; background: none; }
-  .srvbtn .reach::before { width: .6rem; height: .6rem; box-shadow: 0 0 0 .15rem var(--surface2); }
   .actbtn.busy { padding: 0 .75rem; }
   #modal.corner { padding: 3.4rem .6rem 0; }
   .actsheet { width: 100%; }
@@ -2144,9 +2148,11 @@ html.tv .gstatus { font-size: 1.15rem; margin-bottom: 1.8rem; }
 .secpage { text-align: left; }
 
 /* Trasmetti: sulla TV, i telefoni collegati; sul telecomando, quanti sono */
-#castremotes { position: fixed; top: 1.1rem; left: 50%; transform: translateX(-50%); z-index: 60; display: flex; align-items: center; gap: .45rem;
-  padding: .45rem .8rem; border-radius: 999px; background: var(--accent); color: var(--accent-ink, #fff);
-  font-size: 1.05rem; box-shadow: 0 4px 18px #0006; pointer-events: none; }
+/* Dentro la barra in alto a destra, in fila con gli altri pulsanti (prima era al centro
+   e finiva sopra il pulsante del server) */
+#castremotes { display: flex; align-items: center; gap: .45rem; height: 2.5rem; flex: none;
+  padding: 0 .8rem; border-radius: 999px; background: var(--accent); color: var(--accent-ink, #fff);
+  font-size: 1.05rem; font-weight: 600; pointer-events: none; }
 #castremotes[hidden] { display: none; }
 #castremotes .ic { width: 1.35rem; height: 1.35rem; }
 .crdev .crcount { font-style: normal; font-size: .78rem; font-weight: 700; min-width: 1.3rem; height: 1.3rem; padding: 0 .35rem;

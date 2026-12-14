@@ -5668,8 +5668,10 @@ function castRemotesBadge(n) {
     b = document.createElement('div');
     b.id = 'castremotes';
     b.setAttribute('role', 'status');
-    document.body.appendChild(b);
   }
+  // In fila coi pulsanti in alto a destra, per primo: cosi' non copre il server
+  var bar = document.getElementById('activity');
+  if (bar && b.parentNode !== bar) bar.insertBefore(b, bar.firstChild);
   b.hidden = false;
   b.title = n === 1 ? 'Un telefono collegato' : n + ' telefoni collegati';
   b.innerHTML = IC.cast + '<b class="num">' + n + '</b>';
@@ -14405,7 +14407,8 @@ function renderServerButton(btn) {
     btn.setAttribute('data-sig', html);
   }
   btn.setAttribute('aria-label', 'Server: ' + name + (REACH[k] ? ', ' + REACH[k].tag.toLowerCase() + ' (' + REACH[k].how + ')' : '') + '. Cambia server');
-  btn.title = 'Cambia server';
+  // Il nome si legge qui (il pulsante e' solo icona): passandoci sopra o col lettore schermo
+  btn.title = name + (REACH[k] ? ' · ' + REACH[k].tag : '') + ' — cambia server';
 }
 
 function renderFriendsButton(btn) {
