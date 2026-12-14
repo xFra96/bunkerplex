@@ -6696,7 +6696,11 @@ function appLabel(inText) {
 
 // Il titolo di un gruppo: per il server anche come ci arrivi (locale / online).
 // mini: per l'elenco a sinistra (stretto)
+var SGTONE = { account: 'green', server: 'blue', device: 'lilac', others: 'sun' };
 function groupHead(group, mini) {
+  return (SGTONE[group] ? '<i class="sgdot t-' + SGTONE[group] + '" aria-hidden="true"></i>' : '') + groupHeadText(group, mini);
+}
+function groupHeadText(group, mini) {
   if (group === 'account') {
     return '<span class="sghname">Il tuo account</span>' +
       (mini ? '' : '<small>Ti segue su ogni server e dispositivo</small>');
@@ -6752,10 +6756,12 @@ function sicon(area) {
   return SICON[area] ? '<svg class="sic" viewBox="0 0 24 24" aria-hidden="true">' + SICON[area] + '</svg>' : '';
 }
 
-// Il colore della piastrella di ogni area (tonalita'): come nelle impostazioni dei
-// telefoni, l'area si riconosce dal colore prima ancora di leggerla
-var STINT = { home: 150, account: 150, admin: 4, people: 200, libraries: 210, catalog: 32, subtitles: 32, friends: 280,
-  notices: 350, updates: 150, device: 190, apps: 255, app: 120, pcs: 170, news: 45, logout: 0, active: 150, tvlink: 190 };
+// Il colore della piastrella di ogni area: le tessere del logo Mosaico, una per gruppo
+// (verde il tuo account, azzurro il server, lilla questo dispositivo, giallo gli altri
+// dispositivi), cosi' a colpo d'occhio si vede di chi sono quelle impostazioni
+var STINT = { home: 'green', account: 'green', tvlink: 'green', friends: 'green', admin: 'green', people: 'green',
+  libraries: 'blue', catalog: 'blue', subtitles: 'blue', sharing: 'blue', pcs: 'blue', updates: 'blue', news: 'blue',
+  device: 'lilac', app: 'lilac', notices: 'lilac', apps: 'sun', active: 'green', logout: 'red' };
 // Una riga con interruttore (acceso/spento): il nome a sinistra, l'interruttore a destra
 // note: una riga piccola sotto il nome (com'e' adesso)
 function swRow(label, on, attrs, note) {
@@ -6765,7 +6771,7 @@ function swRow(label, on, attrs, note) {
 }
 
 function stile(area) {
-  return '<span class="stile" style="--h:' + (STINT[area] || 150) + '">' + sicon(area) + '</span>';
+  return '<span class="stile t-' + (STINT[area] || 'green') + '">' + sicon(area) + '</span>';
 }
 
 function settingsShell(area, title, sub, body) {
@@ -8909,7 +8915,12 @@ var PIC = {
 // Apple TV: dall'iPhone, dall'iPad o dal Mac (Safari) il video va all'Apple TV con AirPlay.
 // Il bottone compare solo se c'e' un'Apple TV sulla rete (vedi startPlayer).
 var AIRPLAY = HLS && !!window.WebKitPlaybackTargetAvailabilityEvent;
-var SUBS_BTN = '<button class="pbtn" data-p="subs" data-tip="Sottotitoli (S)" aria-label="Sottotitoli">' + PIC.subs + '</button>';
+// Bottoni del player a destra: come i pulsanti della barra in alto, solo icona che al
+// passaggio (o col telecomando) si allarga col nome, e accanto il tasto della tastiera
+function pLabel(text, key) {
+  return '<span class="plbl">' + text + (key ? '<kbd>' + key + '</kbd>' : '') + '</span>';
+}
+var SUBS_BTN = '<button class="pbtn lb" data-p="subs" aria-label="Sottotitoli">' + PIC.subs + pLabel('Sottotitoli', 'S') + '</button>';
 function skipIcon(kind) { return '<span class="sk">' + PIC[kind] + '<b></b></span>'; }
 
 async function playRoute(id) {
@@ -8954,14 +8965,15 @@ async function playRoute(id) {
             '<input class="vol" type="range" min="0" max="100" step="5" value="100" aria-label="Volume"></div>' +
           '<span class="prate" hidden></span>' +
           '<span class="phint">← → salta · ↓ comandi</span><span class="grow"></span>' +
-          (p.next ? '<button class="pbtn wide" data-p="next" data-tip="Episodio successivo (N)" aria-label="Episodio successivo">' + IC.next + '<span>Successivo</span></button>' : '') +
+          '<span class="pgrp">' +
+          (p.next ? '<button class="pbtn wide" data-p="next" aria-label="Episodio successivo">' + IC.next + '<span>Successivo</span><kbd>N</kbd></button>' : '') +
           (p.subs.length ? SUBS_BTN : '') +
-          '<button class="pbtn" data-p="menu" data-tip="Opzioni (O)" aria-label="Opzioni">' + PIC.opts + '</button>' +
-          (canCast() ? '<button class="pbtn" data-p="cast" data-tip="Trasmetti su una TV" aria-label="Trasmetti su una TV">' + IC.cast + '</button>' : '') +
-          (AIRPLAY ? '<button class="pbtn" data-p="airplay" data-tip="Guarda su Apple TV (AirPlay)" aria-label="Guarda su Apple TV" hidden>' + PIC.airplay + '</button>' : '') +
-          (pip ? '<button class="pbtn pc" data-p="pip" data-tip="Finestra sopra le altre" aria-label="Finestra sopra le altre">' + PIC.pip + '</button>' : '') +
-          '<button class="pbtn pc" data-p="fs" data-tip="Schermo intero (F)" aria-label="Schermo intero">' + PIC.fsOn + '</button>' +
-        '</div></div></div>',
+          '<button class="pbtn lb" data-p="menu" aria-label="Opzioni">' + PIC.opts + pLabel('Opzioni', 'O') + '</button>' +
+          (canCast() ? '<button class="pbtn lb" data-p="cast" aria-label="Trasmetti su una TV">' + IC.cast + pLabel('Trasmetti', '') + '</button>' : '') +
+          (AIRPLAY ? '<button class="pbtn lb" data-p="airplay" aria-label="Guarda su Apple TV" hidden>' + PIC.airplay + pLabel('Apple TV', '') + '</button>' : '') +
+          (pip ? '<button class="pbtn lb pc" data-p="pip" aria-label="Finestra sopra le altre">' + PIC.pip + pLabel('Finestra', '') + '</button>' : '') +
+          '<button class="pbtn lb pc" data-p="fs" aria-label="Schermo intero">' + PIC.fsOn + pLabel('Schermo intero', 'F') + '</button>' +
+        '</span></div></div></div>',
     mount: function () { startPlayer(p); }
   };
 }
@@ -10296,8 +10308,8 @@ function startPlayer(p) {
   st.onfs = function () {
     if (!fsBtn) return;
     var on = !!document.fullscreenElement;
-    fsBtn.innerHTML = on ? PIC.fsOff : PIC.fsOn;
-    fsBtn.setAttribute('data-tip', on ? 'Esci dallo schermo intero (F)' : 'Schermo intero (F)');
+    fsBtn.innerHTML = (on ? PIC.fsOff : PIC.fsOn) + pLabel(on ? 'Esci dallo schermo intero' : 'Schermo intero', 'F');
+    fsBtn.setAttribute('aria-label', on ? 'Esci dallo schermo intero' : 'Schermo intero');
   };
   document.addEventListener('fullscreenchange', st.onfs);
 

@@ -497,23 +497,26 @@ body.scrolling #view { pointer-events: none; }
 /* ---------- Player (browser) ----------
    Il protagonista e' la barra del tempo: spessa, con la parte gia' caricata, le
    tacche di sigla e titoli di coda e l'anteprima del minuto sotto il puntatore.
-   Tutto il resto e' icone bianche su un velo scuro, che spariscono mentre si guarda. */
+   Mosaico (dicembre 2026): veli verde-nero come la Home, titolo grande e pieno, Play
+   verde come «Riproduci», i bottoni a destra sono capsule come la barra in alto
+   (solo icona, si allargano col nome). Niente sfocature: le TV sono lente. */
 .player {
-  --p-ink: #ffffff; --p-ink2: #cfe0d6; --p-track: #ffffff2e; --p-buf: #ffffff47; --p-fill: var(--accent-text);
+  --p-ink: #ffffff; --p-ink2: #cfe0d6; --p-track: #ffffff2e; --p-buf: #ffffff47; --p-fill: var(--accent);
+  --p-chip: rgba(15, 26, 21, .78); --p-chip2: rgba(34, 52, 42, .92);
   position: fixed; top: 0; left: 0; right: 0; bottom: 0; z-index: 40; background: #000; color: var(--p-ink); overflow: hidden;
 }
 .player video { width: 100%; height: 100%; object-fit: contain; background: #000; }
 .player .top, .player .bottom { position: absolute; left: 0; right: 0; padding: 1.5rem 2.4rem; transition: opacity .25s, transform .25s; }
-.player .top { top: 0; display: flex; align-items: flex-start; padding-bottom: 4.5rem; background: linear-gradient(#000b, #0000); }
-.player .bottom { bottom: 0; padding-top: 5.5rem; padding-bottom: 1.1rem; background: linear-gradient(0deg, #000e, #0008 55%, #0000); }
+.player .top { top: 0; display: flex; align-items: flex-start; padding-bottom: 4.5rem; background: linear-gradient(#06100bd9, #06100b00); }
+.player .bottom { bottom: 0; padding-top: 5.5rem; padding-bottom: 1.3rem; background: linear-gradient(0deg, #06100bf2, #06100b99 55%, #06100b00); }
 .player.idle .top, .player.idle .bottom, .player.idle .pmid { opacity: 0; pointer-events: none; }
 .player.idle .top { transform: translateY(-.6rem); }
 .player.idle .bottom { transform: translateY(.6rem); }
 .player.idle { cursor: none; }
 
-.ptitle { min-width: 0; margin-left: .7rem; padding-top: .25rem; }
-.ptitle b { display: block; font-size: 1.5rem; font-weight: 700; letter-spacing: -.015em; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ptitle span { display: flex; align-items: center; gap: .55rem; margin-top: .15rem; color: var(--p-ink2); font-size: 1rem; white-space: nowrap; }
+.ptitle { min-width: 0; margin-left: .9rem; padding-top: .1rem; }
+.ptitle b { display: block; font-size: 1.95rem; font-weight: 800; letter-spacing: -.035em; line-height: 1.12; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-bottom: .05em; }
+.ptitle span { display: flex; align-items: center; gap: .55rem; margin-top: .25rem; color: var(--p-ink2); font-size: 1rem; white-space: nowrap; }
 .ptitle span em { min-width: 0; font-style: normal; overflow: hidden; text-overflow: ellipsis; }
 /* Qualita' accanto all'anno, sempre automatica: capsula verde col puntino «dal vivo»,
    risoluzione, HDR in giallo e la velocita' della linea. Solo anelli pieni (TV lente). */
@@ -531,9 +534,11 @@ body.scrolling #view { pointer-events: none; }
   0% { background: rgba(47, 227, 154, .45); box-shadow: 0 0 0 0 rgba(47, 227, 154, .5); }
   100% { background: rgba(47, 227, 154, .13); box-shadow: 0 0 0 .5em rgba(47, 227, 154, 0); }
 }
-.pends { margin-left: auto; padding: .7rem 0 0 1.5rem; color: var(--p-ink2); font-size: .95rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* «Finisce alle»: una capsula come quelle della barra in alto */
+.pends { margin: .35rem 0 0 auto; padding: .45rem .95rem; border-radius: 99px; background: var(--p-chip); border: 1px solid #ffffff12; color: var(--p-ink2); font-size: .92rem; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pends:empty { display: none; }
 /* Guardare insieme: con chi si guarda */
-.pparty { margin: .7rem 0 0 auto; padding: .25rem .7rem; border-radius: 99px; background: rgba(255,255,255,.14); color: var(--p-ink); font-size: .85rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40vw; }
+.pparty { margin: .45rem 0 0 auto; padding: .35rem .85rem; border-radius: 99px; background: var(--lilac); color: #06100b; font-weight: 700; font-size: .85rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40vw; }
 .pparty[hidden] { display: none; }
 .pparty:not([hidden]) + .pends { margin-left: 1rem; }
 
@@ -548,12 +553,26 @@ body.scrolling #view { pointer-events: none; }
 .pbtn:active { transform: scale(.9); }
 .pbtn:focus { outline: none; }
 .pbtn:focus-visible { box-shadow: 0 0 0 .16rem #fff; }
-.pbtn.main { width: 3.3rem; height: 3.3rem; margin-right: .35rem; background: #fff; color: #000; font-size: 1.35rem; }
-.pbtn.main:hover { background: #fff; transform: scale(1.06); }
+.pbtn.main { width: 3.5rem; height: 3.5rem; margin-right: .45rem; background: var(--accent); color: var(--accent-ink); font-size: 1.35rem; }
+.pbtn.main:hover { background: #5beeb0; transform: scale(1.06); }
+/* La tessera indietro in alto a sinistra: tonda e scura, come i pulsanti della barra in alto */
+.player .top .pbtn { background: var(--p-chip); border: 1px solid #ffffff12; }
+.player .top .pbtn:hover { background: var(--p-chip2); }
+/* A destra: capsule scure che al passaggio si allargano col nome (e il tasto) */
+.pgrp { display: flex; align-items: center; gap: .45rem; }
+.pgrp .pbtn { width: auto; min-width: 3rem; padding: 0 .82rem; border-radius: 99rem; background: var(--p-chip); border: 1px solid #ffffff12; font-size: 1.35rem; }
+.pgrp .pbtn:hover { background: var(--p-chip2); }
+.plbl { display: none; align-items: center; gap: .5rem; margin-left: .55rem; font-size: .92rem; font-weight: 700; white-space: nowrap; }
+.pgrp .pbtn:hover .plbl, .pgrp .pbtn:focus-visible .plbl, .player.nav .pgrp .pbtn:focus .plbl { display: inline-flex; }
+.pbtn kbd { display: inline-block; min-width: 1.3em; padding: .05em .35em; border-radius: .35em; background: #ffffff1f; font: inherit; font-size: .78em; font-weight: 800; text-align: center; line-height: 1.35; }
+html.tv .pbtn kbd { display: none; }
 .pbtn.wide { width: auto; padding: 0 1.1rem 0 .85rem; border-radius: 99rem; font-size: .95rem; font-weight: 700; }
 .pbtn.wide .ic { font-size: 1.15rem; margin-right: .5rem; }
-.pbtn.on { color: var(--p-fill); }
-.pbtn.on::after { content: ""; position: absolute; left: 32%; right: 32%; bottom: .42rem; height: .16rem; border-radius: 1rem; background: var(--p-fill); }
+.pbtn.wide kbd { display: none; margin-left: .5rem; }
+.pbtn.wide:hover kbd, .pbtn.wide:focus-visible kbd { display: inline-block; }
+/* Acceso (sottotitoli): icona verde e un puntino verde nell'angolo */
+.pbtn.on { color: var(--accent-text); }
+.pbtn.on::after { content: ""; position: absolute; top: .45rem; right: .5rem; width: .42rem; height: .42rem; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 .14rem #06100b; }
 /* Salti: il numero dei secondi dentro la freccia */
 .sk { position: relative; display: inline-flex; }
 .sk b { position: absolute; left: 0; right: 0; top: 57%; transform: translateY(-50%); font-size: .4em; font-weight: 800; line-height: 1; text-align: center; letter-spacing: -.02em; }
@@ -561,7 +580,7 @@ body.scrolling #view { pointer-events: none; }
 /* Etichetta con nome e tasto, sopra il bottone (sotto, nella barra in alto) */
 .player [data-tip]::before {
   content: attr(data-tip); position: absolute; z-index: 3; bottom: calc(100% + .55rem); left: 50%;
-  padding: .38rem .65rem; border-radius: .35rem; background: var(--ink); color: #000;
+  padding: .38rem .75rem; border-radius: 99px; background: var(--ink); color: var(--bg);
   font-size: .8rem; font-weight: 600; line-height: 1.2; white-space: nowrap;
   opacity: 0; transform: translate(var(--tx, -50%), var(--ty, .25rem)); transition: opacity .12s, transform .12s; pointer-events: none;
 }
@@ -581,18 +600,18 @@ body.scrolling #view { pointer-events: none; }
 .ptrack .seek { position: absolute; top: 0; left: 0; z-index: 2; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; -webkit-appearance: none; appearance: none; background: none; }
 .ptrack .seek::-webkit-slider-thumb { -webkit-appearance: none; width: 2px; height: 2.4rem; }
 .ptrack .seek::-moz-range-thumb { width: 2px; height: 2.4rem; border: 0; }
-.ptrack .rail { position: absolute; left: 0; right: 0; top: 50%; height: .34rem; margin-top: -.17rem; border-radius: 99rem; background: var(--p-track); overflow: hidden; transition: transform .15s; }
+.ptrack .rail { position: absolute; left: 0; right: 0; top: 50%; height: .4rem; margin-top: -.2rem; border-radius: 99rem; background: var(--p-track); overflow: hidden; transition: transform .15s; }
 .ptrack .rail i { position: absolute; top: 0; bottom: 0; left: 0; }
 .ptrack .buf { background: var(--p-buf); }
 .ptrack .fill { background: var(--p-fill); }
-.ptrack .rail .cut { width: .22rem; margin-left: -.11rem; background: #000; }
-.ptrack .knob { position: absolute; top: 50%; width: 1.1rem; height: 1.1rem; margin: -.55rem 0 0 -.55rem; border-radius: 50%; background: #fff; transform: scale(.55); transition: transform .15s; pointer-events: none; }
+.ptrack .rail .cut { width: .22rem; margin-left: -.11rem; background: #06100b; }
+.ptrack .knob { position: absolute; top: 50%; width: 1.15rem; height: 1.15rem; margin: -.575rem 0 0 -.575rem; border-radius: 50%; background: var(--ink); box-shadow: 0 0 0 .22rem var(--accent); transform: scale(.55); transition: transform .15s; pointer-events: none; }
 .ptrack:hover .rail, .ptrack.hover .rail, .player.drag .rail { transform: scaleY(1.65); }
 .ptrack:hover .knob, .ptrack.hover .knob, .player.drag .knob, .seek:focus-visible ~ .knob { transform: none; }
 .seek:focus-visible ~ .rail { box-shadow: 0 0 0 .14rem #fff; }
 .ptip {
   position: absolute; bottom: 100%; margin-bottom: .15rem; transform: translateX(-50%);
-  padding: .3rem .6rem; border-radius: .35rem; background: var(--ink); color: #000;
+  padding: .3rem .75rem; border-radius: .7rem; background: var(--ink); color: var(--bg);
   font-size: .88rem; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; text-align: center;
   opacity: 0; transition: opacity .1s; pointer-events: none;
 }
@@ -612,56 +631,57 @@ body.scrolling #view { pointer-events: none; }
 .vol::-webkit-slider-thumb { -webkit-appearance: none; width: .85rem; height: .85rem; border-radius: 50%; background: #fff; }
 .vol::-moz-range-thumb { width: .85rem; height: .85rem; border: 0; border-radius: 50%; background: #fff; }
 .vol:focus-visible { box-shadow: 0 0 0 .14rem #fff; }
-.prate { padding: .2rem .5rem; border: 1px solid #ffffff66; border-radius: .3rem; font-size: .8rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.prate { padding: .25rem .65rem; border-radius: 99px; background: var(--sun); color: #06100b; font-size: .8rem; font-weight: 800; font-variant-numeric: tabular-nums; }
 .prate[hidden] { display: none; }
 
 /* TV: salti e volume col telecomando, quindi niente bottoni per quelli */
 html.tv .player .pc { display: none; }
-.player .phint { display: none; margin-left: 1rem; color: var(--p-ink2); font-size: .9rem; }
+.player .phint { display: none; margin-left: 1rem; color: var(--p-ink2); font-size: .9rem; font-weight: 600; }
 html.tv .player .phint { display: inline; }
 /* Bottone scelto col telecomando: ben visibile anche da lontano */
-.player.nav .pbtn:focus { background: var(--ink); color: #000; box-shadow: 0 0 0 .25rem var(--accent); transform: scale(1.1); }
+.player.nav .pbtn:focus { background: var(--ink); color: var(--bg); border-color: var(--ink); box-shadow: 0 0 0 .22rem var(--accent); transform: scale(1.08); }
+.player.nav .pbtn:focus kbd { background: #06100b1f; }
 
 /* Al centro: rotella di caricamento, segnale dei comandi, salti */
 .pspin { position: absolute; top: 50%; left: 50%; width: 3.6rem; height: 3.6rem; margin: -1.8rem 0 0 -1.8rem; border-radius: 50%; border: .26rem solid #ffffff2b; border-top-color: var(--p-fill); opacity: 0; pointer-events: none; transition: opacity .2s; }
 .player.busy .pspin { opacity: 1; animation: spin .8s linear infinite; }
 .player .note { position: absolute; top: calc(50% + 3rem); left: 0; right: 0; padding: 0 2rem; text-align: center; color: #fff; font-size: 1.1rem; text-shadow: 0 1px 6px #000; pointer-events: none; }
-.pflash { position: absolute; top: 50%; left: 50%; width: 5.2rem; height: 5.2rem; margin: -2.6rem 0 0 -2.6rem; border-radius: 50%; background: #0009; display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: 2rem; opacity: 0; pointer-events: none; }
+.pflash { position: absolute; top: 50%; left: 50%; width: 5.2rem; height: 5.2rem; margin: -2.6rem 0 0 -2.6rem; border-radius: 50%; background: var(--p-chip); border: 1px solid #ffffff12; display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: 2rem; opacity: 0; pointer-events: none; }
 .pflash b { margin-top: .15rem; font-size: .8rem; font-variant-numeric: tabular-nums; }
 .pflash.show { animation: pflash .6s ease-out; }
 @keyframes pflash { 0% { opacity: 1; transform: scale(.8); } 35% { opacity: 1; } 100% { opacity: 0; transform: scale(1.3); } }
 .skipfx { position: absolute; top: 50%; display: flex; align-items: center; padding: .7rem 1.3rem; border-radius: 99rem;
-  background: #000a; color: #fff; font-size: 1.5rem; opacity: 0; transform: translateY(-50%); transition: opacity .15s; pointer-events: none; }
+  background: var(--p-chip); border: 1px solid #ffffff12; color: #fff; font-size: 1.5rem; opacity: 0; transform: translateY(-50%); transition: opacity .15s; pointer-events: none; }
 .skipfx b { margin: 0 .55rem; font-size: 1.35rem; font-weight: 800; font-variant-numeric: tabular-nums; }
 .skipfx.left { left: 9%; }
 .skipfx.right { right: 9%; }
 .skipfx.show { opacity: 1; }
 /* Sul telefono Play e salti stanno al centro dello schermo */
 .pmid { position: absolute; top: 50%; left: 50%; display: none; align-items: center; transform: translate(-50%, -50%); transition: opacity .25s; }
-.pmid .pbtn { width: 3.8rem; height: 3.8rem; margin: 0 1.4rem; font-size: 2rem; background: #0007; }
-.pmid .pbtn.main { width: 5rem; height: 5rem; font-size: 2rem; background: #0007; color: #fff; }
+.pmid .pbtn { width: 3.8rem; height: 3.8rem; margin: 0 1.4rem; font-size: 2rem; background: var(--p-chip); border: 1px solid #ffffff12; }
+.pmid .pbtn.main { width: 5rem; height: 5rem; font-size: 2rem; background: var(--accent); color: var(--accent-ink); border: 0; }
 .player.busy .pmid .main { visibility: hidden; }
 
 /* «Salta intro» e la scheda dei titoli di coda: restano anche a comandi nascosti */
 .pskip, .pcard { position: absolute; right: 2.4rem; bottom: 9.6rem; z-index: 2; transition: transform .25s; animation: rise .3s cubic-bezier(.2, .8, .2, 1); }
 .player.idle .pskip, .player.idle .pcard { transform: translateY(7rem); }
-.pskip { padding: .85rem 1.6rem; border-radius: 99rem; background: #fff; color: #000; font-size: 1.05rem; font-weight: 700; }
-.pskip:hover { background: var(--ink); }
+.pskip { padding: .9rem 1.7rem; border-radius: 99rem; background: var(--accent); color: var(--accent-ink); font-size: 1.05rem; font-weight: 800; letter-spacing: -.01em; }
+.pskip:hover { background: #5beeb0; }
 .pskip:focus { outline: none; }
-.pskip:focus-visible { box-shadow: 0 0 0 .25rem var(--accent); }
+.pskip:focus-visible { background: var(--ink); color: var(--bg); box-shadow: 0 0 0 .25rem var(--accent); }
 .pskip[hidden], .pcard[hidden], .pbtn[hidden] { display: none; }
-.pcard { min-width: min(24rem, calc(100vw - 2rem)); max-width: min(36rem, calc(100vw - 2rem)); padding: 1.1rem 1.1rem 1rem; border-radius: .8rem; background: var(--surface); border: 1px solid #ffffff17; }
-.pcard small { display: block; color: var(--ink2); font-size: .85rem; }
+.pcard { min-width: min(24rem, calc(100vw - 2rem)); max-width: min(36rem, calc(100vw - 2rem)); padding: 1.2rem 1.2rem 1.1rem; border-radius: var(--rb); background: var(--surface); border: 1px solid #ffffff17; }
+.pcard small { display: block; color: var(--accent-text); font-size: .72rem; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
 /* Titolo su due righe al massimo; i bottoni non si stringono mai (se non ci stanno vanno sotto) */
-.pcard > b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; margin: .2rem 0 .9rem; font-size: 1.1rem; line-height: 1.3; overflow: hidden; overflow-wrap: anywhere; }
+.pcard > b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; margin: .3rem 0 1rem; font-size: 1.3rem; font-weight: 800; letter-spacing: -.02em; line-height: 1.2; overflow: hidden; overflow-wrap: anywhere; }
 .pcard-b { display: flex; flex-wrap: wrap; gap: .6rem; }
-.pcb { position: relative; flex: 1 0 auto; overflow: hidden; padding: .75rem 1rem; border-radius: .5rem; background: var(--surface2); font-size: .92rem; font-weight: 700; white-space: nowrap; }
-.pcb.go { background: #fff; color: #000; }
+.pcb { position: relative; flex: 1 0 auto; overflow: hidden; padding: .8rem 1.1rem; border-radius: 99rem; background: var(--surface2); font-size: .92rem; font-weight: 700; white-space: nowrap; }
+.pcb.go { background: var(--ink); color: var(--bg); }
 .pcb.go i { position: absolute; top: 0; bottom: 0; left: 0; right: 0; background: var(--p-fill); transform: scaleX(0); transform-origin: 0 50%; }
 .pcard.auto .pcb.go i { transition: transform 1s linear; }
 .pcb span { position: relative; }
-.pcb:focus { outline: none; box-shadow: 0 0 0 .2rem #fff; }
-.pcb:not(.go):focus { background: var(--ink); color: #000; }
+.pcb:focus { outline: none; box-shadow: 0 0 0 .22rem var(--accent); }
+.pcb:not(.go):focus { background: var(--ink); color: var(--bg); }
 
 .player.subs-s video::cue { font-size: 3.2vh; }
 .player.subs-l video::cue { font-size: 6.5vh; }
@@ -673,6 +693,8 @@ html.tv .player .phint { display: inline; }
   html:not(.tv) .player .ctl [data-p=toggle], html:not(.tv) .player .ctl [data-p=back],
   html:not(.tv) .player .ctl [data-p=fwd], html:not(.tv) .player .pvol { display: none; }
   html:not(.tv) .player [data-tip]::before { display: none; }
+  html:not(.tv) .pgrp .pbtn:hover .plbl, html:not(.tv) .pgrp .pbtn:focus-visible .plbl { display: none; }
+  html:not(.tv) .pgrp .pbtn { min-width: 2.8rem; height: 2.8rem; padding: 0 .7rem; font-size: 1.25rem; }
   html:not(.tv) .player .ptrack .knob { transform: none; }
 }
 
@@ -1210,6 +1232,11 @@ html.tv #modal.corner { padding-right: calc(var(--pad) + 5.4rem); }
 .sghname b { color: var(--ink2); font-weight: 700; }
 .seyebrow { display: flex; align-items: center; flex-wrap: wrap; gap: .3rem .5rem; margin: 0 0 .4rem; color: var(--ink3); font-size: .8rem; font-weight: 700;
   letter-spacing: .06em; text-transform: uppercase; }
+/* Il quadratino del gruppo: la stessa tessera colorata delle sue voci */
+.sgdot { flex: none; width: .62rem; height: .62rem; border-radius: .18rem; background: var(--accent); }
+.sgdot.t-blue { background: #5cc8ff; }
+.sgdot.t-lilac { background: var(--lilac); border-radius: 50%; }
+.sgdot.t-sun { background: var(--sun); }
 .shead.sgh { display: flex; align-items: center; flex-wrap: wrap; gap: .3rem .5rem; }
 .shead.sgh small { flex-basis: 100%; color: var(--ink3); font-size: .82rem; font-weight: 500; letter-spacing: 0; text-transform: none; }
 .snote { margin: 0 0 1.2rem; color: var(--ink2); line-height: 1.5; }
@@ -1885,9 +1912,14 @@ html.tv .whopick .uface.big.emo { font-size: 4.8rem; }
 .settings .ssub { font-size: .98rem; margin-bottom: 1.3rem; }
 .soverview { max-width: calc(44rem + 2 * var(--pad)); }
 
-/* La piastrella: icona chiara su un quadrato colorato */
-.stile { flex: none; display: inline-grid; place-items: center; width: 2.1rem; height: 2.1rem; border-radius: .55rem;
-  background: hsl(var(--h) 42% 24%); color: hsl(var(--h) 75% 78%); }
+/* La piastrella: una tessera del logo Mosaico, colore pieno e icona scura. Il colore
+   dice il gruppo (vedi STINT in app.js); la lilla e' tonda come nel logo */
+.stile { --tb: var(--accent); flex: none; display: inline-grid; place-items: center; width: 2.1rem; height: 2.1rem; border-radius: .6rem;
+  background: var(--tb); color: #06100b; }
+.stile.t-blue { --tb: #5cc8ff; }
+.stile.t-lilac { --tb: var(--lilac); border-radius: 50%; }
+.stile.t-sun { --tb: var(--sun); }
+.stile.t-red { --tb: #ff8a80; }
 .stile .sic, .srow .stile .sic { width: 1.25rem; height: 1.25rem; color: inherit; stroke-width: 1.9; }
 
 /* Gruppi e righe */
@@ -1905,8 +1937,8 @@ html.tv .whopick .uface.big.emo { font-size: 4.8rem; }
 .sgroup .sval { font-size: .92rem; max-width: 45%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sgroup .sval.ok::before { display: none; }
 .sgroup .chev { flex: none; width: 1.1rem; height: 1.1rem; stroke: var(--ink3); }
-.sgroup .srow:focus .stile { background: var(--bg); color: var(--ink); }
-body:not(.kb) .sgroup .srow:focus .stile { background: hsl(var(--h) 42% 24%); color: hsl(var(--h) 75% 78%); }
+.sgroup .srow:focus .stile { background: var(--tb); color: #06100b; }
+body:not(.kb) .sgroup .srow:focus .stile { background: var(--tb); color: #06100b; }
 
 /* «Esci»: una riga-pulsante in fondo, in rosso */
 .sgroup button.srow { width: 100%; border: 0; background: transparent; color: #ff8a80; font: inherit; text-align: left; cursor: pointer; }
@@ -1918,9 +1950,9 @@ body:not(.kb) .sgroup button.srow:focus .stext b { color: #ff8a80; }
 .snav { gap: .7rem; }
 .snav .stile { width: 1.75rem; height: 1.75rem; border-radius: .45rem; }
 .snav .stile .sic { width: 1.05rem; height: 1.05rem; }
-.snav:focus .stile { background: var(--bg); color: var(--ink); }
+.snav:focus .stile { background: var(--tb); color: #06100b; }
 .snav .stile .sic, .snav:focus .stile .sic, .snav.on .stile .sic, .snav:hover .stile .sic { color: inherit; }
-body:not(.kb) .snav:focus .stile { background: hsl(var(--h) 42% 24%); color: hsl(var(--h) 75% 78%); }
+body:not(.kb) .snav:focus .stile { background: var(--tb); color: #06100b; }
 
 /* Le aree: riquadri piu' puliti, titoli piccoli, righe come un elenco */
 .smain .panel { padding: 1.3rem 1.4rem; border-radius: .9rem; }
@@ -2305,3 +2337,18 @@ button.stperson:focus small { color: var(--bg); }
 .rqst.open { color: #d9a441; }
 .rqst.done { color: #7fd1c7; }
 .reqs .panel { margin-bottom: 1.6rem; }
+
+/* ---------- Impostazioni: Mosaico (dicembre 2026) ----------
+   Come la Home: titolo grande e pieno, riquadri con gli angoli delle tessere, la voce
+   aperta e' una capsula (come nel menu laterale) con l'icona nella sua tessera colorata. */
+.settings .stitle { font-size: 2.6rem; font-weight: 800; letter-spacing: -.04em; line-height: 1.05; }
+.sgroup { border-radius: var(--rb); }
+.smain .panel { border-radius: var(--rb); }
+.snav { border-radius: 99rem; padding-left: .55rem; }
+.snav.on::before { display: none; }
+.snav.on { background: var(--surface2); color: var(--ink); }
+.versions .vchip { border-radius: 1rem; }
+html.tv .settings .stitle { font-size: 2.2rem; }
+@media (max-width: 720px) { html:not(.tv) .settings .stitle { font-size: 2rem; } }
+
+.snav .stile.t-lilac, .stile.t-lilac { border-radius: 50%; }
