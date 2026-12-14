@@ -1129,7 +1129,12 @@ html.tv #activity { right: calc(var(--pad) + 5.4rem); top: 1.05rem; }
 .actbtn .ic { width: 1.25rem; height: 1.25rem; }
 .actbtn:hover { background: #22342a; }
 .actbtn:focus { background: var(--ink); color: var(--bg); }
-.actbtn.busy { padding: 0 1rem 0 .8rem; }
+/* Campanella / operazione in corso (lettura dei titoli, aggiornamento): solo icona o rotellina;
+   passandoci sopra si allarga e mostra il testo («Notifiche» o l'operazione con la percentuale) */
+#activity [data-act="activity"] { padding: 0; width: 2.5rem; }
+#activity [data-act="activity"] .acttext { display: none; }
+#activity [data-act="activity"]:hover, #activity [data-act="activity"]:focus { width: auto; padding: 0 1rem 0 .8rem; }
+#activity [data-act="activity"]:hover .acttext, #activity [data-act="activity"]:focus .acttext { display: inline; }
 .acttext { max-width: 16rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .actcount {
   position: absolute; top: -.3rem; right: -.3rem; min-width: 1.3rem; height: 1.3rem; padding: 0 .35rem;
@@ -1161,8 +1166,14 @@ html.tv #modal.corner { padding-right: calc(var(--pad) + 5.4rem); }
 .actempty { padding: .2rem 1.7rem .8rem; color: var(--ink2); }
 /* Amici accanto alla campanella: chi e' online, con le sue raccolte */
 .actbtn[hidden] { display: none; }
-.frcount { font-variant-numeric: tabular-nums; color: var(--accent-text); }
-.actbtn:focus .frcount { color: var(--bg); }
+.frcount { position: absolute; top: -.3rem; right: -.3rem; min-width: 1.3rem; height: 1.3rem; padding: 0 .35rem;
+  display: flex; align-items: center; justify-content: center; border-radius: 999px;
+  background: var(--accent); color: var(--accent-ink, #06100b); font-size: .78rem; font-weight: 800; font-variant-numeric: tabular-nums; }
+.actbtn.friendsbtn { padding: 0; width: 2.5rem; }
+/* Amici: icona (e quanti online); passandoci sopra si allarga e mostra la scritta */
+.friendsbtn .frlabel { display: none; white-space: nowrap; }
+.friendsbtn:hover .frlabel, .friendsbtn:focus .frlabel { display: inline; }
+.actbtn.friendsbtn:hover, .actbtn.friendsbtn:focus { width: auto; padding: 0 1rem 0 .8rem; }
 /* Il server scelto, a se' accanto agli amici: icona e nome, solo icona sul telefono */
 /* Il server scelto, sempre solo icona (anche su PC e TV): il nome e locale / online stanno nel
    tooltip e nella voce del lettore schermo, cosi' la barra non si accavalla. Il pallino azzurro
@@ -1170,6 +1181,10 @@ html.tv #modal.corner { padding-right: calc(var(--pad) + 5.4rem); }
 .srvname { max-width: 11rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .actbtn.srvbtn { padding: 0; width: 2.5rem; }
 .srvbtn .srvname { display: none; }
+/* Passandoci sopra (mouse o telecomando) il pulsante si allarga e mostra il nome */
+.actbtn.srvbtn:hover, .actbtn.srvbtn:focus { width: auto; padding: 0 1rem 0 .8rem; }
+.srvbtn:hover .srvname, .srvbtn:focus .srvname { display: inline; }
+.srvbtn:hover .reach, .srvbtn:focus .reach { top: .15rem; right: .25rem; }
 .srvbtn .ic { color: var(--accent-text); }
 .srvbtn:focus .ic { color: inherit; }
 .srvbtn .reach, .srvbtn .reach.local, .srvbtn .reach.net { position: absolute; top: .1rem; right: .1rem; padding: 0; font-size: 0; background: none; color: #4cc9ff; }
@@ -1238,8 +1253,10 @@ body:not(.kb) .actrow.watching:focus .acttxt small:first-child, body:not(.kb) .a
 
 @media (max-width: 720px) {
   #activity { top: .55rem; right: .8rem; }
-  .acttext, .srvname { display: none; }
-  .actbtn.busy { padding: 0 .75rem; }
+  .acttext, .srvname, .friendsbtn .frlabel,
+  #activity .actbtn:hover .acttext, #activity .actbtn:focus .acttext, #activity .actbtn:hover .srvname, #activity .actbtn:focus .srvname,
+  #activity .actbtn:hover .frlabel, #activity .actbtn:focus .frlabel { display: none; }
+  #activity [data-act="activity"]:hover, #activity [data-act="activity"]:focus, .actbtn.srvbtn:hover, .actbtn.srvbtn:focus, .actbtn.friendsbtn:hover, .actbtn.friendsbtn:focus { width: 2.5rem; padding: 0; }
   #modal.corner { padding: 3.4rem .6rem 0; }
   .actsheet { width: 100%; }
   .apkqr { flex-direction: column; align-items: flex-start; gap: 1rem; }
@@ -1444,7 +1461,6 @@ body:not(.kb) .actrow:focus .actbar { background: #ffffff1f; }
 body:not(.kb) .actrow:focus .actbar i { background: var(--accent-text); }
 body:not(.kb) .actrow:hover { background: var(--surface2); }
 body:not(.kb) .actbtn:focus { background: var(--surface2); color: var(--ink); }
-body:not(.kb) .actbtn:focus .frcount { color: var(--accent-text); }
 body:not(.kb) .profile:focus { background: var(--surface2); color: inherit; }
 body:not(.kb) .profile:focus .uface { background: hsl(var(--h) 26% 21%); color: hsl(var(--h) 62% 80%); }
 body:not(.kb) a.versions:focus .vchip { background: var(--surface); color: inherit; }
@@ -1608,6 +1624,11 @@ html.lite .sheet { animation: none !important; }
 .authgear svg { width: 1.6rem; height: 1.6rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .authgear:hover { color: var(--ink); background: #ffffff14; }
 .authgear:focus { background: var(--ink); color: var(--bg); outline: none; }
+/* Passandoci sopra (mouse o telecomando) l'ingranaggio si allarga e dice «Impostazioni» */
+.authgear .gearlabel { display: none; font-weight: 600; font-size: .95rem; white-space: nowrap; }
+.authgear:hover, .authgear:focus { width: auto; gap: .5rem; padding: 0 1.1rem 0 .7rem; border-radius: 999px; }
+.authgear:hover .gearlabel, .authgear:focus .gearlabel { display: inline; }
+@media (hover: none) and (max-width: 720px) { .authgear:hover .gearlabel { display: none; } .authgear:hover { width: 2.9rem; padding: 0; } }
 html.tv .authgear { top: 3.6rem; right: calc(var(--pad) - .4rem); }   /* sulla TV in alto a destra c'e' l'orologio */
 .author { display: flex; align-items: center; gap: .9rem; margin: 1.6rem 0 1.2rem; color: var(--ink3); font-size: .85rem; text-transform: uppercase; letter-spacing: .08em; }
 .author::before, .author::after { content: ""; flex: 1; height: 1px; background: var(--surface2); }
