@@ -9498,17 +9498,19 @@ TV_COPY = {"aac", "ac3", "eac3"}
 
 def stereo_args(track, kbps=192):
     """AAC stereo. Dal 5.1 e dal 7.1 con un mixaggio che tiene i bassi del canale
-    LFE e i dialoghi del centrale: quello di serie di ffmpeg butta via il canale
-    dei bassi e abbassa tutto di quasi 8 dB. Il limitatore evita che i picchi
-    sommati gracchino (non alza ne' abbassa il volume normale)."""
+    LFE e mette in primo piano i dialoghi del centrale: quello di serie di ffmpeg
+    butta via il canale dei bassi e abbassa tutto di quasi 8 dB, e con il centrale
+    alla pari degli altri canali gli effetti coprivano le voci (14/12/2026). Il
+    limitatore evita che i picchi sommati gracchino (non alza ne' abbassa il volume
+    normale)."""
     ch, layout = track.get("channels") or 0, track.get("layout") or ""
     mix = ""
     if ch == 6 and layout in ("", "5.1", "5.1(side)"):        # FL FR FC LFE SL SR
-        mix = ("pan=stereo|c0=0.707*c0+0.5*c2+0.5*c3+0.707*c4"
-               "|c1=0.707*c1+0.5*c2+0.5*c3+0.707*c5")
+        mix = ("pan=stereo|c0=0.6*c0+0.8*c2+0.5*c3+0.5*c4"
+               "|c1=0.6*c1+0.8*c2+0.5*c3+0.5*c5")
     elif ch == 8 and layout in ("", "7.1"):                    # FL FR FC LFE BL BR SL SR
-        mix = ("pan=stereo|c0=0.707*c0+0.5*c2+0.5*c3+0.5*c4+0.5*c6"
-               "|c1=0.707*c1+0.5*c2+0.5*c3+0.5*c5+0.5*c7")
+        mix = ("pan=stereo|c0=0.6*c0+0.8*c2+0.5*c3+0.35*c4+0.35*c6"
+               "|c1=0.6*c1+0.8*c2+0.5*c3+0.35*c5+0.35*c7")
     # aresample=async: riallinea l'audio ai tempi del video (buchi o sfasamenti nel file
     # originale non si accumulano in un desync audio/video).
     sync = "aresample=async=1:first_pts=0"
