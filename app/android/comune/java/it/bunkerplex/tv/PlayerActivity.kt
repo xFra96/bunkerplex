@@ -22,12 +22,15 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
 import android.util.TypedValue
 import android.view.Display
 import android.view.GestureDetector
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.Surface
+import android.view.SurfaceView
 import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -64,6 +67,7 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
@@ -725,7 +729,15 @@ class PlayerActivity : AppCompatActivity() {
             .setLoadErrorHandlingPolicy(loadPolicy)
             // Sottotitoli ASS degli anime: senza i disegni, che apparivano come "m 0 0 l..."
             .setSubtitleParserFactory(AssDrawingsFilter())
+        // "Scorrimento fluido": i fotogrammi vanno dritti al circuito video della TV
+        // (tunneling, come Netflix e YouTube), che li mostra al ritmo del film anche se
+        // Android resta a 60 Hz. Serve sulle TV che non offrono i 24 Hz alle app
+        // (TCL 55" Android 12, 14/12/2026): senza, un film a 23,976 fps scatta.
+        // Se il decodificatore non lo permette, Media3 riproduce come sempre.
+        val selectorTracks = DefaultTrackSelector(this)
+        selectorTracks.setParameters(selectorTracks.buildUponParameters().setTunnelingEnabled(tunnelOn()))
         val p = ExoPlayer.Builder(this, renderers)
+            .setTrackSelector(selectorTracks)
             .setMediaSourceFactory(sources)
             .setLoadControl(load)
             .build()
@@ -739,6 +751,9 @@ class PlayerActivity : AppCompatActivity() {
         // I salti partono dal fotogramma chiave precedente: niente attese a decodificare
         // secondi di video (pesante con i 4K) solo per arrivare al punto esatto.
         p.setSeekParameters(SeekParameters.PREVIOUS_SYNC)
+        // La frequenza dello schermo la decide matchRefresh: Media3 la chiederebbe solo
+        // "se senza schermo nero", e sulle TV non succede mai
+        p.videoChangeFrameRateStrategy = C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF
         // Se il file ha piu' lingue, parte con quella della TV. I sottotitoli partono
         // spenti, anche se il file ne segna una traccia come predefinita: si accendono
         // dal menu. Solo quelli forzati si accendono da soli (applyAutoSubs).
@@ -2494,6 +2509,26 @@ class PlayerActivity : AppCompatActivity() {
                 .show()
         })
 
+        // Solo sulle TV
+        if (!touch) {
+            val tun = tunnelOn()
+            items.add("Scorrimento fluido:  " + (if (tun) "Sì" else "No") to {
+                AlertDialog.Builder(this).setTitle("Scorrimento fluido")
+                    .setMessage(
+                        "Il video va direttamente al circuito video della TV, che mostra i film al loro ritmo " +
+                            "(24 fotogrammi al secondo): le panoramiche non scattano. Spegnilo se il video " +
+                            "resta nero, l'audio va fuori sincrono o i salti si bloccano. Vale per tutti i video su questa TV."
+                    )
+                    .setPositiveButton(if (tun) "Spegni" else "Accendi") { _, _ ->
+                        prefs.edit().putBoolean("p_tunnel", !tun).apply()
+                        rebuildPlayer()
+                        showOsd(if (tun) "Scorrimento fluido spento" else "Scorrimento fluido acceso", 3000)
+                    }
+                    .setNegativeButton("Annulla", null)
+                    .show()
+            })
+        }
+
         items.add("Ricomincia dall'inizio" to { seekAbs(0, null) })
         if (next > 0) {
             items.add("Vai all'episodio successivo" to {
@@ -2675,6 +2710,22 @@ class PlayerActivity : AppCompatActivity() {
         showControls(Zone.BAR)
     }
 
+    /** Lo schermo ha un modo per i film a 24 fps (24, 48, 120 Hz...)? */
+    private fun displayHas24(): Boolean {
+        if (Build.VERSION.SDK_INT < 23) return false
+        @Suppress("DEPRECATION")
+        return windowManager.defaultDisplay.supportedModes.any {
+            val r = it.refreshRate / 23.976f
+            val k = r.roundToInt()
+            k >= 1 && fabs(r - k) / k < 0.0015f
+        }
+    }
+
+    /** Scorrimento fluido: scelto a mano, o da solo sulle TV senza modi a 24 Hz. */
+    private fun tunnelOn(): Boolean =
+        if (prefs.contains("p_tunnel")) prefs.getBoolean("p_tunnel", false)
+        else !touch && !displayHas24()
+
     // ---- Frequenza dello schermo come quella del film
     // Un film a 23,976 fps su una TV a 60 Hz va a scatti: i fotogrammi restano a schermo
     // un po' 3 e un po' 2 refresh (pulldown 3:2) e nelle panoramiche si vede il microlag.
@@ -2706,13 +2757,31 @@ class PlayerActivity : AppCompatActivity() {
             val k = ratio.roundToInt()
             return if (k < 1) 1f else fabs(ratio - k) / k
         }
+        // In logcat (tag BunkerPlex) i modi che la TV offre: servono a capire gli scatti
+        Log.i("BunkerPlex", "[hz] film $fps fps, schermo ${current.physicalWidth}x${current.physicalHeight}@${current.refreshRate}, modi: " +
+            display.supportedModes.joinToString { "${it.physicalWidth}x${it.physicalHeight}@${it.refreshRate}" })
         // 24 Hz per un film a 23,976 va bene: un fotogramma ripetuto ogni 40 secondi circa
         val good = 0.0015f
         if (error(current) < good) return
-        val best = display.supportedModes
-            .filter { it.physicalWidth == current.physicalWidth && it.physicalHeight == current.physicalHeight && error(it) < good }
+        // Prima la stessa risoluzione dello schermo; se a quella la TV non ha i 24 Hz
+        // (alcune TCL li danno solo in 4K o solo in 1080p), anche un'altra.
+        val fit = display.supportedModes.filter { error(it) < good }
+        val best = fit.filter { it.physicalWidth == current.physicalWidth && it.physicalHeight == current.physicalHeight }
             .minWithOrNull(compareBy<Display.Mode>({ (error(it) * 10000).roundToInt() }, { it.refreshRate }))
-            ?: return
+            ?: fit.maxWithOrNull(compareBy<Display.Mode>({ it.physicalHeight }, { -(error(it) * 10000).roundToInt() }, { -it.refreshRate }))
+        if (best == null) {
+            // La TV non elenca modi adatti all'app: le si chiede la frequenza del film
+            // dalla superficie del video (Android 11+). Molte Google TV cosi' cambiano
+            // lo stesso, se «Adatta frequenza» nelle impostazioni non e' su «Mai».
+            askSurfaceFrameRate(fps)
+            Log.i("BunkerPlex", "[hz] nessun modo a ${fps} fps: chiesto alla superficie")
+            handler.postDelayed({
+                @Suppress("DEPRECATION")
+                if (!finished && !tunnelOn() && error(windowManager.defaultDisplay.mode) >= good)
+                    showOsd("La TV resta a 60 Hz: se le panoramiche scattano, accendi «Scorrimento fluido» in Altre opzioni", 6000)
+            }, 4000)
+            return
+        }
         val p = player ?: return
         endRefreshSwitch()
         resumeAfterSwitch = p.playWhenReady
@@ -2738,6 +2807,22 @@ class PlayerActivity : AppCompatActivity() {
         val label = if (fabs(hz - hz.roundToInt()) < 0.01f) hz.roundToInt().toString()
                     else String.format(Locale.ITALY, "%.3f", hz)
         showOsd("Schermo a $label Hz, come il film", 3000)
+    }
+
+    /** Frequenza del film chiesta alla superficie del video (Android 11+): sempre, non solo
+     *  se il cambio e' senza schermo nero, come farebbe Media3 da solo. */
+    private fun askSurfaceFrameRate(fps: Float) {
+        if (Build.VERSION.SDK_INT < 30) return
+        val surface = (playerView.videoSurfaceView as? SurfaceView)?.holder?.surface ?: return
+        if (!surface.isValid) return
+        try {
+            if (Build.VERSION.SDK_INT >= 31)
+                surface.setFrameRate(fps, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE, Surface.CHANGE_FRAME_RATE_ALWAYS)
+            else
+                surface.setFrameRate(fps, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
+        } catch (e: Exception) {
+            Log.w("BunkerPlex", "[hz] setFrameRate: ${e.message}")
+        }
     }
 
     private fun endRefreshSwitch() {
