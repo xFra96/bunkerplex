@@ -255,6 +255,9 @@ async function ensureCatalogs(env) {
   if (catalogTables) return;
   await env.DB.prepare('CREATE TABLE IF NOT EXISTS catalogs(sid TEXT PRIMARY KEY, own TEXT NOT NULL, shared TEXT NOT NULL, ' +
     't REAL NOT NULL)').run();
+  // ever: tutti i titoli condivisi che il server ha avuto almeno una volta, anche se poi
+  // tolti (disco sostituito, file riletti): se tornano non sono una novita'
+  try { await env.DB.prepare("ALTER TABLE catalogs ADD COLUMN ever TEXT NOT NULL DEFAULT ''").run(); } catch (e) { /* c'e' gia' */ }
   catalogTables = true;
 }
 
@@ -272,7 +275,8 @@ function catalogKeys(list) {
 // Si vede confrontando l'elenco condiviso nuovo (/server/catalog) con quello di prima:
 // la prima volta che un server manda l'elenco non c'e' un «prima», e non si avvisa
 // (sarebbe tutta la sua raccolta). Ogni titolo si annuncia a un account una volta
-// sola in WATCH_ALERT_DAYS, cosi' un disco che si stacca e torna non rimanda gli avvisi.
+// sola in WATCH_ALERT_DAYS, e un titolo che il server aveva gia' avuto (catalogs.ever)
+// non e' una novita': un disco che si stacca o si sostituisce non rimanda gli avvisi.
 const WATCH_ALERT_DAYS = 60;
 const WATCH_ALERT_MAX = 3;         // avvisi singoli per amico a ogni elenco, poi uno riassuntivo
 let watchAlertTable = false;
@@ -1194,15 +1198,19 @@ async function serverRoutes(request, env, path, method) {
     const b = await body(request);
     await ensureCatalogs(env);
     const own = catalogKeys(b.own), shared = catalogKeys(b.shared);
-    const before = await env.DB.prepare('SELECT shared FROM catalogs WHERE sid = ?').bind(srv.sid).first('shared');
-    await env.DB.prepare('INSERT INTO catalogs(sid, own, shared, t) VALUES(?,?,?,?) ON CONFLICT(sid) DO UPDATE SET ' +
-      'own = excluded.own, shared = excluded.shared, t = excluded.t').bind(srv.sid, own.join(' '), shared.join(' '), now()).run();
+    const prev = await env.DB.prepare('SELECT shared, ever FROM catalogs WHERE sid = ?').bind(srv.sid).first();
+    const ever = new Set(prev ? ((prev.ever || '') + ' ' + (prev.shared || '')).split(' ').filter(Boolean) : []);
+    const added = shared.filter((k) => !ever.has(k));
+    for (const k of shared) ever.add(k);
+    await env.DB.prepare('INSERT INTO catalogs(sid, own, shared, t, ever) VALUES(?,?,?,?,?) ON CONFLICT(sid) DO UPDATE SET ' +
+      'own = excluded.own, shared = excluded.shared, t = excluded.t, ever = excluded.ever')
+      .bind(srv.sid, own.join(' '), shared.join(' '), now(), [...ever].join(' ')).run();
     // Richieste evase (prima: chi l'aveva chiesto non riceve anche l'avviso «Da vedere»)
     await requestsFromCatalog(env, srv, shared);
     // Titoli appena arrivati tra quelli condivisi: avviso agli amici che li hanno in «Da vedere»
-    if (typeof before === 'string') {
-      const had = new Set(before ? before.split(' ') : []);
-      try { await watchlistArrivals(env, srv, shared.filter((k) => !had.has(k))); } catch (e) { /* l'elenco e' salvato comunque */ }
+    // (solo quelli mai avuti prima da questo server, catalogs.ever)
+    if (prev) {
+      try { await watchlistArrivals(env, srv, added); } catch (e) { /* l'elenco e' salvato comunque */ }
     }
     return json({ ok: true, own: own.length, shared: shared.length });
   }

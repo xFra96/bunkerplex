@@ -345,7 +345,8 @@ CREATE TABLE IF NOT EXISTS catalogs(
   sid TEXT PRIMARY KEY,
   own TEXT NOT NULL,
   shared TEXT NOT NULL,
-  t REAL NOT NULL
+  t REAL NOT NULL,
+  ever TEXT NOT NULL DEFAULT ''
 );
 
 -- Statistiche di visione: secondi guardati per giorno e ora (all'ora italiana) e titolo.

@@ -1490,6 +1490,9 @@ test('novità degli amici: avviso quando un titolo «Da vedere» arriva sul serv
   await t.call('POST', '/server/catalog', { own: ['m1'], shared: ['m1'] }, cred);
   await t.call('POST', '/server/catalog', { own: ['m1', 's20'], shared: ['m1', 's20'] }, cred);
   assert.equal(mine().length, 1);
+  // Dune c'era gia' nel primo elenco: tolto e rimesso (disco sostituito) non e' una novita'
+  await t.call('POST', '/server/catalog', { own: ['m1', 's20', 'm10'], shared: ['m1', 's20', 'm10'] }, cred);
+  assert.equal(mine().length, 1);
   // Solo per il proprietario (non condiviso con gli amici): niente avviso
   await t.call('POST', '/me/lists/watch/items', { k: 'm30', on: true, title: 'Alien' }, bob);
   await t.call('POST', '/server/catalog', { own: ['m1', 's20', 'm30'], shared: ['m1', 's20'] }, cred);
