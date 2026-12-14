@@ -42,6 +42,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.res.ResourcesCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -817,7 +818,7 @@ class PlayerActivity : AppCompatActivity() {
         shade = View(this)
         shade.background = GradientDrawable(
             GradientDrawable.Orientation.BOTTOM_TOP,
-            intArrayOf(Color.argb(235, 0, 0, 0), Color.argb(140, 0, 0, 0), Color.TRANSPARENT)
+            intArrayOf(Color.argb(242, 6, 16, 11), Color.argb(150, 6, 16, 11), Color.TRANSPARENT)
         )
         shade.alpha = 0f
         root.addView(shade, FrameLayout.LayoutParams(-1, dp(320), Gravity.BOTTOM))
@@ -828,10 +829,13 @@ class PlayerActivity : AppCompatActivity() {
         controls.alpha = 0f
         controls.visibility = View.INVISIBLE       // invisibile ma misurato: serve la sua altezza
 
-        titleView = label(24f, true)
+        // Titolo grande e pieno come nella Home (Mosaico), stretto come la web app
+        titleView = label(27f, true)
+        titleView.typeface = fontXBold
+        titleView.letterSpacing = -0.03f
         controls.addView(titleView)
         episodeView = label(17f, false)
-        episodeView.setTextColor(Color.rgb(205, 209, 218))
+        episodeView.setTextColor(ink2C)
         // Anno (o episodio) e accanto la qualita' del video in un riquadro, come 4K o 1080p.
         // La riga e' larga quanto il contenuto: se il titolo dell'episodio e' lungo si
         // accorcia lui (peso 1) e il riquadro resta visibile.
@@ -841,7 +845,7 @@ class PlayerActivity : AppCompatActivity() {
         subRow.addView(episodeView, LinearLayout.LayoutParams(-2, -2, 1f))
         // Capsula verde come nella web app: puntino, risoluzione, HDR in giallo, velocita'
         qualityView = label(13f, true)
-        qualityView.setTextColor(Color.WHITE)
+        qualityView.setTextColor(inkC)
         qualityView.setShadowLayer(0f, 0f, 0f, 0)
         qualityView.setPadding(dp(10), dp(2), dp(11), dp(2))
         qualityView.background = GradientDrawable().apply {
@@ -855,6 +859,7 @@ class PlayerActivity : AppCompatActivity() {
         barRow.orientation = LinearLayout.HORIZONTAL
         barRow.gravity = Gravity.BOTTOM
         stateIcon = label(20f, true)
+        stateIcon.typeface = Typeface.DEFAULT_BOLD      // ▶ e ❚❚ non stanno nel carattere Bricolage
         stateIcon.gravity = Gravity.CENTER
         stateIcon.setPadding(0, 0, 0, dp(2))
         barRow.addView(stateIcon, LinearLayout.LayoutParams(dp(34), dp(26)))
@@ -894,7 +899,8 @@ class PlayerActivity : AppCompatActivity() {
         // Il titolo del prossimo episodio va a capo (al massimo due righe) e non e' mai
         // piu' largo di cosi': con titoli lunghi i bottoni restano interi sotto
         nextInfo = label(18f, true)
-        nextInfo.setTextColor(Color.rgb(235, 238, 244))
+        nextInfo.typeface = fontXBold
+        nextInfo.setTextColor(inkC)
         nextInfo.maxLines = 2
         nextInfo.maxWidth = dp(if (touch) 320 else 560)
         nextInfo.gravity = Gravity.END
@@ -903,8 +909,8 @@ class PlayerActivity : AppCompatActivity() {
         val floatRow = LinearLayout(this)
         floatRow.orientation = LinearLayout.HORIZONTAL
         creditsBtn = Pill("Guarda i titoli di coda", 18f)
-        nextBtn = Pill("Prossimo episodio", 18f)
-        skipBtn = Pill("Salta intro", 18f)
+        nextBtn = Pill("Prossimo episodio", 18f, primary = true)
+        skipBtn = Pill("Salta intro", 18f, primary = true)
         for (b in listOf(creditsBtn, nextBtn, skipBtn)) {
             b.visibility = View.GONE
             floatRow.addView(b, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(12) })
@@ -917,24 +923,29 @@ class PlayerActivity : AppCompatActivity() {
             bottomMargin = dp(44)
         })
 
+        // Avvisi a schermo: una capsula scura come i pulsanti della barra in alto
         osd = TextView(this)
-        osd.setTextColor(Color.WHITE)
+        osd.setTextColor(inkC)
         osd.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
-        osd.typeface = Typeface.DEFAULT_BOLD
-        osd.setBackgroundColor(Color.argb(190, 11, 15, 26))
-        osd.setPadding(dp(22), dp(10), dp(22), dp(10))
+        osd.typeface = fontBold
+        osd.background = GradientDrawable().apply {
+            setColor(chipC)
+            setStroke(dp(1), Color.argb(18, 255, 255, 255))
+            cornerRadius = dp(99).toFloat()
+        }
+        osd.setPadding(dp(26), dp(12), dp(26), dp(12))
         osd.visibility = View.GONE
         val osdParams = FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
         osdParams.bottomMargin = dp(70)
         root.addView(osd, osdParams)
 
         remotesView = TextView(this)
-        remotesView.setTextColor(Color.WHITE)
+        remotesView.setTextColor(bgC)
         remotesView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-        remotesView.typeface = Typeface.DEFAULT_BOLD
+        remotesView.typeface = fontBold
         remotesView.setPadding(dp(16), dp(7), dp(16), dp(7))
         remotesView.background = GradientDrawable().apply {
-            setColor(Color.rgb(26, 127, 69))
+            setColor(accent)
             cornerRadius = dp(40).toFloat()
         }
         remotesView.visibility = View.GONE
@@ -1046,9 +1057,9 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun label(sp: Float, bold: Boolean): TextView {
         val t = TextView(this)
-        t.setTextColor(Color.WHITE)
+        t.setTextColor(inkC)
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp)
-        if (bold) t.typeface = Typeface.DEFAULT_BOLD
+        t.typeface = if (bold) fontBold else fontMid
         t.setShadowLayer(6f, 0f, 1f, Color.argb(160, 0, 0, 0))
         t.maxLines = 1
         t.ellipsize = android.text.TextUtils.TruncateAt.END
@@ -1474,17 +1485,34 @@ class PlayerActivity : AppCompatActivity() {
     // «Salta intro» e la scheda del prossimo episodio stanno in basso a destra: quando
     // compaiono hanno loro il tasto OK (dalla barra ci si torna con ▲), Indietro li chiude.
 
-    private val accent = Color.rgb(46, 178, 104)
+    // Mosaico: gli stessi colori e lo stesso carattere della web app (style.css)
+    private val accent = Color.rgb(47, 227, 154)            // --accent
+    private val accentDeep = Color.rgb(31, 184, 122)        // il conto alla rovescia sopra il verde
+    private val inkC = Color.rgb(239, 250, 244)             // --ink
+    private val ink2C = Color.rgb(207, 224, 214)            // --p-ink2
+    private val bgC = Color.rgb(6, 16, 11)                  // --bg
+    private val chipC = Color.argb(214, 15, 26, 21)         // --p-chip: capsula scura sopra il video
+    private val fontMid by lazy { font(R.font.bricolage_medium, Typeface.DEFAULT) }
+    private val fontBold by lazy { font(R.font.bricolage_bold, Typeface.DEFAULT_BOLD) }
+    private val fontXBold by lazy { font(R.font.bricolage_extrabold, Typeface.DEFAULT_BOLD) }
     private val playGlyph = "▶︎"
     private val pauseGlyph = "❚❚"
 
-    /** Bottone arrotondato: bianco quando e' quello scelto. 'fill' = riempimento del conto alla rovescia. */
-    private inner class Pill(text: String, sp: Float) : TextView(this@PlayerActivity) {
+    /** Bricolage Grotesque (res/font, licenza OFL in assets); se non si carica, quello di sistema. */
+    private fun font(id: Int, fallback: Typeface): Typeface = try {
+        ResourcesCompat.getFont(this, id) ?: fallback
+    } catch (_: Exception) {
+        fallback
+    }
+
+    /** Capsula: scura (o verde se 'primary'), chiara quando e' quella scelta.
+     *  'fill' = riempimento del conto alla rovescia. */
+    private inner class Pill(text: String, sp: Float, private val primary: Boolean = false) : TextView(this@PlayerActivity) {
         var lit = false
             set(v) {
                 if (field == v) return
                 field = v
-                setTextColor(if (v) Color.BLACK else Color.WHITE)
+                setTextColor(if (v || primary) bgC else inkC)
                 invalidate()
             }
         var fill = 0f
@@ -1498,26 +1526,43 @@ class PlayerActivity : AppCompatActivity() {
 
         init {
             this.text = text
-            setTextColor(Color.WHITE)
+            setTextColor(if (primary) bgC else inkC)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, sp)
-            typeface = Typeface.DEFAULT_BOLD
+            typeface = fontBold
             gravity = Gravity.CENTER
             setPadding(dp(22), dp(10), dp(22), dp(10))
             maxLines = 1
         }
 
         override fun onDraw(canvas: Canvas) {
-            val r = dp(6).toFloat()
+            val r = height / 2f
             box.set(0f, 0f, width.toFloat(), height.toFloat())
-            paint.color = if (lit) Color.WHITE else Color.argb(165, 38, 42, 50)
+            paint.style = Paint.Style.FILL
+            paint.color = if (lit) inkC else if (primary) accent else chipC
             canvas.drawRoundRect(box, r, r, paint)
             if (fill > 0f) {
                 canvas.save()
                 canvas.clipRect(0f, 0f, width * fill, height.toFloat())
-                paint.color = if (lit) Color.rgb(185, 188, 194) else Color.argb(120, 255, 255, 255)
+                paint.color = if (lit || !primary) accent else accentDeep
                 canvas.drawRoundRect(box, r, r, paint)
                 canvas.restore()
             }
+            if (lit) {
+                // Scelta col telecomando: anello verde intorno, come nella web app
+                val w = dp(3).toFloat()
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = w
+                paint.color = accent
+                box.inset(w / 2, w / 2)
+                canvas.drawRoundRect(box, r - w / 2, r - w / 2, paint)
+            } else if (!primary) {
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = dp(1).toFloat()
+                paint.color = Color.argb(18, 255, 255, 255)
+                box.inset(0.5f, 0.5f)
+                canvas.drawRoundRect(box, r, r, paint)
+            }
+            paint.style = Paint.Style.FILL
             super.onDraw(canvas)
         }
     }
@@ -1547,18 +1592,21 @@ class PlayerActivity : AppCompatActivity() {
             val cy = height / 2f
             val top = cy - h / 2
             val bottom = cy + h / 2
-            paint.color = Color.argb(80, 255, 255, 255)
+            paint.color = Color.argb(70, 255, 255, 255)
             c.drawRoundRect(pad, top, pad + w, bottom, h / 2, h / 2, paint)
             val p = player
             if (p != null && pendingSeek < 0) {
                 val buffered = (if (transcoding) offsetMs else 0L) + p.bufferedPosition
-                paint.color = Color.argb(130, 255, 255, 255)
+                paint.color = Color.argb(115, 255, 255, 255)
                 c.drawRoundRect(pad, top, x(buffered.toFloat()), bottom, h / 2, h / 2, paint)
             }
             paint.color = accent
             val at = thumbX()
             c.drawRoundRect(pad, top, at, bottom, h / 2, h / 2, paint)
-            c.drawCircle(at, cy, dp(if (lit) 10 else 6).toFloat(), paint)
+            // Il cursore: chiaro con l'anello verde, come nella web app
+            c.drawCircle(at, cy, dp(if (lit) 11 else 7).toFloat(), paint)
+            paint.color = inkC
+            c.drawCircle(at, cy, dp(if (lit) 8 else 4).toFloat(), paint)
         }
     }
 
@@ -1605,7 +1653,7 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun paintFocus() {
         bar.lit = shown && zone == Zone.BAR
-        stateIcon.setTextColor(if (bar.lit) Color.WHITE else Color.rgb(200, 204, 212))
+        stateIcon.setTextColor(if (bar.lit) accent else ink2C)
         rowButtons().forEachIndexed { i, b -> b.lit = shown && zone == Zone.ROW && i == rowAt }
         floats().forEachIndexed { i, b -> b.lit = zone == Zone.FLOAT && i == floatAt }
     }
