@@ -24,7 +24,7 @@ class SoloInCasa(unittest.TestCase):
         self.come({"id": 1})
         with mock.patch.object(app.cast, "available", return_value=True), \
                 mock.patch.object(app.cast, "scan", return_value=[{"id": "x"}]):
-            self.assertEqual(app.cast_available(richiesta("192.168.1.20")), {"any": True, "here": True})
+            self.assertEqual(app.cast_available(richiesta("192.168.1.20")), {"any": True, "here": True, "playing": []})
             self.assertEqual(app.cast_devices(richiesta("172.17.0.1"))["devices"], [{"id": "x"}])
 
     def test_amico_ospite_mai(self):

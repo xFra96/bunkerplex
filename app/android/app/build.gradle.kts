@@ -81,6 +81,8 @@ dependencies {
     implementation("dev.mobile:dadb:2.0.0")
     // Notifiche push (vedi NoticePush). 24.1.x: l'ultima che va ancora da Android 5 (minSdk 21)
     implementation("com.google.firebase:firebase-messaging:24.1.2")
+    // Notifica di Trasmetti come YouTube e Spotify: sessione multimediale e stile «media» (CastService)
+    implementation("androidx.media:media:1.7.0")
     // Sblocco con impronta, volto o PIN all'apertura (BioLock)
     implementation("androidx.biometric:biometric:1.1.0")
 }

@@ -1398,6 +1398,25 @@ test("trasmetti con l'account: la TV si fa viva, il telefono la vede e la comand
   assert.equal((await t.call('GET', '/cast/tvs', undefined, phone)).body.tvs.length, 0);
 });
 
+test("trasmetti con l'account: il telefono sa se la TV e' nella stessa rete (near)", async () => {
+  const t = await twoFriends();
+  const tv = await t.login('bob', 'tv', 'TV salotto');
+  const phone = await t.login('bob', 'app', 'Telefono');
+  const tvs = (ip, lan) => t.call('GET', '/cast/tvs' + (lan ? '?lan=' + lan : ''), undefined, phone, ip).then((r) => r.body.tvs || assert.fail(JSON.stringify(r)));
+  await t.call('POST', '/cast/tv', { id: 'tv1', name: 'TV salotto', ip: '192.168.1.40', source: 'player', state: 'playing',
+    sid: SID, item: 7, title: 'Pilot', position: 10, duration: 2600 }, tv, '93.40.1.2');
+  // Stesso indirizzo su Internet: stessa casa. Indirizzi non mandati al telefono.
+  const same = (await tvs('93.40.1.2'))[0];
+  assert.equal(same.near, true);
+  assert.equal(same.net, undefined);
+  assert.equal(same.lan, undefined);
+  // Fuori casa: no. Internet diverso ma stessa rete di casa (l'app dice il suo indirizzo): si'
+  assert.equal((await tvs('151.1.1.1'))[0].near, false);
+  assert.equal((await tvs('2a01:1:2:3:4::9', '192.168.1.77'))[0].near, true);
+  assert.equal((await tvs('151.1.1.1', '192.168.5.77'))[0].near, false);
+  assert.equal((await tvs('151.1.1.1', '8.8.8.8'))[0].near, false);
+});
+
 test('backup del server: si salva a pezzi, si elenca e si riprende solo dal proprietario', async () => {
   const t = await twoFriends();
   const claim = await t.call('POST', `/servers/${SID}/claim`, { name: 'PC Anna' }, await t.login('anna', 'server', 'PC di Anna'));

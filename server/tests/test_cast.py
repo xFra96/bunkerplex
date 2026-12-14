@@ -186,6 +186,21 @@ class SempreApp(unittest.TestCase):
         cast._remotes["app-tv1"]["tel-b"] -= cast.REMOTE_TTL + 1
         self.assertEqual(cast.remotes("app-tv1"), 0)
 
+    def test_in_onda_ci_si_collega_da_soli(self):
+        """Come col Chromecast: chi apre l'app in casa vede cosa guarda la TV e ci si collega."""
+        self.assertEqual(cast.playing(), [])
+        self.poll(state="playing", item=7, position=30, duration=1000, title="Dune")
+        self.assertEqual([(p["device"], p["item"], p["title"]) for p in cast.playing()], [("app-tv1", 7, "Dune")])
+        # Avviato da un altro di casa sul Chromecast: lo si vede e lo si comanda lo stesso
+        cast._devices.pop("app-tv1")
+        cast._app_ips.discard("192.168.1.9")
+        cast._tried["192.168.1.9"] = __import__("time").time()     # niente app da aprire
+        cast.start({"id": 2}, "cast-9", 1, at=0)
+        self.assertEqual([p["device"] for p in cast.playing()], ["cast-9"])
+        self.assertEqual(cast.status(1), [])
+        self.assertEqual([s["device"] for s in cast.status(1, "cast-9")], ["cast-9"])
+        self.assertEqual(cast.control(1, "cast-9", "volume", 5)["volume"], 35)
+
     def test_rete_di_docker(self):
         self.assertFalse(cast.same_lan("172.19.0.1", "192.168.1.72"))
         self.assertFalse(cast.same_lan("192.168.1.72", "192.168.1.72"))

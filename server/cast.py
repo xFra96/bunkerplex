@@ -969,15 +969,53 @@ def _load(s, pos):
 
 
 def session_for(user_id, device_id=None):
+    """Le visioni di chi chiede. Con 'device_id' anche quella di un altro di casa su
+    quella TV: come col Chromecast, chi e' nella stessa rete puo' farle da telecomando
+    (a queste API arriva solo chi e' di casa, vedi cast_here in app.py)."""
     with _lock:
         mine = [s for s in _sessions.values() if s.user["id"] == user_id]
-    if device_id:
-        mine = [s for s in mine if s.device.id == device_id]
+        if device_id:
+            mine = [s for s in mine if s.device.id == device_id]
+            if not mine and device_id in _sessions:
+                mine = [_sessions[device_id]]
     return mine
 
 
-def status(user_id):
-    return [s.public() for s in session_for(user_id)]
+def status(user_id, device_id=None):
+    """Le tue visioni, piu' quella della TV a cui sei collegato (anche se l'ha avviata
+    un altro di casa)."""
+    found = session_for(user_id)
+    if device_id:
+        dev = device_for(device_id)
+        want = dev["id"] if dev else device_id
+        with _lock:
+            other = _sessions.get(want)
+        if other and other not in found:
+            found.append(other)
+    return [s.public() for s in found]
+
+
+def playing():
+    """Le TV di casa che stanno guardando qualcosa adesso (avviato da un telefono o dalla
+    TV stessa): chi apre l'app nella stessa rete ci si collega da solo, come col Chromecast."""
+    out = []
+    with _lock:
+        sess = list(_sessions.values())
+        apps = [d for d in _devices.values() if isinstance(d, AppTv) and d.online]
+    seen = set()
+    for s in sess:
+        if s.ended or s.state not in ("playing", "paused", "loading"):
+            continue
+        seen.add(s.device.id)
+        out.append({"device": s.device.id, "name": s.device.name, "kind": s.device.kind,
+                    "item": s.item, "title": s.media.get("title") or "", "state": s.state})
+    for d in apps:
+        st = d.state
+        if d.id in seen or st.get("state") not in ("playing", "paused") or not int(st.get("item") or 0):
+            continue
+        out.append({"device": d.id, "name": d.name, "kind": "app", "item": int(st.get("item") or 0),
+                    "title": st.get("title") or "", "state": st.get("state")})
+    return out
 
 
 def control(user_id, device_id, action, to=None):
