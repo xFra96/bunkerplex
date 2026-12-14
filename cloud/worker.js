@@ -3728,7 +3728,7 @@ const NOTICE_KEEP = 100;        // avvisi tenuti per account
 const NOTICE_DAYS = 30;         // e per quanti giorni al massimo
 const NOTICE_RATE = 40;         // avvisi all'ora che un account puo' mandare
 const NOTICE_DEVICES = 10;      // telefoni e tablet per account
-const NOTICE_KINDS = ['titles', 'friends_titles', 'watchlist', 'friends', 'update', 'samsung', 'health'];
+const NOTICE_KINDS = ['titles', 'friends_titles', 'watchlist', 'releases', 'friends', 'update', 'samsung', 'health'];
 const ICON_PNG = 'iVBORw0KGgoAAAANSUhEUgAAALQAAAC0CAIAAACyr5FlAAADm0lEQVR42u3czYtVZQDH8fOcc+/cGbkOOeMomArZC7ZoY5ugNi2EpI2zKUHBhQsj99KmRIgW7QoqRi2oZUWrIKQX2qgbN7Y2WrgIxMbxpav33vM8T5s0Ria4KDN453y+f8F5zvPhx11cTth2Ym8hrVTpFQgOwSE4BIfgEByCQ3AIDsEhwSE4BIfgEByCQ3AIDsEhOCQ4BIfgEByCQ3AIDsEhOASHBIfgEByCQ3AIDsEhOASH4BAcEhyCQ3AIDsEhOASH4BAcgkOCQ3AIjhULIYQQ3DEcK8gY1MN+PWiVlWuGY5mMfj3YtXn707Pbr95erMqyNCFw/HuqEO4O+89u3vHD0U8Ovfj6Uu9Wvx6aEDju+yjvDPubpqZPv/nelwff39Kd+at3w4TA8Z+PnPMw1vMvvPrLsVMH9+wzIXAs+/FRlWVMcUt3ZuGNd78yIXA8UFVWOeeY0n4TAocJgcOEwGFC4DAhcJgQOEwIHCYEDhMChwn5nwlp5v9C4BhpQupYN3BC4BhpQqYnu4u9G62yatSEwDHShJx969N9z79y7e+lmGJzJgSOkSbkqZknvz784cfzxydbnet3bjZkQuAYaUJSzimnIy/N//z2qdd2v9yQCYFjtNcUQhnKmOKu2QZNCBwmBA4TAocJgcOEwGFC4DAhcJgQOEzIepkQOEwIHCYEjsd5Qq7eXhzUwzHyAcfaTcgXB05u3ThbxzguPuBY/e5ReG5u51S7k4s0Lg/ecnerV8455tQqq1v93gc/nvns3Detqppqd1LOcDS6mFJVlq1Q/Xr54jvff/Tbn5dnN0wXRTEuMuBY/cH46fOF89+GEOa6m+pYj9dB4FibwQhjJwOONRuMPI4ngsNgwGEw4DAYcBgMOAwGHAYDDoMBh8GAw2Cs18GAw2DAYTDgMBhwGAw4DAYcBgMOgwGHwYDDYMBhMNQ8HAYDDoMBh8GAw2DAsQqDUeQ6xYmqbTDgWFbKKRRhomobDDgekJEn253e8O7JswunL3xnMB6isO3E3nV4qhD6w8Ezczs3tDvn/rg0132iKELKyX1bjiLn3GlP/H7tSsxp68aZOkWDAccyHxOtdihCnaJrhmMFH9lgPEK+CSY4BIfgEByCQ3AIDsEhOASHBIfgEByCQ3AIDsEhOASH4JDgEByCQ3AIDsEhOASH4BAcEhyCQ3AIDsEhOASH4BAcgkNwSHAIDsEhOASH4BAcgkNwCA4JDsGhR+kfx6aAFawJ73gAAAAASUVORK5CYII=';
 
 let noticeTables = false;
@@ -4382,7 +4382,7 @@ async function noticeAccountRoutes(request, env, url, path, method, user) {
   // Un evento dal server di casa: a te, e (se lo dici) ai tuoi amici
   if (path === '/notices' && method === 'POST') {
     const b = await body(request);
-    const kind = b.kind === 'update' ? 'update' : 'titles';
+    const kind = ['update', 'releases'].includes(b.kind) ? b.kind : 'titles';
     const title = cleanText(b.title, 80) || fail(400, 'Manca il titolo');
     const text = cleanText(b.body, 240);
     const sent = await env.DB.prepare('SELECT COUNT(*) n FROM notices WHERE from_user = ? AND t > ?').bind(user.id, now() - 3600).first('n');
