@@ -1176,8 +1176,8 @@ html.tv #modal.corner { padding-right: calc(var(--pad) + 5.4rem); }
 .actbtn.friendsbtn:hover, .actbtn.friendsbtn:focus { width: auto; padding: 0 1rem 0 .8rem; }
 /* Il server scelto, a se' accanto agli amici: icona e nome, solo icona sul telefono */
 /* Il server scelto, sempre solo icona (anche su PC e TV): il nome e locale / online stanno nel
-   tooltip e nella voce del lettore schermo, cosi' la barra non si accavalla. Il pallino azzurro
-   dice come ci si arriva: pieno = locale (stessa rete o questo PC), vuoto = online (via Internet) */
+   tooltip e nella voce del lettore schermo, cosi' la barra non si accavalla. Il pallino
+   dice come ci si arriva: verde = locale (stessa rete o questo PC), azzurro = online (via Internet) */
 .srvname { max-width: 11rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .actbtn.srvbtn { padding: 0; width: 2.5rem; }
 .srvbtn .srvname { display: none; }
@@ -1187,9 +1187,9 @@ html.tv #modal.corner { padding-right: calc(var(--pad) + 5.4rem); }
 .srvbtn:hover .reach, .srvbtn:focus .reach { top: .15rem; right: .25rem; }
 .srvbtn .ic { color: var(--accent-text); }
 .srvbtn:focus .ic { color: inherit; }
-.srvbtn .reach, .srvbtn .reach.local, .srvbtn .reach.net { position: absolute; top: .1rem; right: .1rem; padding: 0; font-size: 0; background: none; color: #4cc9ff; }
+.srvbtn .reach, .srvbtn .reach.local, .srvbtn .reach.net { position: absolute; top: .1rem; right: .1rem; padding: 0; font-size: 0; background: none; color: var(--ok); }
+.srvbtn .reach.net { color: #4cc9ff; }
 .srvbtn .reach::before { width: .62rem; height: .62rem; box-shadow: 0 0 0 .15rem var(--surface2); }
-.srvbtn .reach.net::before { background: var(--surface2); box-shadow: inset 0 0 0 .14rem currentColor, 0 0 0 .15rem var(--surface2); }
 
 /* Locale / online: come arriva questo dispositivo a un server. Stesse parole e colori
    ovunque (scelta del server, impostazioni, PC e dispositivi): verde = locale (stessa
