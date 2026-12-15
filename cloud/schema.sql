@@ -249,7 +249,8 @@ CREATE TABLE IF NOT EXISTS notices(
   body TEXT,
   t REAL NOT NULL,
   from_user INTEGER,
-  read INTEGER NOT NULL DEFAULT 0     -- 1 = letto
+  read INTEGER NOT NULL DEFAULT 0,    -- 1 = letto
+  link TEXT                           -- dove porta toccandolo (noticeLink in worker.js)
 );
 CREATE INDEX IF NOT EXISTS notices_user ON notices(user_id, id);
 

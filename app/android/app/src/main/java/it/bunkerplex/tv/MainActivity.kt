@@ -106,6 +106,18 @@ class MainActivity : AppCompatActivity() {
         js("window.bpVoiceIntent&&bpVoiceIntent()")
     }
 
+    /** Notifica di un avviso toccata: dove porta (link), finche' la pagina non la prende con noticeTake */
+    @Volatile
+    private var noticePending: String? = null
+
+    private fun takeNotice(intent: Intent?) {
+        val link = intent?.getStringExtra(Notices.EXTRA_LINK)?.trim()
+        if (link.isNullOrEmpty()) return
+        intent?.removeExtra(Notices.EXTRA_LINK)      // girando lo schermo non si riapre
+        noticePending = link
+        js("window.bpNoticeIntent&&bpNoticeIntent()")
+    }
+
     private var clearHistoryOnLoad = false
     private var cameFromPlayer = false
     private var lastPlay = 0L
@@ -288,6 +300,8 @@ class MainActivity : AppCompatActivity() {
         Notices.ensure(this)
         // Aperta da «Ok Google, cerca X su BunkerPlex»
         takeSearch(intent)
+        // Aperta toccando un avviso: la pagina va dove dice
+        takeNotice(intent)
         // Tasti della notifica di Trasmetti: li fa la pagina, come il telecomando
         CastService.onAction = { a -> if (CAST_ACTION.matches(a)) js("window.fpCastAction&&fpCastAction('$a')") }
         // L'app si aggiorna da sola dalle sue release su GitHub (app-v*), senza il server:
@@ -310,6 +324,7 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         takeSearch(intent)
+        takeNotice(intent)
         if (intent.getBooleanExtra(AppUpdates.EXTRA, false)) js("window.fpOfferUpdate&&fpOfferUpdate()")
         // Notifica di Trasmetti toccata: il telecomando
         if (intent.getBooleanExtra(CastService.EXTRA_OPEN, false)) js("window.fpCastAction&&fpCastAction('open')")
@@ -624,6 +639,14 @@ class MainActivity : AppCompatActivity() {
         }
 
         /** La frase di «Ok Google, cerca X su BunkerPlex» ancora da cercare ("" se nessuna) */
+        /** Dove porta l'avviso toccato ("" se nessuno): lo apre la pagina (noticeGo) */
+        @JavascriptInterface
+        fun noticeTake(): String {
+            val l = noticePending ?: ""
+            noticePending = null
+            return l
+        }
+
         @JavascriptInterface
         fun voiceTake(): String {
             val q = voicePending ?: ""

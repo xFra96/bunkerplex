@@ -367,13 +367,13 @@ async function watchlistArrivals(env, srv, added) {
       if (fresh.length <= WATCH_ALERT_MAX) {
         for (const k of fresh) {
           await notifySafe(env, uid, 'watchlist', '«' + cleanText(name(k), 60) + '» è arrivato',
-            'Era nella tua lista «Da vedere»: ora lo trovi da ' + who + '.', srv.owner_id);
+            'Era nella tua lista «Da vedere»: ora lo trovi da ' + who + '.', srv.owner_id, titleLink(srv.sid, k));
           sent++;
         }
       } else {
         const list = fresh.slice(0, 4).map((k) => cleanText(name(k), 40)).join(', ');
         await notifySafe(env, uid, 'watchlist', fresh.length + ' titoli da vedere sono arrivati',
-          'Da ' + who + ': ' + list + (fresh.length > 4 ? ' e altri.' : '.'), srv.owner_id);
+          'Da ' + who + ': ' + list + (fresh.length > 4 ? ' e altri.' : '.'), srv.owner_id, '#/lista/watch');
         sent++;
       }
     }
@@ -953,7 +953,7 @@ async function socialRoutes(request, env, url, path, method, user) {
     to.delete(user.id);
     for (const uid of to) {
       await notifySafe(env, uid, 'friends', user.username + (uid === owner ? ' ha commentato' : ' ha risposto'),
-        '«' + found.title + '»: ' + text.slice(0, 120), user.id);
+        '«' + found.title + '»: ' + text.slice(0, 120), user.id, socialLink(b.ev));
     }
     return json({ ok: true, id: r.meta.last_row_id });
   }
@@ -986,7 +986,7 @@ async function socialRoutes(request, env, url, path, method, user) {
       if (r.meta.changes) {
         await notifySafe(env, owner, 'friends', user.username + ' ha messo mi piace',
           'A «' + found.title + '»' + (found.episodes.length ? ' (' + (found.episodes.length === 1 ? '1 episodio' : found.episodes.length + ' episodi') + ')' : '') +
-          ', che hai visto ' + (found.day === romeTime(now()).day ? 'oggi' : 'il ' + found.day.slice(8) + '/' + found.day.slice(5, 7)), user.id);
+          ', che hai visto ' + (found.day === romeTime(now()).day ? 'oggi' : 'il ' + found.day.slice(8) + '/' + found.day.slice(5, 7)), user.id, socialLink(ev));
       }
     }
     const n = await env.DB.prepare('SELECT COUNT(*) n FROM social_likes WHERE ev = ?').bind(ev).first('n');
@@ -1218,7 +1218,7 @@ async function partyInvite(env, p, user, ids, t) {
     await env.DB.prepare('INSERT INTO party_invites(code, user_id, t, declined) VALUES (?, ?, ?, 0) ' +
       'ON CONFLICT(code, user_id) DO UPDATE SET t = excluded.t, declined = 0').bind(p.code, f.id, t).run();
     await notifySafe(env, f.id, 'friends', user.username + ' ti invita a guardare insieme',
-      '«' + p.d.title + '»' + (p.d.subtitle ? ' · ' + p.d.subtitle : '') + ': apri BunkerPlex per unirti', user.id);
+      '«' + p.d.title + '»' + (p.d.subtitle ? ' · ' + p.d.subtitle : '') + ': tocca per unirti', user.id, 'party/' + p.code);
     sent++;
   }
   return sent;
@@ -1431,11 +1431,12 @@ async function requestClose(env, r, by, sid, serverName) {
   const title = '«' + ((meta[r.k] && meta[r.k].title) || 'Il titolo') + '»';
   const who = await env.DB.prepare('SELECT username FROM users WHERE id = ?').bind(by).first('username') || 'Un utente';
   await notifySafe(env, r.from_id, 'friends', title + ' è arrivato',
-    who + ' ha inserito il titolo richiesto' + (serverName ? ' su ' + serverName : '') + '. Lo trovi in BunkerPlex, in «Richieste».', by);
+    who + ' ha inserito il titolo richiesto' + (serverName ? ' su ' + serverName : '') + '. Tocca per aprirlo.', by,
+    (sid && titleLink(sid, r.k)) || '#/richieste');
   const others = (await env.DB.prepare('SELECT user_id FROM request_takers WHERE rid = ? AND user_id <> ?').bind(r.id, by).all()).results;
   for (const o of others) {
     await notifySafe(env, o.user_id, 'friends', title + ': non serve più',
-      who + ' l\'ha già inserito' + (serverName ? ' su ' + serverName : '') + '. Grazie lo stesso!', by);
+      who + ' l\'ha già inserito' + (serverName ? ' su ' + serverName : '') + '. Grazie lo stesso!', by, '#/richieste');
   }
 }
 
@@ -1541,7 +1542,7 @@ async function requestRoutes(request, env, url, path, method, user) {
     // Avviso a chi puo' aggiungerlo: gli altri con un server condiviso
     for (const f of await requestFriends(env, user)) {
       await notifySafe(env, f.id, 'friends', user.username + ' cerca «' + title + '»',
-        (note ? '«' + note + '» · ' : '') + 'Se puoi aggiungerlo, prendila in carico in BunkerPlex → Richieste.', user.id);
+        (note ? '«' + note + '» · ' : '') + 'Se puoi aggiungerlo, prendila in carico in BunkerPlex → Richieste.', user.id, '#/richieste');
     }
     return json({ ok: true, id, title });
   }
@@ -1565,7 +1566,7 @@ async function requestRoutes(request, env, url, path, method, user) {
       await env.DB.prepare('INSERT INTO request_takers(rid, user_id, t) VALUES(?,?,?)').bind(r.id, user.id, t).run();
       const meta = await titlesFor(env, [r.k]);
       await notifySafe(env, r.from_id, 'friends', user.username + ' si occupa di «' + ((meta[r.k] && meta[r.k].title) || 'un titolo') + '»',
-        'Quando lo inserisce sul suo server ti arriva un avviso.', user.id);
+        'Quando lo inserisce sul suo server ti arriva un avviso.', user.id, '#/richieste');
       return json({ ok: true });
     }
     if (act === 'leave' && took) {
@@ -4245,6 +4246,8 @@ async function ensureNotices(env) {
   // fcm: il gettone di Firebase Cloud Messaging dell'app Android
   const dcols = (await env.DB.prepare('PRAGMA table_info(notice_devices)').all()).results.map((c) => c.name);
   if (!dcols.includes('fcm')) await env.DB.prepare('ALTER TABLE notice_devices ADD COLUMN fcm TEXT').run();
+  // link: dove porta l'avviso quando lo si tocca (vedi noticeLink)
+  if (!cols.includes('link')) await env.DB.prepare('ALTER TABLE notices ADD COLUMN link TEXT').run();
   noticeTables = true;
 }
 
@@ -4519,7 +4522,7 @@ async function samsungKick(env) {
 
 async function samsungTellAdmins(env, title, text) {
   const ids = (await env.DB.prepare('SELECT id FROM users WHERE admin = 1').all()).results.map((r) => r.id);
-  for (const id of ids) await notifySafe(env, id, 'samsung', title, text);
+  for (const id of ids) await notifySafe(env, id, 'samsung', title, text, null, '#/settings/device');
 }
 
 // Com'e' messa una TV: nel certificato (app pronta), in attesa, o sconosciuta
@@ -4660,16 +4663,32 @@ async function samsungUserRoutes(request, env, path, method, user) {
   return null;
 }
 
+// Dove porta un avviso toccato (campanella, notifica del telefono, BP Avvisi):
+//  '#/...'            una pagina (Richieste, Utenti, Impostazioni...)
+//  '@<sid>/#/...'     una pagina di quel server (scheda di un titolo, saga, Novita')
+//  '@<sid>/k/<k>'     un titolo (m<tmdb> film, s<tmdb> serie) su quel server
+//  'k/<k>'            un titolo, su qualunque server lo abbia
+//  'party/<code>'     l'invito a guardare insieme
+const NOTICE_LINK = /^(#\/[A-Za-z0-9\/?=&%._:~-]{0,160}|@[A-Za-z0-9_-]{4,64}\/(#\/[A-Za-z0-9\/?=&%._:~-]{0,160}|k\/[ms]\d{1,10})|k\/[ms]\d{1,10}|party\/[A-Za-z0-9]{3,20})$/;
+const noticeLink = (raw) => (typeof raw === 'string' && NOTICE_LINK.test(raw) ? raw : null);
+// La visione commentata o con un mi piace: nel profilo di chi l'ha vista, aperta sui commenti
+const socialLink = (ev) => {
+  const m = /^(\d+):/.exec(String(ev || ''));
+  return !m ? '#/utenti' : noticeLink('#/utente/' + m[1] + '?ev=' + encodeURIComponent(ev)) || '#/utente/' + m[1];
+};
+const titleLink = (sid, k) => (/^[ms]\d{1,10}$/.test(k || '') ? (sid ? '@' + sid + '/' : '') + 'k/' + k : null);
+
 const cleanText = (raw, max) => String(raw || '').replace(/[\u0000-\u001f]+/g, ' ').trim().slice(0, max);
 
 // Un avviso a un account: si salva e parte subito verso i suoi dispositivi iscritti
 // (Web Push per la PWA e BP Avvisi, FCM per l'app Android)
-async function notify(env, uid, kind, title, text, from) {
+async function notify(env, uid, kind, title, text, from, link) {
   await ensureNotices(env);
   if (!(await noticePrefs(env, uid))[kind]) return 0;
   const t = now();
-  const id = (await env.DB.prepare('INSERT INTO notices(user_id, kind, title, body, t, from_user) VALUES(?,?,?,?,?,?)')
-    .bind(uid, kind, title, text, t, from || null).run()).meta.last_row_id;
+  link = noticeLink(link);
+  const id = (await env.DB.prepare('INSERT INTO notices(user_id, kind, title, body, t, from_user, link) VALUES(?,?,?,?,?,?,?)')
+    .bind(uid, kind, title, text, t, from || null, link).run()).meta.last_row_id;
   await env.DB.prepare('DELETE FROM notices WHERE user_id = ? AND (t < ? OR id <= (SELECT id FROM notices WHERE user_id = ? ' +
     'ORDER BY id DESC LIMIT 1 OFFSET ?))').bind(uid, t - NOTICE_DAYS * 86400, uid, NOTICE_KEEP).run();
   // Gli aggiornamenti del server restano nella campanella: niente notifica sui telefoni
@@ -4677,7 +4696,7 @@ async function notify(env, uid, kind, title, text, from) {
   const fcm = !!fcmAccount(env);
   const devs = (await env.DB.prepare('SELECT token_hash, endpoint, p256dh, auth, fcm FROM notice_devices ' +
     'WHERE user_id = ? AND (endpoint IS NOT NULL OR fcm IS NOT NULL)').bind(uid).all()).results;
-  const payload = { id, title, body: text, kind, tag: 'bp-' + kind + '-' + id, t };
+  const payload = { id, title, body: text, kind, tag: 'bp-' + kind + '-' + id, t, link };
   // In parallelo: un telefono lento non fa aspettare gli altri. Gli errori non contano:
   // il telefono vedra' comunque l'avviso nella lista (campanella, controllo dell'app).
   await Promise.all(devs.filter((d) => d.endpoint || fcm).map((d) => pushDevice(env, d, payload).catch(() => 0)));
@@ -4685,8 +4704,8 @@ async function notify(env, uid, kind, title, text, from) {
 }
 
 // Un avviso che non deve far fallire la richiesta che lo genera (es. l'amicizia)
-async function notifySafe(env, uid, kind, title, text, from) {
-  try { await notify(env, uid, kind, title, text, from); } catch (e) { /* niente */ }
+async function notifySafe(env, uid, kind, title, text, from, link) {
+  try { await notify(env, uid, kind, title, text, from, link); } catch (e) { /* niente */ }
 }
 
 // Gli altri account attivi: dal 15/12/2026 tutti sono amici di tutti
@@ -4696,7 +4715,7 @@ async function friendIds(env, uid) {
 }
 
 function noticeJson(r) {
-  return { id: r.id, kind: r.kind, title: r.title, body: r.body, t: r.t, read: !!r.read };
+  return { id: r.id, kind: r.kind, title: r.title, body: r.body, t: r.t, read: !!r.read, link: r.link || null };
 }
 
 async function noticeDevice(env, token) {
@@ -4721,7 +4740,7 @@ function avvisiPage(token, dev, keys) {
     'h1 b{color:#38c172}p{color:#c9d3cc;margin:.4rem 0}.box{background:#0e1510;border:1px solid #1f2b23;border-radius:.8rem;padding:1rem;margin:1rem 0}' +
     '.btn{display:inline-block;border:0;border-radius:.6rem;padding:.75rem 1.2rem;font:600 1rem system-ui,sans-serif;background:#2fe39a;' +
     'color:#06100b;text-decoration:none;cursor:pointer;margin:.3rem .4rem .3rem 0}.btn.alt{background:#19271f}' +
-    'ol{padding-left:1.2rem;color:#c9d3cc}.n{padding:.7rem 0;border-top:1px solid #1f2b23}.n:first-child{border:0}' +
+    'ol{padding-left:1.2rem;color:#c9d3cc}.n{display:block;color:inherit;text-decoration:none;padding:.7rem 0;border-top:1px solid #1f2b23}.n:first-child{border:0}' +
     '.n b{display:block}.n.new b:before{content:"● ";color:#38c172}.n small{color:#8b9a90}.err{color:#ff8f80}.ok{color:#38c172}</style></head><body><main>' +
     '<h1><b>BunkerPlex</b> Avvisi</h1><p>Le notifiche di BunkerPlex su questo dispositivo.</p>' +
     '<div class="box" id="state"></div><div class="box"><b>Ultimi avvisi</b><div id="list"><p>…</p></div></div>' +
@@ -4740,7 +4759,8 @@ var standalone=navigator.standalone||matchMedia('(display-mode: standalone)').ma
 var ios=/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
 var open=C.open?'<a class="btn alt" href="'+esc(C.open)+'">Apri BunkerPlex</a>':'';
 function show(h){st.innerHTML=h}
-function reg(){return navigator.serviceWorker.register('/avvisi/sw.js?b='+encodeURIComponent(C.base),{scope:'/avvisi/'}).then(function(){return navigator.serviceWorker.ready})}
+function go(l){return (C.open||'/')+(l?'#/avviso/'+encodeURIComponent(l):'')}
+function reg(){return navigator.serviceWorker.register('/avvisi/sw.js?b='+encodeURIComponent(C.base)+'&o='+encodeURIComponent(C.open||'/'),{scope:'/avvisi/'}).then(function(){return navigator.serviceWorker.ready})}
 function sub(){return reg().then(function(r){return r.pushManager.getSubscription().then(function(s){return s||r.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:u8(C.key)})})}).then(function(s){return api('/push','POST',s.toJSON())})}
 function on(){Notification.requestPermission().then(function(p){if(p!=='granted'){show('<p class="err">Notifiche non permesse. Le riattivi da Impostazioni → Notifiche → BP Avvisi.</p>');return}return sub().then(function(){paint(true)})}).catch(function(e){show('<p class="err">'+esc(e.message)+'</p>')})}
 function off(){reg().then(function(r){return r.pushManager.getSubscription()}).then(function(s){return s&&s.unsubscribe()}).then(function(){return api('/push','DELETE')}).then(function(){paint(false)})}
@@ -4754,7 +4774,7 @@ function paint(active){
  show('<p>Ricevi un avviso quando arrivano film ed episodi nuovi, da te o dagli altri utenti, per i mi piace e gli aggiornamenti.</p><button class="btn" id="a">Attiva le notifiche</button>'+open);
  document.getElementById('a').onclick=on}
 function when(t){return new Date(t*1000).toLocaleString('it-IT',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}
-api('/list').then(function(j){if(j.notices.some(function(n){return !n.read}))api('/read','POST',{all:true});ls.innerHTML=j.notices.length?j.notices.map(function(n){return '<div class="n'+(n.read?'':' new')+'"><b>'+esc(n.title)+'</b>'+esc(n.body)+'<br><small>'+when(n.t)+'</small></div>'}).join(''):'<p>Ancora nessun avviso.</p>';
+api('/list').then(function(j){if(j.notices.some(function(n){return !n.read}))api('/read','POST',{all:true});ls.innerHTML=j.notices.length?j.notices.map(function(n){return '<a class="n'+(n.read?'':' new')+'" href="'+esc(go(n.link))+'"><b>'+esc(n.title)+'</b>'+esc(n.body)+'<br><small>'+when(n.t)+'</small></a>'}).join(''):'<p>Ancora nessun avviso.</p>';
  var perm=window.Notification&&Notification.permission==='granted';
  if(perm&&'serviceWorker' in navigator)reg().then(function(r){return r.pushManager.getSubscription()}).then(function(s){if(s&&!j.push)return api('/push','POST',s.toJSON()).then(function(){return s});return s}).then(function(s){paint(!!s)});else paint(false)
 },function(e){ls.innerHTML='';show('<p class="err">'+esc(e.message)+'</p>')});
@@ -4765,8 +4785,11 @@ const AVVISI_SW = `
 self.addEventListener('install',function(){self.skipWaiting()});
 self.addEventListener('activate',function(e){e.waitUntil(self.clients.claim())});
 self.addEventListener('push',function(e){var d={};try{d=e.data.json()}catch(x){d={title:'BunkerPlex',body:e.data?e.data.text():''}}
- e.waitUntil(self.registration.showNotification(d.title||'BunkerPlex',{body:d.body||'',tag:d.tag,icon:'/avvisi/icon.png',badge:'/avvisi/icon.png'}))});
-self.addEventListener('notificationclick',function(e){e.notification.close();e.waitUntil(self.clients.matchAll({type:'window',includeUncontrolled:true}).then(function(l){for(var i=0;i<l.length;i++){if(l[i].url.indexOf('/avvisi/')>=0&&'focus' in l[i])return l[i].focus()}var b=new URLSearchParams(self.location.search).get('b');return b?self.clients.openWindow(b):null}))});
+ e.waitUntil(self.registration.showNotification(d.title||'BunkerPlex',{body:d.body||'',tag:d.tag,icon:'/avvisi/icon.png',badge:'/avvisi/icon.png',data:{link:d.link||''}}))});
+// Toccata: si apre BunkerPlex dove dice l'avviso (il titolo, le Richieste...); senza indirizzo, gli avvisi
+self.addEventListener('notificationclick',function(e){e.notification.close();var q=new URLSearchParams(self.location.search),o=q.get('o'),l=(e.notification.data||{}).link||'';
+ if(o)return e.waitUntil(self.clients.openWindow(o+(l?'#/avviso/'+encodeURIComponent(l):'')));
+ e.waitUntil(self.clients.matchAll({type:'window',includeUncontrolled:true}).then(function(c){for(var i=0;i<c.length;i++){if(c[i].url.indexOf('/avvisi/')>=0&&'focus' in c[i])return c[i].focus()}var b=q.get('b');return b?self.clients.openWindow(b):null}))});
 `;
 
 // Le pagine e le chiamate dei dispositivi (senza account: vale il gettone del dispositivo)
@@ -4820,7 +4843,7 @@ async function noticeDeviceCall(request, env, url, m, method) {
   }
   if (m[2] === '/list' && method === 'GET') {
     const since = Math.max(0, Number(url.searchParams.get('since') || 0) || 0);
-    const rows = (await env.DB.prepare('SELECT id, kind, title, body, t, read FROM notices WHERE user_id = ? AND id > ? AND t >= ? ' +
+    const rows = (await env.DB.prepare('SELECT id, kind, title, body, t, read, link FROM notices WHERE user_id = ? AND id > ? AND t >= ? ' +
       "AND kind != 'update' ORDER BY id DESC LIMIT 30").bind(dev.user_id, since, dev.created - 60).all()).results;
     return json({ notices: rows.map(noticeJson), push: !!dev.endpoint, fcm: !!(dev.fcm && fcmAccount(env)) });
   }
@@ -4881,17 +4904,18 @@ async function noticeAccountRoutes(request, env, url, path, method, user) {
     const text = cleanText(b.body, 240);
     const sent = await env.DB.prepare('SELECT COUNT(*) n FROM notices WHERE from_user = ? AND t > ?').bind(user.id, now() - 3600).first('n');
     if (sent >= NOTICE_RATE) fail(429, 'Troppi avvisi: riprova più tardi');
-    const ids = [await notify(env, user.id, kind, title, text, user.id)];
+    const link = noticeLink(b.link);
+    const ids = [await notify(env, user.id, kind, title, text, user.id, link)];
     if (b.friends && kind === 'titles') {
       const ftitle = cleanText(b.friends_title, 80) || title;
       for (const fid of (await friendIds(env, user.id)).slice(0, 200)) {
-        ids.push(await notify(env, fid, 'friends_titles', ftitle, cleanText(b.friends_body, 240) || text, user.id));
+        ids.push(await notify(env, fid, 'friends_titles', ftitle, cleanText(b.friends_body, 240) || text, user.id, link));
       }
     }
     return json({ ok: true, sent: ids.filter(Boolean).length });
   }
   if (path === '/notices' && method === 'GET') {
-    const rows = (await env.DB.prepare('SELECT id, kind, title, body, t, read FROM notices WHERE user_id = ? ORDER BY id DESC LIMIT 50')
+    const rows = (await env.DB.prepare('SELECT id, kind, title, body, t, read, link FROM notices WHERE user_id = ? ORDER BY id DESC LIMIT 50')
       .bind(user.id).all()).results;
     const unread = await env.DB.prepare('SELECT COUNT(*) n FROM notices WHERE user_id = ? AND read = 0').bind(user.id).first('n');
     return json({ notices: rows.map(noticeJson), unread, seen: await noticeSeen(env, user.id) });
@@ -6061,7 +6085,7 @@ async function serverHealth(env, srv, name, rawDisks) {
     'ON CONFLICT(sid) DO UPDATE SET up_since = excluded.up_since, down_sent = 0, ' +
     'disks = COALESCE(excluded.disks, server_health.disks), disk_low = excluded.disk_low')
     .bind(srv.sid, upSince, disks ? JSON.stringify(disks) : null, JSON.stringify(low)).run();
-  for (const [title, text] of alerts) await notifySafe(env, srv.owner_id, 'health', title, text);
+  for (const [title, text] of alerts) await notifySafe(env, srv.owner_id, 'health', title, text, null, '#/server');
 }
 
 // Ogni 10 minuti: i server accesi di continuo che non si fanno piu' sentire
@@ -6080,7 +6104,7 @@ async function checkServers(env) {
       .bind(t, r.sid, r.last_seen).run();
     if (!claim.meta.changes) continue;
     await notifySafe(env, r.owner_id, 'health', (r.name || 'Il tuo server') + ' non risponde',
-      'Non si fa sentire da ' + spanText(t - r.last_seen) + ': forse il PC è spento o senza internet, o Docker si è fermato.');
+      'Non si fa sentire da ' + spanText(t - r.last_seen) + ': forse il PC è spento o senza internet, o Docker si è fermato.', null, '#/server');
     sent++;
   }
   return sent;

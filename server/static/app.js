@@ -2151,11 +2151,15 @@ async function cGate() {
   }
   if (!C.base) await cResume();
   // Gli amici e i loro profili si vedono anche senza un server aperto (o senza server)
-  if (!C.base && /^#\/(utenti|utente\/\d+)$/.test(location.hash)) {
+  // (e le Richieste, che arrivano spesso da un avviso)
+  var um = /^#\/(?:utenti|richieste|utente\/(\d+)(?:\?ev=([^&]*))?)$/.exec(location.hash);
+  if (!C.base && um) {
     lockScreen(true);
-    var sp = location.hash === '#/utenti' ? await socialPage() : await profilePage(location.hash.split('/')[2]);
-    return '<div class="sobar"><a class="btn f" href="#/home" data-key="so-back">‹ Cosa guardi oggi?</a>' +
-      (location.hash === '#/utenti' ? '' : '<a class="btn f" href="#/utenti" data-key="so-all">Utenti</a>') + '</div>' + sp;
+    var reqs = location.hash === '#/richieste';
+    var sp = um[1] ? await profilePage(um[1], um[2]) : reqs ? await reqPage() : await socialPage();
+    if (typeof sp === 'string') sp = { html: sp };
+    return { html: '<div class="sobar"><a class="btn f" href="#/home" data-key="so-back">‹ Cosa guardi oggi?</a>' +
+      (um[1] || reqs ? '<a class="btn f" href="#/utenti" data-key="so-all">Utenti</a>' : '') + '</div>' + sp.html, mount: sp.mount };
   }
   if (!C.base) { lockScreen(true); return cServersPage(); }
   return null;
@@ -11766,15 +11770,19 @@ var actions = {
     toast('Mando una prova…');
     pushCall(dev, '/test', 'POST').then(function () { window.fpNoticeTest(''); }, function (e) { toast(e.message); });
   },
+  // Toccato un avviso: si segna letto e si apre quello che dice (il titolo, le Richieste...)
   noticeread: function (arg) {
     var id = +arg, list = (act.info && act.info.notices) || [];
     var n = list.filter(function (x) { return x.id === id; })[0];
     var shown = document.querySelector('[data-act="noticeread"][data-arg="' + id + '"].unread');
-    if (n ? n.read : !shown) return;
-    if (n) n.read = true;
-    renderActivity();
-    markShown(id);
-    post('/notices/read', { ids: [id] }).catch(function (e) { if (n) n.read = false; renderActivity(); toast(e.message); });
+    var go = n ? noticeTarget(n) : '';
+    if (n ? !n.read : shown) {
+      if (n) n.read = true;
+      renderActivity();
+      markShown(id);
+      post('/notices/read', { ids: [id] }).catch(function (e) { if (n) n.read = false; renderActivity(); toast(e.message); });
+    }
+    if (go) noticeGo(go);
   },
   noticeall: function () {
     var list = (act.info && act.info.notices) || [];
@@ -13367,7 +13375,7 @@ var statsActions = {
 // finché si va e si torna da un profilo)
 var SOCIAL = { tab: 'people', open: {} };
 window.addEventListener('hashchange', function () {
-  if (!/^#\/(utenti|amici|utente\/\d+)$/.test(location.hash)) SOCIAL.tab = 'people';
+  if (!/^#\/(utenti|amici|utente\/\d+)(\?|$)/.test(location.hash)) SOCIAL.tab = 'people';
 });
 
 function socialOn() { return !!(CENTRAL && C.token); }
@@ -13417,7 +13425,7 @@ function socialEvent(e, i, solo) {
   var n = e.ncomments || 0, open = !!SOCIAL.open[e.id];
   var talk = '<button class="solike f' + (open ? ' on' : '') + '" aria-expanded="' + open + '" data-act="soctalk" data-arg="' + esc(e.id) + '" data-key="soc-' + esc(e.id) + '">' +
     (n ? n + (n === 1 ? ' commento' : ' commenti') : 'Commenta') + '</button>';
-  return '<div class="soev">' + socialArt(e, 'soe' + i) + '<div class="sotxt">' +
+  return '<div class="soev" data-ev="' + esc(e.id) + '">' + socialArt(e, 'soe' + i) + '<div class="sotxt">' +
     (solo ? '' : '<a class="sowho f" href="#/utente/' + who.id + '" data-key="sow-' + i + '">' + face(who.username, '', who.avatar) + '<b>' + esc(who.username) + (who.me ? ' (tu)' : '') + '</b></a>') +
     '<p>' + what + '<b>' + esc(e.title || '') + '</b>' + (e.year ? ' <small>(' + e.year + ')</small>' : '') + '</p>' +
     '<small>' + [socialEps(e), socialWhen(e.day, e.hour)].filter(Boolean).join(' · ') + '</small>' +
@@ -13519,8 +13527,25 @@ async function socialPage() {
   return '<div class="page wstats social">' + head + priv + body + '</div>';
 }
 
-async function profilePage(id) {
+async function profilePage(id, evRaw) {
   if (!socialOn()) return '<div class="page"><div class="empty"><p>I profili si vedono con il tuo account BunkerPlex.</p></div></div>';
+  // Da un avviso (commento, mi piace): quella visione, aperta sui commenti
+  var ev = '';
+  try { ev = evRaw ? decodeURIComponent(evRaw) : ''; } catch (e) { ev = ''; }
+  if (ev) SOCIAL.open[ev] = true;
+  var html = await profileHtml(id);
+  return { html: html, mount: function () {
+    if (!ev) return;
+    var el = [].filter.call(view.querySelectorAll('.soev[data-ev]'), function (x) { return x.getAttribute('data-ev') === ev; })[0];
+    if (!el) return;
+    el.classList.add('sofocus');
+    el.scrollIntoView({ block: 'center' });
+    var f = el.querySelector('input.field') || el.querySelector('.f');
+    if (f) f.focus({ preventScroll: true });
+  } };
+}
+
+async function profileHtml(id) {
   var p = await cloud('GET', '/social/users/' + id);
   var u = p.user;
   var srv = (p.servers || []).map(function (s) {
@@ -13676,7 +13701,7 @@ var routes = [
   [/^#\/stats$/, statsPage],
   [/^#\/utenti$/, socialPage],
   [/^#\/amici$/, function () { location.replace('#/utenti'); return ''; }],
-  [/^#\/utente\/(\d+)$/, profilePage],
+  [/^#\/utente\/(\d+)(?:\?ev=([^&]*))?$/, profilePage],
   [/^#\/home$/, home],
   [/^#\/lib\/(\d+)(?:\?.*)?$/, libraryPage],
   [/^#\/show\/(\d+)(?:\?.*)?$/, show],
@@ -14460,6 +14485,13 @@ async function render() {
   if (CENTRAL && C.token) pollOnline();
   var h = location.hash;
   if (!h || h === '#' || h === '#/') h = '#/home';
+  // Da una notifica (#/avviso/<dove>): si tiene da parte e si apre appena si è entrati
+  var nw = /^#\/avviso\/(.+)$/.exec(h);
+  if (nw) {
+    try { noticeWait = decodeURIComponent(nw[1]); } catch (e) { noticeWait = ''; }
+    h = '#/home';
+    history.replaceState(null, '', location.pathname + location.search + h);
+  }
   closeModal(true);
   stopPlayer();
 
@@ -14539,6 +14571,7 @@ async function render() {
   }
   if (out.mount) out.mount();
   if (h !== '#/login') setTimeout(voicePending, 0);
+  setTimeout(function () { noticePending(h); }, 0);
   enhancePasswords(view);
   showAuthErr();
   markRail(h);
@@ -14785,8 +14818,121 @@ function noticeRows(list, prefix) {
   return list.map(function (n) {
     return '<button class="actrow f ' + (n.read ? 'read' : 'unread') + '" data-act="noticeread" data-arg="' + n.id + '" data-key="' + prefix + n.id + '">' +
       '<span class="ndot" aria-hidden="true"></span><span class="acttxt"><b>' + esc(n.title) + '</b><small>' + esc(n.body) +
-      '</small><small class="nwhen">' + (n.read ? '' : 'Non letta · ') + esc(noticeWhen(n.t)) + '</small></span></button>';
+      '</small><small class="nwhen">' + (n.read ? '' : 'Non letta · ') + esc(noticeWhen(n.t)) + '</small></span>' +
+      (noticeTarget(n) ? CHEVRON : '') + '</button>';
   }).join('');
+}
+
+// ---- Dove porta un avviso toccato (campanella, «Tutte le notifiche», notifica del telefono,
+// BP Avvisi). Il servizio account lo scrive in n.link:
+//  '#/...'            una pagina (Richieste, Utenti, Impostazioni...)
+//  '@<sid>/#/...'     una pagina di quel server (scheda di un titolo, saga, Novità): ci si collega prima
+//  '@<sid>/k/<k>'     un titolo (m<tmdb> film, s<tmdb> serie) su quel server
+//  'k/<k>'            un titolo, su qualunque server lo abbia
+//  'party/<code>'     l'invito a guardare insieme
+// Da fuori (notifica, BP Avvisi) si arriva con #/avviso/<link>: si apre appena si e' entrati.
+var NOTICE_LINK = /^(#\/[A-Za-z0-9\/?=&%._:~-]{0,160}|@[A-Za-z0-9_-]{4,64}\/(#\/[A-Za-z0-9\/?=&%._:~-]{0,160}|k\/[ms]\d{1,10})|k\/[ms]\d{1,10}|party\/[A-Za-z0-9]{3,20})$/;
+var noticeWait = '';
+
+function noticeTarget(n) {
+  if (n.link && NOTICE_LINK.test(n.link)) return n.link;
+  // Avvisi di prima (senza link): la pagina che c'entra di più
+  var t = (n.title || '') + ' ' + (n.body || '');
+  if (n.kind === 'friends') {
+    return /guardare insieme/.test(t) ? '' : /Richieste|cerca «|si occupa|non serve più|è arrivato/.test(t) ? '#/richieste' : '#/utenti';
+  }
+  if (n.kind === 'update') return /aggiornato/.test(n.title || '') ? '#/news' : '#/settings/updates';
+  return { watchlist: '#/lista/watch', samsung: '#/settings/device', health: '#/server', titles: '#/home',
+    friends_titles: '#/home', releases: '#/home' }[n.kind] || '';
+}
+
+function noticeHash(h) {
+  if (activityOpen()) closeModal(true);
+  if (location.hash === h) render(); else location.hash = h;
+}
+
+// Il server dell'avviso: nella PWA centrale ci si collega (se non lo si sta già usando)
+async function noticeServer(sid) {
+  if (!CENTRAL) {
+    if (act.info && act.info.sid && act.info.sid !== sid) {
+      toast('Questo avviso riguarda un altro server: aprilo dall\'app BunkerPlex');
+      return false;
+    }
+    return true;
+  }
+  if (!C.token) return false;
+  if (C.base && C.sid === sid) return true;
+  var list = await cServers(false).catch(function () { return C.list || []; });
+  var s = list.filter(function (x) { return x.sid === sid; })
+    .sort(function (a, b) { return (a.role === 'owner' ? 0 : 1) - (b.role === 'owner' ? 0 : 1); })[0];
+  if (!s) { toast('Questo server non è più tra quelli che puoi aprire'); return false; }
+  if (s.online === false) { toast((s.name || 'Il server') + ' ora è spento'); return false; }
+  if (activityOpen()) closeModal(true);
+  toast('Mi collego a ' + (s.name || 'PC') + '…');
+  cDrop();
+  try {
+    await cOpen(s);
+    C.sid = s.sid; C.owner = s.owner.id; C.name = s.name || 'PC'; C.role = s.role; C.error = '';
+    cSave();
+    return true;
+  } catch (e) {
+    cDrop();
+    C.error = (s.name || 'PC') + ': ' + e.message;
+    location.replace('#/home');
+    render();
+    return false;
+  }
+}
+
+async function noticeGo(link) {
+  link = String(link || '');
+  if (!NOTICE_LINK.test(link)) return;
+  var m = /^party\/([A-Za-z0-9]+)$/.exec(link);
+  if (m) {
+    if (activityOpen()) closeModal(true);
+    if (CENTRAL && C.token) partyJoin(m[1]);
+    return;
+  }
+  var sid = '', rest = link;
+  if ((m = /^@([A-Za-z0-9_-]+)\/(.*)$/.exec(link))) { sid = m[1]; rest = m[2]; }
+  if (sid && !(await noticeServer(sid))) return;
+  var km = /^k\/([ms]\d+)$/.exec(rest);
+  if (!km) { noticeHash(rest); return; }
+  // Un titolo senza server: quello acceso che lo ha (o, se nessuno, chiederlo o metterlo in «Da vedere»)
+  if (!sid && CENTRAL && C.token) {
+    if (activityOpen()) closeModal(true);
+    cardData.notice = { k: km[1], title: 'Questo titolo', kind: km[1][0] === 's' ? 'show' : 'movie' };
+    socialActions.socopen('notice');
+    return;
+  }
+  var hit = (await api('/bytmdb?keys=' + km[1]).catch(function () { return {}; }))[km[1]];
+  if (hit) noticeHash((hit.kind === 'show' ? '#/show/' : '#/item/') + hit.id);
+  else { toast('Su questo server il titolo non c\'è più'); noticeHash('#/home'); }
+}
+
+// Arrivati da una notifica: si apre appena si è entrati (account, e nella PWA centrale anche senza server scelto)
+function noticePending(h) {
+  if (APP && typeof tvApp.noticeTake === 'function') {
+    var a = '';
+    try { a = tvApp.noticeTake() || ''; } catch (e) { a = ''; }
+    if (a) noticeWait = a;
+  }
+  if (!noticeWait) return;
+  var ready = CENTRAL ? !!(C.token && C.user && !C.user.must_change) : !!(h !== '#/login' && auth && auth.user);
+  if (!ready) return;
+  var l = noticeWait;
+  noticeWait = '';
+  noticeGo(l);
+}
+window.bpNoticeIntent = function () { noticePending(currentHash); };
+// La notifica toccata con BunkerPlex già aperto (service worker della PWA)
+if (navigator.serviceWorker) {
+  navigator.serviceWorker.addEventListener('message', function (e) {
+    var d = e.data || {};
+    if (typeof d.bpNotice !== 'string') return;
+    noticeWait = d.bpNotice;
+    noticePending(currentHash);
+  });
 }
 
 function markShown(id) {

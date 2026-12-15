@@ -42,6 +42,9 @@ object Notices {
     private const val CHANNEL = "avvisi"
     private const val MAX_SHOWN = 5
 
+    /** Dove porta l'avviso toccato (link del servizio account): lo apre la pagina (noticeGo in app.js) */
+    const val EXTRA_LINK = "notice_link"
+
     private fun prefs(c: Context) = c.getSharedPreferences("bunkerplex", Context.MODE_PRIVATE)
 
     /** Chiamata quando cambia lo stato (es. FCM confermato): l'app aperta ridisegna la pagina. */
@@ -190,7 +193,8 @@ object Notices {
             changed?.invoke()
         }
         for (n in fresh.sortedBy { it.optLong("id") }.takeLast(MAX_SHOWN)) {
-            if (!show(c, n.optLong("id"), n.optString("title"), n.optString("body"), n.optDouble("t", 0.0))) return
+            if (!show(c, n.optLong("id"), n.optString("title"), n.optString("body"), n.optDouble("t", 0.0),
+                    if (n.isNull("link")) "" else n.optString("link"))) return
         }
     }
 
@@ -201,16 +205,20 @@ object Notices {
         if (id > 0 && id > prefs(c).getLong("notices_since", -1)) {
             prefs(c).edit().putLong("notices_since", id).apply()   // il controllo periodico non la ripete
         }
-        show(c, id, data["title"].orEmpty(), data["body"].orEmpty(), data["t"]?.toDoubleOrNull() ?: 0.0)
+        show(c, id, data["title"].orEmpty(), data["body"].orEmpty(), data["t"]?.toDoubleOrNull() ?: 0.0, data["link"].orEmpty())
     }
 
     /** Mostra un avviso; false se Android non lo permette (permesso tolto). */
-    private fun show(c: Context, id: Long, title: String, body: String, t: Double): Boolean {
+    private fun show(c: Context, id: Long, title: String, body: String, t: Double, link: String = ""): Boolean {
         if (!allowed(c)) return false
         channel(c)
+        // Toccandola si apre BunkerPlex su quello che dice (il titolo, le Richieste...):
+        // un PendingIntent per avviso, cosi' ognuno tiene il suo link
+        val intent = Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        if (link.isNotEmpty() && link.length <= 300) intent.putExtra(EXTRA_LINK, link)
         val open = PendingIntent.getActivity(
-            c, 0, Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0
+            c, if (id > 0) (id % 100_000).toInt() + 1000 else 999, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0)
         )
         val note = NotificationCompat.Builder(c, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_bp)

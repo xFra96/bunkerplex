@@ -94,6 +94,9 @@ class Uscite(unittest.TestCase):
         self.assertIn("Parte due", got["Nuovo film della saga «Dune»"])
         self.assertIn("Nuovo film annunciato nella saga «Dune»", got)
         self.assertEqual(len(got), 4)
+        links = {a["title"]: a["link"] for a in self.avvisi()}
+        self.assertRegex(links["Serie: nuovo episodio uscito"], r"^@[0-9a-f]{8}/#/show/\d+\?season=2$")
+        self.assertRegex(links["Nuovo film della saga «Dune»"], r"^@[0-9a-f]{8}/#/saga/\d+$")
         con = app.db(raw=True)
         con.execute("UPDATE collections SET updated=0")
         con.commit()

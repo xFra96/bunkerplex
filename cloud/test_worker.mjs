@@ -533,6 +533,30 @@ test('notifiche: gli aggiornamenti del server solo nella campanella, niente noti
   assert.equal((await t.call('GET', `/avvisi/${anna.dev}/list`)).body.notices.length, 0, 'sul telefono no');
 });
 
+test('notifiche: ognuna dice dove porta (link), anche nel push e nella lista del telefono', async () => {
+  const t = await twoFriends();
+  const net = fakeFcm();
+  t.env.FCM_SERVICE_ACCOUNT = JSON.stringify(net.sa);
+  const anna = await noticeDev(t, 'anna');
+  await withNet(net, () => t.call('POST', `/avvisi/${anna.dev}/fcm`, { token: FCM_TOK }));
+  const srv = await t.login('anna', 'server');
+  await withNet(net, async () => {
+    await t.call('POST', '/notices', { title: 'Nuovo film', body: 'Dune', link: '@ab12cd34/#/item/7' }, srv);
+    // Un link che non e' una pagina di BunkerPlex non passa
+    await t.call('POST', '/notices', { title: 'Altro', body: 'x', link: 'https://altrove.example/' }, srv);
+    await t.call('POST', '/notices', { title: 'Altro', body: 'y', link: 'javascript:alert(1)' }, srv);
+  });
+  assert.equal(net.st.sent[0].data.link, '@ab12cd34/#/item/7');
+  assert.equal(net.st.sent[1].data.link, undefined);
+  const l = (await t.call('GET', '/notices', undefined, anna.acc)).body.notices;
+  assert.deepEqual(l.map((n) => n.link), [null, null, '@ab12cd34/#/item/7']);
+  const dl = (await t.call('GET', `/avvisi/${anna.dev}/list`)).body.notices;
+  assert.equal(dl[2].link, '@ab12cd34/#/item/7');
+  // BP Avvisi: gli avvisi della pagina si toccano e aprono BunkerPlex sul punto giusto
+  const page = await t.call('GET', `/avvisi/${anna.dev}`);
+  assert.match(new TextDecoder().decode(page.body), /#\/avviso\//);
+});
+
 test('notifiche: letto e segnalazioni viste valgono per tutto l\'account', async () => {
   const t = await twoFriends();
   const tok = await t.login('anna');
@@ -1656,7 +1680,7 @@ test('richieste globali: chiunque la prende in carico, evasa da sola col catalog
   const bob = await t.login('bob', 'app');
   const carla = await t.login('carla', 'app');
   const raw = t.env.DB.raw;
-  const last = (uid) => raw.prepare('SELECT title, body FROM notices WHERE user_id = ? ORDER BY id DESC').get(uid);
+  const last = (uid) => raw.prepare('SELECT title, body, link FROM notices WHERE user_id = ? ORDER BY id DESC').get(uid);
   assert.deepEqual((await t.call('GET', '/requests', undefined, bob)).body.friends.map((f) => f.name), ['anna']);
   // Titoli validi; non quello che qualcuno ha gia'
   assert.equal((await t.call('POST', '/requests', { k: 'x2' }, bob)).status, 400);
@@ -1668,6 +1692,7 @@ test('richieste globali: chiunque la prende in carico, evasa da sola col catalog
   assert.equal(r.status, 200);
   assert.equal((await t.call('POST', '/requests', { k: 'm2' }, bob)).status, 409);
   assert.match(last(t.anna).title, /bob cerca «Ariel»/);
+  assert.equal(last(t.anna).link, '#/richieste', 'toccandolo si apre Richieste');
   // La vedono tutti, anche Carla che non ha server
   const oc = (await t.call('GET', '/requests', undefined, carla)).body.others;
   assert.deepEqual([oc.length, oc[0].from.name, oc[0].note, oc[0].takers.length], [1, 'bob', 'in italiano', 0]);
@@ -1686,7 +1711,9 @@ test('richieste globali: chiunque la prende in carico, evasa da sola col catalog
   assert.deepEqual([s[0].state, s[0].by.name, s[0].where.sid, s[0].where.owner], ['done', 'anna', SID, t.anna]);
   assert.match(last(t.bob).title, /«Ariel» è arrivato/);
   assert.match(last(t.bob).body, /anna ha inserito il titolo richiesto su Cinema di Anna/);
+  assert.equal(last(t.bob).link, `@${SID}/k/m2`, 'toccandolo si apre il titolo sul server di Anna');
   assert.match(last(carlaId).title, /non serve più/);
+  assert.equal(last(carlaId).link, '#/richieste');
   // Lascio, annulla
   const r2 = await t.call('POST', '/requests', { k: 's5', title: 'Serie' }, bob);
   assert.equal((await t.call('POST', `/requests/${r2.body.id}`, { act: 'take' }, carla)).status, 200);
@@ -1737,8 +1764,9 @@ test('social: tutti amici di tutti, attività, mi piace, profilo con livello e t
   assert.equal((await like(carlaT, lost.id)).body.likes, 2);
   assert.equal((await like(bob, lost.id)).status, 400);
   assert.equal((await like(anna, t.bob + ':' + today + ':m999')).status, 404);
-  const n = raw.prepare("SELECT title FROM notices WHERE user_id = ? ORDER BY id DESC").get(t.bob);
+  const n = raw.prepare("SELECT title, link FROM notices WHERE user_id = ? ORDER BY id DESC").get(t.bob);
   assert.match(n.title, /carla ha messo mi piace/);
+  assert.equal(n.link, '#/utente/' + t.bob + '?ev=' + encodeURIComponent(lost.id), 'toccandolo si apre quella visione');
   const again = (await t.call('GET', '/social/feed', undefined, anna)).body.events.find((e) => e.id === lost.id);
   assert.deepEqual([again.likes, again.liked, again.likers], [2, true, ['anna', 'carla']]);
   assert.equal((await like(carlaT, lost.id, 'DELETE')).body.likes, 1);
@@ -1815,6 +1843,8 @@ test('profilo: foto e descrizione, commenti alle visioni, visti in comune', asyn
   assert.match(raw.prepare('SELECT title, body FROM notices WHERE user_id = ? ORDER BY id DESC').get(t.bob).title, /anna ha commentato/);
   await t.call('POST', '/social/comments', { ev, text: 'Vero' }, bob);
   assert.match(raw.prepare('SELECT title FROM notices WHERE user_id = ? ORDER BY id DESC').get(t.anna).title, /bob ha risposto/);
+  assert.equal(raw.prepare('SELECT link FROM notices WHERE user_id = ? ORDER BY id DESC').get(t.anna).link,
+    '#/utente/' + t.bob + '?ev=' + encodeURIComponent(ev));
   const e = (await t.call('GET', '/social/feed', undefined, anna)).body.events.find((x) => x.id === ev);
   assert.deepEqual(e.comments.map((c) => [c.user.username, c.text]), [['anna', 'Capolavoro!'], ['bob', 'Vero']]);
   assert.equal(e.ncomments, 2);

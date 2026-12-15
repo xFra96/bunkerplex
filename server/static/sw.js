@@ -38,21 +38,26 @@ self.addEventListener('fetch', function (e) {
 });
 
 // Notifiche di BunkerPlex (Web Push dal servizio account, vedi «Attiva le notifiche»
-// in app.js): arrivano anche con BunkerPlex chiuso. Toccandola si apre BunkerPlex.
+// in app.js): arrivano anche con BunkerPlex chiuso. Toccandola si apre BunkerPlex
+// dove dice l'avviso (link: il titolo, le Richieste, la visione commentata...; noticeGo in app.js).
 self.addEventListener('push', function (e) {
   var d = {};
   try { d = e.data.json(); } catch (x) { d = { title: 'BunkerPlex', body: e.data ? e.data.text() : '' }; }
   e.waitUntil(self.registration.showNotification(d.title || 'BunkerPlex', {
-    body: d.body || '', tag: d.tag || undefined, icon: 'icons/icon-192.png', data: { id: d.id || 0 }
+    body: d.body || '', tag: d.tag || undefined, icon: 'icons/icon-192.png', data: { id: d.id || 0, link: d.link || '' }
   }));
 });
 
 self.addEventListener('notificationclick', function (e) {
   e.notification.close();
+  var link = (e.notification.data || {}).link || '';
   e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (list) {
     for (var i = 0; i < list.length; i++) {
-      if (list[i].url.indexOf(self.registration.scope) === 0 && 'focus' in list[i]) return list[i].focus();
+      if (list[i].url.indexOf(self.registration.scope) === 0 && 'focus' in list[i]) {
+        if (link) list[i].postMessage({ bpNotice: link });
+        return list[i].focus();
+      }
     }
-    return self.clients.openWindow(self.registration.scope);
+    return self.clients.openWindow(self.registration.scope + (link ? '#/avviso/' + encodeURIComponent(link) : ''));
   }));
 });
