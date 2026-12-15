@@ -229,9 +229,13 @@ async function readAccess(env, token) {
   }
 }
 
+// Dal 15/12/2026 non ci sono più amicizie da chiedere: gli account li crea solo
+// l'amministratore, e ogni account attivo è «amico» di tutti gli altri. Ognuno sceglie
+// solo se condividere i suoi server (servers.friends) e cosa guarda (share_activity).
 async function areFriends(env, a, b) {
-  return !!await env.DB.prepare("SELECT 1 FROM friends WHERE status = 'ok' AND ((a = ? AND b = ?) OR (a = ? AND b = ?))")
-    .bind(a, b, b, a).first();
+  if (!a || !b || a === b) return false;
+  const n = await env.DB.prepare('SELECT COUNT(*) n FROM users WHERE id IN (?, ?) AND disabled = 0').bind(a, b).first('n');
+  return n === 2;
 }
 
 // «Cosa sta guardando»: lo dicono i server (anche per gli ospiti, gli amici del
@@ -493,18 +497,12 @@ async function statsBoard(env, user, days) {
   await ensureStats(env);
   await ensureActivity(env);
   const since = statsSince(days, now());
+  // Le statistiche sono personali (15/12/2026): qui c'e' solo l'account stesso
   const rows = (await env.DB.prepare(
     'SELECT w.user_id, w.kind, w.k, w.title, w.show, SUM(w.secs) AS secs, MAX(w.done) AS done FROM watch_log w ' +
-    'JOIN users u ON u.id = w.user_id WHERE w.day >= ? AND (w.user_id = ? OR (u.share_activity = 1 AND w.user_id IN (' +
-    "SELECT CASE WHEN a = ? THEN b ELSE a END FROM friends WHERE status = 'ok' AND (a = ? OR b = ?)))) " +
-    'GROUP BY w.user_id, w.k LIMIT 50000'
-  ).bind(since, user.id, user.id, user.id, user.id).all()).results;
-  const friends = (await env.DB.prepare(
-    'SELECT u.id, u.username, u.share_activity FROM friends f JOIN users u ON u.id = CASE WHEN f.a = ? THEN f.b ELSE f.a END ' +
-    "WHERE f.status = 'ok' AND (f.a = ? OR f.b = ?)"
-  ).bind(user.id, user.id, user.id).all()).results;
+    'WHERE w.day >= ? AND w.user_id = ? GROUP BY w.user_id, w.k LIMIT 50000'
+  ).bind(since, user.id).all()).results;
   const people = new Map([[user.id, { id: user.id, username: user.username, me: true, shared: true }]]);
-  for (const f of friends) people.set(f.id, { id: f.id, username: f.username, me: false, shared: f.share_activity !== 0 });
   const acc = new Map();
   for (const r of rows) {
     const a = acc.get(r.user_id) || { secs: 0, movies: 0, episodes: 0, shows: new Map() };
@@ -537,20 +535,251 @@ async function statsRoutes(request, env, url, path, method, user) {
     return json({ ok: true });
   }
   if (method !== 'GET') return null;
-  const who = Number(url.searchParams.get('user') || user.id);
-  if (who !== user.id) {
-    await ensureActivity(env);
-    const other = await env.DB.prepare('SELECT id, username, share_activity FROM users WHERE id = ?').bind(who).first();
-    if (!other || !await areFriends(env, user.id, who)) fail(404, 'Non è un tuo amico');
-    if (other.share_activity === 0) fail(403, other.username + ' non mostra agli amici cosa guarda');
-    return json({ user: { id: other.id, username: other.username, me: false }, ...await statsFor(env, who, days) });
-  }
+  // Statistiche personali: di un altro si vede il profilo (/social/users/:id), non i numeri
+  if (Number(url.searchParams.get('user') || user.id) !== user.id) fail(403, 'Le statistiche sono personali');
   const st = await statsFor(env, user.id, days);
   // Quello che l'account ha segnato come visto da sempre (anche prima delle statistiche)
   const seen = await env.DB.prepare("SELECT SUM(k LIKE 'm%') AS m, SUM(k LIKE 'e%') AS e FROM state WHERE user_id = ? AND w = 1")
     .bind(user.id).first();
   return json({ user: { id: user.id, username: user.username, me: true }, ...st,
     watched: { movies: (seen && seen.m) || 0, episodes: (seen && seen.e) || 0 } });
+}
+
+// ---- Social (15/12/2026): tutti gli account sono amici di tutti. Si vede cosa hanno
+// finito di guardare gli altri (dalle statistiche, watch_log done = 1), si mette «mi
+// piace» a una visione e si apre il profilo di un account. Chi spegne share_activity
+// («Mostra agli altri cosa guardi») sparisce da attività e profilo: restano nome e server.
+// Un «evento» e' una visione finita di un giorno: un film, o gli episodi di una serie
+// visti quel giorno. Il suo id: <account>:<giorno>:<titolo> (m<tmdb>, e<tmdb serie>, t...).
+const SOCIAL_DAYS = 30;           // l'attivita' degli ultimi 30 giorni
+const SOCIAL_MAX = 60;            // eventi per pagina
+let socialTables = false;
+async function ensureSocial(env) {
+  if (socialTables) return;
+  await ensureStats(env);
+  await ensureActivity(env);
+  await env.DB.prepare('CREATE TABLE IF NOT EXISTS social_likes(ev TEXT NOT NULL, user_id INTEGER NOT NULL, owner_id INTEGER NOT NULL, ' +
+    't REAL NOT NULL, PRIMARY KEY(ev, user_id))').run();
+  await env.DB.prepare('CREATE INDEX IF NOT EXISTS social_likes_owner ON social_likes(owner_id)').run();
+  socialTables = true;
+}
+
+// Cosa stanno guardando adesso gli altri account (che lo mostrano): id -> [{title, ...}]
+async function watchingNow(env, me) {
+  await ensureActivity(env);
+  await ensureCreds(env);
+  const acts = await env.DB.prepare(
+    "SELECT a.user_id, a.data, COALESCE(sv.name, sc.name, '') AS sname FROM activity a JOIN users u ON u.id = a.user_id " +
+    'LEFT JOIN server_creds sc ON sc.sid = a.sid LEFT JOIN servers sv ON sv.sid = a.sid AND sv.user_id = sc.owner_id ' +
+    'WHERE (u.share_activity = 1 OR u.id = ?) AND u.disabled = 0 AND a.t > ?'
+  ).bind(me, now() - ACTIVITY_SECONDS).all();
+  const watching = new Map();
+  for (const a of acts.results) {
+    let list = [];
+    try { list = JSON.parse(a.data); } catch (e) { list = []; }
+    for (const w of Array.isArray(list) ? list : []) {
+      if (!watching.has(a.user_id)) watching.set(a.user_id, []);
+      watching.get(a.user_id).push({ ...w, server: a.sname || '' });
+    }
+  }
+  return watching;
+}
+
+// La chiave del titolo di un evento: il film, o la serie per gli episodi
+function socialGroup(r) {
+  const head = r.k.split(':')[0];
+  if (/^[me][0-9]+$/.test(head)) return head;
+  const name = r.kind === 'episode' ? (r.show || r.title) : r.title;
+  return 't' + String(name || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 60);
+}
+
+// Le visioni finite (di tutti, o di un account), raggruppate in eventi, dalle piu' recenti
+async function socialEvents(env, me, who, days, limit) {
+  const since = statsSince(days, now());
+  const rows = (await env.DB.prepare(
+    'SELECT w.user_id, u.username, w.day, MAX(w.hour) AS hour, w.k, w.kind, w.title, w.show, w.season, w.episode FROM watch_log w ' +
+    'JOIN users u ON u.id = w.user_id WHERE w.done = 1 AND w.day >= ? AND u.disabled = 0 AND (u.share_activity = 1 OR u.id = ?) ' +
+    (who ? 'AND w.user_id = ? ' : '') +
+    'GROUP BY w.user_id, w.day, w.k ORDER BY w.day DESC, hour DESC LIMIT 1500'
+  ).bind(since, me, ...(who ? [who] : [])).all()).results;
+  const evs = new Map();
+  for (const r of rows) {
+    const g = socialGroup(r);
+    const id = r.user_id + ':' + r.day + ':' + g;
+    let e = evs.get(id);
+    if (!e) {
+      if (evs.size >= limit) continue;
+      e = { id, user: { id: r.user_id, username: r.username, me: r.user_id === me }, day: r.day, hour: r.hour,
+        kind: r.kind === 'episode' ? 'show' : 'movie', title: r.kind === 'episode' ? (r.show || r.title) : r.title,
+        tmdb: /^[me][0-9]+$/.test(g) ? Number(g.slice(1)) : null, episodes: [] };
+      evs.set(id, e);
+    }
+    if (r.kind === 'episode') e.episodes.push({ season: r.season, episode: r.episode, title: r.show ? r.title : '' });
+    if (r.hour > e.hour) e.hour = r.hour;
+  }
+  const list = [...evs.values()];
+  for (const e of list) e.episodes.sort((a, b) => (a.season - b.season) || (a.episode - b.episode));
+  // Locandine (dai titoli gia' noti, pochi nuovi alla volta da TMDB)
+  const keys = [...new Set(list.filter((e) => e.tmdb).map((e) => (e.kind === 'show' ? 's' : 'm') + e.tmdb))];
+  const meta = keys.length ? await titlesFor(env, keys) : {};
+  for (const e of list) {
+    const m = e.tmdb ? meta[(e.kind === 'show' ? 's' : 'm') + e.tmdb] : null;
+    e.poster = m && m.poster ? 'https://image.tmdb.org/t/p/w342' + m.poster : null;
+    e.year = (m && m.year) || null;
+  }
+  // Mi piace: quanti, chi (i primi nomi) e se c'e' anche il tuo
+  if (list.length) {
+    const ids = list.map((e) => e.id);
+    const likes = (await env.DB.prepare('SELECT l.ev, l.user_id, u.username FROM social_likes l JOIN users u ON u.id = l.user_id ' +
+      'WHERE l.ev IN (' + ids.map(() => '?').join(',') + ') ORDER BY l.t').bind(...ids).all()).results;
+    for (const e of list) {
+      const mine = likes.filter((l) => l.ev === e.id);
+      e.likes = mine.length;
+      e.liked = mine.some((l) => l.user_id === me);
+      e.likers = mine.slice(-3).map((l) => l.username);
+    }
+  }
+  return list;
+}
+
+// Visti da sempre (dalla tabella dei visti): film e serie, dai piu' recenti
+async function socialSeen(env, uid) {
+  const films = (await env.DB.prepare("SELECT k, MAX(lp, t) AS at FROM state WHERE user_id = ? AND w = 1 AND k LIKE 'm%' " +
+    'ORDER BY at DESC LIMIT 24').bind(uid).all()).results;
+  const eps = (await env.DB.prepare("SELECT substr(k, 2, instr(k, ':') - 2) AS id, COUNT(*) AS n, MAX(MAX(lp, t)) AS at FROM state " +
+    "WHERE user_id = ? AND w = 1 AND k LIKE 'e%:%' GROUP BY id ORDER BY at DESC LIMIT 24").bind(uid).all()).results;
+  const count = await env.DB.prepare("SELECT SUM(k LIKE 'm%') AS m, SUM(k LIKE 'e%') AS e, " +
+    "COUNT(DISTINCT CASE WHEN k LIKE 'e%:%' THEN substr(k, 2, instr(k, ':') - 2) END) AS s FROM state WHERE user_id = ? AND w = 1")
+    .bind(uid).first();
+  const meta = await titlesFor(env, [...films.map((f) => f.k), ...eps.map((s) => 's' + s.id)]);
+  const card = (k, extra) => {
+    const m = meta[k] || {};
+    return { k, kind: k[0] === 's' ? 'show' : 'movie', tmdb: Number(k.slice(1)), title: m.title || '', year: m.year || null,
+      poster: m.poster ? 'https://image.tmdb.org/t/p/w342' + m.poster : null, ...extra };
+  };
+  return {
+    counts: { movies: (count && count.m) || 0, episodes: (count && count.e) || 0, shows: (count && count.s) || 0 },
+    movies: films.map((f) => card(f.k, {})).filter((c) => c.title),
+    shows: eps.map((s) => card('s' + s.id, { episodes: s.n })).filter((c) => c.title)
+  };
+}
+
+// Livello e titoli di un account (15/12/2026), da quanto ha visto: ogni film vale 10
+// punti, ogni episodio 3. Il livello L serve 25·L² punti (1: 25, 2: 100, 10: 2500...).
+const SOCIAL_RANKS = [[1, 'Spettatore'], [5, 'Appassionato'], [10, 'Cinefilo'], [15, 'Veterano'], [20, 'Maestro'], [30, 'Leggenda']];
+function socialLevel(movies, episodes) {
+  const xp = (movies || 0) * 10 + (episodes || 0) * 3;
+  const level = Math.max(1, Math.floor(Math.sqrt(xp / 25)));
+  const from = 25 * level * level, to = 25 * (level + 1) * (level + 1);
+  const rank = SOCIAL_RANKS.filter((r) => level >= r[0]).pop()[1];
+  return { level, rank, xp, next: to, progress: level === 1 && xp < 25 ? xp / 25 : (xp - from) / (to - from) };
+}
+// I titoli: [id, nome, descrizione, ottenuto?]
+function socialBadges(c) {
+  const b = [
+    ['film1', 'Primo ciak', 'Il primo film visto', c.movies >= 1],
+    ['film50', 'Cinefilo', '50 film visti', c.movies >= 50],
+    ['film200', 'Divoratore di film', '200 film visti', c.movies >= 200],
+    ['ep100', 'Seriale', '100 episodi visti', c.episodes >= 100],
+    ['ep500', 'Maratoneta', '500 episodi visti', c.episodes >= 500],
+    ['show20', 'Collezionista di serie', 'Episodi di 20 serie diverse', c.shows >= 20],
+    ['binge', 'Abbuffata', '6 episodi della stessa serie in un giorno', c.binge >= 6],
+    ['night', 'Nottambulo', '5 visioni finite tra mezzanotte e le 5', c.night >= 5],
+    ['share', 'Generoso', 'Condivide un server con tutti', c.servers >= 1],
+    ['likes25', 'Popolare', '25 mi piace ricevuti', c.likes >= 25]
+  ];
+  return b.map(([id, name, desc, got]) => ({ id, name, desc, got: !!got }));
+}
+
+async function socialRoutes(request, env, url, path, method, user) {
+  if (!path.startsWith('/social/')) return null;
+  await ensureSocial(env);
+  await ensureServerCols(env);
+  // Le attivita' di tutti: chi sta guardando adesso e le visioni finite
+  if (path === '/social/feed' && method === 'GET') {
+    const watching = await watchingNow(env, user.id);
+    const names = new Map((await env.DB.prepare('SELECT id, username FROM users WHERE disabled = 0').all()).results
+      .map((u) => [u.id, u.username]));
+    const live = [];
+    for (const [id, list] of watching) {
+      for (const w of list) live.push({ user: { id, username: names.get(id) || '', me: id === user.id }, ...w });
+    }
+    return json({ now: live, events: await socialEvents(env, user.id, 0, SOCIAL_DAYS, SOCIAL_MAX) });
+  }
+  // Tutti gli account: chi sono, cosa guardano adesso, quanti server condividono
+  if (path === '/social/people' && method === 'GET') {
+    const rows = (await env.DB.prepare('SELECT u.id, u.username, u.share_activity, ' +
+      '(SELECT COUNT(*) FROM servers s WHERE s.user_id = u.id AND s.friends = 1) AS servers, ' +
+      '(SELECT MAX(day) FROM watch_log w WHERE w.user_id = u.id) AS last FROM users u WHERE u.disabled = 0 ' +
+      'ORDER BY u.username COLLATE NOCASE LIMIT 500').all()).results;
+    const watching = await watchingNow(env, user.id);
+    const seen = new Map((await env.DB.prepare("SELECT user_id, SUM(k LIKE 'm%') AS m, SUM(k LIKE 'e%') AS e FROM state " +
+      'WHERE w = 1 GROUP BY user_id').all()).results.map((r) => [r.user_id, r]));
+    return json({ me: user.id, people: rows.map((r) => {
+      const open = r.share_activity !== 0 || r.id === user.id;
+      const s = seen.get(r.id) || {};
+      const lv = socialLevel(s.m, s.e);
+      return { id: r.id, username: r.username, me: r.id === user.id, hidden: !open, servers: r.servers || 0,
+        now: open ? watching.get(r.id) || [] : [], last: open ? r.last || null : null,
+        level: open ? lv.level : null, rank: open ? lv.rank : null };
+    }) });
+  }
+  // Il profilo di un account
+  const pm = /^\/social\/users\/(\d+)$/.exec(path);
+  if (pm && method === 'GET') {
+    const id = Number(pm[1]);
+    const u = await env.DB.prepare('SELECT id, username, created, share_activity FROM users WHERE id = ? AND disabled = 0').bind(id).first();
+    if (!u) fail(404, 'Account non trovato');
+    const me = id === user.id;
+    await ensureCreds(env);
+    const t = now();
+    const servers = (await env.DB.prepare('SELECT s.sid, s.name, c.last_seen FROM servers s ' +
+      'LEFT JOIN server_creds c ON c.sid = s.sid AND c.owner_id = s.user_id WHERE s.user_id = ? AND s.friends = 1 ORDER BY s.name')
+      .bind(id).all()).results.map((s) => ({ sid: s.sid, name: s.name || 'PC', online: s.last_seen ? t - s.last_seen < ONLINE_SECONDS : null }));
+    const out = { user: { id: u.id, username: u.username, me, since: u.created, hidden: !me && u.share_activity === 0 }, servers };
+    if (out.user.hidden) return json(out);
+    const likes = await env.DB.prepare('SELECT COUNT(*) n FROM social_likes WHERE owner_id = ?').bind(id).first('n');
+    const seen = await socialSeen(env, id);
+    // Per i titoli: la giornata con piu' episodi della stessa serie, le visioni di notte
+    const binge = await env.DB.prepare("SELECT COUNT(DISTINCT k) n FROM watch_log WHERE user_id = ? AND done = 1 AND kind = 'episode' " +
+      "GROUP BY day, substr(k, 1, instr(k || ':', ':') - 1) ORDER BY n DESC LIMIT 1").bind(id).first('n');
+    const night = await env.DB.prepare('SELECT COUNT(*) n FROM (SELECT DISTINCT day, k FROM watch_log WHERE user_id = ? AND done = 1 AND hour < 5)')
+      .bind(id).first('n');
+    const counts = { ...seen.counts, likes: likes || 0 };
+    return json({ ...out, now: (await watchingNow(env, user.id)).get(id) || [],
+      counts, level: socialLevel(counts.movies, counts.episodes),
+      badges: socialBadges({ ...counts, binge: binge || 0, night: night || 0, servers: servers.length }),
+      movies: seen.movies, shows: seen.shows,
+      events: await socialEvents(env, user.id, id, 90, 30) });
+  }
+  // Mi piace (o non piu') a una visione di un altro account
+  let lm = null;
+  if (path.startsWith('/social/likes/')) {
+    try { lm = /^(\d+):(\d{4}-\d\d-\d\d):([^:]{2,90})$/.exec(decodeURIComponent(path.slice(14))); } catch (e) { lm = null; }
+  }
+  if (lm && (method === 'POST' || method === 'DELETE')) {
+    const owner = Number(lm[1]);
+    const ev = owner + ':' + lm[2] + ':' + lm[3];
+    if (owner === user.id) fail(400, 'Questa visione è tua');
+    const who = await env.DB.prepare('SELECT username, share_activity FROM users WHERE id = ? AND disabled = 0').bind(owner).first();
+    if (!who || who.share_activity === 0) fail(404, 'Visione non trovata');
+    if (method === 'DELETE') {
+      await env.DB.prepare('DELETE FROM social_likes WHERE ev = ? AND user_id = ?').bind(ev, user.id).run();
+    } else {
+      const found = (await socialEvents(env, user.id, owner, 365, 400)).find((e) => e.id === ev);
+      if (!found) fail(404, 'Visione non trovata');
+      const r = await env.DB.prepare('INSERT OR IGNORE INTO social_likes(ev, user_id, owner_id, t) VALUES(?,?,?,?)')
+        .bind(ev, user.id, owner, now()).run();
+      if (r.meta.changes) {
+        await notifySafe(env, owner, 'friends', user.username + ' ha messo mi piace',
+          'A «' + found.title + '»' + (found.episodes.length ? ' (' + (found.episodes.length === 1 ? '1 episodio' : found.episodes.length + ' episodi') + ')' : '') +
+          ', che hai visto ' + (found.day === romeTime(now()).day ? 'oggi' : 'il ' + found.day.slice(8) + '/' + found.day.slice(5, 7)), user.id);
+      }
+    }
+    const n = await env.DB.prepare('SELECT COUNT(*) n FROM social_likes WHERE ev = ?').bind(ev).first('n');
+    return json({ ok: true, likes: n || 0, liked: method === 'POST' });
+  }
+  return null;
 }
 
 // ---- Trasmetti attraverso l'account: le TV con l'app BunkerPlex (aperta e con l'account)
@@ -762,14 +991,9 @@ async function partyEnter(env, p, user, t) {
 async function partyCandidates(env, user, sid) {
   const owner = await serverOwner(env, sid);
   if (!owner) return [];
-  const mine = await friendIds(env, user.id);
-  const out = [];
-  for (const id of mine) {
-    if (!(await canWatchOn(env, owner, id))) continue;
-    const u = await env.DB.prepare('SELECT id, username FROM users WHERE id = ? AND disabled = 0').bind(id).first();
-    if (u) out.push({ id: u.id, name: u.username });
-  }
-  return out.sort((a, b) => a.name.localeCompare(b.name));
+  // Tutti possono vedere i server condivisi: si invita chiunque (anche il proprietario)
+  return (await env.DB.prepare('SELECT id, username AS name FROM users WHERE id <> ? AND disabled = 0 ORDER BY username COLLATE NOCASE LIMIT 500')
+    .bind(user.id).all()).results;
 }
 
 async function partyInvite(env, p, user, ids, t) {
@@ -939,14 +1163,12 @@ function serverWith(servers, k) {
 
 // Amici a cui chiedere: quelli con almeno un server condiviso con gli amici
 async function requestFriends(env, user) {
-  const out = [];
-  for (const id of await friendIds(env, user.id)) {
-    const u = await env.DB.prepare('SELECT id, username FROM users WHERE id = ? AND disabled = 0').bind(id).first();
-    if (!u) continue;
-    const servers = await sharedServersOf(env, id);
-    if (servers.length) out.push({ id: u.id, name: u.username, servers: servers.map((s) => s.name || 'PC') });
-  }
-  return out.sort((a, b) => a.name.localeCompare(b.name));
+  await ensureServerCols(env);
+  const rows = (await env.DB.prepare('SELECT u.id, u.username, s.name FROM servers s JOIN users u ON u.id = s.user_id ' +
+    'WHERE s.friends = 1 AND u.disabled = 0 AND u.id <> ? ORDER BY u.username COLLATE NOCASE').bind(user.id).all()).results;
+  const by = new Map();
+  for (const r of rows) (by.get(r.id) || by.set(r.id, { id: r.id, name: r.username, servers: [] }).get(r.id)).servers.push(r.name || 'PC');
+  return [...by.values()];
 }
 
 function requestJson(r, meta, names) {
@@ -1170,7 +1392,7 @@ async function serverRoutes(request, env, path, method) {
     const b = await body(request);
     const uid = Number(b.user);
     if (!Number.isInteger(uid) || uid <= 0) fail(400, 'Account non valido');
-    if (uid !== srv.owner_id && !await areFriends(env, uid, srv.owner_id)) fail(403, 'Non è un amico del proprietario');
+    if (uid !== srv.owner_id && !await areFriends(env, uid, srv.owner_id)) fail(403, 'Account non attivo');
     await ensureActivity(env);
     const items = (Array.isArray(b.now) ? b.now : []).slice(0, 4).map(cleanWatching).filter(Boolean);
     // Il tempo guardato dall'ultima notizia va nelle statistiche
@@ -1221,7 +1443,7 @@ async function serverRoutes(request, env, path, method) {
     const url = new URL(request.url);
     const uid = Number(url.searchParams.get('user'));
     if (!Number.isInteger(uid) || uid <= 0) fail(400, 'Account non valido');
-    if (uid !== srv.owner_id && !await areFriends(env, uid, srv.owner_id)) fail(403, 'Non è un amico del proprietario');
+    if (uid !== srv.owner_id && !await areFriends(env, uid, srv.owner_id)) fail(403, 'Account non attivo');
     const pid = await stateProfile(env, { id: uid }, url);
     if (method === 'GET') return json(await stateRead(env, uid, pid, Number(url.searchParams.get('since') || 0)));
     if (method === 'POST') return json(await stateWrite(env, uid, pid, (await body(request)).rows));
@@ -1234,7 +1456,7 @@ async function serverRoutes(request, env, path, method) {
     // Biglietto di un profilo: vale per i profili del proprietario
     if (c && c.typ === 'profile' && Number(c.sub) === srv.owner_id) return json({ claims: c });
     if (!c || c.typ || c.sid !== srv.sid || c.own !== srv.owner_id) fail(403, 'Gettone non valido');
-    if (c.role === 'friend' && !await areFriends(env, Number(c.sub), srv.owner_id)) fail(403, 'Non siete più amici');
+    if (c.role === 'friend' && !await areFriends(env, Number(c.sub), srv.owner_id)) fail(403, 'Account non attivo');
     return json({ claims: c });
   }
 
@@ -2046,9 +2268,8 @@ async function userServerRoutes(request, env, path, method, user) {
     const shared = await env.DB.prepare(
       'SELECT s.user_id, u.username, s.sid, s.name, s.url, s.lan, s.public, s.pin, s.t, s.ip, c.last_seen, c.secure_port, ' +
       '(SELECT d.name FROM server_dns d WHERE d.sid = s.sid LIMIT 1) AS dns FROM servers s ' +
-      "JOIN friends f ON f.status = 'ok' AND ((f.a = ? AND f.b = s.user_id) OR (f.b = ? AND f.a = s.user_id)) " +
       'JOIN users u ON u.id = s.user_id LEFT JOIN server_creds c ON c.sid = s.sid AND c.owner_id = s.user_id ' +
-      'WHERE s.friends = 1 AND u.disabled = 0').bind(user.id, user.id).all();
+      'WHERE s.friends = 1 AND u.disabled = 0 AND s.user_id <> ?').bind(user.id).all();
     const servers = [
       ...own.results.map((s) => ({
         sid: s.sid, name: s.name || 'PC', role: 'owner', owner: { id: user.id, username: user.username },
@@ -2067,14 +2288,9 @@ async function userServerRoutes(request, env, path, method, user) {
           secure_lan: s.dns && s.secure_port ? 'https://' + s.dns + ':' + s.secure_port : '' }, pin: s.pin
       }))
     ];
-    const rel = await env.DB.prepare(
-      'SELECT f.a, f.b, f.status, ua.username AS ua, ub.username AS ub FROM friends f ' +
-      'JOIN users ua ON ua.id = f.a JOIN users ub ON ub.id = f.b WHERE f.a = ? OR f.b = ?'
-    ).bind(user.id, user.id).all();
-    const friends = rel.results.map((r) => ({
-      id: r.a === user.id ? r.b : r.a, username: r.a === user.id ? r.ub : r.ua,
-      status: r.status === 'ok' ? 'ok' : (r.a === user.id ? 'sent' : 'received')
-    }));
+    // Tutti gli altri account (amici di tutti): status sempre 'ok', per le app di prima
+    const friends = (await env.DB.prepare('SELECT id, username FROM users WHERE id <> ? AND disabled = 0 ORDER BY username COLLATE NOCASE LIMIT 500')
+      .bind(user.id).all()).results.map((r) => ({ id: r.id, username: r.username, status: 'ok' }));
     const looks = await looksFor(env, new URL(request.url).origin, servers.map((s) => s.sid));
     for (const s of servers) s.look = looks.get(s.sid) || { icon: '', image: '' };
     return json({ me: { id: user.id, username: user.username }, servers, friends });
@@ -2096,9 +2312,8 @@ async function userServerRoutes(request, env, path, method, user) {
       'LEFT JOIN server_creds c ON c.sid = s.sid AND c.owner_id = s.user_id WHERE s.user_id = ?').bind(user.id).all();
     const shared = await env.DB.prepare(
       'SELECT s.user_id, u.username, s.sid, s.name, k.shared AS keys, c.last_seen FROM servers s JOIN catalogs k ON k.sid = s.sid ' +
-      "JOIN friends f ON f.status = 'ok' AND ((f.a = ? AND f.b = s.user_id) OR (f.b = ? AND f.a = s.user_id)) " +
       'JOIN users u ON u.id = s.user_id LEFT JOIN server_creds c ON c.sid = s.sid AND c.owner_id = s.user_id ' +
-      'WHERE s.friends = 1 AND u.disabled = 0').bind(user.id, user.id).all();
+      'WHERE s.friends = 1 AND u.disabled = 0 AND s.user_id <> ?').bind(user.id).all();
     const list = [
       ...own.results.map((s) => ({ ...s, role: 'owner', owner: { id: user.id, username: user.username } })),
       ...shared.results.map((s) => ({ ...s, role: 'friend', owner: { id: s.user_id, username: s.username } }))
@@ -2160,7 +2375,7 @@ async function userServerRoutes(request, env, path, method, user) {
       if (!mine) fail(404, 'Server non trovato tra i tuoi');
       role = 'owner';
     } else {
-      if (!Number.isInteger(ownerId) || !await areFriends(env, user.id, ownerId)) fail(403, 'Non siete amici');
+      if (!Number.isInteger(ownerId) || !await areFriends(env, user.id, ownerId)) fail(403, 'Account non trovato');
       const sh = await env.DB.prepare('SELECT 1 FROM servers WHERE user_id = ? AND sid = ? AND friends = 1').bind(ownerId, sid).first();
       if (!sh) fail(404, 'Questo server non condivide');
       role = 'friend';
@@ -4204,9 +4419,10 @@ async function notifySafe(env, uid, kind, title, text, from) {
   try { await notify(env, uid, kind, title, text, from); } catch (e) { /* niente */ }
 }
 
+// Gli altri account attivi: dal 15/12/2026 tutti sono amici di tutti
 async function friendIds(env, uid) {
-  return (await env.DB.prepare("SELECT CASE WHEN a = ? THEN b ELSE a END AS id FROM friends WHERE status = 'ok' AND (a = ? OR b = ?)")
-    .bind(uid, uid, uid).all()).results.map((r) => r.id);
+  return (await env.DB.prepare('SELECT id FROM users WHERE id <> ? AND disabled = 0 LIMIT 500')
+    .bind(uid).all()).results.map((r) => r.id);
 }
 
 function noticeJson(r) {
@@ -4398,7 +4614,7 @@ async function noticeAccountRoutes(request, env, url, path, method, user) {
     const ids = [await notify(env, user.id, kind, title, text, user.id)];
     if (b.friends && kind === 'titles') {
       const ftitle = cleanText(b.friends_title, 80) || title;
-      for (const fid of (await friendIds(env, user.id)).slice(0, 30)) {
+      for (const fid of (await friendIds(env, user.id)).slice(0, 200)) {
         ids.push(await notify(env, fid, 'friends_titles', ftitle, cleanText(b.friends_body, 240) || text, user.id));
       }
     }
@@ -4758,6 +4974,8 @@ async function route(request, env) {
   if (pr) return pr;
   const wl = await statsRoutes(request, env, url, path, method, user);
   if (wl) return wl;
+  const so = await socialRoutes(request, env, url, path, method, user);
+  if (so) return so;
 
   // ---- Impostazioni: {chiave: {v, t}}; vince il valore con t piu' recente
   if (path === '/settings' && method === 'GET') {
@@ -4795,62 +5013,31 @@ async function route(request, env) {
   const lr = await listRoutes(request, env, url, path, method, user);
   if (lr) return lr;
 
-  // ---- Amici: amicizie tra account, la rubrica dei server, i biglietti d'ingresso.
-  // Un'amicizia nasce come richiesta (a -> b, 'pending') e diventa 'ok' quando b accetta.
-  // Ogni server che condivide pubblica qui il suo indirizzo e l'impronta del suo
-  // certificato: gli amici li leggono da qui (niente indirizzi da dettare, niente
-  // fiducia «al primo collegamento»). Per entrare dal server di un amico si chiede
-  // qui un biglietto: vale 5 minuti e una volta sola, e quel server lo fa controllare qui.
+  // ---- Amici: dal 15/12/2026 tutti gli account sono amici di tutti (li crea solo
+  // l'amministratore). Qui la rubrica: ogni account con i server che condivide e cosa
+  // sta guardando (se lo mostra). Ogni server che condivide pubblica qui il suo
+  // indirizzo e l'impronta del suo certificato: gli altri li leggono da qui. Per entrare
+  // dal server di un altro si chiede qui un biglietto: vale 5 minuti e una volta sola.
   if (path === '/friends' && method === 'GET') {
     await ensureServerCols(env);
-    const rows = await env.DB.prepare(
-      'SELECT f.a, f.b, f.status, f.t, ua.username AS ua, ub.username AS ub FROM friends f ' +
-      'JOIN users ua ON ua.id = f.a JOIN users ub ON ub.id = f.b WHERE f.a = ? OR f.b = ?'
-    ).bind(user.id, user.id).all();
-    // I server condivisi da tutti gli amici in una query sola (una per amico
-    // superava il limite di query per richiesta di D1 con ~45 amici)
+    const rows = await env.DB.prepare('SELECT id, username, created FROM users WHERE id <> ? AND disabled = 0 ' +
+      'ORDER BY username COLLATE NOCASE LIMIT 500').bind(user.id).all();
+    // I server condivisi da tutti in una query sola (una per account superava il
+    // limite di query per richiesta di D1)
     const shared = await env.DB.prepare(
-      "SELECT s.user_id, s.sid, s.name, s.url, s.pin, s.t FROM servers s JOIN friends f ON f.status = 'ok' AND " +
-      "((f.a = ? AND f.b = s.user_id) OR (f.b = ? AND f.a = s.user_id)) WHERE s.friends = 1 AND s.url <> ''"
-    ).bind(user.id, user.id).all();
+      "SELECT s.user_id, s.sid, s.name, s.url, s.pin, s.t FROM servers s WHERE s.friends = 1 AND s.url <> '' AND s.user_id <> ?"
+    ).bind(user.id).all();
     const byUser = new Map();
     for (const s of shared.results) {
       const { user_id: uid, ...srv } = s;
       if (!byUser.has(uid)) byUser.set(uid, []);
       byUser.get(uid).push(srv);
     }
-    const out = [];
-    for (const r of rows.results) {
-      const other = r.a === user.id ? r.b : r.a;
-      const item = {
-        id: other, username: r.a === user.id ? r.ub : r.ua, t: r.t,
-        status: r.status === 'ok' ? 'ok' : (r.a === user.id ? 'sent' : 'received'), servers: []
-      };
-      if (item.status === 'ok') item.servers = byUser.get(other) || [];
-      out.push(item);
-    }
-    // Cosa stanno guardando adesso (su qualsiasi server: il loro o quello di un amico),
-    // se non l'hanno spento. Di un server si dice il nome, non l'indirizzo.
-    await ensureActivity(env);
-    await ensureCreds(env);
-    const acts = await env.DB.prepare(
-      "SELECT a.user_id, a.data, COALESCE(sv.name, sc.name, '') AS sname FROM activity a JOIN users u ON u.id = a.user_id " +
-      "JOIN friends f ON f.status = 'ok' AND ((f.a = ? AND f.b = a.user_id) OR (f.b = ? AND f.a = a.user_id)) " +
-      'LEFT JOIN server_creds sc ON sc.sid = a.sid LEFT JOIN servers sv ON sv.sid = a.sid AND sv.user_id = sc.owner_id ' +
-      'WHERE u.share_activity = 1 AND a.t > ?'
-    ).bind(user.id, user.id, now() - ACTIVITY_SECONDS).all();
-    const watching = new Map();
-    for (const a of acts.results) {
-      let list = [];
-      try { list = JSON.parse(a.data); } catch (e) { list = []; }
-      for (const w of list) {
-        if (!watching.has(a.user_id)) watching.set(a.user_id, []);
-        watching.get(a.user_id).push({ ...w, server: a.sname || '' });
-      }
-    }
-    for (const f of out) if (f.status === 'ok') f.now = watching.get(f.id) || [];
+    const out = rows.results.map((r) => ({ id: r.id, username: r.username, t: r.created, status: 'ok', servers: byUser.get(r.id) || [] }));
+    const watching = await watchingNow(env, user.id);
+    for (const f of out) f.now = watching.get(f.id) || [];
     // I propri server accesi: da ogni PC dell'account si arriva agli altri (anche
-    // quelli che non condividono con gli amici). lan = indirizzo nella rete di casa.
+    // quelli che non condividono). lan = indirizzo nella rete di casa.
     const mine = await env.DB.prepare("SELECT sid, name, url, lan, pin, t FROM servers WHERE user_id = ? AND url <> ''").bind(user.id).all();
     // L'aspetto dei server (anche di quelli spenti o di questo PC: lo chiede il server di casa)
     await ensureCreds(env);
@@ -4865,42 +5052,10 @@ async function route(request, env) {
     for (const r of own.results) if (looks.has(r.sid)) ownLooks[r.sid] = looks.get(r.sid);
     return json({ friends: out, me: user.id, mine: mine.results, looks: ownLooks });
   }
-  if (path === '/friends' && method === 'POST') {
-    const b = await body(request);
-    const name = cleanName(b.username);
-    const other = await env.DB.prepare('SELECT id, username FROM users WHERE username = ?').bind(name).first();
-    if (!other) fail(404, 'Non esiste un account con questo nome');
-    if (other.id === user.id) fail(400, 'Questo sei tu');
-    const back = await env.DB.prepare('SELECT status FROM friends WHERE a = ? AND b = ?').bind(other.id, user.id).first();
-    if (back) {                         // lui l'aveva gia' chiesto a te: siete amici
-      await env.DB.prepare("UPDATE friends SET status = 'ok', t = ? WHERE a = ? AND b = ?").bind(now(), other.id, user.id).run();
-      await notifySafe(env, other.id, 'friends', 'Nuovo amico', user.username + ' ha accettato la tua richiesta di amicizia.', user.id);
-      return json({ ok: true, status: 'ok', username: other.username });
-    }
-    const n = await env.DB.prepare("SELECT COUNT(*) n FROM friends WHERE a = ? AND status = 'pending'").bind(user.id).first('n');
-    if (n >= 20) fail(429, 'Troppe richieste in attesa');
-    const added = await env.DB.prepare('INSERT OR IGNORE INTO friends(a, b, status, t) VALUES(?,?,?,?)')
-      .bind(user.id, other.id, 'pending', now()).run();
-    if (added.meta.changes) {
-      await notifySafe(env, other.id, 'friends', 'Richiesta di amicizia', user.username + ' vuole essere tuo amico su BunkerPlex. Rispondi dalla campanella o da «Cosa guardi oggi?».', user.id);
-    }
-    return json({ ok: true, status: 'sent', username: other.username });
-  }
-  const fm = /^\/friends\/(\d+)(\/accept)?$/.exec(path);
-  if (fm) {
-    const other = Number(fm[1]);
-    if (fm[2] && method === 'POST') {
-      const r = await env.DB.prepare("UPDATE friends SET status = 'ok', t = ? WHERE a = ? AND b = ? AND status = 'pending'")
-        .bind(now(), other, user.id).run();
-      if (!r.meta.changes) fail(404, 'Richiesta non trovata');
-      await notifySafe(env, other, 'friends', 'Nuovo amico', user.username + ' ha accettato la tua richiesta di amicizia.', user.id);
-      return json({ ok: true });
-    }
-    if (!fm[2] && method === 'DELETE') {   // rifiuta, annulla o togli l'amicizia
-      await env.DB.prepare('DELETE FROM friends WHERE (a = ? AND b = ?) OR (a = ? AND b = ?)')
-        .bind(user.id, other, other, user.id).run();
-      return json({ ok: true });
-    }
+  // Le richieste d'amicizia non esistono più: le app di prima ricevono un messaggio chiaro
+  if ((path === '/friends' && method === 'POST') || /^\/friends\/\d+(\/accept)?$/.test(path)) {
+    if (method === 'DELETE') return json({ ok: true });
+    fail(410, 'Non serve più l\'amicizia: su BunkerPlex sono già tutti tuoi amici');
   }
   // Tailscale dentro BunkerPlex: una chiave monouso (10 minuti) per far entrare il
   // dispositivo che la chiede (un PC, o l'app su telefono/TV fuori casa) nella rete
@@ -5018,10 +5173,8 @@ async function route(request, env) {
   if (path === '/tickets' && method === 'POST') {
     const b = await body(request);
     const to = Number(b.to);
-    // Verso un altro server del proprio account non serve l'amicizia
-    const ok = to === user.id || await env.DB.prepare("SELECT 1 FROM friends WHERE status = 'ok' AND ((a = ? AND b = ?) OR (a = ? AND b = ?))")
-      .bind(user.id, to, to, user.id).first();
-    if (!ok) fail(403, 'Non siete amici');
+    const ok = to === user.id || await areFriends(env, user.id, to);
+    if (!ok) fail(403, 'Account non trovato');
     await ensureServerCols(env);
     const server = await env.DB.prepare('SELECT 1 FROM servers WHERE user_id = ? AND sid = ? AND (friends = 1 OR user_id = ?)')
       .bind(to, String(b.sid || ''), user.id).first();
@@ -5040,9 +5193,8 @@ async function route(request, env) {
     const t = await env.DB.prepare('SELECT * FROM tickets WHERE hash = ?').bind(th).first();
     if (!t || t.exp < now() || t.to_user !== user.id || t.sid !== String(b.sid || '')) fail(403, 'Biglietto non valido');
     await env.DB.prepare('DELETE FROM tickets WHERE hash = ?').bind(th).run();
-    const ok = t.from_user === user.id || await env.DB.prepare("SELECT 1 FROM friends WHERE status = 'ok' AND ((a = ? AND b = ?) OR (a = ? AND b = ?))")
-      .bind(t.from_user, user.id, user.id, t.from_user).first();
-    if (!ok) fail(403, 'Non siete amici');
+    const ok = t.from_user === user.id || await areFriends(env, t.from_user, user.id);
+    if (!ok) fail(403, 'Account non trovato');
     const from = await env.DB.prepare('SELECT id, username FROM users WHERE id = ?').bind(t.from_user).first();
     return json({ from });
   }
@@ -5093,11 +5245,10 @@ async function route(request, env) {
       await ensureServerCols(env);
       await ensureDevices(env);
       const one = (sql) => env.DB.prepare(sql).first('n');
-      const [users, admins, disabled, temp, sessions, active, friends, pending, servers, devices] = await Promise.all([
+      const [users, admins, disabled, temp, sessions, active, servers, devices] = await Promise.all([
         one('SELECT COUNT(*) n FROM users'), one('SELECT COUNT(*) n FROM users WHERE admin = 1'),
         one('SELECT COUNT(*) n FROM users WHERE disabled = 1'), one('SELECT COUNT(*) n FROM users WHERE must_change = 1'),
         one('SELECT COUNT(*) n FROM sessions'), env.DB.prepare('SELECT COUNT(*) n FROM sessions WHERE last_seen > ?').bind(now() - 7 * 86400).first('n'),
-        one("SELECT COUNT(*) n FROM friends WHERE status = 'ok'"), one("SELECT COUNT(*) n FROM friends WHERE status = 'pending'"),
         one('SELECT COUNT(*) n FROM servers'), one('SELECT COUNT(*) n FROM ts_devices')
       ]);
       const srv = (await env.DB.prepare(
@@ -5106,12 +5257,9 @@ async function route(request, env) {
       const dev = (await env.DB.prepare(
         'SELECT d.host, d.label, d.kind, d.t, d.user_id, u.username FROM ts_devices d LEFT JOIN users u ON u.id = d.user_id ' +
         'ORDER BY d.t DESC LIMIT 200').all()).results;
-      const fr = (await env.DB.prepare(
-        'SELECT f.a, f.b, f.status, f.t, ua.username AS ua, ub.username AS ub FROM friends f ' +
-        'JOIN users ua ON ua.id = f.a JOIN users ub ON ub.id = f.b ORDER BY f.t DESC LIMIT 200').all()).results;
       return json({
-        counts: { users, admins, base: users - admins, disabled, temp, sessions, active, friends, pending, servers, devices },
-        servers: srv.map((r) => ({ ...r, friends: !!r.friends })), devices: dev, friendships: fr,
+        counts: { users, admins, base: users - admins, disabled, temp, sessions, active, servers, devices },
+        servers: srv.map((r) => ({ ...r, friends: !!r.friends })), devices: dev,
         services: { google: googleOn(env), tailscale: !!(env.TS_OAUTH_ID && env.TS_OAUTH_SECRET) }
       });
     }
