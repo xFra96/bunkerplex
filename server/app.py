@@ -9408,8 +9408,9 @@ def subs_online_search(item_id: int, langs: str = ""):
     out, errors, sources = [], [], []
     quota = {}
     with concurrent.futures.ThreadPoolExecutor(len(jobs) + 1) as ex:
-        qf = ex.submit(subs_quota_all)
-        for j, fut in [(j, ex.submit(j, r, show, want)) for j in jobs]:
+        # Ogni ricerca col contesto di chi chiede (CURRENT): l'account OpenSubtitles e' suo
+        qf = ex.submit(contextvars.copy_context().run, subs_quota_all)
+        for j, fut in [(j, ex.submit(contextvars.copy_context().run, j, r, show, want)) for j in jobs]:
             src = "subdl" if j is subdl_search else "opensubtitles"
             st = {"src": src, "name": SUBS_NAMES[src], "ok": True, "error": "", "count": 0}
             try:
