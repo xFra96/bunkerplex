@@ -838,8 +838,23 @@ function socialBadges(c) {
   return b.map(([id, name, desc, got]) => ({ id, name, desc, got: !!got }));
 }
 
+// Chi e' online adesso: ogni app aperta con l'account bussa qui ogni minuto (e insieme
+// chiede quanti sono online). Conta chi ha bussato negli ultimi 3 minuti o sta guardando;
+// chi nasconde cosa guarda non compare.
+const ONLINE_WINDOW = 180;
+async function socialOnline(env, me) {
+  await env.DB.prepare('CREATE TABLE IF NOT EXISTS presence(user_id INTEGER PRIMARY KEY, t REAL NOT NULL)').run();
+  await env.DB.prepare('INSERT INTO presence(user_id, t) VALUES(?, ?) ON CONFLICT(user_id) DO UPDATE SET t = excluded.t').bind(me, now()).run();
+  const rows = (await env.DB.prepare('SELECT p.user_id FROM presence p JOIN users u ON u.id = p.user_id ' +
+    'WHERE p.t > ? AND u.disabled = 0 AND u.share_activity = 1 AND u.id != ?').bind(now() - ONLINE_WINDOW, me).all()).results;
+  const ids = new Set(rows.map((r) => r.user_id));
+  for (const id of (await watchingNow(env, me)).keys()) if (id !== me) ids.add(id);
+  return [...ids].sort((a, b) => a - b);
+}
+
 async function socialRoutes(request, env, url, path, method, user) {
   if (!path.startsWith('/social/')) return null;
+  if (path === '/social/online' && method === 'GET') return json({ online: await socialOnline(env, user.id) });
   await ensureSocial(env);
   await ensureServerCols(env);
   const origin = new URL(request.url).origin;
