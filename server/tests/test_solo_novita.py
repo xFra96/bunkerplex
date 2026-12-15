@@ -81,6 +81,16 @@ class SoloNovita(unittest.TestCase):
         self.assertIn("Film Nuovo", txt)
         self.assertIn("nuovo episodio", txt)
         self.assertNotIn("2 nuovi episodi", txt)
+        # Toccandoli si apre la scheda giusta, su questo server
+        con = app.db(raw=True)
+        film = con.execute("SELECT id FROM items WHERE kind='movie' AND title LIKE 'Film Nuovo%'").fetchone()["id"]
+        show = con.execute("SELECT id FROM shows").fetchone()["id"]
+        con.close()
+        links = {b["title"]: b.get("link") for b in self.sent}
+        self.assertRegex(links["Nuovo film"], rf"^@[0-9a-f]{{8}}/#/item/{film}$")
+        eps = [v for k, v in links.items() if "episodio" in k]
+        self.assertEqual(len(eps), 1)
+        self.assertRegex(eps[0], rf"^@[0-9a-f]{{8}}/#/show/{show}\?season=1$")
 
     def test_scheda_gia_vista_con_altro_nome(self):
         con = app.db(raw=True)

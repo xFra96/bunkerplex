@@ -5896,29 +5896,39 @@ def _episodes_text(rows):
     return f"Stagioni {seasons[0]}–{seasons[-1]}"
 
 
+def notice_link(route):
+    """Dove porta l'avviso toccato: una pagina di questo server (es. #/item/12), che
+    l'app apre anche da fuori, collegandosi prima a questo server (noticeGo in app.js)."""
+    return f"@{pc_id()}/{route}"
+
+
 def new_titles_notices(rows):
     """Gli avvisi per i titoli appena arrivati: un avviso per i film, uno per ogni
-    serie (al massimo tre, le altre insieme)."""
+    serie (al massimo tre, le altre insieme). Ognuno con la pagina che apre:
+    la scheda del film o della serie, la Home se sono tanti."""
     out = []
     movies = [r for r in rows if r["kind"] == "movie"]
     if movies:
         names = [r["title"] + (f" ({r['year']})" if r["year"] else "") for r in movies]
         if len(movies) == 1:
-            out.append(("Nuovo film", names[0]))
+            out.append(("Nuovo film", names[0], f"#/item/{movies[0]['id']}"))
         else:
-            out.append((f"{len(movies)} nuovi film", _names(names)))
+            out.append((f"{len(movies)} nuovi film", _names(names), "#/home"))
     shows = {}
     for r in rows:
         if r["kind"] == "episode" and r["show"]:
             shows.setdefault(r["show"], []).append(r)
     ordered = sorted(shows.items(), key=lambda kv: -len(kv[1]))
     for show, eps in ordered[:3]:
+        sid = eps[0]["show_id"] if "show_id" in eps[0].keys() else None
+        season = sorted({e["season"] for e in eps if e["season"] is not None})
+        route = (f"#/show/{sid}" + (f"?season={season[0]}" if len(season) == 1 else "")) if sid else "#/home"
         out.append((f"{show}: " + ("nuovo episodio" if len(eps) == 1 else f"{len(eps)} nuovi episodi"),
-                    _episodes_text(eps)))
+                    _episodes_text(eps), route))
     rest = ordered[3:]
     if rest:
         out.append((f"Episodi nuovi in altre {len(rest)} serie" if len(rest) > 1 else f"Episodi nuovi in {rest[0][0]}",
-                    _names([s for s, _ in rest])))
+                    _names([s for s, _ in rest]), "#/home"))
     return out[:NOTICE_SCAN_MAX]
 
 
@@ -5980,7 +5990,7 @@ def announce_new(ids, lib_before, gone_names):
         for part in chunks(ids, 400):
             rows += con.execute(
                 "SELECT i.id, i.kind, i.path, i.title, i.year, i.season, i.episode, i.library_id, i.tmdb_id, "
-                "s.title AS show, s.tmdb_id AS show_tmdb, s.folder AS show_key "
+                "i.show_id, s.title AS show, s.tmdb_id AS show_tmdb, s.folder AS show_key "
                 "FROM items i LEFT JOIN shows s ON s.id = i.show_id "
                 f"WHERE i.id IN ({','.join('?' * len(part))})", part).fetchall()
         old = already_seen(con, rows)
@@ -5999,8 +6009,8 @@ def announce_new(ids, lib_before, gone_names):
     where = pc_name()
     for uid, items in per_owner.items():
         friends = bool(friends_shared(uid) and share_on())
-        for title, text in new_titles_notices(items):
-            body = {"kind": "titles", "title": title, "body": f"{text} · su {where}"}
+        for title, text, route in new_titles_notices(items):
+            body = {"kind": "titles", "title": title, "body": f"{text} · su {where}", "link": notice_link(route)}
             if friends:
                 body.update(friends=True, friends_title=f"Novità su {where}", friends_body=f"{title}: {text}")
             queue_notice(uid, body)
@@ -6029,7 +6039,7 @@ def notice_update_available():
     how = ("si installa da sola appena nessuno sta guardando, e ti avviso quando ha finito." if auto_update()
            else "installala dalle impostazioni del server, aperte sul PC del server o in casa.")
     queue_notice(owner, {"kind": "update", "title": "Server BunkerPlex: aggiornamento disponibile",
-                         "body": f"Per «{pc_name()}» c'è {what}: {how}"})
+                         "body": f"Per «{pc_name()}» c'è {what}: {how}", "link": notice_link("#/settings/updates")})
 
 
 def sync_notices(uid, token):
@@ -6565,7 +6575,7 @@ def notice_updated():
         time.sleep(3)
     what = f"alla versione {ver} del server" if ver else "all'ultima versione del server"
     queue_notice(owner, {"kind": "update", "title": "Server BunkerPlex aggiornato",
-                         "body": f"«{pc_name()}» è passato {what}."})
+                         "body": f"«{pc_name()}» è passato {what}.", "link": notice_link("#/news")})
 
 
 def update_notice():
@@ -8147,7 +8157,7 @@ def _rel_mark(con, k):
 
 
 def releases_shows(con, owners, today, notify):
-    """Episodi usciti da poco, per serie ancora in corso. Risposta: [(uid, nome, titolo, testo)]."""
+    """Episodi usciti da poco, per serie ancora in corso. Risposta: [(uid, nome, titolo, testo, pagina)]."""
     out = []
     rows = con.execute(
         "SELECT s.id, s.title, s.tmdb_id, s.library_id FROM shows s WHERE s.tmdb_id IS NOT NULL "
@@ -8205,7 +8215,7 @@ def releases_shows(con, owners, today, notify):
         else:
             title = f"{name}: {len(fresh)} nuovi episodi usciti"
             text = f"Stagione {season}, episodi {fresh[0][0]}–{fresh[-1][0]}"
-        out.append((uid, name, title, text))
+        out.append((uid, name, title, text, f"#/show/{s['id']}?season={season}"))
     return out
 
 
@@ -8243,11 +8253,11 @@ def releases_sagas(con, owners, today, notify):
             if d and 0 <= (today - d).days <= RELEASES_WINDOW:
                 if _rel_mark(con, f"movie:{p['id']}:out") and notify:
                     out.append((uid, p["title"], f"Nuovo film della saga «{saga}»",
-                                f"«{p['title']}» è uscito {_rel_when(d, today)}"))
+                                f"«{p['title']}» è uscito {_rel_when(d, today)}", f"#/saga/{c['id']}"))
             elif old and p["id"] not in old and (not d or d > today):
                 if _rel_mark(con, f"movie:{p['id']}:new") and notify:
                     out.append((uid, p["title"], f"Nuovo film annunciato nella saga «{saga}»",
-                                f"«{p['title']}»" + (f", esce {_rel_when(d, today)}" if d else "")))
+                                f"«{p['title']}»" + (f", esce {_rel_when(d, today)}" if d else ""), f"#/saga/{c['id']}"))
     return out
 
 
@@ -8268,15 +8278,15 @@ def releases_check(notify=True):
         con.close()
     where = pc_name()
     per_owner = {}
-    for uid, name, title, text in found:
-        per_owner.setdefault(uid, []).append((name, title, text))
+    for uid, name, title, text, route in found:
+        per_owner.setdefault(uid, []).append((name, title, text, route))
     for uid, news in per_owner.items():
         if len(news) > RELEASES_MAX:
             rest = news[RELEASES_MAX - 1:]
-            news = news[:RELEASES_MAX - 1] + [("", f"Altre {len(rest)} uscite nuove", _names([n for n, _, _ in rest]))]
-        for _, title, text in news:
+            news = news[:RELEASES_MAX - 1] + [("", f"Altre {len(rest)} uscite nuove", _names([n for n, _, _, _ in rest]), "#/home")]
+        for _, title, text, route in news:
             queue_notice(uid, {"kind": "releases", "title": title,
-                               "body": f"{text} · non ancora su {where}"})
+                               "body": f"{text} · non ancora su {where}", "link": notice_link(route)})
     return len(found)
 
 

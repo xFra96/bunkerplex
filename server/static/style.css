@@ -2393,6 +2393,7 @@ html.tv .settings .stitle { font-size: 2.2rem; }
 .sonow:focus { background: var(--ink); color: var(--bg); outline: none; }
 .sonow small, .sonowone small { color: var(--ink3); }
 .soev { display: flex; gap: 1rem; padding: .9rem; border-radius: var(--rb); background: var(--surface); }
+.soev.sofocus { box-shadow: 0 0 0 2px var(--accent, #2fe39a); }  /* la visione aperta da un avviso */
 .soart { flex: none; width: 4.6rem; aspect-ratio: 2 / 3; border-radius: .5rem; overflow: hidden; padding: 0;
   background: hsl(var(--h, 150) 30% 22%); display: flex; align-items: center; justify-content: center; }
 .soart img { width: 100%; height: 100%; object-fit: cover; display: block; }
