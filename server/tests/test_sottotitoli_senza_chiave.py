@@ -147,6 +147,26 @@ class ChiaviComuni(unittest.TestCase):
             self.assertNotIn("subdl", [x["src"] for x in res["results"]])
             self.assertIn("finiti", [x for x in res["sources"] if x["src"] == "subdl"][0]["error"])
 
+    def test_ricerca_vede_l_account_di_chi_chiede(self):
+        app.config["subdl_shared"] = "abcDEF123456"
+        visto = []
+
+        def cerca(*_):
+            visto.append(app.CURRENT.get())
+            return []
+        con = mock.MagicMock()
+        tok = app.CURRENT.set({"id": 42})
+        try:
+            with mock.patch.object(app, "db", return_value=con), \
+                    mock.patch.object(app, "get_item", return_value=dict(EP, show_id=1)), \
+                    mock.patch.object(app, "get_show", return_value=SHOW), \
+                    mock.patch.object(app, "subdl_search", cerca), \
+                    mock.patch.object(app, "subs_quota_all", lambda *_: {}):
+                app.subs_online_search(5, "it")
+        finally:
+            app.CURRENT.reset(tok)
+        self.assertEqual(visto, [{"id": 42}])
+
     def test_conto_subdl(self):
         app.config["subdl_shared"] = "abcDEF123456"
         me = {"apiAccount": {"downloads": {"today": 3, "limit": 50, "remaining": 47}}}
