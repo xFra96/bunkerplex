@@ -44,3 +44,15 @@ jobs:
         run: |
           if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$TMDB_KEY" ]; then echo "Niente chiave TMDB comune"; exit 0; fi
           printf '%s' "$TMDB_KEY" | npx --yes wrangler@4 secret put TMDB_KEY
+      # Chiavi comuni dei sottotitoli da internet (stessa strada di quella TMDB): dai
+      # segreti SUBDL_KEY e OPENSUBTITLES_KEY, se ci sono. Nessun utente deve crearsene una.
+      - name: Chiavi comuni sottotitoli
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          SUBDL_KEY: ${{ secrets.SUBDL_KEY }}
+          OPENSUBTITLES_KEY: ${{ secrets.OPENSUBTITLES_KEY }}
+        working-directory: cloud
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then exit 0; fi
+          if [ -n "$SUBDL_KEY" ]; then printf '%s' "$SUBDL_KEY" | npx --yes wrangler@4 secret put SUBDL_KEY; else echo "Niente chiave Subdl comune"; fi
+          if [ -n "$OPENSUBTITLES_KEY" ]; then printf '%s' "$OPENSUBTITLES_KEY" | npx --yes wrangler@4 secret put OPENSUBTITLES_KEY; else echo "Niente chiave OpenSubtitles comune"; fi

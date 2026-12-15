@@ -1351,8 +1351,12 @@ async function serverRoutes(request, env, path, method) {
 
   // Chiave TMDB comune (segreto TMDB_KEY): locandine e schede subito, senza che chi
   // installa un server debba crearsi un account su themoviedb.org. Solo ai server collegati.
+  // Con lei anche le chiavi comuni dei sottotitoli da internet (segreti SUBDL_KEY e
+  // OPENSUBTITLES_KEY): nessuno deve crearsi un account per scaricarli.
   if (path === '/server/tmdb' && method === 'GET') {
-    return json({ key: /^[0-9a-f]{32}$/.test(String(env.TMDB_KEY || '')) ? String(env.TMDB_KEY) : '' });
+    const k = (v) => (/^[A-Za-z0-9_-]{8,128}$/.test(String(v || '')) ? String(v) : '');
+    return json({ key: /^[0-9a-f]{32}$/.test(String(env.TMDB_KEY || '')) ? String(env.TMDB_KEY) : '',
+      subdl: k(env.SUBDL_KEY), opensubtitles: k(env.OPENSUBTITLES_KEY) });
   }
 
   // Presenza e indirizzi, ogni pochi minuti. url = indirizzo da fuori casa (vuoto se

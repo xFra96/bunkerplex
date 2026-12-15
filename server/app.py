@@ -39,6 +39,7 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 import zipfile
 from pathlib import Path
 
@@ -183,6 +184,7 @@ def tmdb_shared_refresh():
     key = str(res.get("key") or "")
     if not re.fullmatch(r"[0-9a-f]{32}", key):
         key = ""
+    subs_shared_store(res)
     with config_lock:
         if (config.get("tmdb_shared") or "") == key:
             return
@@ -193,6 +195,25 @@ def tmdb_shared_refresh():
         save_config()
     if key:
         scan_async()          # i titoli senza scheda la prendono adesso
+
+
+def subs_shared_store(res):
+    """Chiavi comuni dei sottotitoli da internet (Subdl e OpenSubtitles), arrivate con
+    quella TMDB: nessuno deve crearsi un account per scaricare i sottotitoli."""
+    changed = False
+    with config_lock:
+        for name, conf_key in (("subdl", "subdl_shared"), ("opensubtitles", "os_shared")):
+            v = str(res.get(name) or "").strip()
+            if not re.fullmatch(r"[A-Za-z0-9_\-]{8,128}", v):
+                v = ""
+            if (config.get(conf_key) or "") != v:
+                changed = True
+                if v:
+                    config[conf_key] = v
+                else:
+                    config.pop(conf_key, None)
+        if changed:
+            save_config()
 
 
 def tmdb_shared_loop():
@@ -2855,8 +2876,8 @@ def play_info(con, r):
             "duration": r["duration"] or 0, "subs": subs,
             # Bitrate del file (kbit/s): online, se la linea regge, si guarda l'originale
             "kbps": int((r["size"] or 0) * 8 / 1000 / r["duration"]) if r["duration"] else 0, "orig_ok": True,
-            # Si possono cercare sottotitoli su internet (chiave OpenSubtitles impostata)
-            "subs_online": bool(os_conf()["key"]),
+            # Si possono cercare sottotitoli su internet (chiavi comuni o propria)
+            "subs_online": subs_available(),
             "next": nxt["id"] if nxt else 0,
             # Cosa mostrare nel conto alla rovescia di fine episodio
             "next_label": (f"S{nxt['season']} · E{nxt['episode']}  {nxt['title'] or ''}".strip()
@@ -6931,7 +6952,9 @@ def info():
             "last_scan": state["last_scan"],
             "tmdb": bool(key), "tmdb_hint": ("…" + key[-4:]) if key and not tmdb_shared_only() else "",
             "tmdb_shared": tmdb_shared_only(),
-            "subs_online": bool(os_conf()["key"]), "subs_user": os_conf()["user"],
+            "subs_online": subs_available(), "subs_own": bool(os_own_conf()["key"]),
+            "subs_shared": bool(subdl_key() or config.get("os_shared")),
+            "subs_user": os_conf()["user"],
             "libraries": len(get_libraries()), "apk": APK_PATH.is_file(),
             "apk_version": apk_code, "apk_version_name": apk_name,
             # Aggiornamento del server: solo per il padrone (vedi sees_updates)
@@ -9017,11 +9040,13 @@ def esubs_file(item_id: int, n: int, offset: float = 0):
 
 
 # --------------------------------------------------------------------------
-# Sottotitoli da internet (OpenSubtitles.com)
+# Sottotitoli da internet (Subdl + OpenSubtitles)
 # --------------------------------------------------------------------------
-# Serve una chiave API gratuita (opensubtitles.com -> Profilo -> API consumers).
-# Nome utente e password dell'account sono facoltativi ma alzano il limite di
-# download giornaliero. Il sottotitolo scelto finisce in data/subs/<id>/<lingua>.srt
+# Nessuno deve crearsi una chiave: il servizio account passa a ogni server le
+# chiavi comuni (segreti SUBDL_KEY e OPENSUBTITLES_KEY del Worker, insieme a
+# quella TMDB). Subdl (piano gratuito): 2000 ricerche e 50 download al giorno in
+# tutto, con la chiave; OpenSubtitles senza account: 5 download al giorno per casa.
+# Chi vuole puo' ancora mettere un proprio account OpenSubtitles (piu' download). Il sottotitolo scelto finisce in data/subs/<id>/<lingua>.srt
 # e da li' lo vedono tutti i dispositivi (e gli amici).
 
 OS_API = "https://api.opensubtitles.com/api/v1"
@@ -9030,23 +9055,48 @@ OS_LANGS = ["it", "en", "es", "fr", "de"]
 os_sessions = {}                   # nome utente OpenSubtitles -> {token, base, at}
 os_lock = threading.Lock()
 
+SUBDL_API = "https://api.subdl.com/api/v1/subtitles"
+SUBDL_DL = "https://dl.subdl.com"
+FORCED_RE = re.compile(r"forced|forzat|foreign.?parts", re.I)
+# I risultati di Subdl non hanno un numero: se ne fa uno (le app mandano file_id come
+# numero) e si ricorda a cosa corrisponde, fino al download.
+SUBDL_BASE_ID = 9_000_000_000_000
+subs_refs = {}                     # file_id -> {"src", "url", "forced", "at"} (anche OpenSubtitles)
+subs_refs_lock = threading.Lock()
+
 
 class SubsError(Exception):
     pass
 
 
-def os_conf():
-    """Chiave e account OpenSubtitles: dell'account che fa la richiesta, se ne ha una."""
+def os_own_conf():
+    """Chiave e account OpenSubtitles propri: dell'account che fa la richiesta o del PC."""
     u = CURRENT.get()
     c = (user_setting(u["id"], "opensubtitles") if u else None) or config.get("opensubtitles") or {}
     return {"key": (c.get("key") or os.environ.get("OPENSUBTITLES_API_KEY", "")).strip(),
             "user": (c.get("user") or "").strip(), "password": c.get("password") or ""}
 
 
+def os_conf():
+    """La chiave propria se c'e', se no quella comune del servizio (download senza account)."""
+    c = os_own_conf()
+    if not c["key"]:          # anche un account senza chiave propria va bene con quella comune
+        c["key"] = (config.get("os_shared") or "").strip()
+    return c
+
+
+def subdl_key():
+    return (os.environ.get("SUBDL_API_KEY", "") or config.get("subdl_shared") or "").strip()
+
+
+def subs_available():
+    return bool(subdl_key() or os_conf()["key"])
+
+
 def os_call(method, path, params=None, body=None, conf=None, token="", base=""):
     conf = conf or os_conf()
     if not conf["key"]:
-        raise SubsError("Manca la chiave di OpenSubtitles: inseriscila in Impostazioni")
+        raise SubsError("OpenSubtitles non e' disponibile in questo momento")
     url = (f"https://{base}/api/v1" if base else OS_API) + path
     if params:   # OpenSubtitles vuole i parametri in ordine alfabetico (se no reindirizza)
         url += "?" + urllib.parse.urlencode(sorted((k, str(v)) for k, v in params.items()))
@@ -9068,7 +9118,8 @@ def os_call(method, path, params=None, body=None, conf=None, token="", base=""):
         except Exception:
             msg = ""
         if ex.code in (401, 403):
-            msg = "chiave API o account non validi (controllali in Impostazioni)"
+            msg = ("chiave API o account non validi (controllali in Impostazioni)"
+                   if os_own_conf()["key"] else "servizio non disponibile in questo momento")
         if ex.code in (406, 429) and not msg:
             msg = "limite di download di oggi raggiunto"
         raise SubsError(f"OpenSubtitles: {msg or 'errore ' + str(ex.code)}")
@@ -9115,18 +9166,8 @@ def os_lang(code):
     return {"pt-pt": "pt", "pt-br": "pt", "ze": "zh", "zh-cn": "zh", "zh-tw": "zh"}.get(code, code)[:3]
 
 
-@app.get("/api/subs-online/{item_id}")
-def subs_online_search(item_id: int, langs: str = ""):
-    """Sottotitoli disponibili su OpenSubtitles per questo video, i piu' adatti prima."""
-    if item_id >= FRIEND_BASE:
-        return {"ok": False, "error": "Si scaricano solo per i video di questo PC: chiedilo all'amico"}
-    con = db()
-    try:
-        r = get_item(con, item_id)
-        show = get_show(con, r["show_id"]) if r["show_id"] else None
-    finally:
-        con.close()
-    want = [x for x in (langs or ",".join(OS_LANGS[:2])).lower().split(",") if x in OS_LANGS] or OS_LANGS[:2]
+def os_search(r, show, want):
+    """Sottotitoli su OpenSubtitles (prima quelli fatti per questo file, dall'impronta)."""
     params = {"languages": ",".join(sorted(want))}
     if r["kind"] == "episode":
         if show and show["tmdb_id"]:
@@ -9142,12 +9183,9 @@ def subs_online_search(item_id: int, langs: str = ""):
         if r["year"]:
             params["year"] = r["year"]
     mh = os_hash(r["path"])
-    try:
-        found = os_call("GET", "/subtitles", dict(params, moviehash=mh) if mh else params).get("data") or []
-        if not found and mh:
-            found = os_call("GET", "/subtitles", params).get("data") or []
-    except SubsError as ex:
-        return {"ok": False, "error": str(ex)}
+    found = os_call("GET", "/subtitles", dict(params, moviehash=mh) if mh else params).get("data") or []
+    if not found and mh:
+        found = os_call("GET", "/subtitles", params).get("data") or []
     out = []
     for s in found:
         a = s.get("attributes") or {}
@@ -9155,24 +9193,221 @@ def subs_online_search(item_id: int, langs: str = ""):
         if not files or not files[0].get("file_id"):
             continue
         lang = os_lang(a.get("language"))
+        forced = bool(a.get("foreign_parts_only")) or bool(FORCED_RE.search(a.get("release") or ""))
+        subs_remember(files[0]["file_id"], "opensubtitles", forced=forced)
         out.append({
-            "file_id": files[0]["file_id"], "lang": lang,
-            "language": LANGS.get(lang, lang.upper()),
+            "file_id": files[0]["file_id"], "lang": lang, "src": "opensubtitles", "forced": forced,
             "release": (a.get("release") or files[0].get("file_name") or "").strip()[:120],
             "downloads": a.get("download_count") or 0,
             "match": bool(a.get("moviehash_match")),
             "hi": bool(a.get("hearing_impaired")),
             "machine": bool(a.get("machine_translated") or a.get("ai_translated")),
             "trusted": bool(a.get("from_trusted"))})
+    return out
+
+
+def subs_remember(fid, src, url="", forced=False):
+    with subs_refs_lock:
+        if len(subs_refs) > 5000:            # si tengono solo le ricerche recenti
+            for k in sorted(subs_refs, key=lambda k: subs_refs[k]["at"])[:2500]:
+                subs_refs.pop(k, None)
+        subs_refs[fid] = {"src": src, "url": url, "forced": forced, "at": time.time()}
+
+
+def subs_norm(name):
+    """Nome di file/release ridotto all'osso, per capire se e' proprio questa versione."""
+    name = re.sub(r"\.(mkv|mp4|avi|m4v|ts|srt|sub|zip)$", "", (name or "").lower())
+    return re.sub(r"[^a-z0-9]+", "", name)
+
+
+def subdl_call(params):
+    key = subdl_key()
+    if not key:
+        raise SubsError("Subdl non e' disponibile in questo momento")
+    q = dict(params, api_key=key, subs_per_page=30)
+    req = urllib.request.Request(SUBDL_API + "?" + urllib.parse.urlencode(q),
+                                 headers={"User-Agent": OS_UA, "Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            res = json.load(resp)
+    except urllib.error.HTTPError as ex:
+        if ex.code == 429:
+            raise SubsError("Subdl: troppe ricerche oggi, riprova piu' tardi")
+        raise SubsError(f"Subdl: errore {ex.code}")
+    except Exception:
+        raise SubsError("Non riesco a contattare Subdl: controlla la connessione del PC")
+    if not isinstance(res, dict):
+        return []
+    if res.get("status") is False:
+        err = str(res.get("error") or "")
+        if "find" in err.lower() or "not found" in err.lower():
+            return []                      # «can't find movie or tv»: niente, non e' un errore
+        raise SubsError("Subdl: " + (err[:120] or "ricerca non riuscita"))
+    return res.get("subtitles") or []
+
+
+def subdl_search(r, show, want):
+    """Sottotitoli su Subdl, dall'id TMDB/IMDb (o dal titolo) e dalla puntata."""
+    base = {"languages": ",".join(l.upper() for l in want)}
+    ep = r["kind"] == "episode"
+    src = show if ep and show else r
+    if src["imdb_id"]:
+        base["imdb_id"] = src["imdb_id"]
+    elif src["tmdb_id"]:
+        base["tmdb_id"] = src["tmdb_id"]
+    else:
+        base["film_name"] = re.sub(r"""[<>{}\[\]'"`´’;\\/]""", " ",
+                                   (src["original_title"] or src["title"] or Path(r["path"]).stem)).strip()
+        if not ep and r["year"]:
+            base["year"] = r["year"]
+    if ep:
+        base.update(type="tv", season_number=r["season"] or 0, episode_number=r["episode"] or 0)
+    else:
+        base["type"] = "movie"
+    items = subdl_call(base)
+    mine = subs_norm(Path(r["path"]).name)
+    out = []
+    for it in items:
+        # Il link arriva con la chiave dentro: la si toglie, al download va nell'intestazione
+        url = str(it.get("url") or "").split("?")[0]
+        if not re.fullmatch(r"/subtitle/[\w\-]+\.zip", url):
+            continue
+        if ep:
+            # Pacchetti di stagione: si apre lo zip e si prende la puntata (subs_fetch_subdl)
+            if str(it.get("season") or r["season"] or 0) != str(r["season"] or 0):
+                continue
+            if not it.get("full_season") and str(it.get("episode") or "") not in ("", str(r["episode"])):
+                continue
+        lang = os_lang(str(it.get("language") or it.get("lang") or ""))[:2]
+        if lang not in want:
+            continue
+        releases = [x for x in (it.get("releases") or []) if isinstance(x, str)]
+        release = (it.get("release_name") or (releases[0] if releases else "") or it.get("name") or "")
+        fid = SUBDL_BASE_ID + (zlib.crc32(url.encode()) & 0xFFFFFFFF)
+        forced = bool(FORCED_RE.search(" ".join([str(release), str(it.get("name") or "")] + releases)))
+        subs_remember(fid, "subdl", url, forced)
+        out.append({
+            "file_id": fid, "lang": lang, "src": "subdl", "forced": forced,
+            "pack": bool(ep and it.get("full_season")),
+            "release": str(release).strip()[:120], "downloads": 0,
+            "match": bool(mine) and any(subs_norm(x) == mine for x in releases + [release]),
+            "hi": bool(it.get("hi")), "machine": bool(it.get("ai_translated")), "trusted": False})
+    return out
+
+
+@app.get("/api/subs-online/{item_id}")
+def subs_online_search(item_id: int, langs: str = ""):
+    """Sottotitoli disponibili su internet per questo video (Subdl e OpenSubtitles
+    insieme), i piu' adatti prima."""
+    if item_id >= FRIEND_BASE:
+        return {"ok": False, "error": "Si scaricano solo per i video di questo PC: chiedilo all'amico"}
+    con = db()
+    try:
+        r = get_item(con, item_id)
+        show = get_show(con, r["show_id"]) if r["show_id"] else None
+    finally:
+        con.close()
+    want = [x for x in (langs or ",".join(OS_LANGS[:2])).lower().split(",") if x in OS_LANGS] or OS_LANGS[:2]
+    jobs = []
+    if subdl_key():
+        jobs.append(subdl_search)
+    if os_conf()["key"]:
+        jobs.append(os_search)
+    if not jobs:
+        return {"ok": False, "error": "Sottotitoli da internet non disponibili in questo momento: riprova piu' tardi"}
+    out, errors = [], []
+    with concurrent.futures.ThreadPoolExecutor(len(jobs)) as ex:
+        for fut in [ex.submit(j, r, show, want) for j in jobs]:
+            try:
+                out += fut.result()
+            except SubsError as e:
+                errors.append(str(e))
+            except Exception as e:           # una fonte rotta non deve fermare l'altra
+                print("Sottotitoli da internet:", repr(e), flush=True)
+                errors.append("Ricerca non riuscita")
+    if not out and errors:
+        return {"ok": False, "error": errors[0]}
+    for x in out:
+        x["language"] = LANGS.get(x["lang"], x["lang"].upper()) + (" · forzati" if x["forced"] else "")
+        if x["forced"] and not FORCED_RE.search(x["release"]):
+            x["release"] = ("Forzati · " + x["release"])[:120]   # le app mostrano la release
+    # Lingua scelta (italiano prima), poi quelli fatti per questo file; i forzati (solo
+    # cartelli e parti in altra lingua) dopo i completi; Subdl prima di OpenSubtitles a
+    # parita' (senza account OpenSubtitles da' pochi download); i pacchetti di stagione dopo
     order = {l: i for i, l in enumerate(want)}
-    out.sort(key=lambda x: (order.get(x["lang"], 99), not x["match"], x["machine"], -x["downloads"]))
+    out.sort(key=lambda x: (order.get(x["lang"], 99), x["forced"], not x["match"], x["machine"],
+                            x.get("pack", False), x["src"] != "subdl", -x["downloads"]))
     out = out[:40]
     # Quelli gia' scaricati per questo video: segnati «in uso», per cambiarli con un altro
     used = online_meta(item_id)
     for x in out:
-        x["current"] = (used.get(x["lang"]) or {}).get("file_id") == x["file_id"]
+        slot = x["lang"] + (".forced" if x["forced"] else "")
+        x["current"] = (used.get(slot) or {}).get("file_id") == x["file_id"]
     return {"ok": True, "results": out, "langs": want,
-            "downloaded": sorted(used)}
+            "downloaded": sorted({k.split(".")[0] for k in used})}
+
+
+def subs_fetch_os(file_id):
+    """Testo del sottotitolo da OpenSubtitles (e quanti download restano oggi)."""
+    conf = os_conf()
+    token, base = os_login(conf)
+    try:
+        res = os_call("POST", "/download", body={"file_id": file_id}, conf=conf, token=token, base=base)
+    except SubsError:
+        if not token:
+            raise
+        token, base = os_login(conf, force=True)    # token scaduto: si rientra una volta
+        res = os_call("POST", "/download", body={"file_id": file_id}, conf=conf, token=token, base=base)
+    link = res.get("link")
+    if not link or not link.startswith("https://"):
+        raise SubsError("OpenSubtitles: " + (res.get("message") or "download non riuscito"))
+    try:
+        req = urllib.request.Request(link, headers={"User-Agent": OS_UA})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            raw = resp.read(5_000_000)
+    except Exception:
+        raise SubsError("Il file del sottotitolo non e' arrivato: riprova")
+    if raw[:2] == b"\x1f\x8b":
+        try:
+            raw = gzip.decompress(raw)
+        except Exception:
+            raise SubsError("Il file scaricato e' rovinato: riprova")
+    return raw, res.get("remaining")
+
+
+def subs_fetch_subdl(ref, episode=None):
+    """Testo del sottotitolo da Subdl: arriva in uno zip, si prende il .srt giusto."""
+    try:
+        # Senza chiave Subdl non da' piu' i file: si scarica con quella comune
+        req = urllib.request.Request(SUBDL_DL + ref["url"],
+                                     headers={"User-Agent": OS_UA, "x-api-key": subdl_key()})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            raw = resp.read(20_000_000)
+    except urllib.error.HTTPError as ex:
+        if ex.code in (402, 403, 429):
+            raise SubsError("Subdl: download di oggi finiti, prova uno di OpenSubtitles o riprova domani")
+        raise SubsError("Il file del sottotitolo non e' arrivato: riprova")
+    except Exception:
+        raise SubsError("Il file del sottotitolo non e' arrivato: riprova")
+    if raw[:4] != b"PK\x03\x04":
+        if b"-->" in raw[:4000]:
+            return raw                     # gia' un .srt
+        raise SubsError("Questo sottotitolo e' in un formato che non so aprire: scegline un altro")
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as z:
+            names = [n for n in z.namelist() if n.lower().endswith((".srt", ".vtt")) and not n.endswith("/")]
+            if not names:
+                raise SubsError("Nello zip non c'e' un sottotitolo che so leggere: scegline un altro")
+            if episode and len(names) > 1:
+                # Pacchetto di stagione: il file della puntata (S01E02, 1x02, E02, Ep 2)
+                pat = re.compile(rf"(?:(?<=\d)e|(?<=\d)x|(?<![a-z])ep?\.?\s?)0*{int(episode)}(?!\d)", re.I)
+                names = [n for n in names if pat.search(Path(n).name)]
+                if not names:
+                    raise SubsError("In questo pacchetto non trovo la puntata: scegline un altro")
+            names.sort(key=lambda n: -z.getinfo(n).file_size)
+            return z.read(names[0])[:5_000_000]
+    except zipfile.BadZipFile:
+        raise SubsError("Il file scaricato e' rovinato: riprova")
 
 
 def online_meta(item_id):
@@ -9207,30 +9442,24 @@ async def subs_online_get(item_id: int, request: Request):
     if item_id >= FRIEND_BASE or file_id <= 0:
         return {"ok": False, "error": "Richiesta non valida"}
 
+    with subs_refs_lock:
+        ref = subs_refs.get(file_id)
+    # I forzati stanno accanto ai completi della stessa lingua (it.srt e it.forced.srt)
+    slot = lang + (".forced" if ref and ref.get("forced") else "")
+
     def work():
-        conf = os_conf()
-        token, base = os_login(conf)
-        try:
-            res = os_call("POST", "/download", body={"file_id": file_id}, conf=conf, token=token, base=base)
-        except SubsError:
-            if not token:
-                raise
-            token, base = os_login(conf, force=True)    # token scaduto: si rientra una volta
-            res = os_call("POST", "/download", body={"file_id": file_id}, conf=conf, token=token, base=base)
-        link = res.get("link")
-        if not link or not link.startswith("https://"):
-            raise SubsError("OpenSubtitles: " + (res.get("message") or "download non riuscito"))
-        try:
-            req = urllib.request.Request(link, headers={"User-Agent": OS_UA})
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                raw = resp.read(5_000_000)
-        except Exception:
-            raise SubsError("Il file del sottotitolo non e' arrivato: riprova")
-        if raw[:2] == b"\x1f\x8b":
+        remaining = None
+        if file_id >= SUBDL_BASE_ID:
+            if not ref:
+                raise SubsError("Rifai la ricerca e scegli di nuovo il sottotitolo")
+            con = db()
             try:
-                raw = gzip.decompress(raw)
-            except Exception:
-                raise SubsError("Il file scaricato e' rovinato: riprova")
+                episode = get_item(con, item_id)["episode"]
+            finally:
+                con.close()
+            raw = subs_fetch_subdl(ref, episode)
+        else:
+            raw, remaining = subs_fetch_os(file_id)
         try:
             text = raw.decode("utf-8-sig")
         except UnicodeDecodeError:
@@ -9241,14 +9470,14 @@ async def subs_online_get(item_id: int, request: Request):
         ext = ".vtt" if text.lstrip().startswith("WEBVTT") else ".srt"
         folder = SUBS_DIR / str(item_id)
         folder.mkdir(parents=True, exist_ok=True)
-        for old in folder.glob(lang + ".*"):
+        for old in subs_slot_files(folder, slot):
             old.unlink()
-        tmp = folder / (lang + ext + ".tmp")
+        tmp = folder / (slot + ext + ".tmp")
         tmp.write_text(text, "utf-8")
-        os.replace(tmp, folder / (lang + ext))
-        (folder / (lang + ".json")).write_text(
+        os.replace(tmp, folder / (slot + ext))
+        (folder / (slot + ".json")).write_text(
             json.dumps({"file_id": file_id, "release": release}), "utf-8")
-        return res.get("remaining")
+        return remaining
 
     try:
         remaining = await asyncio.to_thread(work)
@@ -9261,10 +9490,20 @@ async def subs_online_get(item_id: int, request: Request):
         info = play_info(con, get_item(con, item_id))
     finally:
         con.close()
-    index = next((i for i, s in enumerate(info["subs"]) if s["online"] and s["lang"] == lang[:2]),
+    index = next((i for i, s in enumerate(info["subs"]) if s["online"] and s["lang"] == lang[:2]
+                  and s["forced"] == slot.endswith(".forced")),
                  len(info["subs"]) - 1)
     return {"ok": True, "subs": info["subs"], "index": index,
             "remaining": remaining if isinstance(remaining, int) else None}
+
+
+def subs_slot_files(folder, slot):
+    """I file di un posto (it = completi, it.forced = forzati): sottotitolo e scheda."""
+    try:
+        return [f for f in folder.iterdir()
+                if f.name.startswith(slot + ".") and f.name[len(slot) + 1:] in ("srt", "vtt", "json")]
+    except OSError:
+        return []
 
 
 def subs_online_remove(item_id: int, lang: str = ""):
@@ -9274,7 +9513,7 @@ def subs_online_remove(item_id: int, lang: str = ""):
         return {"ok": False, "error": "Richiesta non valida"}
     folder = SUBS_DIR / str(item_id)
     try:
-        for old in list(folder.glob(lang + ".*")):
+        for old in subs_slot_files(folder, lang) + subs_slot_files(folder, lang + ".forced"):
             old.unlink()
     except OSError:
         return {"ok": False, "error": "Non riesco a togliere il sottotitolo"}
@@ -9290,22 +9529,27 @@ def subs_online_remove(item_id: int, lang: str = ""):
 async def save_opensubtitles(request: Request):
     """Salva chiave (e, se ci sono, nome e password) dopo averle provate."""
     body = await read_json(request)
-    old = os_conf()
+    old = os_own_conf()
+    shared = (config.get("os_shared") or "").strip()
     conf = {"key": (body.get("key") or "").strip() or old["key"],
             "user": (body.get("user") or "").strip(),
             "password": body.get("password") or ""}
     if body.get("remove"):
         conf = {"key": "", "user": "", "password": ""}
-    elif not conf["key"]:
+    elif not conf["key"] and not shared:
         raise HTTPException(400, "Incolla la chiave API di OpenSubtitles")
+    elif not conf["key"] and not conf["user"]:
+        raise HTTPException(400, "Scrivi nome utente e password del tuo account OpenSubtitles")
     elif conf["user"] and not conf["password"] and conf["user"] == old["user"]:
         conf["password"] = old["password"]      # nome invariato e password lasciata vuota: si tiene
-    if conf["key"]:
+    if not body.get("remove"):
+        # Senza chiave propria l'account si prova (e poi si usa) con la chiave comune
+        test = dict(conf, key=conf["key"] or shared)
         try:
-            if conf["user"] and conf["password"]:
-                await asyncio.to_thread(os_login, conf, True)
+            if test["user"] and test["password"]:
+                await asyncio.to_thread(os_login, test, True)
             else:
-                await asyncio.to_thread(os_call, "GET", "/infos/formats", None, None, conf)
+                await asyncio.to_thread(os_call, "GET", "/infos/formats", None, None, test)
         except SubsError as ex:
             raise HTTPException(400, str(ex))
     u = CURRENT.get()
