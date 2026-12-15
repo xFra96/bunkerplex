@@ -108,8 +108,13 @@ body.playing #rail, body.playing #clock { display: none; }
    in altezza e l'elenco delle raccolte restava schiacciato a zero. Sulla TV scorre
    tutto il menu (le raccolte a grandezza piena, il telecomando lo porta dove serve)
    e le voci sono un po' piu' fitte, cosi' a schermo ne stanno di piu' */
-html.tv #rail { overflow-x: hidden; overflow-y: auto; padding-top: .9rem; padding-bottom: .7rem; }
-html.tv #navlibs { flex: none; overflow: visible; }
+html.tv #rail { padding-top: .9rem; padding-bottom: .7rem; }
+/* Anche sul PC (15/12): con Utenti e Richieste le voci fisse riempivano lo schermo e
+   l'elenco delle raccolte restava un riquadro minuscolo. Scorre tutto il menu, le
+   raccolte sempre a grandezza piena */
+#rail { overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; }
+#rail > * { flex-shrink: 0; }
+#navlibs { flex: none; overflow: visible; }
 html.tv .brand { flex: none; height: 2.4rem; margin-bottom: .5rem; }
 html.tv .railitem { height: 2.6rem; margin-bottom: .15rem; }
 html.tv .railitem svg, html.tv .railitem .avatar, html.tv .railitem .uface { width: 1.8rem; height: 1.8rem; }
