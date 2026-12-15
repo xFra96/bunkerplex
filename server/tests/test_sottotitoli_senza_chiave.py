@@ -1,0 +1,134 @@
+"""Sottotitoli da internet senza chiave: chiavi comuni dal servizio, Subdl + OpenSubtitles.
+Avvio (da server/): python -m unittest tests.test_sottotitoli_senza_chiave"""
+import io
+import json
+import os
+import tempfile
+import unittest
+import urllib.parse
+import zipfile
+from unittest import mock
+
+os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
+import app  # noqa: E402
+
+
+class Risposta(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def zip_con(files):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        for n, t in files.items():
+            z.writestr(n, t)
+    return buf.getvalue()
+
+
+SRT = "1\n00:00:01,000 --> 00:00:02,000\nCiao\n"
+EP = {"kind": "episode", "path": "/x/Serie.S01E02.1080p.WEB.mkv", "season": 1, "episode": 2,
+      "title": "Puntata", "year": 2020, "tmdb_id": None, "imdb_id": "", "original_title": None}
+SHOW = {"imdb_id": "tt123", "tmdb_id": 9, "title": "La serie", "original_title": "The Show"}
+
+
+class ChiaviComuni(unittest.TestCase):
+    def setUp(self):
+        self.old = dict(app.config)
+        for k in ("subdl_shared", "os_shared", "opensubtitles"):
+            app.config.pop(k, None)
+
+    def tearDown(self):
+        app.config.clear()
+        app.config.update(self.old)
+
+    def test_chiavi_dal_servizio(self):
+        with mock.patch.object(app, "save_config"):
+            app.subs_shared_store({"subdl": "abcDEF123456", "opensubtitles": "OSkey12345"})
+        self.assertEqual(app.subdl_key(), "abcDEF123456")
+        self.assertEqual(app.os_conf()["key"], "OSkey12345")
+        self.assertTrue(app.subs_available())
+        with mock.patch.object(app, "save_config"):
+            app.subs_shared_store({"subdl": "", "opensubtitles": "no spazi!"})
+        self.assertFalse(app.subs_available())
+
+    def test_account_proprio_con_chiave_comune(self):
+        app.config["os_shared"] = "OSkey12345"
+        app.config["opensubtitles"] = {"key": "", "user": "anna", "password": "pw"}
+        c = app.os_conf()
+        self.assertEqual((c["key"], c["user"]), ("OSkey12345", "anna"))
+
+    def test_subdl_cerca_e_scarica_la_puntata_giusta(self):
+        app.config["subdl_shared"] = "abcDEF123456"
+        risposta = {"status": True, "subtitles": [
+            {"url": "/subtitle/1-2.zip?api_key=segreta", "language": "IT", "release_name": "Serie.S01E02.1080p.WEB",
+             "releases": ["Serie.S01E02.1080p.WEB"], "season": 1, "episode": 2, "hi": False},
+            {"url": "/subtitle/3-4.zip", "language": "IT", "release_name": "altra", "season": 1, "episode": 5},
+            {"url": "/subtitle/5-6.zip", "language": "IT", "release_name": "pack", "season": 1, "full_season": True},
+            {"url": "/subtitle/9-9.zip", "language": "IT", "release_name": "Serie.S02.pack", "season": 2, "full_season": True},
+            {"url": "/subtitle/8-8.sub", "language": "IT", "release_name": "vecchio formato", "episode": 2},
+            {"url": "/subtitle/6-6.zip", "language": "IT", "release_name": "Serie.S01E02.ITA.FORCED", "season": 1, "episode": 2},
+            {"url": "/subtitle/7-8.zip", "language": "EN", "release_name": "inglese", "episode": 2}]}
+        chiamate = []
+
+        def finto(req, timeout=0):
+            chiamate.append(req.full_url)
+            return Risposta(json.dumps(risposta).encode())
+        with mock.patch.object(app.urllib.request, "urlopen", finto):
+            out = app.subdl_search(EP, SHOW, ["it"])
+        q = urllib.parse.parse_qs(urllib.parse.urlsplit(chiamate[0]).query)
+        self.assertEqual(q["imdb_id"], ["tt123"])
+        self.assertEqual((q["type"], q["season_number"], q["episode_number"]), (["tv"], ["1"], ["2"]))
+        self.assertEqual(q["languages"], ["IT"])
+        self.assertEqual([x["release"] for x in out], ["Serie.S01E02.1080p.WEB", "pack", "Serie.S01E02.ITA.FORCED"])
+        self.assertTrue(out[0]["match"])
+        self.assertTrue(out[1]["pack"])
+        self.assertEqual([x["forced"] for x in out], [False, False, True])
+        self.assertGreaterEqual(out[0]["file_id"], app.SUBDL_BASE_ID)
+        # Il download va senza la chiave nel link (conta per la casa, non per la chiave comune)
+        self.assertEqual(app.subs_refs[out[0]["file_id"]]["url"], "/subtitle/1-2.zip")
+
+        z = zip_con({"Serie.S01E01.srt": "x", "Serie.S01E02.srt": SRT})
+        with mock.patch.object(app.urllib.request, "urlopen", lambda req, timeout=0: Risposta(z)):
+            raw = app.subs_fetch_subdl(app.subs_refs[out[0]["file_id"]], 2)
+        self.assertEqual(raw.decode(), SRT)
+        # Pacchetto di stagione: la puntata giusta, non la x264 ne' la 12
+        z = zip_con({"Serie.1x01.x264.srt": "x", "Serie.1x12.srt": "y", "Serie.1x02.srt": SRT})
+        with mock.patch.object(app.urllib.request, "urlopen", lambda req, timeout=0: Risposta(z)):
+            self.assertEqual(app.subs_fetch_subdl({"url": "/subtitle/5-6.zip"}, 2).decode(), SRT)
+            with self.assertRaises(app.SubsError):
+                app.subs_fetch_subdl({"url": "/subtitle/5-6.zip"}, 7)
+
+    def test_ricerca_unisce_le_fonti_anche_se_una_cade(self):
+        app.config["subdl_shared"] = "abcDEF123456"
+        app.config["os_shared"] = "OSkey12345"
+        a = {"file_id": app.SUBDL_BASE_ID + 1, "lang": "it", "src": "subdl", "release": "a", "forced": False,
+             "downloads": 0, "match": False, "hi": False, "machine": False, "trusted": False}
+
+        def rotto(*_):
+            raise app.SubsError("OpenSubtitles: limite")
+        con = mock.MagicMock()
+        with mock.patch.object(app, "db", return_value=con), \
+                mock.patch.object(app, "get_item", return_value=dict(EP, show_id=1)), \
+                mock.patch.object(app, "get_show", return_value=SHOW), \
+                mock.patch.object(app, "subdl_search", lambda *_: [a]), \
+                mock.patch.object(app, "os_search", rotto):
+            res = app.subs_online_search(5, "it")
+        self.assertTrue(res["ok"])
+        self.assertEqual([x["src"] for x in res["results"]], ["subdl"])
+
+    def test_forzati_accanto_ai_completi(self):
+        cartella = app.SUBS_DIR / "77"
+        cartella.mkdir(parents=True, exist_ok=True)
+        for n in ("it.srt", "it.json", "it.forced.srt", "it.forced.json", "en.srt"):
+            (cartella / n).write_text("x")
+        self.assertEqual(sorted(f.name for f in app.subs_slot_files(cartella, "it")), ["it.json", "it.srt"])
+        self.assertEqual(sorted(f.name for f in app.subs_slot_files(cartella, "it.forced")),
+                         ["it.forced.json", "it.forced.srt"])
+
+
+if __name__ == "__main__":
+    unittest.main()

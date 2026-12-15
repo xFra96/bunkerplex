@@ -7219,27 +7219,30 @@ async function settings() {
     '<h1 class="stitle">Impostazioni</h1>' + html + '</div></div>';
 }
 
-// Sottotitoli da internet (OpenSubtitles): un riquadro di «Schede e sottotitoli»
+// Sottotitoli da internet (Subdl + OpenSubtitles): un riquadro di «Schede e sottotitoli».
+// Funzionano da soli con le chiavi comuni del servizio; l'account OpenSubtitles e' facoltativo.
 function subsPanel(i, inAccount) {
+  var own = i.subs_user || i.subs_own;
   return '<div class="panel" id="subtitles"><h2>Sottotitoli da internet</h2>' +
     '<p>' + (i.subs_online
-      ? dot(true) + ' Attivi' + (i.subs_user ? ' con l\'account ' + esc(i.subs_user) : ' senza account (pochi download al giorno)') + ': nel film apri Opzioni → «Cerca sottotitoli su internet».'
-      : 'Non attivi. Con una chiave gratuita di OpenSubtitles scarichi i sottotitoli in italiano o in altre lingue dalle Opzioni del film.') + '</p>' +
-    '<p>Crea un account su <b>opensubtitles.com</b>, poi Profilo → «API consumers» → crea una chiave e incollala qui. ' +
-      'Nome utente e password sono facoltativi ma alzano il limite di download giornaliero. ' +
+      ? dot(true) + ' Attivi, non devi fare niente: durante un film apri Opzioni → «Cerca sottotitoli su internet».'
+      : 'Non ancora attivi su questo server: si accendono da soli appena il server è collegato al tuo account.') + '</p>' +
+    '<details class="tvguide"' + (own ? ' open' : '') + '><summary class="f" data-key="osacct">Hai un account OpenSubtitles? (facoltativo)</summary>' +
+    '<p>Non serve. Se ne hai già uno, scrivi nome e password: puoi scaricare più sottotitoli al giorno da OpenSubtitles. ' +
       (inAccount ? 'Restano nel tuo account: li ritrovi su ogni PC dove entri.' : 'Restano solo su questo PC.') +
       (TV ? ' È più comodo farlo dal PC: apri <b>http://' + esc(location.host) + '</b> nel browser.' : '') + '</p>' +
-    '<label class="flabel" for="oskey">Chiave API</label>' +
-    '<input class="field f" style="margin-bottom:1rem" id="oskey" data-key="oskey" autocomplete="off" placeholder="' +
-      (i.subs_online ? 'Lascia vuoto per tenere quella di adesso' : 'Chiave API OpenSubtitles') + '">' +
-    '<label class="flabel" for="osuser">Nome utente (facoltativo)</label>' +
+    '<label class="flabel" for="osuser">Nome utente</label>' +
     '<input class="field f" style="margin-bottom:1rem" id="osuser" data-key="osuser" autocomplete="off" value="' + esc(i.subs_user || '') + '">' +
-    '<label class="flabel" for="ospass">Password (facoltativa)</label>' +
-    '<input class="field f" id="ospass" data-key="ospass" type="password" autocomplete="new-password" data-enter="saveos" placeholder="' +
+    '<label class="flabel" for="ospass">Password</label>' +
+    '<input class="field f" style="margin-bottom:1rem" id="ospass" data-key="ospass" type="password" autocomplete="new-password" data-enter="saveos" placeholder="' +
       (i.subs_user ? 'Lascia vuoto per tenere quella di adesso' : '') + '">' +
+    (i.subs_shared && !i.subs_own ? '' :
+      '<label class="flabel" for="oskey">Chiave API (facoltativa)</label>' +
+      '<input class="field f" style="margin-bottom:1rem" id="oskey" data-key="oskey" autocomplete="off" placeholder="' +
+        (i.subs_own ? 'Lascia vuoto per tenere quella di adesso' : 'Solo se ne hai una tua') + '">') +
     '<div class="actions"><button class="btn primary f" data-act="saveos" data-key="saveos">Salva</button>' +
-      (i.subs_online ? '<button class="btn danger f" data-act="saveos" data-arg="remove" data-key="osremove">Disattiva</button>' : '') +
-    '</div></div>';
+      (own ? '<button class="btn danger f" data-act="saveos" data-arg="remove" data-key="osremove">Togli il mio account</button>' : '') +
+    '</div></details></div>';
 }
 
 async function settingsArea(area) {
@@ -9906,6 +9909,7 @@ function startPlayer(p) {
           var rows = r.results.map(function (s, i) {
             if (s.current) cur = i;
             var notes = [s.current ? '● in uso adesso' : '', s.match ? '✓ fatti per questo file' : '', s.hi ? 'per non udenti' : '',
+              s.forced ? 'forzati: solo cartelli e parti in altre lingue' : '', s.pack ? 'dal pacchetto della stagione' : '',
               s.machine ? 'tradotti in automatico' : '', s.downloads ? s.downloads.toLocaleString('it-IT') + ' download' : ''];
             return { value: i, label: s.release || s.language, count: esc(notes.filter(Boolean).join(' · ')) };
           });
@@ -11959,9 +11963,9 @@ var actions = {
     function val(id) { var el = document.getElementById(id); return el ? el.value : ''; }
     var body = arg === 'remove' ? { remove: true }
       : { key: val('oskey').trim(), user: val('osuser').trim(), password: val('ospass') };
-    toast(arg === 'remove' ? 'Disattivo…' : 'Provo la chiave su OpenSubtitles…');
+    toast(arg === 'remove' ? 'Tolgo l\'account…' : 'Provo l\'account su OpenSubtitles…');
     post('/settings/opensubtitles', body).then(function () {
-      toast(arg === 'remove' ? 'Sottotitoli da internet disattivati' : 'Fatto: ora puoi cercare i sottotitoli dai film');
+      toast(arg === 'remove' ? 'Account OpenSubtitles tolto: i sottotitoli restano attivi' : 'Fatto: il tuo account OpenSubtitles è collegato');
       render();
     }, function (e) { toast(e.message); });
   },

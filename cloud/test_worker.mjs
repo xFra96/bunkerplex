@@ -1204,6 +1204,11 @@ test('collegamento dal QR del PC: il browser del PC riceve il suo segno; chiave 
   assert.equal((await t.call('GET', '/server/tmdb', undefined, done.credential)).body.key, '');
   t.env.TMDB_KEY = 'f'.repeat(32);
   assert.equal((await t.call('GET', '/server/tmdb', undefined, done.credential)).body.key, 'f'.repeat(32));
+  t.env.SUBDL_KEY = 'abcDEF123456';
+  t.env.OPENSUBTITLES_KEY = 'bad key!';
+  const shared = (await t.call('GET', '/server/tmdb', undefined, done.credential)).body;
+  assert.equal(shared.subdl, 'abcDEF123456');
+  assert.equal(shared.opensubtitles, '');
   assert.equal((await t.call('GET', '/server/tmdb', undefined, anna)).status, 401);
 });
 
