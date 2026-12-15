@@ -9064,6 +9064,9 @@ SUBDL_BASE_ID = 9_000_000_000_000
 subs_refs = {}                     # file_id -> {"src", "url", "forced", "at"} (anche OpenSubtitles)
 subs_refs_lock = threading.Lock()
 subs_shared_asked = [0.0]          # ultima volta che si sono chieste le chiavi comuni
+SUBS_NAMES = {"subdl": "Subdl", "opensubtitles": "OpenSubtitles"}
+quota_cache = {}                   # "subdl" / "os:<utente>" -> (quando, {remaining, limit, ...})
+quota_lock = threading.Lock()
 
 
 class SubsError(Exception):
@@ -9296,6 +9299,87 @@ def subdl_search(r, show, want):
     return out
 
 
+def quota_get(key, fetch, ttl=90, force=False):
+    with quota_lock:
+        hit = quota_cache.get(key)
+    if hit and not force and time.time() - hit[0] < ttl:
+        return hit[1]
+    try:
+        val = fetch()
+    except Exception:
+        val = hit[1] if hit else None
+    with quota_lock:
+        quota_cache[key] = (time.time(), val)
+    return val
+
+
+def quota_set(key, **kw):
+    """Aggiorna il conto dopo un download, senza richiederlo al sito."""
+    with quota_lock:
+        hit = quota_cache.get(key)
+        if hit and hit[1]:
+            hit[1].update(kw)
+
+
+def subdl_quota(force=False):
+    """Download Subdl rimasti oggi a tutti (chiave comune): da /api/v1/me."""
+    key = subdl_key()
+    if not key:
+        return None
+
+    def fetch():
+        req = urllib.request.Request("https://api.subdl.com/api/v1/me?" + urllib.parse.urlencode({"api_key": key}),
+                                     headers={"User-Agent": OS_UA, "Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            d = ((json.load(resp).get("apiAccount") or {}).get("downloads") or {})
+        lim = int(d.get("limit") or 0)
+        left = d.get("remaining")
+        left = int(left) if left is not None else max(0, lim - int(d.get("today") or 0))
+        return {"remaining": left, "limit": lim, "shared": True}
+    return quota_get("subdl", fetch, force=force)
+
+
+def os_quota(force=False):
+    """Download OpenSubtitles rimasti oggi: dell'account proprio se c'e', se no della
+    casa (senza account: 5 al giorno per indirizzo, si sa dopo il primo download)."""
+    conf = os_conf()
+    if not conf["key"]:
+        return None
+    if not (conf["user"] and conf["password"]):
+        with quota_lock:
+            hit = quota_cache.get("os:")
+        day = time.strftime("%Y-%m-%d", time.gmtime())
+        if hit and hit[1] and hit[1].get("day") == day:
+            return dict(hit[1])
+        return {"remaining": None, "limit": 5, "account": False}
+
+    def fetch():
+        token, base = os_login(conf)
+        d = os_call("GET", "/infos/user", conf=conf, token=token, base=base).get("data") or {}
+        return {"remaining": int(d.get("remaining_downloads") or 0),
+                "limit": int(d.get("allowed_downloads") or 0), "account": True}
+    return quota_get("os:" + conf["user"].lower(), fetch, force=force)
+
+
+def subs_quota_all(force=False):
+    out = {}
+    for name, fn in (("subdl", subdl_quota), ("opensubtitles", os_quota)):
+        q = fn(force)
+        if q is not None:
+            q = dict(q, name=SUBS_NAMES[name])
+            q.pop("day", None)
+        out[name] = q
+    return out
+
+
+@app.get("/api/subs-online-quota")
+def subs_online_quota():
+    """Quanti sottotitoli si possono ancora scaricare oggi, per sito (Impostazioni)."""
+    q = subs_quota_all()
+    return {"ok": True, "quota": q, "own": bool(os_own_conf()["user"] or os_own_conf()["key"]),
+            "resets": "01:00"}
+
+
 @app.get("/api/subs-online/{item_id}")
 def subs_online_search(item_id: int, langs: str = ""):
     """Sottotitoli disponibili su internet per questo video (Subdl e OpenSubtitles
@@ -9321,35 +9405,61 @@ def subs_online_search(item_id: int, langs: str = ""):
         jobs.append(os_search)
     if not jobs:
         return {"ok": False, "error": "Sottotitoli da internet non disponibili in questo momento: riprova piu' tardi"}
-    out, errors = [], []
-    with concurrent.futures.ThreadPoolExecutor(len(jobs)) as ex:
-        for fut in [ex.submit(j, r, show, want) for j in jobs]:
+    out, errors, sources = [], [], []
+    quota = {}
+    with concurrent.futures.ThreadPoolExecutor(len(jobs) + 1) as ex:
+        qf = ex.submit(subs_quota_all)
+        for j, fut in [(j, ex.submit(j, r, show, want)) for j in jobs]:
+            src = "subdl" if j is subdl_search else "opensubtitles"
+            st = {"src": src, "name": SUBS_NAMES[src], "ok": True, "error": "", "count": 0}
             try:
-                out += fut.result()
+                found = fut.result()
+                st["count"] = len(found)
+                out += found
             except SubsError as e:
+                st.update(ok=False, error=str(e))
                 errors.append(str(e))
             except Exception as e:           # una fonte rotta non deve fermare l'altra
                 print("Sottotitoli da internet:", repr(e), flush=True)
+                st.update(ok=False, error="Ricerca non riuscita")
                 errors.append("Ricerca non riuscita")
+            sources.append(st)
+        try:
+            quota = qf.result()
+        except Exception:
+            quota = {}
+    for st in sources:
+        q = quota.get(st["src"]) or {}
+        st["remaining"], st["limit"] = q.get("remaining"), q.get("limit")
+        st["account"] = bool(q.get("account"))
+    # Subdl senza download rimasti oggi: i suoi risultati non si possono prendere
+    if (quota.get("subdl") or {}).get("remaining") == 0:
+        out = [x for x in out if x["src"] != "subdl"]
+        for st in sources:
+            if st["src"] == "subdl":
+                st.update(ok=False, error="Subdl: download di oggi finiti per tutti")
+                errors.append(st["error"])
     if not out and errors:
-        return {"ok": False, "error": errors[0]}
+        return {"ok": False, "error": errors[0], "sources": sources}
     for x in out:
         x["language"] = LANGS.get(x["lang"], x["lang"].upper()) + (" · forzati" if x["forced"] else "")
+        x["source"] = SUBS_NAMES[x["src"]]
+        x["downloads_known"] = x["src"] == "opensubtitles"
         if x["forced"] and not FORCED_RE.search(x["release"]):
             x["release"] = ("Forzati · " + x["release"])[:120]   # le app mostrano la release
-    # Lingua scelta (italiano prima), poi quelli fatti per questo file; i forzati (solo
-    # cartelli e parti in altra lingua) dopo i completi; Subdl prima di OpenSubtitles a
-    # parita' (senza account OpenSubtitles da' pochi download); i pacchetti di stagione dopo
+    # Lingua scelta (italiano prima), i forzati (solo cartelli e parti in altra lingua)
+    # dopo i completi, poi dai piu' scaricati ai meno (Subdl non dice quanti: in fondo)
     order = {l: i for i, l in enumerate(want)}
-    out.sort(key=lambda x: (order.get(x["lang"], 99), x["forced"], not x["match"], x["machine"],
-                            x.get("pack", False), x["src"] != "subdl", -x["downloads"]))
-    out = out[:40]
+    out.sort(key=lambda x: (order.get(x["lang"], 99), x["forced"],
+                            -(x["downloads"] if x["downloads_known"] else -1),
+                            not x["match"], x["machine"], x.get("pack", False)))
+    out = out[:50]
     # Quelli gia' scaricati per questo video: segnati «in uso», per cambiarli con un altro
     used = online_meta(item_id)
     for x in out:
         slot = x["lang"] + (".forced" if x["forced"] else "")
         x["current"] = (used.get(slot) or {}).get("file_id") == x["file_id"]
-    return {"ok": True, "results": out, "langs": want,
+    return {"ok": True, "results": out, "langs": want, "sources": sources,
             "downloaded": sorted({k.split(".")[0] for k in used})}
 
 
@@ -9464,8 +9574,18 @@ async def subs_online_get(item_id: int, request: Request):
             finally:
                 con.close()
             raw = subs_fetch_subdl(ref, episode)
+            q = subdl_quota(force=True)
+            remaining = q.get("remaining") if q else None
         else:
             raw, remaining = subs_fetch_os(file_id)
+            if isinstance(remaining, int):
+                conf = os_conf()
+                if conf["user"] and conf["password"]:
+                    quota_set("os:" + conf["user"].lower(), remaining=remaining)
+                else:
+                    with quota_lock:
+                        quota_cache["os:"] = (time.time(), {"remaining": remaining, "limit": 5, "account": False,
+                                                            "day": time.strftime("%Y-%m-%d", time.gmtime())})
         try:
             text = raw.decode("utf-8-sig")
         except UnicodeDecodeError:
@@ -9500,7 +9620,8 @@ async def subs_online_get(item_id: int, request: Request):
                   and s["forced"] == slot.endswith(".forced")),
                  len(info["subs"]) - 1)
     return {"ok": True, "subs": info["subs"], "index": index,
-            "remaining": remaining if isinstance(remaining, int) else None}
+            "remaining": remaining if isinstance(remaining, int) else None,
+            "source": "Subdl" if file_id >= SUBDL_BASE_ID else "OpenSubtitles"}
 
 
 def subs_slot_files(folder, slot):

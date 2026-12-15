@@ -2140,21 +2140,45 @@ class PlayerActivity : AppCompatActivity() {
                             val rows = (0 until (list?.length() ?: 0)).map { list!!.getJSONObject(it) }
                             val cur = rows.indexOfFirst { it.optBoolean("current") }
                             val labels = rows.map { s ->
+                                // Sito di provenienza e, se il sito lo dice, quante volte e' stato scaricato
+                                val src = s.optString("source").ifBlank { null }?.let { name ->
+                                    if (s.optBoolean("downloads_known", true))
+                                        name + String.format(Locale.ITALIAN, " · %,d download", s.optInt("downloads"))
+                                    else name
+                                }
                                 val notes = listOfNotNull(
                                     if (s.optBoolean("current")) "● in uso adesso" else null,
+                                    src,
                                     if (s.optBoolean("match")) "✓ fatti per questo file" else null,
                                     if (s.optBoolean("hi")) "per non udenti" else null,
+                                    if (s.optBoolean("forced")) "forzati: solo cartelli e parti in altre lingue" else null,
+                                    if (s.optBoolean("pack")) "dal pacchetto della stagione" else null,
                                     if (s.optBoolean("machine")) "tradotti in automatico" else null,
-                                    s.optInt("downloads").takeIf { it > 0 }?.let { String.format(Locale.ITALIAN, "%,d download", it) }
+                                    if (src == null) s.optInt("downloads").takeIf { it > 0 }?.let { String.format(Locale.ITALIAN, "%,d download", it) } else null
                                 )
                                 s.optString("release").ifBlank { s.optString("language") } +
                                     (if (notes.isEmpty()) "" else "\n" + notes.joinToString(" · "))
                             }
                             // Quelli scaricati sono sbagliati: se ne sceglie un altro o si tolgono
                             val all = labels + (if (had) listOf("Togli quelli scaricati da internet") else listOf())
+                            // Sotto il titolo: da quali siti e quanti se ne possono ancora scaricare oggi
+                            val srcs = res.optJSONArray("sources")
+                            val head = (0 until (srcs?.length() ?: 0)).joinToString(" · ") { n ->
+                                val x = srcs!!.getJSONObject(n)
+                                val name = x.optString("name")
+                                if (!x.optBoolean("ok")) name + ": " + x.optString("error").removePrefix("$name: ")
+                                else name + ": " + x.optInt("count") + " trovati" +
+                                    (if (x.has("remaining") && !x.isNull("remaining"))
+                                        ", ancora " + x.optInt("remaining") + " oggi" + (if (x.optString("src") == "subdl") " per tutti" else "")
+                                    else "")
+                            }
+                            // Prima riga (non si sceglie): le fonti, come nel browser
+                            val top = if (head.isBlank()) 0 else 1
                             AlertDialog.Builder(this).setTitle(if (had) "Cambia i sottotitoli" else "Scegli i sottotitoli")
-                                .setItems(all.toTypedArray()) { _, k ->
+                                .setItems((if (top == 1) listOf("Fonti\n$head") + all else all).toTypedArray()) { _, i2 ->
+                                    val k = i2 - top
                                     when {
+                                        k < 0 -> {}
                                         k >= rows.size -> dropSubs(lang)
                                         k != cur -> getSubs(rows[k])
                                     }
@@ -2221,7 +2245,8 @@ class PlayerActivity : AppCompatActivity() {
                             .put("name", (pendingSubLabel ?: "").substringBefore(" · ")))
                         // Si ricarica il video dallo stesso punto, con il sottotitolo nuovo tra quelli esterni
                         open(data, realPosition(), transcoding)
-                        val left = if (res.isNull("remaining")) "" else " · ne puoi scaricare ancora ${res.optInt("remaining")} oggi"
+                        val left = if (res.isNull("remaining")) "" else
+                            " · da ${res.optString("source").ifBlank { "internet" }} ancora ${res.optInt("remaining")} oggi"
                         Toast.makeText(this, "Sottotitoli scaricati$left", Toast.LENGTH_LONG).show()
                     }
                 }
