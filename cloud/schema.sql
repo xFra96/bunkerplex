@@ -375,9 +375,14 @@ CREATE INDEX IF NOT EXISTS lists_user ON lists(user_id, pid);
 CREATE TABLE IF NOT EXISTS list_items(list_id INTEGER NOT NULL, k TEXT NOT NULL, added REAL NOT NULL, PRIMARY KEY(list_id, k));
 -- Titolo, anno e locandina (TMDB) dei titoli nelle liste: si vedono da qualunque server
 CREATE TABLE IF NOT EXISTS titles(k TEXT PRIMARY KEY, title TEXT, year INTEGER, poster TEXT, t REAL NOT NULL);
--- Richieste a un amico: un film o una serie (m<tmdb>/s<tmdb>) che non ha. state: open, done
--- (aggiunto: anche da solo, quando compare nel catalogo condiviso di un suo server), no.
+-- Richieste per tutti (dal 15/12/2026 globali): un film o una serie (m<tmdb>/s<tmdb>) che
+-- non c'e'. state: open, done (inserito: da solo, quando compare nel catalogo condiviso di
+-- un server). to_id 0 (prima: l'amico a cui si chiedeva), by_id chi l'ha inserito.
 CREATE TABLE IF NOT EXISTS requests(id INTEGER PRIMARY KEY, from_id INTEGER NOT NULL, to_id INTEGER NOT NULL,
-  k TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', state TEXT NOT NULL, sid TEXT, created REAL NOT NULL, t REAL NOT NULL);
+  k TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', state TEXT NOT NULL, sid TEXT, created REAL NOT NULL, t REAL NOT NULL,
+  by_id INTEGER);
 CREATE INDEX IF NOT EXISTS requests_to ON requests(to_id, state);
 CREATE INDEX IF NOT EXISTS requests_from ON requests(from_id, state);
+-- Chi ha preso in carico una richiesta («Me ne occupo»): uno o piu' utenti
+CREATE TABLE IF NOT EXISTS request_takers(rid INTEGER NOT NULL, user_id INTEGER NOT NULL, t REAL NOT NULL, PRIMARY KEY(rid, user_id));
+CREATE INDEX IF NOT EXISTS request_takers_user ON request_takers(user_id);

@@ -1327,28 +1327,47 @@ async function partyRoutes(request, env, path, method, user) {
   return null;
 }
 
-// ---- Richieste: chiedere a un amico un film o una serie che non ha.
-// Chi chiede sceglie il titolo (TMDB, chiave comune) e un amico con un server
-// condiviso; l'amico riceve un avviso e la vede in «Richieste». Quando il titolo
-// compare nel catalogo condiviso di un suo server (/server/catalog, ogni ~15 min)
-// la richiesta e' evasa da sola e chi l'ha chiesta riceve un avviso; l'amico puo'
-// anche dire «L'ho aggiunto» o «Non posso». Chi chiede puo' annullarla.
+// ---- Richieste: chiedere a tutti un film o una serie che non c'e'.
+// Dal 15/12/2026 le richieste sono globali: chi chiede sceglie il titolo (TMDB, chiave
+// comune) e la richiesta la vedono tutti in «Richieste». Uno o piu' utenti possono
+// prenderla in carico («Me ne occupo»). Quando il titolo compare nel catalogo
+// condiviso di un server qualsiasi (/server/catalog, ogni ~15 min) la richiesta e'
+// evasa da sola e chi l'ha chiesta riceve «<utente> ha inserito il titolo richiesto su
+// <server>». Chi chiede puo' annullarla. requests.to_id resta 0 (prima: l'amico scelto),
+// by_id e' chi l'ha inserito; chi l'ha presa in carico sta in request_takers.
 let requestTables = false;
 const REQUEST_OPEN_MAX = 30;        // richieste aperte per account
 const REQUEST_KEEP_DAYS = 60;       // quelle chiuse si tengono 2 mesi
 async function ensureRequests(env) {
-  if (requestTables) return;
+  if (requestTables) return requestsMigrate(env);
   await ensureLists(env);
   await env.DB.batch([
     env.DB.prepare('CREATE TABLE IF NOT EXISTS requests(id INTEGER PRIMARY KEY, from_id INTEGER NOT NULL, to_id INTEGER NOT NULL, ' +
       "k TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', state TEXT NOT NULL, sid TEXT, created REAL NOT NULL, t REAL NOT NULL)"),
     env.DB.prepare('CREATE INDEX IF NOT EXISTS requests_to ON requests(to_id, state)'),
-    env.DB.prepare('CREATE INDEX IF NOT EXISTS requests_from ON requests(from_id, state)')
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS requests_from ON requests(from_id, state)'),
+    env.DB.prepare('CREATE TABLE IF NOT EXISTS request_takers(rid INTEGER NOT NULL, user_id INTEGER NOT NULL, t REAL NOT NULL, ' +
+      'PRIMARY KEY(rid, user_id))'),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS request_takers_user ON request_takers(user_id)')
   ]);
+  const cols = (await env.DB.prepare('PRAGMA table_info(requests)').all()).results.map((c) => c.name);
+  if (!cols.includes('by_id')) await env.DB.prepare('ALTER TABLE requests ADD COLUMN by_id INTEGER').run();
   requestTables = true;
+  await requestsMigrate(env);
+}
+// Le richieste di prima, fatte a un amico: diventano globali, l'amico le ha in carico
+async function requestsMigrate(env) {
+  if (await env.DB.prepare('SELECT 1 FROM requests WHERE to_id <> 0 LIMIT 1').first()) {
+    await env.DB.batch([
+      env.DB.prepare('INSERT OR IGNORE INTO request_takers(rid, user_id, t) SELECT id, to_id, t FROM requests WHERE to_id <> 0'),
+      env.DB.prepare("UPDATE requests SET by_id = to_id WHERE to_id <> 0 AND state = 'done' AND by_id IS NULL"),
+      env.DB.prepare("UPDATE requests SET state = 'open', t = ? WHERE to_id <> 0 AND state = 'no'").bind(now()),
+      env.DB.prepare('UPDATE requests SET to_id = 0 WHERE to_id <> 0')
+    ]);
+  }
 }
 
-// I server di un amico che condivide con gli amici, col loro catalogo condiviso
+// I server di un utente che condivide con gli altri, col loro catalogo condiviso
 async function sharedServersOf(env, uid) {
   await ensureServerCols(env);
   await ensureCatalogs(env);
@@ -1359,7 +1378,7 @@ function serverWith(servers, k) {
   return servers.find((s) => s.keys && (' ' + s.keys + ' ').includes(' ' + k + ' ')) || null;
 }
 
-// Amici a cui chiedere: quelli con almeno un server condiviso con gli amici
+// Chi puo' aggiungere titoli: gli altri utenti con almeno un server condiviso
 async function requestFriends(env, user) {
   await ensureServerCols(env);
   const rows = (await env.DB.prepare('SELECT u.id, u.username, s.name FROM servers s JOIN users u ON u.id = s.user_id ' +
@@ -1369,44 +1388,57 @@ async function requestFriends(env, user) {
   return [...by.values()];
 }
 
-function requestJson(r, meta, names) {
+// Un server condiviso di un altro utente che ha gia' il titolo
+async function requestHasAlready(env, uid, k) {
+  await ensureServerCols(env);
+  await ensureCatalogs(env);
+  return await env.DB.prepare('SELECT s.sid, s.name, u.id AS uid, u.username FROM servers s JOIN catalogs k ON k.sid = s.sid ' +
+    "JOIN users u ON u.id = s.user_id WHERE s.friends = 1 AND u.disabled = 0 AND s.user_id <> ? AND (' ' || k.shared || ' ') LIKE ? LIMIT 1")
+    .bind(uid, '% ' + k + ' %').first();
+}
+
+function requestJson(r, meta, names, takers) {
   const m = meta[r.k] || {};
   return { id: r.id, k: r.k, kind: r.k[0] === 's' ? 'show' : 'movie', tmdb: Number(r.k.slice(1)), title: m.title || '',
     year: m.year || null, poster: m.poster ? 'https://image.tmdb.org/t/p/w342' + m.poster : null, note: r.note || '',
     state: r.state, sid: r.sid || null, created: r.created, t: r.t,
-    from: { id: r.from_id, name: names[r.from_id] || '' }, to: { id: r.to_id, name: names[r.to_id] || '' } };
+    from: { id: r.from_id, name: names[r.from_id] || '' },
+    by: r.by_id ? { id: r.by_id, name: names[r.by_id] || '' } : null,
+    takers: (takers[r.id] || []).map((id) => ({ id, name: names[id] || '' })) };
 }
 
-async function requestClose(env, r, state, sid, by) {
+// Evasa: avviso a chi l'ha chiesta («<utente> ha inserito il titolo richiesto su <server>»)
+// e a chi l'aveva presa in carico, che non deve piu' farlo
+async function requestClose(env, r, by, sid, serverName) {
   const t = now();
-  await env.DB.prepare('UPDATE requests SET state = ?, sid = ?, t = ? WHERE id = ?').bind(state, sid || null, t, r.id).run();
+  await env.DB.prepare("UPDATE requests SET state = 'done', by_id = ?, sid = ?, t = ? WHERE id = ?").bind(by, sid || null, t, r.id).run();
   const meta = await titlesFor(env, [r.k]);
   const title = '«' + ((meta[r.k] && meta[r.k].title) || 'Il titolo') + '»';
-  const who = await env.DB.prepare('SELECT username FROM users WHERE id = ?').bind(r.to_id).first('username') || 'L\'altro utente';
-  if (state === 'done') {
-    await notifySafe(env, r.from_id, 'friends', title + ' è arrivato',
-      who + ' l\'ha aggiunto' + (sid ? '' : ' al suo server') + ': lo trovi in BunkerPlex, in «Richieste».', by || r.to_id);
-  } else if (state === 'no') {
-    await notifySafe(env, r.from_id, 'friends', 'Richiesta di ' + title,
-      who + ' non può aggiungerlo, per ora.', by || r.to_id);
+  const who = await env.DB.prepare('SELECT username FROM users WHERE id = ?').bind(by).first('username') || 'Un utente';
+  await notifySafe(env, r.from_id, 'friends', title + ' è arrivato',
+    who + ' ha inserito il titolo richiesto' + (serverName ? ' su ' + serverName : '') + '. Lo trovi in BunkerPlex, in «Richieste».', by);
+  const others = (await env.DB.prepare('SELECT user_id FROM request_takers WHERE rid = ? AND user_id <> ?').bind(r.id, by).all()).results;
+  for (const o of others) {
+    await notifySafe(env, o.user_id, 'friends', title + ': non serve più',
+      who + ' l\'ha già inserito' + (serverName ? ' su ' + serverName : '') + '. Grazie lo stesso!', by);
   }
 }
 
-// Dal catalogo appena ricevuto: le richieste fatte al proprietario che ora ci sono
+// Dal catalogo appena ricevuto: le richieste aperte (di altri) che ora ci sono
 async function requestsFromCatalog(env, srv, shared) {
   if (!shared.length) return;
   try {
     await ensureRequests(env);
     await ensureServerCols(env);
-    const s = await env.DB.prepare('SELECT user_id, friends FROM servers WHERE sid = ? ORDER BY user_id LIMIT 1').bind(srv.sid).first();
+    const s = await env.DB.prepare('SELECT user_id, friends, name FROM servers WHERE sid = ? ORDER BY user_id LIMIT 1').bind(srv.sid).first();
     if (!s || !s.friends) return;
     const owner = (await serverOwner(env, srv.sid)) || s.user_id;
-    const open = (await env.DB.prepare("SELECT * FROM requests WHERE to_id = ? AND state = 'open'").bind(owner).all()).results;
+    const open = (await env.DB.prepare("SELECT * FROM requests WHERE state = 'open' AND from_id <> ?").bind(owner).all()).results;
     if (!open.length) return;
     const has = new Set(shared);
     for (const r of open) {
       if (!has.has(r.k)) continue;
-      await requestClose(env, r, 'done', srv.sid, owner);
+      await requestClose(env, r, owner, srv.sid, s.name || 'PC');
       await ensureWatchAlerts(env);
       await env.DB.prepare('INSERT INTO watch_alerts(user_id, k, t) VALUES(?,?,?) ON CONFLICT(user_id, k) DO UPDATE SET t = excluded.t')
         .bind(r.from_id, r.k, now()).run();
@@ -1441,74 +1473,93 @@ async function requestRoutes(request, env, url, path, method, user) {
     return json({ results: q ? await requestSearch(env, q) : [] });
   }
 
-  // Le mie richieste (fatte e ricevute) e gli amici a cui posso chiedere
+  // Le mie richieste, quelle aperte degli altri (e quelle che ho preso o inserito io),
+  // chi puo' aggiungere titoli
   if (path === '/requests' && method === 'GET') {
+    await env.DB.prepare("DELETE FROM request_takers WHERE rid IN (SELECT id FROM requests WHERE state <> 'open' AND t < ?)")
+      .bind(t - REQUEST_KEEP_DAYS * 86400).run();
     await env.DB.prepare("DELETE FROM requests WHERE state <> 'open' AND t < ?").bind(t - REQUEST_KEEP_DAYS * 86400).run();
-    const rows = (await env.DB.prepare('SELECT * FROM requests WHERE from_id = ? OR to_id = ? ORDER BY t DESC LIMIT 200')
-      .bind(user.id, user.id).all()).results;
-    const ids = [...new Set(rows.flatMap((r) => [r.from_id, r.to_id]))];
+    const rows = (await env.DB.prepare('SELECT r.* FROM requests r JOIN users u ON u.id = r.from_id WHERE u.disabled = 0 AND (' +
+      "r.from_id = ? OR r.state = 'open' OR r.by_id = ? OR r.id IN (SELECT rid FROM request_takers WHERE user_id = ?)) " +
+      'ORDER BY r.t DESC LIMIT 300').bind(user.id, user.id, user.id).all()).results;
+    const takers = {};
+    if (rows.length) {
+      const ids = rows.map((r) => r.id);
+      for (const x of (await env.DB.prepare('SELECT rid, user_id FROM request_takers WHERE rid IN (' + ids.map(() => '?').join(',') +
+        ') ORDER BY t').bind(...ids).all()).results) (takers[x.rid] || (takers[x.rid] = [])).push(x.user_id);
+    }
+    const uids = [...new Set(rows.flatMap((r) => [r.from_id, r.by_id].concat(takers[r.id] || [])).filter(Boolean))];
     const names = {};
-    if (ids.length) {
-      for (const u of (await env.DB.prepare('SELECT id, username FROM users WHERE id IN (' + ids.map(() => '?').join(',') + ')')
-        .bind(...ids).all()).results) names[u.id] = u.username;
+    if (uids.length) {
+      for (const u of (await env.DB.prepare('SELECT id, username FROM users WHERE id IN (' + uids.map(() => '?').join(',') + ')')
+        .bind(...uids).all()).results) names[u.id] = u.username;
     }
     const meta = await titlesFor(env, [...new Set(rows.map((r) => r.k))]);
-    const out = rows.map((r) => requestJson(r, meta, names));
-    // Dove guardare quelle evase: un server dell'amico che ora lo condivide
+    const out = rows.map((r) => requestJson(r, meta, names, takers));
+    // Dove guardare quelle evase: il server di chi l'ha inserito
     for (const r of out) {
-      if (r.from.id !== user.id || r.state !== 'done') continue;
-      const s = serverWith(await sharedServersOf(env, r.to.id), r.k);
-      r.where = s ? { sid: s.sid, owner: r.to.id, name: s.name || 'PC' } : null;
+      if (r.from.id !== user.id || r.state !== 'done' || !r.by) continue;
+      const servers = await sharedServersOf(env, r.by.id);
+      const s = servers.find((x) => x.sid === r.sid && serverWith([x], r.k)) || serverWith(servers, r.k);
+      r.where = s ? { sid: s.sid, owner: r.by.id, name: s.name || 'PC' } : null;
     }
-    return json({ sent: out.filter((r) => r.from.id === user.id), received: out.filter((r) => r.to.id === user.id),
-      friends: await requestFriends(env, user) });
+    const mine = (r) => r.from.id === user.id;
+    return json({ sent: out.filter(mine), others: out.filter((r) => !mine(r)), friends: await requestFriends(env, user) });
   }
 
-  // Nuova richiesta: {k: m<tmdb>|s<tmdb>, to: id amico, note, title, year}
+  // Nuova richiesta, per tutti: {k: m<tmdb>|s<tmdb>, note, title, year}
   if (path === '/requests' && method === 'POST') {
     const b = await body(request);
     const k = catalogKeys([b.k])[0];
     if (!k) fail(400, 'Titolo non valido');
-    const to = Number(b.to);
-    if (!Number.isInteger(to) || to === user.id || !(await areFriends(env, user.id, to))) fail(403, 'Non puoi chiederlo a questo account');
-    const friend = await env.DB.prepare('SELECT id, username FROM users WHERE id = ? AND disabled = 0').bind(to).first();
-    if (!friend) fail(404, 'Amico non trovato');
-    const servers = await sharedServersOf(env, to);
-    if (!servers.length) fail(409, friend.username + ' non ha un server condiviso');
     const meta = await titlesFor(env, [k], { [k]: { title: b.title, year: b.year } });
     const title = (meta[k] && meta[k].title) || cleanText(b.title, 200) || 'un titolo';
-    const has = serverWith(servers, k);
-    if (has) fail(409, friend.username + ' ha già «' + title + '» su ' + (has.name || 'PC') + ': aprilo da lì');
-    if (await env.DB.prepare("SELECT 1 FROM requests WHERE from_id = ? AND to_id = ? AND k = ? AND state = 'open'")
-      .bind(user.id, to, k).first()) fail(409, 'L\'hai già chiesto a ' + friend.username);
+    const has = await requestHasAlready(env, user.id, k);
+    if (has) fail(409, has.username + ' ha già «' + title + '» su ' + (has.name || 'PC') + ': aprilo da lì');
+    if (await env.DB.prepare("SELECT 1 FROM requests WHERE from_id = ? AND k = ? AND state = 'open'")
+      .bind(user.id, k).first()) fail(409, 'L\'hai già chiesto: è in «Richieste»');
     const open = await env.DB.prepare("SELECT COUNT(*) AS n FROM requests WHERE from_id = ? AND state = 'open'").bind(user.id).first('n');
     if (open >= REQUEST_OPEN_MAX) fail(429, 'Hai già ' + REQUEST_OPEN_MAX + ' richieste in attesa: annullane qualcuna');
     const note = cleanText(b.note, 200);
-    const id = (await env.DB.prepare("INSERT INTO requests(from_id, to_id, k, note, state, created, t) VALUES(?,?,?,?,'open',?,?)")
-      .bind(user.id, to, k, note, t, t).run()).meta.last_row_id;
-    await notifySafe(env, to, 'friends', user.username + ' ti chiede «' + title + '»',
-      (note ? '«' + note + '» · ' : '') + 'Se lo aggiungi al tuo server la richiesta si chiude da sola. Vedi in BunkerPlex → Richieste.', user.id);
-    return json({ ok: true, id, to: { id: to, name: friend.username }, title });
+    const id = (await env.DB.prepare("INSERT INTO requests(from_id, to_id, k, note, state, created, t) VALUES(?,0,?,?,'open',?,?)")
+      .bind(user.id, k, note, t, t).run()).meta.last_row_id;
+    // Avviso a chi puo' aggiungerlo: gli altri con un server condiviso
+    for (const f of await requestFriends(env, user)) {
+      await notifySafe(env, f.id, 'friends', user.username + ' cerca «' + title + '»',
+        (note ? '«' + note + '» · ' : '') + 'Se puoi aggiungerlo, prendila in carico in BunkerPlex → Richieste.', user.id);
+    }
+    return json({ ok: true, id, title });
   }
 
-  // Chi chiede: cancel; chi riceve: done, no; entrambi: open (riapri)
+  // Chi chiede: cancel; gli altri: take (me ne occupo), leave (lascio), done (l'ho inserito)
   const m = /^\/requests\/(\d+)$/.exec(path);
   if (m && method === 'POST') {
-    const r = await env.DB.prepare('SELECT * FROM requests WHERE id = ? AND (from_id = ? OR to_id = ?)').bind(Number(m[1]), user.id, user.id).first();
+    const r = await env.DB.prepare('SELECT * FROM requests WHERE id = ?').bind(Number(m[1])).first();
     if (!r) fail(404, 'Richiesta non trovata');
     const act = String((await body(request)).act || '');
-    if (act === 'cancel' && r.from_id === user.id) {
-      await env.DB.prepare('DELETE FROM requests WHERE id = ?').bind(r.id).run();
+    const mine = r.from_id === user.id;
+    if (act === 'cancel' && mine) {
+      await env.DB.batch([env.DB.prepare('DELETE FROM request_takers WHERE rid = ?').bind(r.id),
+        env.DB.prepare('DELETE FROM requests WHERE id = ?').bind(r.id)]);
       return json({ ok: true });
     }
-    if ((act === 'done' || act === 'no') && r.to_id === user.id && r.state === 'open') {
-      let sid = null;
-      if (act === 'done') { const s = serverWith(await sharedServersOf(env, user.id), r.k); sid = s ? s.sid : null; }
-      await requestClose(env, r, act, sid, user.id);
+    if (mine || r.state !== 'open') fail(400, 'Azione non valida');
+    const took = await env.DB.prepare('SELECT 1 FROM request_takers WHERE rid = ? AND user_id = ?').bind(r.id, user.id).first();
+    if (act === 'take') {
+      if (took) return json({ ok: true });
+      await env.DB.prepare('INSERT INTO request_takers(rid, user_id, t) VALUES(?,?,?)').bind(r.id, user.id, t).run();
+      const meta = await titlesFor(env, [r.k]);
+      await notifySafe(env, r.from_id, 'friends', user.username + ' si occupa di «' + ((meta[r.k] && meta[r.k].title) || 'un titolo') + '»',
+        'Quando lo inserisce sul suo server ti arriva un avviso.', user.id);
       return json({ ok: true });
     }
-    if (act === 'open' && r.to_id === user.id && r.state !== 'open') {
-      await env.DB.prepare("UPDATE requests SET state = 'open', sid = NULL, t = ? WHERE id = ?").bind(t, r.id).run();
+    if (act === 'leave' && took) {
+      await env.DB.prepare('DELETE FROM request_takers WHERE rid = ? AND user_id = ?').bind(r.id, user.id).run();
+      return json({ ok: true });
+    }
+    if (act === 'done' && took) {
+      const s = serverWith(await sharedServersOf(env, user.id), r.k);
+      await requestClose(env, r, user.id, s ? s.sid : null, s ? (s.name || 'PC') : '');
       return json({ ok: true });
     }
     fail(400, 'Azione non valida');
@@ -5651,7 +5702,8 @@ async function tableSet(env) {
 // esistono (alcune nascono alla prima volta che serve la loro funzione): niente da creare.
 async function adminUserDetail(env, u) {
   await ensureUserLog(env);
-  const have = await tableSet(env);
+  let have = await tableSet(env);
+  if (have.has('requests') && !have.has('request_takers')) { await ensureRequests(env); have = await tableSet(env); }
   const id = u.id;
   const rows = async (table, sql, ...args) => (have.has(table) ? (await env.DB.prepare(sql).bind(...args).all()).results : []);
   const one = async (table, sql, ...args) => (have.has(table) ? await env.DB.prepare(sql).bind(...args).first() : null);
@@ -5678,10 +5730,10 @@ async function adminUserDetail(env, u) {
     one('pstate', 'SELECT COUNT(*) items FROM pstate WHERE user_id = ?', id),
     rows('lists', 'SELECT l.id, l.name, l.pid, l.updated, (SELECT COUNT(*) FROM list_items i WHERE i.list_id = l.id) n FROM lists l ' +
       'WHERE l.user_id = ? ORDER BY l.updated DESC', id),
-    rows('requests', 'SELECT r.id, r.k, r.state, r.created, r.t, u.username who, ti.title FROM requests r LEFT JOIN users u ON u.id = r.to_id ' +
+    rows('requests', 'SELECT r.id, r.k, r.state, r.created, r.t, u.username who, ti.title FROM requests r LEFT JOIN users u ON u.id = r.by_id ' +
       'LEFT JOIN titles ti ON ti.k = r.k WHERE r.from_id = ? ORDER BY r.created DESC LIMIT 100', id),
-    rows('requests', 'SELECT r.id, r.k, r.state, r.created, r.t, u.username who, ti.title FROM requests r LEFT JOIN users u ON u.id = r.from_id ' +
-      'LEFT JOIN titles ti ON ti.k = r.k WHERE r.to_id = ? ORDER BY r.created DESC LIMIT 100', id),
+    rows('request_takers', 'SELECT r.id, r.k, r.state, r.created, r.t, u.username who, ti.title FROM request_takers x JOIN requests r ON r.id = x.rid ' +
+      'LEFT JOIN users u ON u.id = r.from_id LEFT JOIN titles ti ON ti.k = r.k WHERE x.user_id = ? ORDER BY r.created DESC LIMIT 100', id),
     one('social_likes', 'SELECT COUNT(*) n FROM social_likes WHERE user_id = ?', id),
     one('social_likes', 'SELECT COUNT(*) n FROM social_likes WHERE owner_id = ? AND user_id <> ?', id, id),
     rows('social_comments', 'SELECT c.id, c.ev, c.text, c.t, u.username owner FROM social_comments c LEFT JOIN users u ON u.id = c.owner_id ' +
@@ -5773,6 +5825,7 @@ async function deleteUserEverywhere(env, u) {
     'state', 'pstate', 'watch_log', 'watch_alerts', 'lists', 'profiles', 'claims', 'servers', 'reset_codes', 'totp_recovery',
     'login_2fa', 'totp_trust', 'tv_links', 'google_flows', 'activity', 'user_profiles', 'cast_tvs', 'cast_cmds', 'samsung_tvs',
     'ts_devices', 'server_releases', 'user_log']) del(t, 'user_id = ?', id);
+  del('request_takers', 'user_id = ? OR rid IN (SELECT id FROM requests WHERE from_id = ?)', id, id);
   del('requests', 'from_id = ? OR to_id = ?', id, id);
   del('friends', 'a = ? OR b = ?', id, id);
   del('tickets', 'from_user = ? OR to_user = ?', id, id);
