@@ -9063,6 +9063,7 @@ FORCED_RE = re.compile(r"forced|forzat|foreign.?parts", re.I)
 SUBDL_BASE_ID = 9_000_000_000_000
 subs_refs = {}                     # file_id -> {"src", "url", "forced", "at"} (anche OpenSubtitles)
 subs_refs_lock = threading.Lock()
+subs_shared_asked = [0.0]          # ultima volta che si sono chieste le chiavi comuni
 
 
 class SubsError(Exception):
@@ -9308,6 +9309,11 @@ def subs_online_search(item_id: int, langs: str = ""):
     finally:
         con.close()
     want = [x for x in (langs or ",".join(OS_LANGS[:2])).lower().split(",") if x in OS_LANGS] or OS_LANGS[:2]
+    # Chiave comune Subdl non ancora arrivata (si chiede ogni 6 ore): la si chiede adesso,
+    # al massimo ogni 10 minuti, cosi' una chiave nuova vale subito
+    if not subdl_key() and time.time() - subs_shared_asked[0] > 600:
+        subs_shared_asked[0] = time.time()
+        tmdb_shared_refresh()
     jobs = []
     if subdl_key():
         jobs.append(subdl_search)
