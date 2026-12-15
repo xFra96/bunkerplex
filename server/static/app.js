@@ -7227,8 +7227,9 @@ function subsPanel(i, inAccount) {
     '<p>' + (i.subs_online
       ? dot(true) + ' Attivi, non devi fare niente: durante un film apri Opzioni → «Cerca sottotitoli su internet».'
       : 'Non ancora attivi su questo server: si accendono da soli appena il server è collegato al tuo account.') + '</p>' +
-    '<details class="tvguide"' + (own ? ' open' : '') + '><summary class="f" data-key="osacct">Hai un account OpenSubtitles? (facoltativo)</summary>' +
-    '<p>Non serve. Se ne hai già uno, scrivi nome e password: puoi scaricare più sottotitoli al giorno da OpenSubtitles. ' +
+    (i.subs_online && loadSubsQuota() === undefined ? '<div id="subsquota" class="subsquota"><p>Controllo quanti se ne possono scaricare oggi…</p></div>' : '') +
+    '<details class="tvguide" id="osaccount"' + (own ? ' open' : '') + '><summary class="f" data-key="osacct">Hai un account OpenSubtitles? (facoltativo)</summary>' +
+    '<p>Non serve, ma resta una seconda fonte in più. Con un account gratuito (anche nuovo, su <b>opensubtitles.com</b>) scrivi qui nome e password: scarichi 20 sottotitoli al giorno solo per te. ' +
       (inAccount ? 'Restano nel tuo account: li ritrovi su ogni PC dove entri.' : 'Restano solo su questo PC.') +
       (TV ? ' È più comodo farlo dal PC: apri <b>http://' + esc(location.host) + '</b> nel browser.' : '') + '</p>' +
     '<label class="flabel" for="osuser">Nome utente</label>' +
@@ -7243,6 +7244,35 @@ function subsPanel(i, inAccount) {
     '<div class="actions"><button class="btn primary f" data-act="saveos" data-key="saveos">Salva</button>' +
       (own ? '<button class="btn danger f" data-act="saveos" data-arg="remove" data-key="osremove">Togli il mio account</button>' : '') +
     '</div></details></div>';
+}
+
+// Quanti sottotitoli si possono ancora scaricare oggi, sito per sito. Subdl finito:
+// pallino rosso e si propone l'account OpenSubtitles personale (seconda fonte).
+function loadSubsQuota() {
+  setTimeout(function () {
+    var box = document.getElementById('subsquota');
+    if (!box || box.dataset.loaded) return;
+    box.dataset.loaded = '1';
+    api('/subs-online-quota').then(function (r) {
+      var q = (r && r.quota) || {}, rows = [], sdOut = false;
+      function mark(ok) { return ok ? dot(true) : '<span class="reddot">●</span>'; }
+      if (q.subdl) {
+        sdOut = q.subdl.remaining === 0;
+        rows.push('<li>' + mark(!sdOut) + ' <b>Subdl</b> (per tutti gli utenti di BunkerPlex): ' +
+          (sdOut ? 'finiti per oggi' : 'ancora <b>' + q.subdl.remaining + '</b> su ' + q.subdl.limit + ' oggi') + '</li>');
+      }
+      if (q.opensubtitles) {
+        var o = q.opensubtitles, oOut = o.remaining === 0;
+        rows.push('<li>' + mark(!oOut) + ' <b>OpenSubtitles</b> ' + (o.account ? '(il tuo account)' : '(senza account, per la tua casa)') + ': ' +
+          (oOut ? 'finiti per oggi' : typeof o.remaining === 'number' ? 'ancora <b>' + o.remaining + '</b>' + (o.limit ? ' su ' + o.limit : '') + ' oggi' : 'fino a ' + o.limit + ' al giorno') + '</li>');
+      }
+      box.innerHTML = rows.length ? '<ul class="quotas">' + rows.join('') + '</ul>' +
+        '<p><small>I conti ripartono ogni notte all\'1:00.</small></p>' +
+        (sdOut && !r.own ? '<p>' + mark(false) + ' Quelli comuni sono finiti: con un tuo account gratuito su <b>opensubtitles.com</b> (nome e password qui sotto) ne scarichi altri 20 al giorno solo per te.</p>' : '')
+        : '';
+      if (sdOut && !r.own) { var d = document.getElementById('osaccount'); if (d) d.open = true; }
+    }, function () { box.innerHTML = ''; });
+  }, 0);
 }
 
 async function settingsArea(area) {
@@ -9908,14 +9938,23 @@ function startPlayer(p) {
           var cur = -1;
           var rows = r.results.map(function (s, i) {
             if (s.current) cur = i;
-            var notes = [s.current ? '● in uso adesso' : '', s.match ? '✓ fatti per questo file' : '', s.hi ? 'per non udenti' : '',
+            var notes = [s.current ? '● in uso adesso' : '',
+              (s.source || '') + (s.downloads_known === false ? '' : ' · ' + (s.downloads || 0).toLocaleString('it-IT') + ' download'),
+              s.match ? '✓ fatti per questo file' : '', s.hi ? 'per non udenti' : '',
               s.forced ? 'forzati: solo cartelli e parti in altre lingue' : '', s.pack ? 'dal pacchetto della stagione' : '',
-              s.machine ? 'tradotti in automatico' : '', s.downloads ? s.downloads.toLocaleString('it-IT') + ' download' : ''];
+              s.machine ? 'tradotti in automatico' : ''];
             return { value: i, label: s.release || s.language, count: esc(notes.filter(Boolean).join(' · ')) };
           });
+          // In cima: da quali siti arrivano e quanti se ne possono ancora scaricare oggi
+          var head = (r.sources || []).map(function (x) {
+            return x.name + ': ' + (!x.ok ? x.error.replace(x.name + ': ', '') : x.count + ' trovati' +
+              (typeof x.remaining === 'number' ? ', ancora ' + x.remaining + ' oggi' + (x.src === 'subdl' ? ' per tutti' : '') : ''));
+          }).join(' · ');
+          if (head) rows.unshift({ value: -3, label: 'Fonti', count: esc(head) });
           // Quelli scaricati sono sbagliati: si possono anche togliere del tutto
           if (had) rows.push({ value: -1, label: 'Togli quelli scaricati da internet' });
           choose(had ? 'Cambia i sottotitoli' : 'Scegli i sottotitoli', rows, cur >= 0 ? cur : null, function (i) {
+            if (i === -3) return;
             if (i === -1) dropSubs(lang); else if (i !== cur) getSubs(r.results[i]);
           });
         }, function (e) { toast(e.message); });
@@ -9936,7 +9975,7 @@ function startPlayer(p) {
       }
       tracks();
       toast('Sottotitoli: ' + p.subs[st.sub].label +
-        (typeof r.remaining === 'number' ? ' · ne puoi scaricare ancora ' + r.remaining + ' oggi' : ''));
+        (typeof r.remaining === 'number' ? ' · da ' + (r.source || 'internet') + ' se ne possono scaricare ancora ' + r.remaining + ' oggi' : ''));
     }, function (e) { toast(e.message); });
   }
 

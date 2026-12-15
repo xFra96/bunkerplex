@@ -115,10 +115,43 @@ class ChiaviComuni(unittest.TestCase):
                 mock.patch.object(app, "get_item", return_value=dict(EP, show_id=1)), \
                 mock.patch.object(app, "get_show", return_value=SHOW), \
                 mock.patch.object(app, "subdl_search", lambda *_: [a]), \
+                mock.patch.object(app, "subs_quota_all", lambda *_: {}), \
                 mock.patch.object(app, "os_search", rotto):
             res = app.subs_online_search(5, "it")
         self.assertTrue(res["ok"])
         self.assertEqual([x["src"] for x in res["results"]], ["subdl"])
+        self.assertEqual([(x["name"], x["ok"]) for x in res["sources"]], [("Subdl", True), ("OpenSubtitles", False)])
+
+    def test_dai_piu_scaricati_e_subdl_finito(self):
+        app.config["subdl_shared"] = "abcDEF123456"
+        app.config["os_shared"] = "OSkey12345"
+        base = {"lang": "it", "match": False, "hi": False, "machine": False, "trusted": False, "forced": False}
+        sd = [dict(base, file_id=app.SUBDL_BASE_ID + 1, src="subdl", release="sd", downloads=0)]
+        os_ = [dict(base, file_id=1, src="opensubtitles", release="poco", downloads=10),
+               dict(base, file_id=2, src="opensubtitles", release="tanto", downloads=900),
+               dict(base, file_id=3, src="opensubtitles", release="forzati", downloads=5000, forced=True)]
+        con = mock.MagicMock()
+        quote = {"subdl": {"remaining": 7, "limit": 50, "name": "Subdl"},
+                 "opensubtitles": {"remaining": 3, "limit": 5, "name": "OpenSubtitles"}}
+        with mock.patch.object(app, "db", return_value=con), \
+                mock.patch.object(app, "get_item", return_value=dict(EP, show_id=1)), \
+                mock.patch.object(app, "get_show", return_value=SHOW), \
+                mock.patch.object(app, "subdl_search", lambda *_: [dict(x) for x in sd]), \
+                mock.patch.object(app, "os_search", lambda *_: [dict(x) for x in os_]), \
+                mock.patch.object(app, "subs_quota_all", lambda *_: quote):
+            res = app.subs_online_search(5, "it")
+            self.assertEqual([x["release"] for x in res["results"]], ["tanto", "poco", "sd", "forzati"])
+            self.assertEqual({x["src"]: x["remaining"] for x in res["sources"]}, {"subdl": 7, "opensubtitles": 3})
+            quote["subdl"]["remaining"] = 0
+            res = app.subs_online_search(5, "it")
+            self.assertNotIn("subdl", [x["src"] for x in res["results"]])
+            self.assertIn("finiti", [x for x in res["sources"] if x["src"] == "subdl"][0]["error"])
+
+    def test_conto_subdl(self):
+        app.config["subdl_shared"] = "abcDEF123456"
+        me = {"apiAccount": {"downloads": {"today": 3, "limit": 50, "remaining": 47}}}
+        with mock.patch.object(app.urllib.request, "urlopen", lambda req, timeout=0: Risposta(json.dumps(me).encode())):
+            self.assertEqual(app.subdl_quota(force=True)["remaining"], 47)
 
     def test_forzati_accanto_ai_completi(self):
         cartella = app.SUBS_DIR / "77"

@@ -211,7 +211,8 @@ html.tv .rows .card.wide { width: 46vh; }
 @media (prefers-reduced-motion: reduce) { .frcm .val, .frcm .ndl { animation: none; } }
 .overview { margin-top: .9rem; font-size: 1.05rem; line-height: 1.55; color: var(--ink); display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
 .overview.full { -webkit-line-clamp: 7; }
-.okdot { color: var(--ok); } .nodot { color: var(--warn); }
+.okdot { color: var(--ok); } .nodot { color: var(--warn); } .reddot { color: #e5484d; }
+.subsquota .quotas { list-style: none; padding: 0; margin: .2rem 0 .4rem; } .subsquota .quotas li { margin: .25rem 0; }
 
 /* ---------- Scheda film / serie / saga ---------- */
 .hero { position: relative; min-height: 100vh; display: flex; align-items: flex-end; padding: 6rem var(--pad) 3rem; }
