@@ -114,7 +114,7 @@ test('un server prende la credenziale, manda la presenza e compare in GET /serve
 test('GET /servers dice quale server e in casa (stessa rete) e porta amici e richieste', async () => {
   const t = await twoFriends();
   const carla = t.addUser('carla');
-  t.env.DB.raw.prepare("INSERT INTO friends(a, b, status, t) VALUES(?, ?, 'pending', 0)").run(carla, t.anna);
+  assert.ok(carla);
   const cred = (await t.call('POST', `/servers/${SID}/claim`, {}, await t.login('anna', 'server'))).body.credential;
   await t.call('POST', '/server/heartbeat', { name: 'PC', url: '', pin: PIN, friends: true }, cred, '5.6.7.8');
   const tok = await t.login('anna', 'pwa');
@@ -123,7 +123,8 @@ test('GET /servers dice quale server e in casa (stessa rete) e porta amici e ric
   const away = await t.call('GET', '/servers', undefined, tok, '9.9.9.9');
   assert.equal(away.body.servers[0].local, false);
   const fr = Object.fromEntries(home.body.friends.map((f) => [f.username, f.status]));
-  assert.deepEqual(fr, { bob: 'ok', carla: 'received' });
+  // Niente piu' amicizie: tutti gli altri account, sempre 'ok'
+  assert.deepEqual(fr, { bob: 'ok', carla: 'ok' });
   // IPv6: stessa rete se i primi 64 bit sono uguali
   await t.call('POST', '/server/heartbeat', { name: 'PC', url: '', pin: PIN, friends: true }, cred, '2a01:1:2:3:aaaa:1:1:1');
   const v6 = await t.call('GET', '/servers', undefined, await t.login('bob', 'pwa'), '2a01:1:2:3:bbbb:2:2:2');
@@ -190,9 +191,9 @@ test('gettoni d\'accesso: firmati, verificabili con /keys, ruoli giusti', async 
   const claims = JSON.parse(Buffer.from(p, 'base64url').toString());
   assert.deepEqual([claims.sub, claims.sid, claims.own, claims.role], [String(t.bob), SID, t.anna, 'friend']);
 
-  // Verifica dal server (per chi non ha la libreria): buona, poi non piu' amici
+  // Verifica dal server (per chi non ha la libreria): buona, poi account disattivato
   assert.equal((await t.call('POST', '/server/verify', { token: fr.body.token }, cred)).status, 200);
-  t.env.DB.raw.prepare('DELETE FROM friends').run();
+  t.env.DB.raw.prepare('UPDATE users SET disabled = 1 WHERE id = ?').run(t.bob);
   assert.equal((await t.call('POST', '/server/verify', { token: fr.body.token }, cred)).status, 403);
   assert.equal((await t.call('POST', `/servers/${SID}/access`, { owner: t.anna }, bobTok)).status, 403);
   // Un gettone ritoccato non vale
@@ -1256,14 +1257,15 @@ test('cedere un server: email al proprietario, conferma dal link, il server rice
 
 test("sta guardando: il server lo dice, gli amici lo vedono; l'account lo spegne ovunque", async () => {
   const t = await twoFriends();
-  const carla = t.addUser('carla');                 // non e' amica di anna
+  const carla = t.addUser('carla');                 // account disattivato
+  t.env.DB.raw.prepare('UPDATE users SET disabled = 1 WHERE id = ?').run(carla);
   const annaPc = await t.login('anna', 'server', 'PC di Anna');
   const cred = (await t.call('POST', `/servers/${SID}/claim`, { name: 'PC Anna' }, annaPc)).body.credential;
   await t.call('POST', '/server/heartbeat', { name: 'Cinema di Anna', url: 'https://a.example', pin: PIN, friends: true }, cred);
   // bob guarda da ospite sul server di anna
   const w = { title: 'Pilot', kind: 'episode', show: 'Lost', season: 1, episode: 1, paused: false, position: 60, duration: 2600, path: '/x' };
   assert.equal((await t.call('POST', '/server/activity', { user: t.bob, now: [w] }, cred)).status, 200);
-  // carla non e' amica del proprietario: il server non puo' scrivere per lei
+  // carla e' disattivata: il server non puo' scrivere per lei
   assert.equal((await t.call('POST', '/server/activity', { user: carla, now: [w] }, cred)).status, 403);
   const fr = (await t.call('GET', '/friends', undefined, await t.login('anna', 'app'))).body.friends;
   const bob = fr.find((f) => f.username === 'bob');
@@ -1319,20 +1321,11 @@ test('statistiche: il tempo guardato tra due notizie del server, tue e degli ami
   assert.equal(st.series[6].secs, st.total);
   assert.equal(st.hours.reduce((a, b) => a + b, 0), st.total);
   assert.equal(st.user.me, true);
-  // Anna vede bob nella classifica e le sue statistiche
+  // Le statistiche sono personali: anna non vede quelle di bob, nella classifica c'e' solo lei
   const at = await t.login('anna', 'app');
   const board = (await t.call('GET', '/stats/friends?days=30', undefined, at)).body.people;
-  assert.deepEqual(board.map((p) => [p.username, p.secs, p.top]), [['bob', 165, 'Lost'], ['anna', 0, '']]);
-  assert.equal((await t.call('GET', `/stats?user=${t.bob}&days=30`, undefined, at)).body.total, 165);
-  // Chi non e' amico non le vede
-  const carla = t.addUser('carla');
-  t.known(carla);
-  assert.equal((await t.call('GET', `/stats?user=${t.bob}`, undefined, await t.login('carla', 'app'))).status, 404);
-  // bob nasconde cosa guarda: niente statistiche per gli amici
-  await t.call('PUT', '/me/activity', { on: false }, bt);
-  assert.equal((await t.call('GET', `/stats?user=${t.bob}`, undefined, at)).status, 403);
-  const board2 = (await t.call('GET', '/stats/friends', undefined, at)).body.people;
-  assert.deepEqual(board2.find((p) => p.username === 'bob'), { id: t.bob, username: 'bob', me: false, shared: false, secs: 0, movies: 0, episodes: 0, top: '' });
+  assert.deepEqual(board.map((p) => [p.username, p.secs]), [['anna', 0]]);
+  assert.equal((await t.call('GET', `/stats?user=${t.bob}&days=30`, undefined, at)).status, 403);
   // ma lui le sue le vede sempre, e le puo' cancellare
   assert.equal((await t.call('GET', '/stats?days=0', undefined, bt)).body.total, 165);
   assert.equal((await t.call('DELETE', '/stats', undefined, bt)).status, 200);
@@ -1342,6 +1335,7 @@ test('statistiche: il tempo guardato tra due notizie del server, tue e degli ami
 test("visti da ospite: il server dell'amico li scrive nell'account dell'ospite", async () => {
   const t = await twoFriends();
   const carla = t.addUser('carla');
+  t.env.DB.raw.prepare('UPDATE users SET disabled = 1 WHERE id = ?').run(carla);
   const annaPc = await t.login('anna', 'server', 'PC di Anna');
   const cred = (await t.call('POST', `/servers/${SID}/claim`, { name: 'PC Anna' }, annaPc)).body.credential;
   const row = { k: 'm603', pos: 1200, w: 0, fav: 0, lp: 100, t: Math.floor(Date.now() / 1000) };
@@ -1354,7 +1348,7 @@ test("visti da ospite: il server dell'amico li scrive nell'account dell'ospite",
   // e il server li rilegge
   const back = (await t.call('GET', `/server/state?user=${t.bob}&since=0`, undefined, cred)).body.rows;
   assert.equal(back.length, 1);
-  // non per chi non e' amico del proprietario
+  // non per un account disattivato
   assert.equal((await t.call('POST', `/server/state?user=${carla}`, { rows: [row] }, cred)).status, 403);
 });
 
@@ -1453,7 +1447,7 @@ test('consigli: il server dice quali titoli ha, l’account e gli amici li ritro
   const put = await t.call('POST', '/server/catalog', { own: ['m603', 's1399', 'm27205', 'x1', 'm603'], shared: ['m603', 's1399'] }, cred);
   assert.equal(put.status, 200);
   assert.deepEqual([put.body.own, put.body.shared], [3, 2]);
-  // anna (proprietaria) vede tutto, bob (amico) solo quello condiviso, carla niente
+  // anna (proprietaria) vede tutto, bob e carla (tutti amici di tutti) solo quello condiviso
   const keys = ['m603', 'm27205', 's1399', 'm1'];
   const a = (await t.call('POST', '/catalogs/match', { keys }, await t.login('anna', 'app'))).body.matches;
   assert.deepEqual(Object.keys(a).sort(), ['m27205', 'm603', 's1399']);
@@ -1463,7 +1457,7 @@ test('consigli: il server dice quali titoli ha, l’account e gli amici li ritro
   assert.deepEqual(Object.keys(b).sort(), ['m603', 's1399']);
   assert.deepEqual([b.m603[0].role, b.m603[0].owner.username, b.m603[0].sid], ['friend', 'anna', SID]);
   const c = (await t.call('POST', '/catalogs/match', { keys }, await t.login('carla', 'app'))).body.matches;
-  assert.deepEqual(c, {});
+  assert.deepEqual(Object.keys(c).sort(), ['m603', 's1399']);
   // il server da saltare (quello gia' aperto) non conta
   const s = (await t.call('POST', '/catalogs/match', { keys, skip: SID }, await t.login('bob', 'app'))).body.matches;
   assert.deepEqual(s, {});
@@ -1511,17 +1505,18 @@ test('guardare insieme: invito, entrata, comandi condivisi e orologio della sala
   const anna = await t.login('anna', 'app');
   const bob = await t.login('bob', 'app');
   const carlaT = await t.login('carla', 'app');
-  // Si invitano solo amici che possono vedere quel server
+  // Tutti sono amici di tutti: si puo' invitare chiunque (non un account disattivato)
+  const dario = t.addUser('dario');
+  t.env.DB.raw.prepare('UPDATE users SET disabled = 1 WHERE id = ?').run(dario);
   const fr = (await t.call('GET', `/party/friends?sid=${SID}`, undefined, anna)).body.friends;
-  assert.deepEqual(fr.map((f) => f.name), ['bob']);
-  const c = await t.call('POST', '/party', { sid: SID, item: 7, title: 'Pilot', pos: 60, invite: [t.bob, carla] }, anna);
+  assert.deepEqual(fr.map((f) => f.name), ['bob', 'carla']);
+  const c = await t.call('POST', '/party', { sid: SID, item: 7, title: 'Pilot', pos: 60, invite: [t.bob, dario] }, anna);
   assert.equal(c.status, 200);
   assert.equal(c.body.sent, 1);
   assert.match(c.body.code, /^[A-Z2-9]{6}$/);
   const code = c.body.code;
-  // carla non e' amica: niente server altrui ne' sale
-  assert.equal((await t.call('POST', '/party', { sid: SID, item: 7 }, carlaT)).status, 403);
-  assert.equal((await t.call('POST', `/party/${code}/join`, {}, carlaT)).status, 403);
+  // carla non e' stata invitata ma e' amica di tutti: puo' aprire una sala sua
+  assert.equal((await t.call('POST', '/party', { sid: SID, item: 7 }, carlaT)).status, 200);
   // bob vede l'invito (e l'avviso) ed entra
   const inv = (await t.call('GET', '/party/invites', undefined, bob)).body.invites;
   assert.deepEqual(inv.map((i) => [i.code, i.from.name, i.title, i.item]), [[code, 'anna', 'Pilot', 7]]);
@@ -1659,8 +1654,9 @@ test('richieste: chiedere a un amico un titolo, evasa da sola col catalogo', asy
   assert.deepEqual(g.friends.map((f) => f.name), ['anna']);
   assert.deepEqual((await t.call('GET', '/requests', undefined, anna)).body.friends, []);
   assert.equal((await t.call('POST', '/requests', { k: 'm2', to: t.bob }, anna)).status, 409);
-  // Solo agli amici, titoli validi, non quello che ha gia'
-  assert.equal((await t.call('POST', '/requests', { k: 'm2', to: t.anna }, carla)).status, 403);
+  // Non a se stessi, titoli validi, non quello che ha gia'
+  assert.equal((await t.call('POST', '/requests', { k: 'm2', to: t.bob }, bob)).status, 403);
+  assert.equal((await t.call('GET', '/requests', undefined, carla)).body.friends.map((f) => f.name).join(), 'anna');
   assert.equal((await t.call('POST', '/requests', { k: 'x2', to: t.anna }, bob)).status, 400);
   const dup = await t.call('POST', '/requests', { k: 'm603', to: t.anna, title: 'Matrix' }, bob);
   assert.equal(dup.status, 409);
@@ -1687,4 +1683,62 @@ test('richieste: chiedere a un amico un titolo, evasa da sola col catalogo', asy
   assert.equal((await t.call('GET', '/requests', undefined, bob)).body.sent.find((x) => x.id === r2.body.id).state, 'no');
   assert.equal((await t.call('POST', `/requests/${r2.body.id}`, { act: 'cancel' }, bob)).status, 200);
   assert.equal((await t.call('GET', '/requests', undefined, bob)).body.sent.length, 1);
+});
+
+test('social: tutti amici di tutti, attività, mi piace, profilo con livello e titoli', async () => {
+  const t = await twoFriends();
+  const carla = t.addUser('carla');
+  const raw = t.env.DB.raw;
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Rome' }).format(new Date());
+  // Le tabelle si creano alla prima chiamata
+  const anna = await t.login('anna', 'app');
+  const bob = await t.login('bob', 'app');
+  const carlaT = await t.login('carla', 'app');
+  assert.equal((await t.call('GET', '/social/feed', undefined, anna)).status, 200);
+  const log = raw.prepare('INSERT INTO watch_log(user_id, day, hour, k, kind, title, show, season, episode, secs, done) VALUES(?,?,?,?,?,?,?,?,?,?,?)');
+  log.run(t.bob, today, 21, 't-dune:2021', 'movie', 'Dune', '', null, null, 5000, 1);
+  for (let e = 1; e <= 6; e++) log.run(t.bob, today, 2, 'e4607:1:' + e, 'episode', 'Ep ' + e, 'Lost', 1, e, 2500, 1);
+  log.run(t.bob, today, 22, 'e4607:1:7', 'episode', 'Ep 7', 'Lost', 1, 7, 100, 0);   // non finito: non conta
+  const st = raw.prepare('INSERT INTO state(user_id, k, w, t, rev) VALUES(?,?,1,?,1)');
+  for (let i = 1; i <= 3; i++) st.run(t.bob, 'm' + i, i);
+  for (let e = 1; e <= 6; e++) st.run(t.bob, 'e4607:1:' + e, 10);
+  // anna (che non ha mai chiesto l'amicizia) vede le visioni di bob
+  const feed = (await t.call('GET', '/social/feed', undefined, anna)).body;
+  assert.equal(feed.events.length, 2);
+  const lost = feed.events.find((e) => e.title === 'Lost');
+  assert.deepEqual([lost.kind, lost.tmdb, lost.episodes.length, lost.user.username, lost.likes], ['show', 4607, 6, 'bob', 0]);
+  const dune = feed.events.find((e) => e.title === 'Dune');
+  assert.equal(dune.id, t.bob + ':' + today + ':tdune');
+  // mi piace (non alle proprie), avviso a bob, si toglie
+  const like = (who, id, m = 'POST') => t.call(m, '/social/likes/' + encodeURIComponent(id), {}, who);
+  assert.equal((await like(anna, lost.id)).body.likes, 1);
+  assert.equal((await like(carlaT, lost.id)).body.likes, 2);
+  assert.equal((await like(bob, lost.id)).status, 400);
+  assert.equal((await like(anna, t.bob + ':' + today + ':m999')).status, 404);
+  const n = raw.prepare("SELECT title FROM notices WHERE user_id = ? ORDER BY id DESC").get(t.bob);
+  assert.match(n.title, /carla ha messo mi piace/);
+  const again = (await t.call('GET', '/social/feed', undefined, anna)).body.events.find((e) => e.id === lost.id);
+  assert.deepEqual([again.likes, again.liked, again.likers], [2, true, ['anna', 'carla']]);
+  assert.equal((await like(carlaT, lost.id, 'DELETE')).body.likes, 1);
+  // profilo: contatori, livello, titoli
+  const p = (await t.call('GET', '/social/users/' + t.bob, undefined, anna)).body;
+  assert.deepEqual(p.counts, { movies: 3, episodes: 6, shows: 1, likes: 1 });
+  assert.deepEqual([p.level.level, p.level.rank, p.level.xp], [1, 'Spettatore', 48]);
+  const got = p.badges.filter((b) => b.got).map((b) => b.id);
+  assert.deepEqual(got, ['film1', 'binge', 'night']);
+  assert.equal(p.events.length, 2);
+  // tutti gli account nella lista, col livello
+  const people = (await t.call('GET', '/social/people', undefined, anna)).body.people;
+  assert.deepEqual(people.map((x) => [x.username, x.level]), [['anna', 1], ['bob', 1], ['carla', 1]]);
+  // bob nasconde cosa guarda: sparisce da attivita' e profilo, niente mi piace
+  await t.call('PUT', '/me/activity', { on: false }, bob);
+  assert.equal((await t.call('GET', '/social/feed', undefined, anna)).body.events.length, 0);
+  const hid = (await t.call('GET', '/social/users/' + t.bob, undefined, anna)).body;
+  assert.deepEqual([hid.user.hidden, hid.events, hid.counts], [true, undefined, undefined]);
+  assert.equal((await like(anna, lost.id)).status, 404);
+  // lui il suo profilo lo vede sempre
+  assert.equal((await t.call('GET', '/social/users/' + t.bob, undefined, bob)).body.events.length, 2);
+  assert.ok(carla);
+  // le richieste d'amicizia non esistono piu'
+  assert.equal((await t.call('POST', '/friends', { username: 'carla' }, anna)).status, 410);
 });
