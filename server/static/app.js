@@ -10211,16 +10211,21 @@ function startPlayer(p) {
               s.match ? '✓ fatti per questo file' : '', s.hi ? 'per non udenti' : '',
               s.forced ? 'forzati: solo cartelli e parti in altre lingue' : '', s.pack ? 'dal pacchetto della stagione' : '',
               s.machine ? 'tradotti in automatico' : ''];
-            return { value: i, label: s.release || s.language, count: esc(notes.filter(Boolean).join(' · ')) };
+            // I nomi dei file hanno punti al posto degli spazi: con gli spazi si leggono e vanno a capo
+            var name = (s.release || s.language).replace(/[._]/g, function (m, at, str) {
+              return m === '.' && /\d/.test(str.charAt(at - 1)) && /\d/.test(str.charAt(at + 1)) &&
+                !/[0-9a-z]/i.test(str.charAt(at + 2)) ? '.' : ' ';   // 5.1 e 7.1 restano, 2026.1080p no
+            }).replace(/\s+/g, ' ').trim();
+            return { value: i, label: name, count: esc(notes.filter(Boolean).join(' · ')), stack: true };
           });
           // In cima: da quali siti arrivano e quanti se ne possono ancora scaricare oggi
           var head = (r.sources || []).map(function (x) {
             return x.name + ': ' + (!x.ok ? x.error.replace(x.name + ': ', '') : x.count + ' trovati' +
               (typeof x.remaining === 'number' ? ', ancora ' + x.remaining + ' oggi' + (x.src === 'subdl' ? ' per tutti' : '') : ''));
           }).join(' · ');
-          if (head) rows.unshift({ value: -3, label: 'Fonti', count: esc(head) });
+          if (head) rows.unshift({ value: -3, label: 'Fonti', count: esc(head), stack: true, info: true });
           // Quelli scaricati sono sbagliati: si possono anche togliere del tutto
-          if (had) rows.push({ value: -1, label: 'Togli quelli scaricati da internet' });
+          if (had) rows.push({ value: -1, label: 'Togli quelli scaricati da internet', stack: true });
           choose(had ? 'Cambia i sottotitoli' : 'Scegli i sottotitoli', rows, cur >= 0 ? cur : null, function (i) {
             if (i === -3) return;
             if (i === -1) dropSubs(lang); else if (i !== cur) getSubs(r.results[i]);
@@ -10853,10 +10858,18 @@ function stopPlayer() {
 function openPicker(title, options, current, onPick) {
   modal.classList.remove('corner', 'friendsnow');
   modalState = { options: options, onPick: onPick, returnFocus: document.activeElement };
-  modal.innerHTML = '<div class="sheet"><h3>' + esc(title) + '</h3><div class="opts">' + options.map(function (o, i) {
+  // stack: nome sopra e dettagli sotto, a tutta larghezza (nomi lunghi, es. sottotitoli)
+  var wide = options.some(function (o) { return o.stack; });
+  modal.innerHTML = '<div class="sheet' + (wide ? ' wide' : '') + '"><h3>' + esc(title) + '</h3><div class="opts">' + options.map(function (o, i) {
     var sel = o.value === current || !!o.on;
+    var mark = sel ? '<span class="mark">' + IC.check + '</span>' : '';
+    if (o.stack) {
+      return '<button class="opt stack f' + (sel ? ' sel' : '') + (o.info ? ' info' : '') + '" data-act="opt" data-arg="' + i + '">' +
+        '<span class="olab">' + mark + '<span>' + esc(o.label) + '</span></span>' +
+        (o.count ? '<small>' + o.count + '</small>' : '') + '</button>';
+    }
     return '<button class="opt f' + (sel ? ' sel' : '') + '" data-act="opt" data-arg="' + i + '">' +
-      (sel ? '<span class="mark">' + IC.check + '</span>' : '') + esc(o.label) +
+      mark + esc(o.label) +
       (o.count !== undefined ? '<small>' + o.count + '</small>' : '') + '</button>';
   }).join('') + '</div></div>';
   modal.hidden = false;
