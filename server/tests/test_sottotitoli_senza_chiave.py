@@ -161,6 +161,7 @@ class ChiaviComuni(unittest.TestCase):
                     mock.patch.object(app, "get_item", return_value=dict(EP, show_id=1)), \
                     mock.patch.object(app, "get_show", return_value=SHOW), \
                     mock.patch.object(app, "subdl_search", cerca), \
+                    mock.patch.object(app, "user_setting", lambda *_: None), \
                     mock.patch.object(app, "subs_quota_all", lambda *_: {}):
                 app.subs_online_search(5, "it")
         finally:
