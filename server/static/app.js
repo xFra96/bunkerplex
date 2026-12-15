@@ -653,7 +653,7 @@ function srvMeta(icon, tip, tag) {
 // c: {act, arg, key, name, sub, icon, tip, off, on, first, reach ('pc'|'lan'|'net'), look: {icon, image}, edit}
 function srvCard(c) {
   var tag = REACH[c.reach];
-  var tip = c.tip || (c.icon === FRIEND_ICON ? 'Server di un amico: lo condivide con te' : 'Il tuo server, collegato al tuo account');
+  var tip = c.tip || (c.icon === FRIEND_ICON ? 'Server di un altro utente: lo condivide con tutti' : 'Il tuo server, collegato al tuo account');
   var initial = (String(c.name || '?').trim()[0] || '?').toUpperCase();
   var look = c.look || {};
   var img = /^https?:\/\//.test(look.image || '') ? look.image : '';
@@ -671,13 +671,13 @@ function srvCard(c) {
 // sections: [{title, cards: [html], extra: html}]; total = numero di card (per la ricerca)
 function srvGrid(sections, total) {
   var find = total >= SRV_FIND_FROM
-    ? '<input class="field srvfind f" id="srvfind" data-key="srvfind" type="search" autocomplete="off" spellcheck="false" placeholder="Cerca un server o un amico">'
+    ? '<input class="field srvfind f" id="srvfind" data-key="srvfind" type="search" autocomplete="off" spellcheck="false" placeholder="Cerca un server o un utente">'
     : '';
   return find + sections.map(function (s) {
     if (!s.cards.length && !s.extra) return '';
     return '<section class="srvsec"><h2>' + esc(s.title) + (s.cards.length ? ' <span>' + s.cards.length + '</span>' : '') + (s.tool || '') + '</h2>' +
       '<div class="srvgrid">' + s.cards.join('') + (s.extra || '') + '</div></section>';
-  }).join('') + '<p class="authnote srvnone" hidden>Nessun server o amico con questo nome.</p>';
+  }).join('') + '<p class="authnote srvnone" hidden>Nessun server o utente con questo nome.</p>';
 }
 
 // La ricerca: nasconde le card che non c'entrano (e le sezioni rimaste vuote)
@@ -734,12 +734,12 @@ function askPage() {
   var sent = a.status === 'sent';
   var body;
   if (a.status === 'received') {
-    body = '<p><b>' + esc(a.owner) + '</b> ti ha già chiesto l\'amicizia: accettala dal tuo server o dall\'app BunkerPlex, poi torna qui.</p>';
+    body = '<p><b>' + esc(a.owner) + '</b> ti ha già chiesto l\'accesso: accettalo dall\'app BunkerPlex, poi torna qui.</p>';
   } else if (sent) {
     body = '<div class="authwait"><i class="spinner"></i><span>Richiesta mandata a <b>' + esc(a.owner) + '</b>. Quando accetta entri da solo.</span></div>';
   } else {
-    body = '<p>Per guardare i suoi titoli chiedi l\'amicizia a <b>' + esc(a.owner) + '</b>: quando accetta, entri qui con il tuo account.</p>' +
-      '<button class="btn primary block f" data-autofocus data-act="asksend" data-key="asksend">Chiedi l\'amicizia a ' + esc(a.owner) + '</button>';
+    body = '<p>Per guardare i suoi titoli chiedi l\'accesso a <b>' + esc(a.owner) + '</b>: quando accetta, entri qui con il tuo account.</p>' +
+      '<button class="btn primary block f" data-autofocus data-act="asksend" data-key="asksend">Chiedi l\'accesso a ' + esc(a.owner) + '</button>';
   }
   if (sent || a.status === 'received') askPoll();
   return authShell('<div class="authico">' + FRIEND_ICON + '</div>' +
@@ -755,7 +755,7 @@ function askPoll() {
     if (!a || (auth && auth.user)) return;
     api('/auth/ask/' + a.ticket).then(function (r) {
       if (!cache.ask) return;
-      if (r.done) { cache.ask = null; toast('Ora siete amici: benvenuto'); enterApp(r); return; }
+      if (r.done) { cache.ask = null; toast('Benvenuto'); enterApp(r); return; }
       if (r.status && r.status !== a.status) { a.status = r.status; render(); return; }
       askPoll();
     }, function () { cache.ask = null; toast('Richiesta scaduta: rientra'); render(); });
@@ -865,12 +865,12 @@ async function serversPage() {
     if (f.status !== 'ok') return;
     var servers = (f.servers || []).filter(function (s) { return s.n; });
     if (!servers.length) {
-      friends.push(card('none', FRIEND_ICON, f.username, 'Nessun server acceso', false, false, '', null, '', 'Un tuo amico: per ora nessun suo server condiviso è acceso'));
+      friends.push(card('none', FRIEND_ICON, f.username, 'Nessun server acceso', false, false, '', null, '', 'Per ora nessun suo server condiviso è acceso'));
       return;
     }
     servers.forEach(function (s) {
       friends.push(card('f' + s.n, FRIEND_ICON, servers.length > 1 && s.name ? s.name : f.username,
-        (servers.length > 1 ? 'di ' + esc(f.username) : (s.name ? esc(s.name) : 'Amico')) + (s.online === false ? ' · non raggiungibile' : s.online ? ' · via Internet' : ''),
+        (servers.length > 1 ? 'di ' + esc(f.username) : (s.name ? esc(s.name) : 'Utente')) + (s.online === false ? ' · non raggiungibile' : s.online ? ' · via Internet' : ''),
         s.online === false ? false : true, false, f.username + ' ' + (s.name || ''), s.look, s.online ? 'net' : ''));
     });
   });
@@ -878,19 +878,19 @@ async function serversPage() {
   // Sulla TV non si scrive: gli amici si aggiungono dal telefono o dal PC
   if (u.linked && !u.guest && !TVLOGIN) {
     add = cache.srvAdd
-      ? '<div class="srvadd"><input class="field f" id="afname" data-key="afname" data-autofocus maxlength="32" autocapitalize="none" spellcheck="false" data-enter="srvaddsend" placeholder="Nome dell\'account del tuo amico">' +
+      ? '<div class="srvadd"><input class="field f" id="afname" data-key="afname" data-autofocus maxlength="32" autocapitalize="none" spellcheck="false" data-enter="srvaddsend" placeholder="Nome dell\'account">' +
         '<button class="btn primary f" data-act="srvaddsend" data-key="srvaddsend">Invia</button></div>'
-      : '<button class="srv add f" data-act="srvadd" data-key="srvadd"><span class="srvart">' + PLUS_ICON + '</span><span class="srvtxt"><b>Aggiungi un amico</b><small>Con il nome del suo account</small></span></button>';
+      : '<button class="srv add f" data-act="srvadd" data-key="srvadd"><span class="srvart">' + PLUS_ICON + '</span><span class="srvtxt"><b>Aggiungi un utente</b><small>Con il nome del suo account</small></span></button>';
   }
   var req = waiting.map(function (f) {
-    return '<div class="srvreq"><span><b>' + esc(f.username) + '</b> vuole essere tuo amico</span>' +
+    return '<div class="srvreq"><span><b>' + esc(f.username) + '</b> chiede l\'accesso</span>' +
       '<button class="btn f" data-act="srvdecline" data-arg="' + f.id + '" data-key="srvdec-' + f.id + '">Rifiuta</button>' +
       '<button class="btn primary f" data-act="srvaccept" data-arg="' + f.id + '" data-key="srvacc-' + f.id + '">Accetta</button></div>';
   }).join('');
-  return { html: authShell('<h1>Cosa guardi oggi?</h1><p class="authsub">Scegli il server' + (u.guest ? '' : ': il tuo e quelli dei tuoi amici') + '</p>' +
+  return { html: authShell('<h1>Cosa guardi oggi?</h1><p class="authsub">Scegli il server' + (u.guest ? '' : ': il tuo e quelli degli altri utenti') + '</p>' +
     reachLegend(kinds) + req + srvGrid([{ title: u.guest ? 'Server' : 'I tuoi server', cards: mine },
-      { title: 'Amici', cards: friends, extra: add }], mine.length + friends.length) +
-    (data.error ? '<p class="authnote">Amici non raggiungibili ora: riprova tra poco.</p>' : '') +
+      { title: 'Altri utenti', cards: friends, extra: add }], mine.length + friends.length) +
+    (data.error ? '<p class="authnote">Altri server non raggiungibili ora: riprova tra poco.</p>' : '') +
     '<button class="authlink f" data-act="logout" data-key="srvlogout">Esci da ' + esc(u.name) + '</button>', 'grid'), mount: srvMount };
 }
 
@@ -1419,7 +1419,7 @@ async function cOpen(s) {
       var se = new Error(j.detail || 'Il server non ha accettato l\'accesso');
       // Un server di prima della 3.26 non conosce il gettone degli amici
       if (s.role === 'friend' && r.status === 403 && /Gettone/.test(se.message)) {
-        se.message = 'il server di ' + s.owner.username + ' va aggiornato per far entrare gli amici (dalle impostazioni del suo server)';
+        se.message = 'il server di ' + s.owner.username + ' va aggiornato per far entrare gli altri utenti (dalle impostazioni del suo server)';
       }
       throw se;
     }
@@ -1583,7 +1583,7 @@ function cLoginPage() {
 
 // Invitato entrato con Google: sceglie solo il nome, poi entra sempre con Google
 function cNamePage() {
-  return authShell('<h1>Come ti chiami?</h1><p class="authsub">Il nome con cui ti vedranno gli amici su BunkerPlex</p>' +
+  return authShell('<h1>Come ti chiami?</h1><p class="authsub">Il nome con cui ti vedranno gli altri utenti su BunkerPlex</p>' +
     '<input class="field f" id="cname" data-key="cname" data-autofocus autocapitalize="none" spellcheck="false" maxlength="32" data-enter="cnamesave" placeholder="Il tuo nome utente">' +
     '<button class="btn primary block f" data-act="cnamesave" data-key="cnamesave">Continua</button>' +
     '<button class="authlink f" data-act="logout" data-key="clogout">Esci</button>');
@@ -1701,14 +1701,14 @@ async function cServersPage() {
   // Un profilo bambini non aggiunge, non personalizza e non toglie server
   var kids = kidsNow();
   // Niente piu' amicizie da chiedere: tutti sono amici di tutti, qui ci sono i server che
-  // gli altri condividono. Chi sono gli altri e cosa guardano sta in «Amici» (#/amici).
+  // gli altri condividono. Chi sono gli altri e cosa guardano sta in «Utenti» (#/utenti).
   var ownNone = !mine.length && !same.length;
   var welcome = !ownNone || theirs.length ? ''
-    : '<p class="authnote">Con BunkerPlex guardi i film e le serie degli amici: tutti gli account sono già amici tra loro. ' +
+    : '<p class="authnote">Con BunkerPlex guardi i film e le serie che gli altri utenti condividono. ' +
       'Quando qualcuno accende un server condiviso, compare qui da solo.</p>';
   var share = ownNone && !TVLOGIN && !kids
     ? '<p class="authnote">Vuoi condividere i tuoi film? <a class="f" href="#/nuovo-server" data-key="cnewsrv2">Aggiungi il tuo server</a>: tre passi, fa quasi tutto da solo.</p>' : '';
-  var friendsSec = { title: 'Amici', cards: cache.cEdit ? [] : theirs, extra: '' };
+  var friendsSec = { title: 'Altri utenti', cards: cache.cEdit ? [] : theirs, extra: '' };
   var mineSecs = [{ title: 'I tuoi server', cards: mine,
     tool: !kids && (mine.length || same.length) ? '<button class="srvtool f" data-act="cedit" data-key="cedit">' + (cache.cEdit ? 'Fatto' : 'Personalizza') + '</button>' : '' }].concat(same);
   cPollServers();
@@ -1733,13 +1733,13 @@ async function cServersPage() {
     return '<button class="authlink f" data-act="csrvpage" data-arg="' + esc(u) + '" data-key="cpage-' + esc(s.sid) + '"' +
       ' title="' + esc(u.replace(/\/$/, '')) + '">Pagina del server ' + esc(s.name || 'PC') + '</button>';
   }).join('') + '</div>' : '';
-  return { html: authShell('<h1>Cosa guardi oggi?</h1><p class="authsub">' + (ownNone ? 'I server dei tuoi amici' : 'Scegli il server: i tuoi e quelli dei tuoi amici') + '</p>' + reachLegend(kinds) +
+  return { html: authShell('<h1>Cosa guardi oggi?</h1><p class="authsub">' + (ownNone ? 'I server degli altri utenti' : 'Scegli il server: i tuoi e quelli degli altri utenti') + '</p>' + reachLegend(kinds) +
     (C.error ? '<p class="authnote">' + esc(C.error) + '</p>' : '') + lnaNote + welcome +
     srvGrid(ownNone ? [friendsSec] : mineSecs.concat([friendsSec]),
       mine.length + theirs.length + same.reduce(function (n, g) { return n + g.cards.length; }, 0)) +
     share + pageLinks +
     '<div class="srvfoot"><button class="authlink f" data-act="crefresh" data-key="crefresh">Aggiorna l\'elenco</button>' +
-    '<a class="authlink f" href="#/amici" data-key="camici">Amici</a>' +
+    '<a class="authlink f" href="#/utenti" data-key="cutenti">Utenti</a>' +
     (TVLOGIN ? '' : '<a class="authlink f" href="#/tv" data-key="ctvlink">Collega una TV</a>') +
     (TVLOGIN || kids ? '' : '<a class="authlink f" href="#/nuovo-server" data-key="cnewsrv">Aggiungi il tuo server</a>') +
     (C.profiles && C.profiles.length > 1 ? '<a class="authlink f" href="#/chi" data-key="cwho">Cambia profilo</a>' : '') +
@@ -1791,7 +1791,7 @@ async function cAppPage() {
   }
   return authShell('<a class="authlink f" href="#/home" data-act="cappback" data-key="cappback" data-autofocus>‹ Indietro</a>' +
     '<h1>Impostazioni dell\'app</h1><p class="authsub">Valgono solo su ' + (TV ? 'questa TV' : 'questo dispositivo') +
-    ', anche senza entrare in un server. Quelle di un server (raccolte, amici, aggiornamenti del server) stanno nelle sue Impostazioni.</p>' + app + notes, true);
+    ', anche senza entrare in un server. Quelle di un server (raccolte, condivisione, aggiornamenti del server) stanno nelle sue Impostazioni.</p>' + app + notes, true);
 }
 
 // Gli amici dell'account (servizio account): dal 15/12/2026 tutti sono amici di tutti,
@@ -1799,7 +1799,7 @@ async function cAppPage() {
 async function cFriendsArea() {
   var r;
   try { r = await cloud('GET', '/friends'); } catch (e) {
-    return settingsShell('friends', 'Amici', '', '<div class="panel"><p>' + esc(e.message) + '</p></div>');
+    return settingsShell('friends', 'Utenti e privacy', '', '<div class="panel"><p>' + esc(e.message) + '</p></div>');
   }
   var list = r.friends || [];
   C.friends = list;
@@ -1812,17 +1812,17 @@ async function cFriendsArea() {
       '<a class="btn f" href="#/utente/' + f.id + '" data-key="cf-prof-' + f.id + '">Profilo</a></div>';
   }).join('');
   var shareOff = C.user && C.user.share_activity === false;
-  return settingsShell('friends', 'Amici',
-    'Su BunkerPlex tutti gli account sono amici tra loro: vedi i server che condividono, da ogni dispositivo dove entri. Gli account li crea l\'amministratore.',
-    '<div class="panel"><h2>Tutti gli amici</h2>' +
+  return settingsShell('friends', 'Utenti e privacy',
+    'Su BunkerPlex vedi tutti gli altri utenti e i server che condividono, da ogni dispositivo dove entri. Gli account li crea l\'amministratore.',
+    '<div class="panel"><h2>Tutti gli utenti</h2>' +
     (rows ? '<div class="lib">' + rows + '</div>' : '<p>Ancora nessun altro account.</p>') +
-    '<div class="actions"><a class="btn primary f" href="#/amici" data-key="cf-social">Attività degli amici</a></div>' +
+    '<div class="actions"><a class="btn primary f" href="#/utenti" data-key="cf-social">Attività degli utenti</a></div>' +
     '<p class="kvnote">Vuoi che anche gli altri vedano i tuoi film? Installa BunkerPlex su un PC, entra con il tuo account e collegalo: poi accendi la condivisione nelle impostazioni del server.</p></div>' +
     '<div class="panel"><h2>Cosa stai guardando</h2>' +
-    swRow('Mostra agli amici cosa stai guardando', !shareOff,
+    swRow('Mostra agli altri cosa stai guardando', !shareOff,
       'data-act="cactivity" data-arg="' + (shareOff ? 1 : 0) + '" data-key="cactivity"',
       shareOff ? 'Nessuno vede cosa guardi: niente attività, mi piace e profilo con le tue visioni'
-        : 'Gli amici vedono cosa hai in riproduzione, le visioni finite (e ci mettono «mi piace»), il tuo livello e i film e le serie che hai visto') + '</div>');
+        : 'Gli altri utenti vedono cosa hai in riproduzione, le visioni finite (e ci mettono «mi piace»), il tuo livello e i film e le serie che hai visto') + '</div>');
 }
 
 // L'account con il servizio (PWA centrale): sempre la stessa pagina, sul tuo server, su
@@ -1833,17 +1833,22 @@ function cAccountArea(u) {
   var me = C.user || {};
   var name = me.username || (u && u.name) || '';
   var where = '';
-  if (u && u.guest) where = 'Sei ospite sul server di ' + esc(auth.owner || 'un amico') + ': guardi quello che condivide con gli amici.';
+  if (u && u.guest) where = 'Sei ospite sul server di ' + esc(auth.owner || 'un altro utente') + ': guardi quello che condivide.';
   else if (u && auth && auth.pc) where = 'Sei sul tuo server ' + esc(auth.pc) + '.';
-  var who = '<div class="panel who">' + face(name, 'big') +
+  loadMyProfile();
+  var mp = C.mp || {};
+  var who = '<div class="panel who">' + face(name, 'big', mp.avatar) +
     '<div class="whotext"><h2>' + esc(name) + '</h2>' +
+    (mp.bio ? '<p class="sobio">' + esc(mp.bio) + '</p>' : '') +
     '<p>' + (me.admin ? 'Account amministratore' : 'Il tuo account') + ' · ti segue su ogni server e dispositivo</p>' +
-    (where ? '<p class="kvnote">' + where + '</p>' : '') + '</div></div>';
+    (where ? '<p class="kvnote">' + where + '</p>' : '') +
+    '<div class="actions"><button class="btn primary f" data-act="profedit" data-key="profedit">Modifica profilo</button>' +
+    (me.id ? '<a class="btn f" href="#/utente/' + me.id + '" data-key="profsee">Il tuo profilo</a>' : '') + '</div></div></div>';
   var tv = TVLOGIN ? '' : '<div class="panel"><h2>Collega una TV</h2><p>Sulla TV compare un codice: scrivilo qui e la TV entra con il tuo account. ' +
     'Non serve un server tuo: la TV vede gli stessi server che vedi qui. Anche Samsung, LG e le altre senza Android, dal loro browser.</p>' +
     '<div class="actions"><a class="btn primary f" href="#/tv" data-key="totv">Collega una TV</a></div></div>';
   var access = '<div class="panel"><h2>Accesso</h2>' +
-    '<p class="kvnote">Ogni dispositivo (browser, telefono, TV) entra con il tuo account. Profili, amici e sicurezza valgono ovunque.</p>' +
+    '<p class="kvnote">Ogni dispositivo (browser, telefono, TV) entra con il tuo account. Profili e sicurezza valgono ovunque.</p>' +
     (TVLOGIN || me.no_password ? '' : '<div class="actions"><a class="btn f" href="#/password" data-key="pwchange">Cambia password</a></div>') +
     cEmailPanel(me) + cGooglePanel(me) + bioPanel() + (TVLOGIN ? '' : secBox()) + '</div>';
   var leave = '<div class="panel"><h2>Su questo dispositivo</h2><div class="actions">' +
@@ -1971,7 +1976,7 @@ async function cAddServerPage() {
     : '<a class="btn primary block f" href="/scarica" download data-key="caddget">Scarica BunkerPlex</a>';
   return authShell('<a class="authlink f" href="#/home" data-key="caddback">‹ Indietro</a>' +
     '<h1>Aggiungi il tuo server</h1>' +
-    '<p class="authsub">Un server serve a condividere i tuoi film e serie con gli amici o ad averli tutti tuoi. Per guardare quelli degli amici non serve.</p>' +
+    '<p class="authsub">Un server serve a condividere i tuoi film e serie con gli altri utenti o ad averli tutti tuoi. Per guardare quelli degli altri non serve.</p>' +
     '<ol class="steps">' +
       '<li><b>Scarica BunkerPlex</b> sul PC e scompattalo.</li>' +
       '<li>Apri la cartella <b>Windows</b> (o <b>macOS</b>) e fai doppio clic su <b>Installa BunkerPlex</b>. Fa tutto da solo, anche Docker: se serve riavvia il PC e riparte da sé.</li>' +
@@ -2010,7 +2015,7 @@ async function cClaimPage(pending) {
   }
   return authShell('<div class="authico">' + SRV_ICON + '</div><h1>Aggiungi ai tuoi server</h1>' +
     '<p class="authsub">Codice <b class="num">' + esc(code.slice(0, 4) + '-' + code.slice(4)) + '</b> · il server diventa di <b>' + esc(who) + '</b>. Se il codice non è quello che vedi sul PC, annulla.</p>' +
-    '<label class="flabel" for="cclname">Nome del server (lo vedono anche i tuoi amici)</label>' +
+    '<label class="flabel" for="cclname">Nome del server (lo vedono anche gli altri utenti)</label>' +
     '<input class="field f" id="cclname" data-key="cclname" maxlength="40" autocomplete="off" data-enter="cclok" value="' + esc(st.name) + '">' +
     sameMachineHtml(st.r.same_machine || [], st.replace, 'cclpick') +
     '<button class="btn primary block f" data-autofocus data-act="cclok" data-key="cclok">' + (st.replace ? 'Sostituisci e aggiungi' : 'Aggiungi ai miei server') + '</button>' +
@@ -2146,11 +2151,11 @@ async function cGate() {
   }
   if (!C.base) await cResume();
   // Gli amici e i loro profili si vedono anche senza un server aperto (o senza server)
-  if (!C.base && /^#\/(amici|utente\/\d+)$/.test(location.hash)) {
+  if (!C.base && /^#\/(utenti|utente\/\d+)$/.test(location.hash)) {
     lockScreen(true);
-    var sp = location.hash === '#/amici' ? await socialPage() : await profilePage(location.hash.split('/')[2]);
+    var sp = location.hash === '#/utenti' ? await socialPage() : await profilePage(location.hash.split('/')[2]);
     return '<div class="sobar"><a class="btn f" href="#/home" data-key="so-back">‹ Cosa guardi oggi?</a>' +
-      (location.hash === '#/amici' ? '' : '<a class="btn f" href="#/amici" data-key="so-all">Amici</a>') + '</div>' + sp;
+      (location.hash === '#/utenti' ? '' : '<a class="btn f" href="#/utenti" data-key="so-all">Utenti</a>') + '</div>' + sp;
   }
   if (!C.base) { lockScreen(true); return cServersPage(); }
   return null;
@@ -2163,7 +2168,7 @@ function cLookSheet(sid) {
   var look = s.look || {};
   modalState = { options: [], onPick: function () {}, returnFocus: document.activeElement };
   modal.innerHTML = '<div class="sheet srvlook"><h3>' + esc(s.name || 'PC') + '</h3>' +
-    '<p class="secretnote">Come lo vedete tu e i tuoi amici quando scegliete il server.</p>' +
+    '<p class="secretnote">Come lo vedete tu e gli altri utenti quando scegliete il server.</p>' +
     '<div class="lookicons">' +
       '<button class="lookico f' + (!look.icon && !look.image ? ' on' : '') + '" data-act="clookset" data-arg="' + sid + ':" data-key="lk-none"><b>' +
         esc((String(s.name || '?').trim()[0] || '?').toUpperCase()) + '</b></button>' +
@@ -2188,7 +2193,7 @@ async function cLookSave(sid, patch) {
 }
 
 // L'immagine scelta: si sceglie la parte da vedere (cCropImage), poi 480x270 in JPEG: pochi KB
-function cPickImage() {
+function cPickImage(size) {
   return new Promise(function (ok, ko) {
     var input = document.createElement('input');
     input.type = 'file';
@@ -2199,7 +2204,7 @@ function cPickImage() {
       var url = URL.createObjectURL(file);
       var img = new Image();
       img.onload = function () {
-        cCropImage(img).then(function (data) { URL.revokeObjectURL(url); ok(data); },
+        cCropImage(img, size).then(function (data) { URL.revokeObjectURL(url); ok(data); },
           function (e) { URL.revokeObjectURL(url); ko(e); });
       };
       img.onerror = function () { URL.revokeObjectURL(url); ko(new Error('Questo file non è un\'immagine')); };
@@ -2213,16 +2218,17 @@ function cPickImage() {
 // o col mouse e si ingrandisce col pizzico, la rotella o il cursore (da tastiera: frecce,
 // + e -). Lo stato e' il punto dell'immagine al centro della cornice (cx, cy, da 0 a 1)
 // e l'ingrandimento z: 1 = l'immagine copre appena la cornice.
-function cCropImage(img) {
+// size: {w, h, round} (la foto del profilo: quadrata, vista tonda); di base 480x270
+function cCropImage(img, size) {
   return new Promise(function (ok, ko) {
-    var OUT_W = 480, OUT_H = 270, ZMAX = 4;
+    var OUT_W = size ? size.w : 480, OUT_H = size ? size.h : 270, ZMAX = 4;
     var iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
     var cx = 0.5, cy = 0.5, z = 1, done = false, dragAt = 0;
     var back = modalState && modalState.returnFocus;
     modalState = { options: [], onPick: function () {}, returnFocus: back || document.activeElement };
     modal.innerHTML = '<div class="sheet cropsheet"><h3>Scegli la parte da vedere</h3>' +
       '<p class="secretnote">Trascina per spostare l\'immagine; per ingrandire pizzica, usa la rotella o il cursore.</p>' +
-      '<div class="cropbox f" tabindex="0" data-key="crop-box" aria-label="Immagine: frecce per spostare, + e - per ingrandire"></div>' +
+      '<div class="cropbox f' + (size && size.round ? ' round' : '') + '" tabindex="0" data-key="crop-box" aria-label="Immagine: frecce per spostare, + e - per ingrandire"></div>' +
       '<input class="cropzoom f" type="range" min="1" max="' + ZMAX + '" step="0.05" value="1" data-key="crop-zoom" aria-label="Ingrandimento">' +
       '<div class="actions"><button class="btn primary f" data-key="crop-ok">Usa questa parte</button>' +
       '<button class="btn f" data-key="crop-no">Annulla</button></div></div>';
@@ -3239,7 +3245,7 @@ function cActions() {
       var p = String(arg).split(':');
       var list = await cServers(false).catch(function () { return C.list || []; });
       var s = list.filter(function (x) { return x.sid === p[0] && String(x.owner.id) === p[1]; })[0];
-      if (!s) { toast('Questo server non è più tra i tuoi o quelli dei tuoi amici'); return; }
+      if (!s) { toast('Questo server non è più tra quelli che puoi aprire'); return; }
       if (s.online === false) { toast((s.name || 'Il server') + ' ora è spento'); return; }
       toast('Mi collego a ' + (s.name || 'PC') + '…');
       cDrop();
@@ -3564,9 +3570,9 @@ async function loadLibs(force) {
 
 function markRail(h) {
   var active = '';
-  if (h === '#/home' || h === '#/search' || h === '#/stasera' || h === '#/mylist' || h === '#/stats' || h === '#/richieste' || h === '#/amici') active = h;
+  if (h === '#/home' || h === '#/search' || h === '#/stasera' || h === '#/mylist' || h === '#/stats' || h === '#/richieste' || h === '#/utenti') active = h;
   else if (h.indexOf('#/lista/') === 0) active = '#/mylist';
-  else if (h.indexOf('#/utente/') === 0) active = '#/amici';
+  else if (h.indexOf('#/utente/') === 0) active = '#/utenti';
   else if (h.indexOf('#/saga') === 0) active = '#/sagas';
   else if (h.indexOf('#/lib/') === 0) active = '#/lib/' + h.slice(6).split('?')[0];
   else if ((h.indexOf('#/item/') === 0 || h.indexOf('#/show/') === 0) && cache.navLib) active = '#/lib/' + cache.navLib;
@@ -3767,7 +3773,7 @@ async function home() {
   }
   if (!d.continue.length && !d.nextup.length && !recent.length && auth.user && auth.user.guest) {
     return '<div class="page"><div class="empty center"><h2>' + esc(auth.owner) + ' non condivide ancora titoli</h2>' +
-      '<p>Quando accende la condivisione con gli amici, i suoi film e le sue serie compaiono qui.</p></div></div>';
+      '<p>Quando accende la condivisione, i suoi film e le sue serie compaiono qui.</p></div></div>';
   }
   if (!d.continue.length && !d.nextup.length && !recent.length) return emptyLibrary(d.has_libraries);
   var mine = d.mylist || [];
@@ -3784,6 +3790,8 @@ async function home() {
     section('Da vedere', mine.map(function (x) { return posterCard(reg(x, 'mine', 'Da vedere'), 'mine', true); })),
     // Consigli «Perché hai visto…»: subito se gia' pronti, se no arrivano dopo (vedi loadRecs)
     '<div id="recsbox">' + (d.friend ? '' : recsReady() ? recsHtml(cache.recs, reg) : '') + '</div>',
+    // Le visioni degli altri utenti (dal servizio account): arrivano dopo, come i consigli
+    socialOn() ? '<div id="sologbox">' + (sologReady() ? sologHtml(cache.solog) : '') + '</div>' : '',
     d.libraries.map(function (l) {
       // Le raccolte degli amici: stessa fila, con il nome dell'amico bene in vista
       var note = l.friend ? fromWho(l.friend, l.friend_self) + (l.offline ? ' · non raggiungibile ora' : '') : 'aggiunti di recente';
@@ -3843,8 +3851,64 @@ async function home() {
       if (!kb && cache.homeScroll) box.scrollTop = cache.homeScroll;
       box.addEventListener('scroll', function () { cache.homeScroll = box.scrollTop; }, { passive: true });
       if (!d.friend && !recsReady()) loadRecs(map);
+      if (socialOn() && !sologReady()) loadSolog(map);
+      loadMyProfile();
     }
   };
+}
+
+// ---- Home: le visioni degli utenti -----------------------------------------------
+// Una fila come le altre: chi sta guardando adesso, poi gli ultimi film ed episodi finiti
+// dagli altri utenti, con la loro foto sulla locandina. Dalla fila si apre il titolo
+// (qui o su un server che ce l'ha) e da «Tutte» la pagina Utenti.
+var SOLOG_TTL = 2 * 60 * 1000;
+
+function sologReady() {
+  return !!(cache.solog && cache.solog.user === (C.user && C.user.id) && Date.now() - cache.solog.at < SOLOG_TTL);
+}
+
+async function loadSolog(map) {
+  if (loadSolog.busy) return;
+  loadSolog.busy = true;
+  var out = { user: C.user && C.user.id, at: Date.now(), now: [], events: [] };
+  try {
+    var f = await cloud('GET', '/social/feed');
+    out.now = (f.now || []).filter(function (w) { return !w.user.me; });
+    out.events = (f.events || []).filter(function (e) { return !e.user.me; });
+  } catch (e) { /* niente fila */ } finally { loadSolog.busy = false; }
+  cache.solog = out;
+  var box = document.getElementById('sologbox');
+  if (!box || stageMap !== map) return;
+  box.innerHTML = sologHtml(out);
+  markLoadedImages(box);
+}
+
+function sologCard(x, key, live) {
+  var k = x.tmdb ? (x.kind === 'show' || x.kind === 'episode' ? 's' : 'm') + x.tmdb : '';
+  if (k) cardData[key] = { k: k, title: x.title, year: x.year, kind: k[0] === 's' ? 'show' : 'movie' };
+  var u = x.user;
+  var sub = live ? (x.paused ? 'in pausa' : 'sta guardando') + (x.season ? ' · S' + x.season + ' E' + x.episode : '')
+    : [socialEps(x), socialWhen(x.day, x.hour)].filter(Boolean).join(' · ');
+  var tag = k ? 'button' : 'a';
+  var act = k ? 'data-act="socopen" data-arg="' + key + '"' : 'href="#/utente/' + u.id + '"';
+  return '<' + tag + ' class="card poster solog f" ' + act + ' data-key="' + key + '" aria-label="' + esc(u.username + ': ' + x.title) + '">' +
+    '<div class="art" style="--h:' + hue(x.title || '') + '">' +
+      (x.poster ? '<img loading="lazy" decoding="async" src="' + esc(x.poster) + '" alt="" onerror="this.style.display=\'none\'">' : '<span class="ph">' + esc(x.title || '') + '</span>') +
+      (live ? '<span class="sololive">' + (x.paused ? 'In pausa' : 'Adesso') + '</span>' : '') +
+      (x.likes ? '<span class="sololikes">♥ ' + x.likes + '</span>' : '') +
+      '<span class="soloface">' + face(u.username, 'mid', u.avatar) + '</span>' +
+    '</div><div class="cap"><b>' + esc(u.username) + '</b><small>' + esc(x.title || '') + '</small><small>' + esc(sub) + '</small></div></' + tag + '>';
+}
+
+function sologHtml(d) {
+  if (!d || (!d.now.length && !d.events.length)) return '';
+  var cards = d.now.slice(0, 8).map(function (w, i) {
+    var x = { user: w.user, title: w.kind === 'episode' && w.show ? w.show : w.title, kind: w.kind, tmdb: w.tmdb || null,
+      poster: w.poster || null, year: w.year || null, paused: w.paused, season: w.season, episode: w.episode };
+    return sologCard(x, 'soln' + i, true);
+  }).concat(d.events.slice(0, 20).map(function (e, i) { return sologCard(e, 'sole' + i, false); }));
+  return '<section class="section sologrow"><h2>Visioni degli utenti<small>chi ha visto cosa, di recente</small>' +
+    '<a class="somorelink f" href="#/utenti" data-key="solog-all">Tutte</a></h2><div class="row">' + cards.join('') + '</div></section>';
 }
 
 // ---- Consigli «Perché hai visto…» ---------------------------------------------
@@ -3909,7 +3973,7 @@ function recsHtml(d, reg) {
     });
     if (cards.length < 3 || !r.seed.title) return;
     shown++;
-    html += section('Perché hai visto ' + esc(r.seed.title), cards.slice(0, 20), far ? 'anche sui server dei tuoi amici' : 'consigli per te');
+    html += section('Perché hai visto ' + esc(r.seed.title), cards.slice(0, 20), far ? 'anche sui server degli altri utenti' : 'consigli per te');
   });
   return html;
 }
@@ -5726,9 +5790,9 @@ async function partyStart(id) {
     x = r[1];
     var friends = r[0].friends || [];
     if (!friends.length) {
-      openPicker('Nessun amico può vedere questo titolo', [{ value: 'ok', label: 'OK' }], 'ok', function () {});
+      openPicker('Nessuno può vedere questo titolo', [{ value: 'ok', label: 'OK' }], 'ok', function () {});
       var h = modal.querySelector('.sheet h3');
-      if (h) h.insertAdjacentHTML('afterend', '<p class="fine">Per guardare insieme l\'amico deve essere amico tuo e di chi ha il server. Aggiungilo da Amici.</p>');
+      if (h) h.insertAdjacentHTML('afterend', '<p class="fine">Per guardare insieme il titolo deve stare su un server condiviso.</p>');
       return;
     }
     openPicker('Guarda insieme a…', friends.map(function (f) { return { value: String(f.id), label: f.name }; }), null, function (v) {
@@ -5941,17 +6005,17 @@ function reqRow(r, mine) {
 }
 
 async function reqPage() {
-  if (!reqOn()) return '<div class="page"><div class="empty"><p>Le richieste agli amici si usano con il tuo account BunkerPlex.</p></div></div>';
+  if (!reqOn()) return '<div class="page"><div class="empty"><p>Le richieste agli altri utenti si usano con il tuo account BunkerPlex.</p></div></div>';
   var r = await cloud('GET', '/requests');
   cache.reqFriends = r.friends || [];
   var openIn = r.received.filter(function (x) { return x.state === 'open'; });
   var ask = '<div class="panel"><h2>Chiedi un titolo</h2>' +
     (cache.reqFriends.length
-      ? '<p>Non trovi un film o una serie? Cercalo e chiedi a un amico di aggiungerlo al suo server. Quando lo aggiunge ti arriva un avviso.</p>' +
+      ? '<p>Non trovi un film o una serie? Cercalo e chiedi a un altro utente di aggiungerlo al suo server. Quando lo aggiunge ti arriva un avviso.</p>' +
         '<div class="inline"><input class="field f" id="rq" data-key="rq-input" data-enter="reqsearch" autocomplete="off" placeholder="Titolo del film o della serie" value="' +
         esc(cache.reqQuery || '') + '"><button class="btn primary f" data-act="reqsearch" data-key="rq-go">Cerca</button></div>' +
         '<div id="rqres" style="margin-top:1rem"></div>'
-      : '<p>Per chiedere un titolo serve un amico con un server condiviso: per ora nessuno ne condivide.</p>') +
+      : '<p>Per chiedere un titolo serve qualcuno con un server condiviso: per ora nessuno ne condivide.</p>') +
     '</div>';
   var rec = r.received.length ? '<section class="section"><h2>Chieste a te' +
     (openIn.length ? '<small>' + openIn.length + ' in attesa · si chiudono da sole quando aggiungi il titolo</small>' : '') + '</h2>' +
@@ -5989,7 +6053,7 @@ async function reqAsk(t) {
   if (!friends) {
     try { friends = cache.reqFriends = (await cloud('GET', '/requests')).friends || []; } catch (e) { toast(e.message); return; }
   }
-  if (!friends.length) { toast('Nessun amico con un server condiviso a cui chiederlo'); return; }
+  if (!friends.length) { toast('Nessuno con un server condiviso a cui chiederlo'); return; }
   openPicker('A chi chiedi «' + t.title + '»?', friends.map(function (f) {
     return { value: String(f.id), label: f.name + ' · ' + f.servers.join(', ') };
   }), null, function (v) {
@@ -6058,7 +6122,7 @@ async function listsPage() {
   var head = '<div class="toolbar"><h1>Le tue liste</h1>' +
     '<button class="btn f" data-act="listnew" data-key="listnew">' + IC.plus + 'Nuova lista</button></div>';
   var note = empty ? '<div class="empty"><p>Metti da parte film e serie per dopo: apri una scheda e premi <b>Da vedere</b>, oppure <b>Liste</b> per ' +
-    'metterli in una lista tua (es. «Natale», «Con gli amici»). Le liste seguono il tuo account su ogni dispositivo, anche con i titoli dei server dei tuoi amici.</p></div>' : '';
+    'metterli in una lista tua (es. «Natale», «Serata film»). Le liste seguono il tuo account su ogni dispositivo, anche con i titoli dei server degli altri utenti.</p></div>' : '';
   var secs = lists.map(function (l) {
     var pre = 'l' + l.id;
     var title = '<a class="f" href="#/lista/' + l.id + '" data-key="lt-' + l.id + '">' + esc(l.name) + '</a>';
@@ -6158,7 +6222,7 @@ var QUIZ = [
     ['duemila', 'Anni \'90 e 2000'], ['classico', 'Un classico, prima del 1990'], ['', 'Non importa']] },
   { k: 'rating', q: 'Quanto deve essere bello?', opts: [['top', 'Solo i migliori, voto 7,5 o più'], ['buoni', 'Buono, voto 6,8 o più'],
     ['', 'Non importa, mi fido']] },
-  { k: 'who', q: 'Con chi guardi?', opts: [['solo', 'Da solo'], ['coppia', 'In coppia'], ['amici', 'Con gli amici']] }
+  { k: 'who', q: 'Con chi guardi?', opts: [['solo', 'Da solo'], ['coppia', 'In coppia'], ['amici', 'In compagnia']] }
 ];
 var QUIZ_KEYS = QUIZ.map(function (q) { return q.k; });
 
@@ -6337,7 +6401,7 @@ async function search() {
         out.innerHTML = found.length
           ? gridHtml(found, 'search', focusMemory[location.hash]).replace(' data-autofocus', '')
           : '<div class="empty"><p>Nessun risultato per «' + esc(input.value) + '».</p>' +
-            (reqOn() ? '<div class="actions"><button class="btn f" data-act="reqfind" data-key="reqfind">Chiedilo a un amico</button></div>' : '') + '</div>';
+            (reqOn() ? '<div class="actions"><button class="btn f" data-act="reqfind" data-key="reqfind">Chiedilo a un utente</button></div>' : '') + '</div>';
       }
       cache.searchRun = function (text) { input.value = text; run(); };
       // Si cerca quando si smette di scrivere per un attimo, non a ogni lettera:
@@ -6448,8 +6512,23 @@ function personInitial(name) {
   return (s.charAt(0) || '?').toUpperCase();
 }
 
-function face(name, cls) {
-  return '<i class="uface' + (cls ? ' ' + cls : '') + '" style="--h:' + hue(name) + '" aria-hidden="true">' + esc(personInitial(name)) + '</i>';
+// avatar: la foto del profilo dell'account (se c'e'); se non si carica resta l'iniziale
+function face(name, cls, avatar) {
+  return '<i class="uface' + (cls ? ' ' + cls : '') + (avatar ? ' pic' : '') + '" style="--h:' + hue(name) + '" aria-hidden="true">' + esc(personInitial(name)) +
+    (avatar ? '<img loading="lazy" decoding="async" src="' + esc(avatar) + '" alt="" onerror="this.parentNode.classList.remove(\'pic\');this.remove()">' : '') + '</i>';
+}
+
+// La tua foto (dal servizio account): si chiede una volta, poi resta qui
+function myAvatar() { return CENTRAL && C.mp ? C.mp.avatar || '' : ''; }
+function loadMyProfile(force) {
+  if (!(CENTRAL && C.token) || (C.mp && !force) || loadMyProfile.busy) return;
+  loadMyProfile.busy = true;
+  cloud('GET', '/me/profile').then(function (r) {
+    loadMyProfile.busy = false;
+    var was = JSON.stringify(C.mp || null);
+    C.mp = { avatar: r.avatar || '', bio: r.bio || '' };
+    if (JSON.stringify(C.mp) !== was) { lastHtml = ''; render(); }
+  }, function () { loadMyProfile.busy = false; });
 }
 
 function ago(sec) {
@@ -6489,7 +6568,7 @@ function syncState() {
   if (!u) return null;
   if (!u.linked) return { state: 'local', text: 'Solo su questo PC' };
   // Ospite sul server di un amico: qui non si sincronizza niente, e va bene cosi'
-  if (u.guest) return { state: 'ok', text: 'Ospite di ' + (auth.owner || 'un amico') };
+  if (u.guest) return { state: 'ok', text: 'Ospite di ' + (auth.owner || 'un altro utente') };
   if (u.must_change) return { state: 'warn', text: 'Scegli la tua password per sincronizzare' };
   if (!u.online) return { state: 'warn', text: 'Ridai la password per sincronizzare' };
   if (auth.offline) {
@@ -6521,7 +6600,7 @@ function markMe() {
   // Con piu' profili il volto porta a «Chi guarda?», come su Netflix
   var href = hasWatchers() || kidsNow() ? '#/chi' : '#/settings/account';
   if (el.getAttribute('href') !== href) el.setAttribute('href', href);
-  var html = (p ? pface(p) : face(name)) + '<span>' + esc(name) + '</span>';
+  var html = (p ? pface(p) : face(name, '', myAvatar())) + '<span>' + esc(name) + '</span>';
   if (el.getAttribute('data-sig') !== html) {
     el.innerHTML = html;
     el.setAttribute('data-sig', html);
@@ -6605,7 +6684,7 @@ function settingsAreas() {
   // Con l'account (PWA centrale) anche da ospite sul server di un amico: la TV entra nell'account,
   // non nel server (chi non ha un server suo la collega da qui)
   if (auth && auth.user && (!guest || CENTRAL) && !TVLOGIN) out.push(['tvlink', 'Collega una TV', 'account']);
-  if (!guest || CENTRAL) out.push(['friends', 'Amici', 'account']);
+  if (!guest || CENTRAL) out.push(['friends', 'Utenti e privacy', 'account']);
   if (adminHere()) out.push(['admin', 'Amministrazione', 'account']);
   // Da ospite il server e' di un amico: raccolte, schede, condivisione e aggiornamenti non sono cose sue
   if (!guest) {
@@ -6732,7 +6811,7 @@ function settingsShell(area, title, sub, body) {
     var head = a[2] && a[2] !== lastGroup ? '<p class="snavh">' + groupHead(a[2], true) + '</p>' : '';
     lastGroup = a[2];
     return head + '<a class="snav f' + (on ? ' on' : '') + '"' + (on ? ' aria-current="page"' : '') + ' href="#/settings/' + a[0] + '" data-key="snav-' + a[0] + '">' +
-      (a[0] === 'account' && auth && auth.user ? face(auth.user.name) : stile(a[0])) + '<span>' + esc(a[1]) + '</span></a>';
+      (a[0] === 'account' && auth && auth.user ? face(auth.user.name, '', myAvatar()) : stile(a[0])) + '<span>' + esc(a[1]) + '</span></a>';
   }).join('');
   // Sopra il titolo dell'area: di chi sono queste impostazioni (del server o di questo dispositivo)
   var group = settingsGroup(area);
@@ -6829,7 +6908,7 @@ function settingsRows(i, u, sh) {
     markRequests();
     var asks = pending + (i.friend_requests || 0);
     var online = friends.filter(function (f) { return f.online !== false; }).length;
-    rows.push({ area: 'friends', label: 'Amici', desc: 'Le raccolte dei tuoi amici, e le tue per loro',
+    rows.push({ area: 'friends', label: 'Condivisione', desc: 'Condivisione delle tue raccolte',
       value: asks ? (asks === 1 ? '1 richiesta' : asks + ' richieste')
         : friends.length ? online + ' di ' + friends.length + ' online'
         : (sh.on ? 'Attiva' : ''),
@@ -6877,7 +6956,7 @@ function settingsRows(i, u, sh) {
     rows = rows.filter(function (r) { return serverOnly.indexOf(r.area) < 0; });
     if (CENTRAL) {
       var asked = (C.friends || []).filter(function (f) { return f.status === 'received'; }).length;
-      rows.push({ area: 'friends', label: 'Amici', desc: 'Chi condivide i server e cosa mostri agli altri',
+      rows.push({ area: 'friends', label: 'Utenti e privacy', desc: 'Chi condivide i server e cosa mostri agli altri',
         value: asked ? (asked === 1 ? '1 richiesta' : asked + ' richieste') : '', state: asked ? 'warn' : '' });
     }
   }
@@ -7153,15 +7232,15 @@ function lanPanel(n) {
 function networkPanel(n) {
   if (!n) return '';
   return '<div class="panel" id="addresses"><h2>Indirizzi per fuori casa ' + reachTag('net') + '</h2><dl class="kv">' +
-    '<dt>Per gli amici<small>da fuori casa, solo la porta ' + n.friends_port + '</small></dt><dd class="num">' +
+    '<dt>Per gli altri utenti<small>da fuori casa, solo la porta ' + n.friends_port + '</small></dt><dd class="num">' +
       (n.tailnet ? esc(n.tailnet) + '<small>Tailscale integrato</small>'
         : n.friends_open ? esc(n.public) + '<small>porta aperta sul router</small>'
-        : '<span class="nodot">nessun accesso da fuori</span><small>si accende in Amici</small>') + '</dd>' +
+        : '<span class="nodot">nessun accesso da fuori</span><small>si accende in Condivisione</small>') + '</dd>' +
     '<dt>Per i tuoi dispositivi fuori casa<small>dal browser, con Tailscale acceso sul dispositivo</small></dt><dd class="num">' +
       (n.tailscale ? esc(n.tailscale) + '<small>porta ' + n.port + '</small>'
         : '<span class="nodot">Tailscale non installato sul computer</span><small>l\'app non ne ha bisogno</small>') + '</dd>' +
     '</dl><p class="kvnote">Non aprire mai la ' + n.port + ' sul router: è solo per la rete di casa e per i tuoi dispositivi su Tailscale. ' +
-    'L\'app BunkerPlex fuori casa non ne ha bisogno: raggiunge amici e tuoi PC da sola.</p></div>';
+    'L\'app BunkerPlex fuori casa non ne ha bisogno: raggiunge gli altri server e i tuoi PC da sola.</p></div>';
 }
 
 // I gruppi della Panoramica, come nelle impostazioni dei telefoni: poche righe per
@@ -7332,8 +7411,8 @@ async function settingsArea(area) {
     // che tu sia sul tuo server, su quello di un amico o senza server
     if (CENTRAL && C.token) return cFriendsArea();
     // Aperto dal server (senza Internet): gli amici sono dell'account e si vedono dall'app
-    return settingsShell('friends', 'Amici', '',
-      '<div class="panel"><p>Gli amici e i loro server si aprono dall\'app BunkerPlex, con il tuo account: servono Internet e l\'app (telefono, TV, computer).</p></div>');
+    return settingsShell('friends', 'Utenti e privacy', '',
+      '<div class="panel"><p>Gli altri utenti e i loro server si aprono dall\'app BunkerPlex, con il tuo account: servono Internet e l\'app (telefono, TV, computer).</p></div>');
   }
 
   // La condivisione di questo server: se gli amici lo vedono, con che nome, da fuori casa,
@@ -7341,7 +7420,7 @@ async function settingsArea(area) {
   if (area === 'sharing') {
     var af2 = await api('/account-friends').catch(function () { return null; });
     return settingsShell('sharing', 'Condivisione e accesso',
-      'Chi vede le raccolte di <b>' + esc(srvLabel()) + '</b> e come ci si arriva. Gli amici si aggiungono in <a class="link f" href="#/settings/friends" data-key="sh-friends">Il tuo account → Amici</a>.',
+      'Chi vede le raccolte di <b>' + esc(srvLabel()) + '</b> e come ci si arriva. Lo vedono tutti gli utenti se condividi.',
       serverSharePanel(af2, res[3]) + await publicPanel() + serverAccessPanel(auth.user));
   }
 
@@ -7562,7 +7641,7 @@ function phoneTvOk() {
 function phoneTvPanel() {
   if (!phoneTvOk()) return '';
   return '<div class="panel"><h2>App sulla TV</h2>' +
-    '<p>Installa BunkerPlex sulla TV direttamente da questo telefono, anche a casa di un amico: sulle TV Android basta accendere una volta il debug, ' +
+    '<p>Installa BunkerPlex sulla TV direttamente da questo telefono, anche a casa d\'altri: sulle TV Android basta accendere una volta il debug, ' +
       'sulle <b>Samsung</b> la Modalità sviluppatore (scheda «TV Samsung»).</p>' +
     '<div class="actions"><button class="btn primary f" data-act="phonetv" data-key="phonetv">Installa sulla TV</button></div></div>';
 }
@@ -7615,7 +7694,7 @@ async function publicPanel() {
   var manage = auth && auth.user && auth.user.linked && !auth.user.guest;
   var body, retry = '';
   if (p.on && p.url) {
-    body = '<p>Il tuo server si apre sempre anche fuori casa, con il login del tuo account. I tuoi amici ci arrivano solo se condividi con loro (qui sopra).</p>' +
+    body = '<p>Il tuo server si apre sempre anche fuori casa, con il login del tuo account. Gli altri utenti ci arrivano solo se condividi (qui sopra).</p>' +
       '<div class="apkqr"><div class="qrtile" role="img" aria-label="Codice QR per aprire BunkerPlex con questo server">' + p.svg + '</div>' +
       '<div class="apktext"><p>Inquadra il QR con la fotocamera del telefono: si apre BunkerPlex con <b>' + esc(srvLabel()) + '</b> già scelto, anche fuori casa. ' +
       'È lo stesso BunkerPlex di sempre: su Android con la sua app, su iPhone e computer come web app.</p><p class="apkurl num">' + esc(p.url) + '</p></div></div>';
@@ -7898,10 +7977,10 @@ document.addEventListener('click', function (e) {
 //  - PWA (iPhone e iPad dalla schermata Home, browser dei PC): notifiche push del
 //    browser, ricevute dal service worker di BunkerPlex (sw.js).
 // La vecchia pagina «BP Avvisi» continua a funzionare per chi l'aveva, ma non si propone piu'.
-var NOTICE_KINDS = [['titles', 'Nuovi film ed episodi sui tuoi PC'], ['friends_titles', 'Novità sui PC dei tuoi amici'],
-  ['watchlist', 'Titoli della tua lista «Da vedere» arrivati dagli amici'],
+var NOTICE_KINDS = [['titles', 'Nuovi film ed episodi sui tuoi PC'], ['friends_titles', 'Novità sui server degli altri utenti'],
+  ['watchlist', 'Titoli della tua lista «Da vedere» arrivati sui server degli altri'],
   ['releases', 'Nuovi episodi delle tue serie e nuovi film delle saghe usciti'],
-  ['friends', 'Amici: mi piace, richieste di titoli, guardare insieme'], ['update', 'Aggiornamenti del server'],
+  ['friends', 'Utenti: mi piace, commenti, richieste di titoli, guardare insieme'], ['update', 'Aggiornamenti del server'],
   ['health', 'Server spento o disco quasi pieno'],
   ['samsung', 'TV Samsung in attesa del certificato', 'admin']];
 
@@ -7909,7 +7988,7 @@ function noticeWhen(t) {
   return new Date(t * 1000).toLocaleString('it-IT', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 }
 
-var NOTICE_INTRO = '<p>Ricevi un avviso appena arrivano film ed episodi nuovi, da te o dagli amici, per i «mi piace» e gli aggiornamenti. ' +
+var NOTICE_INTRO = '<p>Ricevi un avviso appena arrivano film ed episodi nuovi, da te o dagli altri utenti, per i «mi piace» e gli aggiornamenti. ' +
   'Funziona anche fuori casa.</p>';
 
 function noticeHereHtml() {
@@ -8225,7 +8304,7 @@ function accountArea(i) {
       '<dl class="kv"><dt>Impostazioni e chiavi</dt><dd>TMDB, sottotitoli, preferenze di visione</dd>' +
       '<dt>Visti, ripresa e liste</dt><dd>Anche quelli fatti senza Internet, appena torna la rete</dd>' +
       '<dt>Raccolte</dt><dd>Nomi e cartelle, ritrovate da sole sugli altri PC</dd>' +
-      '<dt>Amici</dt><dd>La condivisione delle raccolte con gli amici</dd></dl>' +
+      '<dt>Condivisione</dt><dd>La condivisione delle raccolte</dd></dl>' +
       '<p class="kvnote">Quello che hai già qui non si perde: si unisce a quello dell\'account, e per ogni voce vince la modifica più recente.</p>' +
       (auth.offline ? '<p><span class="nodot">●</span> Ora il PC non raggiunge il servizio account: per entrare serve Internet.</p>' :
         // Sulla TV la password non si scrive: si entra dal telefono
@@ -8358,7 +8437,7 @@ async function adminArea() {
     var todo = [];
     if (n && n.temp) todo.push(['users', n.temp === 1 ? 'Un account con la password provvisoria' : n.temp + ' account con la password provvisoria']);
     if (n && n.disabled) todo.push(['users', n.disabled === 1 ? 'Un account disattivato' : n.disabled + ' account disattivati']);
-    if (n && n.pending) todo.push(['net', n.pending === 1 ? 'Una richiesta di amicizia in attesa' : n.pending + ' richieste di amicizia in attesa']);
+    if (n && n.pending) todo.push(['net', n.pending === 1 ? 'Una richiesta in attesa' : n.pending + ' richieste in attesa']);
     if (srv.update) todo.push(['upd', 'Aggiornamento del server disponibile']);
     var todoHtml = todo.length ? '<div class="atodo">' + todo.map(function (t, k) {
       return t[0] === 'upd'
@@ -8375,12 +8454,12 @@ async function adminArea() {
         '<dt>Entra con Google</dt><dd>' + astate(c.services.google, 'Attivo', 'Non configurato') + '</dd>' +
         '<dt>Rete Tailscale di BunkerPlex</dt><dd>' + astate(c.services.tailscale, 'Attiva', 'Non configurata') + '</dd>' +
         '<dt>Accessi aperti</dt><dd class="num">' + n.sessions + '</dd>' +
-        '<dt>Amicizie</dt><dd class="num">' + n.friends + '</dd>' +
+        '<dt>Utenti</dt><dd class="num">' + n.friends + '</dd>' +
       '</dl></div>' : cloudNote) +
       '<div class="panel asec"><h2>Questo server · ' + esc(srv.name) + '</h2><dl class="kv">' +
         '<dt>Versione</dt><dd><span class="num">' + esc(srv.release || '—') + '</span>' + (srv.update ? ' ' + astate(false, '', 'Aggiornamento disponibile') : '') + '</dd>' +
         '<dt>Aggiornamento automatico</dt><dd>' + astate(srv.auto_update, 'Attivo', 'Spento') + '</dd>' +
-        '<dt>Condivisione con gli amici</dt><dd>' + astate(srv.share, 'Attiva', 'Spenta') + '</dd>' +
+        '<dt>Condivisione</dt><dd>' + astate(srv.share, 'Attiva', 'Spenta') + '</dd>' +
         '<dt>Raccolte</dt><dd class="num">' + srv.libraries + '</dd>' +
         '<dt>Account entrati qui</dt><dd class="num">' + srv.users.length + '</dd>' +
       '</dl></div>' +
@@ -8477,7 +8556,7 @@ async function adminArea() {
     body = '<div class="panel asec"><h2>' + esc(srv.name) + '</h2><dl class="kv">' +
         '<dt>Versione</dt><dd class="num">' + esc(srv.release || '—') + '</dd>' +
         '<dt>Aggiornamento automatico</dt><dd>' + astate(srv.auto_update, 'Attivo', 'Spento') + '</dd>' +
-        '<dt>Condivisione con gli amici</dt><dd>' + astate(srv.share, 'Attiva', 'Spenta') + '</dd></dl>' +
+        '<dt>Condivisione</dt><dd>' + astate(srv.share, 'Attiva', 'Spenta') + '</dd></dl>' +
         '<label class="flabel" for="pcname" style="margin-top:1rem">Nome del server</label>' +
         '<div class="joined"><input class="field f" id="pcname" data-key="pcname" maxlength="30" value="' + esc(srv.name) + '">' +
           '<button class="btn f" data-act="admpcname" data-key="admpcname">Salva</button></div>' +
@@ -8488,11 +8567,11 @@ async function adminArea() {
         '<div class="actions"><a class="btn f" href="#/settings/updates" data-key="adm-upd2">Aggiornamenti</a>' +
           '<a class="btn f" href="#/settings/libraries" data-key="adm-libs">Raccolte</a>' +
           '<a class="btn f" href="#/settings/catalog" data-key="adm-cat">Schede</a>' +
-          '<a class="btn f" href="#/settings/friends" data-key="adm-fr">Amici</a>' +
+          '<a class="btn f" href="#/settings/friends" data-key="adm-fr">Utenti e privacy</a>' +
           '<a class="btn f" href="#/settings/pcs" data-key="adm-pcs">PC e rete</a>' +
           '<button class="btn f" data-act="scan" data-key="adm-scan">Cerca file nuovi</button></div></div>' +
       asection('Account entrati qui', 'Chi togli da qui non perde l\'account: può rientrare. Le sue raccolte passano al proprietario.', uRows, 'Nessuno.') +
-      (gRows ? asection('Amici che entrano da fuori', '', gRows) : '');
+      (gRows ? asection('Utenti che entrano da fuori', '', gRows) : '');
   }
 
   return settingsShell('admin', 'Amministrazione', 'Gestisci tutta BunkerPlex. Sei <b>amministratore</b>.', tabs + body);
@@ -8500,7 +8579,7 @@ async function adminArea() {
 
 // Amici: due BunkerPlex in case diverse si mostrano a vicenda le raccolte.
 // Si manda una richiesta, l'altro la accetta, e da li' in poi fa tutto da solo.
-var QUALITIES = [['720', '720p (consigliata: leggera per la linea dell\'amico)'], ['1080', '1080p'], ['orig', 'Originale (serve una linea molto veloce)']];
+var QUALITIES = [['720', '720p (consigliata: leggera per la tua linea)'], ['1080', '1080p'], ['orig', 'Originale (serve una linea molto veloce)']];
 
 function whenSeen(sec) {
   if (!sec) return 'mai collegato';
@@ -8535,7 +8614,7 @@ function devicesPanel(dv) {
     (dv.waiting ? '<p>' + dot(false) + ' Questo PC non è entrato nella rete di BunkerPlex: l\'account ha già ' + (dv.limit || 4) +
       ' dispositivi. Scegli quale togliere.</p>' : '') +
     (rows ? '<div class="lib">' + rows + '</div>' : '<p>Nessun dispositivo nella rete, per ora.</p>') +
-    '<p class="kvnote">I PC e le app (telefono, tablet, TV fuori casa) con cui raggiungi amici e tuoi PC. Ogni account ne ha al massimo ' +
+    '<p class="kvnote">I PC e le app (telefono, tablet, TV fuori casa) con cui raggiungi gli altri server e i tuoi PC. Ogni account ne ha al massimo ' +
     (dv.limit || 4) + ': togline uno per far posto a un altro. Le app si tolgono da sole poco dopo che le chiudi.</p></div>';
 }
 
@@ -8544,7 +8623,7 @@ function awayPanel() {
   return '<div class="panel"><h2>Fuori casa</h2>' +
     '<p>Fuori casa l\'app (telefono, tablet, TV) e il browser usano da soli l\'<b>indirizzo pubblico</b> del server: ' +
     'non serve installare niente e non c\'è niente da accendere. Si entra sempre con il proprio account.</p>' +
-    '<p>Gli amici ci arrivano solo se condividi con loro (Impostazioni → Amici).</p></div>';
+    '<p>Gli altri utenti ci arrivano solo se condividi (Impostazioni → Utenti e privacy).</p></div>';
 }
 
 // Popup quando questo PC non entra nella rete perche' l'account ha gia' 4 dispositivi
@@ -8567,15 +8646,15 @@ function openDevicesPopup() {
 function reachState(sh) {
   var pm = sh.portmap || {}, tn = sh.tailnet || {};
   if (!sh.on) return 'Condivisione spenta: da fuori non entra nessuno.';
-  if (sh.manual) return dot(true) + ' Gli amici ti raggiungono a <b>' + esc(sh.address) + '</b> (indirizzo scritto a mano).';
-  if (tn.on) return dot(true) + ' Collegato alla rete degli amici con il Tailscale integrato (<b>' + esc(tn.ip) + '</b>): niente porte da aprire sul router.';
-  if (tn.running && !tn.error && !(pm.ok && pm.public)) return 'Mi collego alla rete degli amici…';
-  if (sh.tailscale) return dot(true) + ' Gli amici ti raggiungono con il Tailscale installato sul computer (<b>' + esc(sh.address) + '</b>).';
+  if (sh.manual) return dot(true) + ' Gli altri utenti ti raggiungono a <b>' + esc(sh.address) + '</b> (indirizzo scritto a mano).';
+  if (tn.on) return dot(true) + ' Collegato alla rete di BunkerPlex con il Tailscale integrato (<b>' + esc(tn.ip) + '</b>): niente porte da aprire sul router.';
+  if (tn.running && !tn.error && !(pm.ok && pm.public)) return 'Mi collego alla rete di BunkerPlex…';
+  if (sh.tailscale) return dot(true) + ' Gli altri utenti ti raggiungono con il Tailscale installato sul computer (<b>' + esc(sh.address) + '</b>).';
   if (pm.ok && pm.public) return dot(true) + ' Tailscale integrato non disponibile: uso la porta aperta sul router (' + esc(pm.method) + '), <b>' + esc(sh.address) + '</b>.';
-  if (tn.error && tn.supported !== false) return dot(false) + ' Non riesco a collegarmi alla rete degli amici: ' + esc(tn.error) + '. Riprovo da solo.';
+  if (tn.error && tn.supported !== false) return dot(false) + ' Non riesco a collegarmi alla rete di BunkerPlex: ' + esc(tn.error) + '. Riprovo da solo.';
   if (!sh.auto_port) return 'Apertura della porta sul router spenta: scrivi tu il tuo indirizzo quando mandi una richiesta.';
   if (pm.error) return dot(false) + ' Tailscale integrato non disponibile e il router non apre la porta da solo: ' + esc(pm.error) + '.';
-  return 'Mi collego alla rete degli amici…';
+  return 'Mi collego alla rete di BunkerPlex…';
 }
 
 // La condivisione di questo server con gli amici dell'account (gruppo «Server»): un
@@ -8584,17 +8663,17 @@ function reachState(sh) {
 function serverSharePanel(af, sh) {
   if (!af || !af.linked) return '';
   if (af.supported === false) {
-    return '<div class="panel"><h2>Condividi con gli amici</h2><p><span class="nodot">●</span> Il servizio account va aggiornato.</p></div>';
+    return '<div class="panel"><h2>Condividi con gli altri utenti</h2><p><span class="nodot">●</span> Il servizio account va aggiornato.</p></div>';
   }
   var state = af.sharing
-    ? (af.published ? 'Tutti gli account BunkerPlex vedono le raccolte di questo server' : 'Gli amici non ti raggiungono ancora')
+    ? (af.published ? 'Tutti gli account BunkerPlex vedono le raccolte di questo server' : 'Gli altri utenti non ti raggiungono ancora')
     : 'Nessun altro vede le raccolte di questo server (tu vedi quelle degli altri). Se condividi, le vedono tutti gli account, in casa e fuori';
-  return '<div class="panel"><h2>Condividi con gli amici</h2>' +
-    swRow('Condividi le raccolte di questo server con tutti gli amici', !!af.sharing, 'data-act="afshare" data-arg="' + (af.sharing ? 0 : 1) + '" data-key="afshare"', state) +
-    '<label class="flabel" for="pcname">Nome del server (lo vedono gli amici in «Cosa guardi oggi?»)</label>' +
+  return '<div class="panel"><h2>Condividi con gli altri utenti</h2>' +
+    swRow('Condividi le raccolte di questo server con tutti gli altri utenti', !!af.sharing, 'data-act="afshare" data-arg="' + (af.sharing ? 0 : 1) + '" data-key="afshare"', state) +
+    '<label class="flabel" for="pcname">Nome del server (lo vedono gli altri utenti in «Cosa guardi oggi?»)</label>' +
     '<div class="inline"><input class="field f" id="pcname" data-key="pcname" data-enter="pcname" autocomplete="off" maxlength="30" value="' + esc(af.pc || '') + '">' +
     '<button class="btn f" data-act="pcname" data-key="pcname-save">Salva</button></div>' +
-    '<p class="kvnote">Gli amici entrano come ospiti: vedono solo le tue raccolte e possono soltanto guardare. Vale solo per questo server: con più server scegli tu quali condividere.</p></div>' +
+    '<p class="kvnote">Gli altri utenti entrano come ospiti: vedono solo le tue raccolte e possono soltanto guardare. Vale solo per questo server: con più server scegli tu quali condividere.</p></div>' +
     guestQualityPanel(sh);
 }
 
@@ -8603,9 +8682,9 @@ function serverSharePanel(af, sh) {
 function guestQualityPanel(sh) {
   if (!sh || !sh.guest_quality) return '';
   var opts = [['720', 'Fino a 720p'], ['1080', 'Fino a 1080p'], ['orig', 'Originale']];
-  return '<div class="panel"><h2>Qualità per gli amici</h2><div class="actions">' + opts.map(function (o) {
+  return '<div class="panel"><h2>Qualità per gli altri utenti</h2><div class="actions">' + opts.map(function (o) {
     return '<button class="btn f' + (sh.guest_quality === o[0] ? ' primary' : '') + '" data-act="guestq" data-arg="' + o[0] + '" data-key="guestq-' + o[0] + '">' + o[1] + '</button>';
-  }).join('') + '</div><p class="kvnote">I video degli amici passano dalla tua linea di casa. Sopra questa qualità li ricevono convertiti, da qualsiasi app guardino. «Originale» manda il file com\'è (4K compreso): serve una linea veloce in uscita.</p></div>';
+  }).join('') + '</div><p class="kvnote">I video per gli altri utenti passano dalla tua linea di casa. Sopra questa qualità li ricevono convertiti, da qualsiasi app guardino. «Originale» manda il file com\'è (4K compreso): serve una linea veloce in uscita.</p></div>';
 }
 
 // Come il server riconosce il tuo account (gruppo «Server»): il collegamento del server
@@ -11270,9 +11349,9 @@ var actions = {
   srvadd: function () { cache.srvAdd = true; render(); },
   srvaddsend: function () {
     var name = fieldValue('afname').trim();
-    if (!name) { toast('Scrivi il nome dell\'account del tuo amico'); return; }
+    if (!name) { toast('Scrivi il nome dell\'account'); return; }
     post('/account-friends', { username: name }).then(function (r) {
-      toast(r.status === 'ok' ? 'Ora tu e ' + r.username + ' siete amici' : 'Richiesta mandata a ' + r.username + ': quando accetta, i suoi server compaiono qui');
+      toast(r.status === 'ok' ? 'Ora vedi i server di ' + r.username : 'Richiesta mandata a ' + r.username + ': quando accetta, i suoi server compaiono qui');
       cache.srvAdd = false;
       cache.srvData = null;
       render();
@@ -11286,7 +11365,7 @@ var actions = {
   },
   srvaccept: function (id) {
     post('/account-friends/' + id + '/accept').then(function () {
-      toast('Ora siete amici: i suoi server compaiono tra poco');
+      toast('Fatto: i suoi server compaiono tra poco');
       cache.srvData = null;
       libsLoadedAt = 0;
       render();
@@ -11395,15 +11474,15 @@ var actions = {
   // --- amici dell'account
   afadd: function () {
     var name = fieldValue('afname').trim();
-    if (!name) { toast('Scrivi il nome dell\'account del tuo amico'); return; }
+    if (!name) { toast('Scrivi il nome dell\'account'); return; }
     post('/account-friends', { username: name }).then(function (r) {
-      toast(r.status === 'ok' ? 'Ora tu e ' + r.username + ' siete amici' : 'Richiesta mandata a ' + r.username + ': aspetta che accetti');
+      toast(r.status === 'ok' ? 'Ora vedi i server di ' + r.username : 'Richiesta mandata a ' + r.username + ': aspetta che accetti');
       render();
     }, function (e) { toast(e.message); });
   },
   afaccept: function (id) {
     post('/account-friends/' + id + '/accept').then(function () {
-      toast('Ora siete amici: le sue raccolte compaiono tra poco');
+      toast('Fatto: le sue raccolte compaiono tra poco');
       libsLoadedAt = 0;
       render();
     }, function (e) { toast(e.message); });
@@ -11414,7 +11493,7 @@ var actions = {
       send('DELETE', '/account-friends/' + id).then(function () { libsLoadedAt = 0; render(); }, function (e) { toast(e.message); });
     };
     if (name === 'no') { go(); return; }
-    confirmBox('Togliere ' + name + ' dai tuoi amici? Non vedrete più le raccolte l\'uno dell\'altro.', 'Sì, togli', go);
+    confirmBox('Togliere ' + name + ' dal tuo elenco? Non vedrete più le raccolte l\'uno dell\'altro.', 'Sì, togli', go);
   },
   noticeon: function (arg) {
     if (arg === 'push') {                    // PWA: notifiche push del browser
@@ -11509,10 +11588,10 @@ var actions = {
     post('/account-friends/activity', { on: arg === '1' }).then(function () { render(); }, function (e) { toast(e.message); });
   },
   guestq: function (arg) {
-    post('/sharing', { guest_quality: arg }).then(function () { toast('Qualità per gli amici salvata'); render(); }, function (e) { toast(e.message); });
+    post('/sharing', { guest_quality: arg }).then(function () { toast('Qualità per gli altri utenti salvata'); render(); }, function (e) { toast(e.message); });
   },
   afshare: function (arg) {
-    toast(arg === '1' ? 'Apro la porta per gli amici…' : 'Spengo la condivisione…');
+    toast(arg === '1' ? 'Apro la porta per gli altri utenti…' : 'Spengo la condivisione…');
     post('/account-friends/share', { on: arg === '1' }).then(function () { render(); }, function (e) { toast(e.message); });
   },
   pwlater: function () {
@@ -11977,7 +12056,7 @@ var actions = {
     var body = { name: val('fname'), url: val('furl'), my_url: val('fmy'), user: val('fuser'),
       password: (document.getElementById('fpass') || {}).value || '', register: arg === '1' };
     if (!body.url || !body.user || !body.password) { toast('Scrivi indirizzo, nome e password'); return; }
-    toast('Contatto il server dell\'amico…');
+    toast('Contatto il server…');
     post('/friends', body).then(function (r) {
       toast(r.approved ? 'Collegato: le sue raccolte arrivano tra poco' : 'Richiesta inviata: ora deve accettarla lui');
       libsLoadedAt = 0;
@@ -11985,9 +12064,9 @@ var actions = {
     }, function (e) { toast(e.message); });
   },
   frienddel: function (n) {
-    confirmBox('Togliere questo amico? Non vedrai più le sue raccolte e lui non vedrà più le tue.', 'Sì, toglilo', function () {
+    confirmBox('Togliere questo utente? Non vedrai più le sue raccolte e lui non vedrà più le tue.', 'Sì, toglilo', function () {
       api('/friends/' + n, { method: 'DELETE' }).then(function () {
-        return libsChanged('Amico tolto').then(render);
+        return libsChanged('Utente tolto').then(render);
       }).catch(function (e) { toast(e.message); });
     });
   },
@@ -12008,7 +12087,7 @@ var actions = {
       function (e) { toast(e.message); });
   },
   friendquality: function () {
-    openPicker('Qualità dei video degli amici', QUALITIES.map(function (q) { return { value: q[0], label: q[1] }; }), friendQuality, function (q) {
+    openPicker('Qualità dei video degli altri utenti', QUALITIES.map(function (q) { return { value: q[0], label: q[1] }; }), friendQuality, function (q) {
       post('/friends/quality', { quality: q }).then(function () { libsLoadedAt = 0; render(); }, function (e) { toast(e.message); });
     });
   },
@@ -12040,7 +12119,7 @@ var actions = {
     }, function (e) { toast(e.message); });
   },
   accdel: function (id) {
-    confirmBox('Togliere questo amico? Non potrà più vedere le tue raccolte, e le sue spariscono da qui.', 'Sì, toglilo', function () {
+    confirmBox('Togliere questo utente? Non potrà più vedere le tue raccolte, e le sue spariscono da qui.', 'Sì, toglilo', function () {
       api('/sharing/accounts/' + id, { method: 'DELETE' }).then(function () {
         return libsChanged('Fatto').then(render);
       }).catch(function (e) { toast(e.message); });
@@ -12229,7 +12308,7 @@ var actions = {
     var listId = String(key).split('-')[0].slice(1) || 'watch';
     openPicker('«' + i.title + '» non è su questo server', [
       { value: 'srv', label: 'Scegli un altro server' },
-      reqOn() ? { value: 'ask', label: 'Chiedilo a un amico' } : null,
+      reqOn() ? { value: 'ask', label: 'Chiedilo a un utente' } : null,
       { value: 'rm', label: 'Togli dalla lista' },
       { value: 'no', label: 'Chiudi' }
     ].filter(Boolean), 'srv', function (v) {
@@ -12977,7 +13056,7 @@ async function statsPage() {
     foot = '<div class="panel stwide"><p>' + (st.since ? 'Le statistiche contano da ' + esc(new Date(st.since + 'T12:00:00Z').toLocaleDateString('it-IT',
       { day: 'numeric', month: 'long', year: 'numeric' })) + '. ' : '') +
       (w.movies || w.episodes ? 'Nel tuo account risultano visti in tutto ' + w.movies + ' film e ' + w.episodes + ' episodi. ' : '') +
-      'Le statistiche sono solo tue: gli amici vedono il tuo profilo (livello, titoli, visti di recente), non questi numeri.</p>' +
+      'Le statistiche sono solo tue: gli altri utenti vedono il tuo profilo (livello, titoli, visti di recente), non questi numeri.</p>' +
       '<div class="actions"><a class="btn f" href="#/utente/' + st.user.id + '" data-key="st-share">Il tuo profilo</a>' +
       (st.since ? '<button class="btn danger f" data-act="stclear" data-key="st-clear">Cancella le mie statistiche</button>' : '') + '</div></div>';
   }
@@ -12997,7 +13076,7 @@ var statsActions = {
 // stanno guardando adesso e cosa hanno finito di vedere (con i «mi piace»), «Persone» =
 // tutti gli account col loro livello; ogni nome porta al profilo (#/utente/<id>) con
 // livello, titoli, visti di recente, film e serie viste. Tutto dal servizio account.
-var SOCIAL = { tab: 'feed' };
+var SOCIAL = { tab: 'feed', open: {} };
 
 function socialOn() { return !!(CENTRAL && C.token); }
 
@@ -13043,11 +13122,37 @@ function socialEvent(e, i, solo) {
   var like = who.me ? (e.likes ? '<span class="solikes">♥ ' + likeTxt + '</span>' : '')
     : '<button class="solike f' + (e.liked ? ' on' : '') + '" aria-pressed="' + (e.liked ? 'true' : 'false') + '" data-act="soclike" data-arg="' + esc(e.id) + '" data-key="sol-' + esc(e.id) + '">' +
       (e.liked ? '♥' : '♡') + ' ' + (e.likes ? likeTxt : 'Mi piace') + '</button>';
+  var n = e.ncomments || 0, open = !!SOCIAL.open[e.id];
+  var talk = '<button class="solike f' + (open ? ' on' : '') + '" aria-expanded="' + open + '" data-act="soctalk" data-arg="' + esc(e.id) + '" data-key="soc-' + esc(e.id) + '">' +
+    (n ? n + (n === 1 ? ' commento' : ' commenti') : 'Commenta') + '</button>';
   return '<div class="soev">' + socialArt(e, 'soe' + i) + '<div class="sotxt">' +
-    (solo ? '' : '<a class="sowho f" href="#/utente/' + who.id + '" data-key="sow-' + i + '">' + face(who.username) + '<b>' + esc(who.username) + (who.me ? ' (tu)' : '') + '</b></a>') +
+    (solo ? '' : '<a class="sowho f" href="#/utente/' + who.id + '" data-key="sow-' + i + '">' + face(who.username, '', who.avatar) + '<b>' + esc(who.username) + (who.me ? ' (tu)' : '') + '</b></a>') +
     '<p>' + what + '<b>' + esc(e.title || '') + '</b>' + (e.year ? ' <small>(' + e.year + ')</small>' : '') + '</p>' +
     '<small>' + [socialEps(e), socialWhen(e.day, e.hour)].filter(Boolean).join(' · ') + '</small>' +
-    '<div class="soacts">' + like + '</div></div></div>';
+    '<div class="soacts">' + like + talk + '</div>' + socialComments(e, open) + '</div></div>';
+}
+
+// I commenti di una visione: gli ultimi due sempre, tutti (e la casella) se aperta
+function socialComments(e, open) {
+  var list = e.comments || [];
+  var shown = open ? list : list.slice(-2);
+  var me = C.user || {};
+  var html = shown.map(function (c) {
+    var mine = c.user.me || (e.user && e.user.me);
+    return '<div class="socom">' + face(c.user.username, '', c.user.avatar) + '<p><a class="f" href="#/utente/' + c.user.id + '" data-key="socu-' + c.id + '"><b>' +
+      esc(c.user.username) + '</b></a> ' + esc(c.text) + ' <small>' + ago(c.t) + '</small></p>' +
+      (mine ? '<button class="socdel f" data-act="socdel" data-arg="' + c.id + '" data-key="socd-' + c.id + '" aria-label="Cancella il commento">×</button>' : '') + '</div>';
+  }).join('');
+  if (!open && list.length > shown.length) {
+    html = '<button class="somore f" data-act="soctalk" data-arg="' + esc(e.id) + '" data-key="socm-' + esc(e.id) + '">Tutti i ' + list.length + ' commenti</button>' + html;
+  }
+  if (open) {
+    var id = 'soci-' + e.id.replace(/[^a-z0-9]/gi, '-');
+    html += '<div class="joined socin">' + face(me.username || '', '', myAvatar()) +
+      '<input class="field f" id="' + id + '" data-key="' + id + '" maxlength="300" enterkeyhint="send" data-enter="socsend" placeholder="Scrivi un commento…" value="' + esc(fieldValue(id)) + '">' +
+      '<button class="btn primary f" data-act="socsend" data-arg="' + esc(e.id) + '" data-key="socs-' + esc(e.id) + '">Invia</button></div>';
+  }
+  return html ? '<div class="socoms">' + html + '</div>' : '';
 }
 
 function socialLevelPill(lv, rank) {
@@ -13055,12 +13160,13 @@ function socialLevelPill(lv, rank) {
 }
 
 async function socialPage() {
-  if (!socialOn()) return '<div class="page"><div class="empty"><p>Gli amici si vedono con il tuo account BunkerPlex.</p></div></div>';
+  if (!socialOn()) return '<div class="page"><div class="empty"><p>Gli utenti si vedono con il tuo account BunkerPlex.</p></div></div>';
+  loadMyProfile();
   var tabs = [['feed', 'Attività'], ['people', 'Persone']].map(function (t) {
     var on = SOCIAL.tab === t[0];
     return '<button class="chip f' + (on ? ' on' : '') + '"' + (on ? ' aria-pressed="true"' : '') + ' data-act="soctab" data-arg="' + t[0] + '" data-key="soc-' + t[0] + '">' + t[1] + '</button>';
   }).join('');
-  var head = '<div class="toolbar"><h1>Amici</h1><div class="stperiods">' + tabs + '</div></div>';
+  var head = '<div class="toolbar"><h1>Utenti</h1><div class="stperiods">' + tabs + '</div></div>';
   var body;
   if (SOCIAL.tab === 'people') {
     var p = (await cloud('GET', '/social/people')).people || [];
@@ -13068,21 +13174,22 @@ async function socialPage() {
       var w = (x.now || [])[0];
       var sub = x.hidden ? 'non mostra cosa guarda' : w ? socialNowLine(w)
         : x.last ? 'ultima visione ' + socialWhen(x.last) : 'ancora nessuna visione';
-      return '<li><a class="stperson f" href="#/utente/' + x.id + '" data-key="sop-' + x.id + '">' + face(x.username) +
-        '<span class="stwho">' + esc(x.username) + (x.me ? ' (tu)' : '') + '<small class="sosub">' + sub + '</small></span>' +
+      return '<li><a class="stperson f" href="#/utente/' + x.id + '" data-key="sop-' + x.id + '">' + face(x.username, 'mid', x.avatar) +
+        '<span class="stwho">' + esc(x.username) + (x.me ? ' (tu)' : '') + (x.bio ? '<small class="sobio">' + esc(x.bio) + '</small>' : '') +
+        '<small class="sosub">' + sub + '</small></span>' +
         '<span class="stval">' + socialLevelPill(x.level, x.rank) +
         (x.servers ? '<small>' + (x.servers === 1 ? '1 server condiviso' : x.servers + ' server condivisi') + '</small>' : '') + '</span></a></li>';
     }).join('') + '</ol></div>';
   } else {
     var f = await cloud('GET', '/social/feed');
     var live = (f.now || []).map(function (w) {
-      return '<a class="sonow f" href="#/utente/' + w.user.id + '" data-key="son-' + w.user.id + '-' + esc(w.title || '') + '">' + face(w.user.username) +
+      return '<a class="sonow f" href="#/utente/' + w.user.id + '" data-key="son-' + w.user.id + '-' + esc(w.title || '') + '">' + face(w.user.username, '', w.user.avatar) +
         '<span><b>' + esc(w.user.username) + (w.user.me ? ' (tu)' : '') + '</b> ' + socialNowLine(w) + '</span></a>';
     }).join('');
     var evs = (f.events || []).map(function (e, i) { return socialEvent(e, i); }).join('');
     body = (live ? '<section class="section"><h2>Adesso</h2><div class="sonowlist">' + live + '</div></section>' : '') +
       '<section class="section"><h2>Ultime visioni</h2>' + (evs ? '<div class="sofeed">' + evs + '</div>'
-        : '<p class="sohint">Ancora niente: qui compaiono i film e gli episodi che gli amici finiscono di guardare.</p>') + '</section>';
+        : '<p class="sohint">Ancora niente: qui compaiono i film e gli episodi che gli altri finiscono di guardare.</p>') + '</section>';
   }
   var priv = C.user && C.user.share_activity === false
     ? '<p class="sohint">Hai nascosto cosa guardi: gli altri non vedono le tue visioni. <a class="f" href="#/settings/friends" data-key="soc-priv">Cambia</a></p>' : '';
@@ -13097,10 +13204,13 @@ async function profilePage(id) {
     return '<span class="pill' + (s.online === false ? '' : ' on') + '">' + esc(s.name) + (s.online === false ? ' · spento' : '') + '</span>';
   }).join('');
   var lv = p.level;
-  var top = '<div class="panel who soprof">' + face(u.username, 'big') + '<div class="whotext"><h1>' + esc(u.username) + (u.me ? ' (tu)' : '') + '</h1>' +
+  if (u.me) { C.mp = { avatar: u.avatar || '', bio: u.bio || '' }; }
+  var top = '<div class="panel who soprof">' + face(u.username, 'big', u.avatar) + '<div class="whotext"><h1>' + esc(u.username) + (u.me ? ' (tu)' : '') + '</h1>' +
+    (u.bio ? '<p class="sobio">' + esc(u.bio) + '</p>' : '') +
     (lv ? '<p>' + socialLevelPill(lv.level, lv.rank) + '</p><div class="sttrack solvtrack" title="' + lv.xp + ' punti su ' + lv.next + '"><i style="width:' +
       Math.round(Math.min(1, lv.progress) * 100) + '%"></i></div><small class="sosub">' + lv.xp + ' punti · al livello ' + (lv.level + 1) + ' mancano ' + (lv.next - lv.xp) + '</small>' : '') +
-    (srv ? '<p class="sosrv">Condivide: ' + srv + '</p>' : '') + '</div></div>';
+    (srv ? '<p class="sosrv">Condivide: ' + srv + '</p>' : '') +
+    (u.me ? '<div class="actions"><button class="btn primary f" data-act="profedit" data-key="profedit">Modifica profilo</button></div>' : '') + '</div></div>';
   if (u.hidden) {
     return '<div class="page wstats social">' + top + '<div class="panel stwide"><p>' + esc(u.username) + ' non mostra cosa guarda.</p></div></div>';
   }
@@ -13128,16 +13238,85 @@ async function profilePage(id) {
   return '<div class="page wstats social">' + top + tiles +
     (now ? '<div class="panel stwide"><h2>Adesso</h2>' + now + '</div>' : '') +
     '<div class="panel stwide"><h2>Titoli <small>' + got + ' su ' + (p.badges || []).length + '</small></h2><div class="sobadges">' + badges + '</div></div>' +
+    (p.common && (p.common.movies || p.common.shows) ? '<section class="section"><h2>Visti da tutti e due<small>' +
+      [p.common.movies ? p.common.movies + ' film' : '', p.common.shows ? p.common.shows + (p.common.shows === 1 ? ' serie' : ' serie') : ''].filter(Boolean).join(' e ') +
+      ' in comune con te</small></h2>' + grid(p.common.titles || [], 'spc') + '</section>' : '') +
     '<section class="section"><h2>Visti di recente</h2>' + (evs ? '<div class="sofeed">' + evs + '</div>' : '<p class="sohint">Niente negli ultimi 90 giorni.</p>') + '</section>' +
     (p.movies && p.movies.length ? '<section class="section"><h2>Film visti</h2>' + grid(p.movies, 'spm') + '</section>' : '') +
     (p.shows && p.shows.length ? '<section class="section"><h2>Serie viste</h2>' + grid(p.shows, 'sps') + '</section>' : '') +
-    (u.me ? '<div class="panel stwide"><p class="sohint">Gli altri vedono il tuo profilo e le tue visioni finché lasci acceso «Mostra agli amici cosa stai guardando».</p>' +
-      '<div class="actions"><a class="btn f" href="#/settings/friends" data-key="soc-me-priv">Impostazioni → Amici</a></div></div>' : '') +
+    (u.me ? '<div class="panel stwide"><p class="sohint">Gli altri vedono il tuo profilo e le tue visioni finché lasci acceso «Mostra agli altri cosa stai guardando».</p>' +
+      '<div class="actions"><a class="btn f" href="#/settings/friends" data-key="soc-me-priv">Impostazioni → Utenti e privacy</a></div></div>' : '') +
     '</div>';
+}
+
+async function meProfileSave(patch) {
+  var r = await cloud('PUT', '/me/profile', patch);
+  C.mp = { avatar: r.avatar || '', bio: r.bio || '' };
+  lastHtml = '';
+  render();
+}
+
+function meProfileSheet() {
+  var me = C.user || {}, mp = C.mp || {};
+  modalState = { options: [], onPick: function () {}, returnFocus: document.activeElement };
+  modal.innerHTML = '<div class="sheet profsheet"><h3>Il tuo profilo</h3>' +
+    '<div class="profpic">' + face(me.username || '', 'huge', mp.avatar) + '</div>' +
+    '<div class="actions center">' + (TVLOOK ? '' : '<button class="btn f" data-act="profphoto" data-key="profphoto">' + (mp.avatar ? 'Cambia foto' : 'Aggiungi una foto') + '</button>') +
+    (mp.avatar ? '<button class="btn f" data-act="profnophoto" data-key="profnophoto">Togli la foto</button>' : '') + '</div>' +
+    (TVLOOK ? '<p class="secretnote">La foto si sceglie dal telefono o dal computer.</p>' : '') +
+    '<label class="proflbl" for="profbio">Due parole su di te <small>(le vedono gli altri utenti)</small></label>' +
+    '<textarea class="field f" id="profbio" data-key="profbio" maxlength="160" rows="2" placeholder="Es. Amo la fantascienza e le serie coreane">' + esc(mp.bio || '') + '</textarea>' +
+    '<div class="actions"><button class="btn primary f" data-act="profsave" data-key="profsave">Salva</button>' +
+    '<button class="btn f" data-act="closemodal" data-key="profclose">Chiudi</button></div></div>';
+  modal.hidden = false;
+  var first = modal.querySelector('.f');
+  if (first) first.focus();
 }
 
 var socialActions = {
   soctab: function (arg) { SOCIAL.tab = arg === 'people' ? 'people' : 'feed'; render(); },
+  soctalk: function (arg) {
+    // una visione aperta alla volta (Invio nella casella manda il commento di quella)
+    var was = !!SOCIAL.open[arg];
+    SOCIAL.open = {};
+    SOCIAL.open[arg] = !was;
+    render().then(function () {
+      var el = SOCIAL.open[arg] && document.getElementById('soci-' + arg.replace(/[^a-z0-9]/gi, '-'));
+      if (el && !kb) el.focus();
+    });
+  },
+  socsend: function (arg) {
+    var id = 'soci-' + arg.replace(/[^a-z0-9]/gi, '-');
+    var el = document.getElementById(id);
+    var text = el ? el.value.trim() : '';
+    if (!text || actions.socsend.busy) return;
+    actions.socsend.busy = true;
+    cloud('POST', '/social/comments', { ev: arg, text: text }).then(function () {
+      actions.socsend.busy = false;
+      if (el) el.value = '';
+      lastHtml = '';
+      render();
+    }, function (e) { actions.socsend.busy = false; toast(e.message); });
+  },
+  socdel: function (arg) {
+    cloud('DELETE', '/social/comments/' + arg).then(function () { lastHtml = ''; render(); }, function (e) { toast(e.message); });
+  },
+  // Il tuo profilo: foto (ritagliata tonda, 256x256) e due righe su di te
+  profedit: function () { meProfileSheet(); },
+  profphoto: async function () {
+    var data;
+    try { data = await cPickImage({ w: 256, h: 256, round: true }); } catch (e) { meProfileSheet(); return; }
+    try { await meProfileSave({ image: data }); toast('Foto aggiornata'); } catch (e) { toast(e.message); }
+    meProfileSheet();
+  },
+  profnophoto: async function () {
+    try { await meProfileSave({ image: null }); } catch (e) { toast(e.message); }
+    meProfileSheet();
+  },
+  profsave: async function () {
+    var el = document.getElementById('profbio');
+    try { await meProfileSave({ bio: el ? el.value : '' }); closeModal(true); toast('Profilo salvato'); } catch (e) { toast(e.message); }
+  },
   soclike: function (arg, el) {
     var on = !(el && el.classList.contains('on'));
     cloud(on ? 'POST' : 'DELETE', '/social/likes/' + encodeURIComponent(arg), {}).then(function () { render(); }, function (e) { toast(e.message); });
@@ -13154,7 +13333,7 @@ var socialActions = {
     var on = ((m.matches || {})[i.k] || []).filter(function (w) { return w.online !== false; });
     if (on.length) { actions.recopen(on[0].sid + ':' + on[0].owner.id + ':' + i.k); return; }
     openPicker('«' + i.title + '» non è su nessun server acceso', [
-      reqOn() ? { value: 'ask', label: 'Chiedilo a un amico' } : null,
+      reqOn() ? { value: 'ask', label: 'Chiedilo a un utente' } : null,
       { value: 'watch', label: 'Aggiungi a «Da vedere»' },
       { value: 'no', label: 'Chiudi' }
     ].filter(Boolean), 'no', function (v) {
@@ -13166,7 +13345,8 @@ var socialActions = {
 
 var routes = [
   [/^#\/stats$/, statsPage],
-  [/^#\/amici$/, socialPage],
+  [/^#\/utenti$/, socialPage],
+  [/^#\/amici$/, function () { location.replace('#/utenti'); return ''; }],
   [/^#\/utente\/(\d+)$/, profilePage],
   [/^#\/home$/, home],
   [/^#\/lib\/(\d+)(?:\?.*)?$/, libraryPage],
@@ -13672,7 +13852,7 @@ function sameMachineHtml(same, sel, act) {
   if (off.length) {
     html += '<p class="flabel">Sulla stessa macchina</p><div class="cpicks">' + off.map(function (s) {
       return '<button class="cpick f' + (sel === s.sid ? ' on' : '') + '" data-act="' + act + '" data-arg="' + esc(s.sid) + '" data-key="cl-' + esc(s.sid) + '" aria-pressed="' + (sel === s.sid) + '">' +
-        'Sostituisce «' + esc(s.name) + '» (stessa macchina, spento)<small>Prende il suo posto: nome, aspetto e amici' +
+        'Sostituisce «' + esc(s.name) + '» (stessa macchina, spento)<small>Prende il suo posto: nome, aspetto e condivisione' +
         (s.seen ? ' · visto ' + esc(ago(s.seen)) : '') + (s.version ? ' · ' + esc(srvVersion(s.version)) : '') + '</small></button>';
     }).join('') +
       '<button class="cpick f' + (!sel ? ' on' : '') + '" data-act="' + act + '" data-arg="" data-key="cl-new" aria-pressed="' + !sel + '">Tienilo come nuovo server' +
@@ -14104,7 +14284,7 @@ function watchFriends() {
   if (player) return;
   api('/info').then(function (i) {
     var n = i.share_requests || 0;
-    if (n > shareRequests) toast(n === 1 ? 'Un amico chiede di condividere le raccolte: apri Impostazioni' : n + ' richieste di condivisione: apri Impostazioni');
+    if (n > shareRequests) toast(n === 1 ? 'Qualcuno chiede di condividere le raccolte: apri Impostazioni' : n + ' richieste di condivisione: apri Impostazioni');
     shareRequests = n;
     markRequests();
     if (friends.length) loadLibs(true).then(function () { markRail(location.hash); }).catch(function () {});
@@ -14233,15 +14413,15 @@ function activityState() {
   }
   if (i.devices_full) {
     notes.push({ key: 'devfull', href: '#/settings/pcs', title: 'Troppi dispositivi nell\'account',
-      text: 'Questo PC non raggiunge amici e tuoi PC: togli un dispositivo in Impostazioni → PC e dispositivi' });
+      text: 'Questo PC non raggiunge gli altri server e i tuoi PC: togli un dispositivo in Impostazioni → PC e dispositivi' });
   }
   if (i.friend_requests) {
-    notes.push({ key: 'freq' + i.friend_requests, href: '#/settings/friends', text: 'Accetta o rifiuta in Impostazioni → Amici',
-      title: i.friend_requests === 1 ? 'Qualcuno vuole essere tuo amico' : i.friend_requests + ' richieste di amicizia' });
+    notes.push({ key: 'freq' + i.friend_requests, href: '#/settings/friends', text: 'Accetta o rifiuta in Impostazioni → Utenti e privacy',
+      title: i.friend_requests === 1 ? 'Una richiesta di accesso' : i.friend_requests + ' richieste di accesso' });
   }
   if (i.share_requests) {
-    notes.push({ key: 'share' + i.share_requests, href: '#/settings/friends', text: 'Accetta o rifiuta in Impostazioni → Amici',
-      title: i.share_requests === 1 ? 'Un amico chiede di condividere le raccolte' : i.share_requests + ' richieste di condivisione' });
+    notes.push({ key: 'share' + i.share_requests, href: '#/settings/friends', text: 'Accetta o rifiuta in Impostazioni → Utenti e privacy',
+      title: i.share_requests === 1 ? 'Qualcuno chiede di condividere le raccolte' : i.share_requests + ' richieste di condivisione' });
   }
   libs.forEach(function (l) {
     (l.folders || []).forEach(function (f) {
@@ -14451,12 +14631,12 @@ function cFriendsNowRows() {
       esc(f.username) + '<small>' + state + '</small></p>' + rows + '</div>';
     (live.length || (f.now || []).length ? on : off).push(html);
   });
-  return '<div class="sheet actsheet" role="dialog" aria-label="Amici"><h3>Amici</h3><div class="actbody">' +
+  return '<div class="sheet actsheet" role="dialog" aria-label="Utenti"><h3>Utenti</h3><div class="actbody">' +
     (on.length ? '<div class="actgroup"><h4>Online</h4>' + on.join('') + '</div>' : '') +
     (off.length ? '<div class="actgroup"><h4>Offline</h4>' + off.join('') + '</div>' : '') +
     (list.length ? '' : '<p class="actempty">Ancora nessun altro account.</p>') +
-    '<div class="actgroup"><button class="actrow f" data-act="actgo" data-arg="#/amici" data-key="frnow-add">' +
-    '<span class="acttxt"><b>Attività degli amici</b><small>Ultime visioni, mi piace e profili</small></span>' + CHEVRON + '</button></div></div></div>';
+    '<div class="actgroup"><button class="actrow f" data-act="actgo" data-arg="#/utenti" data-key="frnow-add">' +
+    '<span class="acttxt"><b>Attività degli utenti</b><small>Ultime visioni, mi piace e profili</small></span>' + CHEVRON + '</button></div></div></div>';
 }
 
 function friendsNowRows() {
@@ -14484,12 +14664,12 @@ function friendsNowRows() {
         now + (libsHtml || (fr.quiet ? '' : '<p class="actempty">Nessuna raccolta condivisa.</p>')) + '</div>';
     }).join('');
   }
-  return '<div class="sheet actsheet" role="dialog" aria-label="Amici"><h3>Amici</h3><div class="actbody">' +
+  return '<div class="sheet actsheet" role="dialog" aria-label="Utenti"><h3>Utenti</h3><div class="actbody">' +
     (on.length ? '<div class="actgroup"><h4>Online</h4>' + rows(on, false) + '</div>' : '') +
     (off.length ? '<div class="actgroup"><h4>Offline</h4>' + rows(off, true) + '</div>' : '') +
-    (on.length || off.length ? '' : '<p class="actempty">Nessun amico, per ora. Aggiungine uno per vedere le sue raccolte.</p>') +
+    (on.length || off.length ? '' : '<p class="actempty">Nessun altro utente, per ora.</p>') +
     '<div class="actgroup"><button class="actrow f" data-act="actgo" data-arg="#/settings/friends" data-key="frnow-add">' +
-    '<span class="acttxt"><b>Aggiungi un amico</b><small>Con il nome del suo account, in Impostazioni → Amici</small></span>' + CHEVRON + '</button></div></div></div>';
+    '<span class="acttxt"><b>Utenti</b><small>Attività e profili</small></span>' + CHEVRON + '</button></div></div></div>';
 }
 
 // Il server su cui stai guardando: un pulsante a se', accanto agli amici, che porta alla scelta
@@ -14531,12 +14711,12 @@ function renderFriendsButton(btn) {
   var show = cFriendsSheet() || friends.length > 0 || !!(auth && auth.cloud);
   btn.hidden = !show;
   // Passandoci sopra si allarga e dice cos'e' (il numero = amici online adesso)
-  var html = ICON_FRIENDS + '<span class="frlabel">' + (on ? 'Amici online: ' + on : 'Amici') + '</span>' + (on ? '<span class="frcount">' + on + '</span>' : '');
+  var html = ICON_FRIENDS + '<span class="frlabel">' + (on ? 'Utenti online: ' + on : 'Utenti') + '</span>' + (on ? '<span class="frcount">' + on + '</span>' : '');
   if (btn.getAttribute('data-sig') !== html) {
     btn.innerHTML = html;
     btn.setAttribute('data-sig', html);
   }
-  btn.setAttribute('aria-label', on ? 'Amici, ' + on + ' online' : 'Amici');
+  btn.setAttribute('aria-label', on ? 'Utenti, ' + on + ' online' : 'Utenti');
 }
 
 function openFriendsNow() {
@@ -14602,7 +14782,7 @@ function renderActivity() {
     box = document.createElement('div');
     box.id = 'activity';
     box.innerHTML = '<a class="actbtn srvbtn f" href="#/server" data-key="srvbtn" hidden></a>' +
-      '<button class="actbtn friendsbtn f" data-act="friendsnow" data-key="friendsbtn" aria-label="Amici" hidden></button>' +
+      '<button class="actbtn friendsbtn f" data-act="friendsnow" data-key="friendsbtn" aria-label="Utenti" hidden></button>' +
       '<button class="actbtn castbtn f" data-act="castmenu" data-key="castbtn" aria-label="Trasmetti su una TV" hidden></button>' +
       '<button class="actbtn f" data-act="activity" data-key="actbtn" aria-label="Attività e notifiche"></button>';
     document.body.appendChild(box);

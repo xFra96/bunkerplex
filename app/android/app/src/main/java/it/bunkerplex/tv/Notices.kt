@@ -238,7 +238,7 @@ object Notices {
         if (nm.getNotificationChannel(CHANNEL) == null) {
             nm.createNotificationChannel(
                 NotificationChannel(CHANNEL, "Avvisi di BunkerPlex", NotificationManager.IMPORTANCE_DEFAULT).apply {
-                    description = "Nuovi film ed episodi, amici e aggiornamenti"
+                    description = "Nuovi film ed episodi, mi piace e aggiornamenti"
                 }
             )
         }

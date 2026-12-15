@@ -50,7 +50,8 @@ function setup() {
     if (token) headers.Authorization = 'Bearer ' + token;
     const res = await worker.fetch(new Request('https://acc.test' + path,
       { method, headers, body: body === undefined ? undefined : JSON.stringify(body) }), env);
-    return { status: res.status, body: await res.json() };
+    const ct = res.headers.get('Content-Type') || '';
+    return { status: res.status, body: ct.includes('json') ? await res.json() : await res.arrayBuffer() };
   };
   const addUser = (name) => {
     const salt = 'ab'.repeat(8);
@@ -1746,4 +1747,57 @@ test('social: tutti amici di tutti, attività, mi piace, profilo con livello e t
   assert.ok(carla);
   // le richieste d'amicizia non esistono piu'
   assert.equal((await t.call('POST', '/friends', { username: 'carla' }, anna)).status, 410);
+});
+
+test('profilo: foto e descrizione, commenti alle visioni, visti in comune', async () => {
+  const t = await twoFriends();
+  const raw = t.env.DB.raw;
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Rome' }).format(new Date());
+  const anna = await t.login('anna', 'app');
+  const bob = await t.login('bob', 'app');
+  assert.equal((await t.call('GET', '/social/feed', undefined, anna)).status, 200);
+  // foto: solo JPEG, si serve pubblica, si toglie
+  const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 0xff, 0xd9]).toString('base64');
+  assert.equal((await t.call('PUT', '/me/profile', { image: 'data:image/png;base64,AAAA' }, anna)).status, 400);
+  const big = 'data:image/jpeg;base64,' + 'A'.repeat(300 * 1024);
+  assert.equal((await t.call('PUT', '/me/profile', { image: big }, anna)).status, 413);
+  const put = (await t.call('PUT', '/me/profile', { image: 'data:image/jpeg;base64,' + jpg, bio: '  Amo i film\nhorror  ' }, anna)).body;
+  assert.match(put.avatar, new RegExp('/avatars/' + t.anna + '\\.jpg\\?v='));
+  assert.equal(put.bio, 'Amo i film horror');
+  const img = await t.call('GET', '/avatars/' + t.anna + '.jpg');
+  assert.equal(img.status, 200);
+  assert.deepEqual((await t.call('GET', '/me/profile', undefined, anna)).body, { avatar: put.avatar, bio: 'Amo i film horror' });
+  const people = (await t.call('GET', '/social/people', undefined, bob)).body.people;
+  assert.equal(people.find((p) => p.username === 'anna').avatar, put.avatar);
+  assert.equal(people.find((p) => p.username === 'anna').bio, 'Amo i film horror');
+  assert.equal((await t.call('GET', '/social/users/' + t.anna, undefined, bob)).body.user.avatar, put.avatar);
+  assert.equal((await t.call('PUT', '/me/profile', { image: null }, anna)).body.avatar, '');
+  assert.equal((await t.call('GET', '/avatars/' + t.anna + '.jpg')).status, 404);
+  assert.equal((await t.call('GET', '/me/profile', undefined, anna)).body.bio, 'Amo i film horror');
+  // commenti: a una visione di bob, avviso a bob, anche bob risponde (avviso ad anna)
+  raw.prepare('INSERT INTO watch_log(user_id, day, hour, k, kind, title, show, season, episode, secs, done) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
+    .run(t.bob, today, 21, 'm10', 'movie', 'Alien', '', null, null, 5000, 1);
+  const ev = t.bob + ':' + today + ':m10';
+  assert.equal((await t.call('POST', '/social/comments', { ev, text: '   ' }, anna)).status, 400);
+  assert.equal((await t.call('POST', '/social/comments', { ev: t.bob + ':' + today + ':m11', text: 'ciao' }, anna)).status, 404);
+  const c1 = (await t.call('POST', '/social/comments', { ev, text: 'Capolavoro!' }, anna)).body;
+  assert.ok(c1.id);
+  assert.match(raw.prepare('SELECT title, body FROM notices WHERE user_id = ? ORDER BY id DESC').get(t.bob).title, /anna ha commentato/);
+  await t.call('POST', '/social/comments', { ev, text: 'Vero' }, bob);
+  assert.match(raw.prepare('SELECT title FROM notices WHERE user_id = ? ORDER BY id DESC').get(t.anna).title, /bob ha risposto/);
+  const e = (await t.call('GET', '/social/feed', undefined, anna)).body.events.find((x) => x.id === ev);
+  assert.deepEqual(e.comments.map((c) => [c.user.username, c.text]), [['anna', 'Capolavoro!'], ['bob', 'Vero']]);
+  assert.equal(e.ncomments, 2);
+  // cancella: l'autore o chi ha visto; non un terzo
+  const carla = await (async () => { t.addUser('carla'); return t.login('carla', 'app'); })();
+  assert.equal((await t.call('DELETE', '/social/comments/' + c1.id, undefined, carla)).status, 403);
+  assert.equal((await t.call('DELETE', '/social/comments/' + c1.id, undefined, bob)).status, 200);
+  assert.equal((await t.call('GET', '/social/feed', undefined, anna)).body.events.find((x) => x.id === ev).ncomments, 1);
+  // visti in comune
+  const st = raw.prepare('INSERT INTO state(user_id, k, w, t, rev) VALUES(?,?,1,?,1)');
+  st.run(t.anna, 'm10', 5); st.run(t.bob, 'm10', 6); st.run(t.anna, 'm12', 5);
+  st.run(t.anna, 'e4607:1:1', 7); st.run(t.bob, 'e4607:1:1', 8); st.run(t.bob, 'e4607:1:2', 8);
+  const common = (await t.call('GET', '/social/users/' + t.bob, undefined, anna)).body.common;
+  assert.deepEqual([common.movies, common.shows], [1, 1]);
+  assert.equal((await t.call('GET', '/social/users/' + t.anna, undefined, anna)).body.common, null);
 });

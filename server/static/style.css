@@ -2399,3 +2399,47 @@ a.stperson:focus small, a.stperson:focus .sosub { color: var(--bg); }
 .sobadge small { color: var(--ink2); }
 .wstats .panel h2 small { color: var(--ink3); font-weight: 400; font-size: .9rem; margin-left: .5rem; }
 .sobar { display: flex; gap: .6rem; padding: 1.4rem var(--pad) 0; }
+
+/* ---------- Foto del profilo, commenti, visioni degli utenti in Home (15/12/2026) ---------- */
+.uface { position: relative; overflow: hidden; }
+.uface.pic { color: transparent; }
+.uface img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: 50%; }
+.uface.huge { width: 7.5rem; height: 7.5rem; font-size: 3.2rem; }
+.cropbox.round { width: 16rem; max-width: 100%; height: 16rem; padding-top: 0; margin: 0 auto; border-radius: 50%; }
+.profsheet .profpic { display: flex; justify-content: center; margin: .6rem 0 .8rem; }
+.profsheet .actions.center { justify-content: center; }
+.profsheet { padding-bottom: .4rem; }
+.profsheet textarea { resize: vertical; min-height: 4.2rem; font: inherit; }
+.profsheet .actions.center { padding: 0 1.2rem; }
+.profsheet .secretnote { padding: .2rem 1.7rem 0; text-align: center; }
+.proflbl { display: block; margin: 1.1rem 1.2rem .5rem; font-weight: 600; }
+.proflbl small { color: var(--ink3); font-weight: 400; }
+.sobio { color: var(--ink2); margin: .1rem 0 .4rem; font-style: italic; }
+small.sobio { display: block; font-size: .85rem; margin: .15rem 0 0; }
+.soacts { display: flex; flex-wrap: wrap; gap: .5rem; }
+.socoms { margin-top: .7rem; display: flex; flex-direction: column; gap: .45rem; }
+.socom { display: flex; align-items: flex-start; gap: .55rem; }
+.socom .uface { width: 1.6rem; height: 1.6rem; font-size: .75rem; margin-top: .1rem; }
+.socom p { flex: 1; margin: 0; padding: .4rem .75rem; border-radius: .9rem; background: var(--surface2); overflow-wrap: anywhere; }
+.socom p a { color: inherit; text-decoration: none; }
+.socom p a:focus b, .socom p a:hover b { text-decoration: underline; outline: none; }
+.socom small { color: var(--ink3); font-size: .78rem; margin-left: .2rem; }
+.socdel { width: 1.8rem; height: 1.8rem; border-radius: 50%; background: none; color: var(--ink3); font-size: 1.1rem; flex: none; }
+.socdel:hover, .socdel:focus { background: var(--surface2); color: var(--ink); outline: none; }
+.somore { align-self: flex-start; background: none; color: var(--ink2); padding: .2rem .3rem; border-radius: .4rem; font-weight: 600; }
+.somore:focus, .somore:hover { color: var(--ink); text-decoration: underline; outline: none; }
+.socin { display: flex; align-items: center; gap: .5rem; }
+.socin .uface { width: 1.6rem; height: 1.6rem; font-size: .75rem; }
+.socin .field { flex: 1; min-width: 0; }
+/* La fila in Home: locandina con la foto di chi l'ha vista */
+.sologrow h2 { display: flex; align-items: baseline; }
+.sologrow h2 .somorelink { margin-left: auto; font-size: .95rem; font-weight: 600; color: var(--accent-text); }
+.card.solog { background: none; border: 0; padding: 0; text-align: left; color: inherit; font: inherit; cursor: pointer; }
+.card.solog .art { position: relative; }
+.solog .soloface { position: absolute; left: .55rem; bottom: .55rem; border-radius: 50%; box-shadow: 0 0 0 3px var(--bg), 0 4px 14px rgba(0, 0, 0, .5); }
+.solog .soloface .uface { display: flex; }
+.solog .sololive, .solog .sololikes { position: absolute; top: .55rem; padding: .15rem .55rem; border-radius: 99px; font-size: .78rem; font-weight: 700; }
+.solog .sololive { left: .55rem; background: var(--accent); color: var(--accent-ink); }
+.solog .sololikes { right: .55rem; background: rgba(0, 0, 0, .6); color: #fff; }
+.solog .cap small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.solog .art .ph { bottom: auto; top: 2.4rem; }

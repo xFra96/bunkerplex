@@ -3790,7 +3790,7 @@ def owner_row(con):
 
 def owner_only_error(owner):
     return HTTPException(403, "Su questo server entra solo il suo proprietario, " + owner["name"] +
-                         ". Entra dal tuo server BunkerPlex: i video che ti condivide li vedi da lì, come amico.")
+                         ". Entra dal tuo server BunkerPlex: i video che ti condivide li vedi da lì, come ospite.")
 
 
 def open_session(con, uid, device):
@@ -4211,7 +4211,7 @@ class NeedFriend(Exception):
 @app.exception_handler(NeedFriend)
 async def need_friend_reply(request, ex):
     return JSONResponse({"detail": "Questo server è di " + ex.data["owner"] +
-                         ": per vederlo chiedigli l'amicizia.", "ask": ex.data}, status_code=403)
+                         ": per vederlo entra con il tuo account BunkerPlex.", "ask": ex.data}, status_code=403)
 
 
 ASK_TTL = 1800
@@ -9301,7 +9301,7 @@ def subs_online_search(item_id: int, langs: str = ""):
     """Sottotitoli disponibili su internet per questo video (Subdl e OpenSubtitles
     insieme), i piu' adatti prima."""
     if item_id >= FRIEND_BASE:
-        return {"ok": False, "error": "Si scaricano solo per i video di questo PC: chiedilo all'amico"}
+        return {"ok": False, "error": "Si scaricano solo per i video di questo PC: chiedilo al proprietario"}
     con = db()
     try:
         r = get_item(con, item_id)
@@ -9583,7 +9583,7 @@ def stream(item_id: int, request: Request):
     finally:
         con.close()
     if guest_over_cap(row, guest_cap_height()):
-        raise HTTPException(403, "Il proprietario manda i video agli amici convertiti: si guarda con la conversione")
+        raise HTTPException(403, "Il proprietario manda i video agli altri utenti convertiti: si guarda con la conversione")
     if not os.path.isfile(path):
         raise HTTPException(404, "File non trovato sul disco")
     size = os.path.getsize(path)
@@ -10405,7 +10405,7 @@ def share_guard(request: Request):
     """Chi puo' usare /api/share/...: solo un amico registrato e approvato (o un
     altro PC dello stesso account)."""
     if not LEGACY_FRIENDS:
-        raise HTTPException(410, "Gli amici si aprono dall'app BunkerPlex, con il tuo account")
+        raise HTTPException(410, "Gli altri server si aprono dall'app BunkerPlex, con il tuo account")
     if not share_open():
         raise HTTPException(403, "La condivisione è spenta su questo server")
     token = request.headers.get("x-share-token", "")
@@ -10559,7 +10559,7 @@ async def share_ticket(request: Request):
         res = await asyncio.to_thread(accounts.call, "POST", "/tickets/check",
                                       {"ticket": ticket, "sid": pc_id()}, p["token"])
     except accounts.CloudOffline:
-        raise HTTPException(503, "Il server dell'amico non raggiunge il servizio account")
+        raise HTTPException(503, "Il server non raggiunge il servizio account")
     except accounts.CloudError as ex:
         raise HTTPException(403, ex.detail)
     who = res.get("from") or {}
@@ -10646,7 +10646,7 @@ async def auth_access(request: Request):
                 # entra come ospite e vede le raccolte che il proprietario condivide
                 owner = owner_row(con)
                 if not owner or not friends_shared(owner["id"]):
-                    raise HTTPException(403, "Su questo server il proprietario non condivide con gli amici")
+                    raise HTTPException(403, "Su questo server il proprietario non condivide")
                 friend = {"id": int(c["sub"]), "username": str(c.get("name") or "Amico")[:40],
                           "admin": False, "must_change": False}
                 uid = store_user(con, friend, None, None, guest=True)
@@ -10845,7 +10845,7 @@ def media_sign(msg):
 def access_media():
     u = CURRENT.get()
     if not u or u.get("friend") or not u.get("linked"):
-        raise HTTPException(403, "Chiavi dei video solo per il proprietario e i suoi amici")
+        raise HTTPException(403, "Chiavi dei video solo per il proprietario e chi vede i server condivisi")
     exp = int(time.time()) + MEDIA_TTL
     msg = f"{u['id']}.{exp}"
     # ttl: la PWA conta la scadenza col suo orologio (quello della TV puo' essere sbagliato)
@@ -11106,7 +11106,7 @@ async def sharing_set(request: Request):
     body = await read_json(request)
     u = CURRENT.get()
     if body.get("on") and auth_on() and not (u and u["linked"]):
-        raise HTTPException(403, "Per condividere con gli amici entra con un account (Impostazioni → Account)")
+        raise HTTPException(403, "Per condividere con gli altri utenti entra con un account (Impostazioni → Account)")
     address = friend_address(body["address"]) if body.get("address") else None
     with config_lock:
         sh = config.setdefault("share", {})
@@ -12223,7 +12223,7 @@ def friend_json(f, path, timeout=5, body=None):
         ex.close()
         if ex.code == 404 and body is None:
             friend_mark(n, True)
-            raise HTTPException(404, "Questo titolo non c'è più sul server dell'amico")
+            raise HTTPException(404, "Questo titolo non c'è più su quel server")
         friend_mark(n, False, detail or f"errore {ex.code}")
         raise FriendDown(detail or f"errore {ex.code}", ex.code)
     except Exception as ex:
@@ -12724,7 +12724,7 @@ def friend_pipe(f, path, request=None):
         if code == 416:
             return Response(status_code=416, headers={"Content-Range": total})
         raise HTTPException(404 if code == 404 else 502,
-                            "File non trovato sul disco dell'amico" if code == 404
+                            "File non trovato sul disco del server" if code == 404
                             else f"«{f['name']}» ha rifiutato la richiesta")
     except Exception:
         friend_mark(f["n"], False, "non raggiungibile")
@@ -14047,7 +14047,7 @@ def tmdb_art(name, w=342):
 def cast_media(user, item_id, kind, audio=0, hint=None):
     if item_id >= FRIEND_BASE:
         if kind != "app" or not hint:
-            raise cast.CastError("I titoli degli amici si possono mandare solo a una TV con l'app BunkerPlex")
+            raise cast.CastError("I titoli degli altri utenti si possono mandare solo a una TV con l'app BunkerPlex")
         # La TV con l'app lo apre da se' (come dal telefono): qui bastano titolo e locandina
         h = hint if isinstance(hint, dict) else {}
         return {"title": str(h.get("title") or "")[:200], "subtitle": str(h.get("subtitle") or "")[:200],
@@ -14299,7 +14299,7 @@ async def cast_phone(request: Request):
     except (TypeError, ValueError):
         raise HTTPException(400, "Titolo non valido")
     if item <= 0 or item >= FRIEND_BASE:
-        raise HTTPException(400, "Apri il server dell'amico per mandare i suoi titoli alla TV")
+        raise HTTPException(400, "Apri il server del proprietario per mandare i suoi titoli alla TV")
     try:
         media = await in_thread(cast_media, u, item, kind, audio, None)
     except cast.CastError as ex:
