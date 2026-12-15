@@ -2466,3 +2466,51 @@ small.sobio { display: block; font-size: .85rem; margin: .15rem 0 0; }
 .solog .sololikes { right: .55rem; background: rgba(0, 0, 0, .6); color: #fff; }
 .solog .cap small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .solog .art .ph { bottom: auto; top: 2.4rem; }
+
+/* ---------- Utenti → Persone: tessere con foto, anello del livello e grado a colori (15/12/2026) ---------- */
+.sopsum { margin: .2rem var(--pad) 1rem; color: var(--ink2); }
+.sopsum b { color: var(--ink); }
+.sodotlive { display: inline-block; width: .55rem; height: .55rem; margin-right: .45rem; border-radius: 50%; background: var(--accent);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 60%, transparent); animation: sopulse 1.8s ease-out infinite; vertical-align: .05rem; }
+@keyframes sopulse { 70% { box-shadow: 0 0 0 .45rem transparent; } 100% { box-shadow: 0 0 0 0 transparent; } }
+.sopeople { display: grid; grid-template-columns: repeat(auto-fill, minmax(15.5rem, 1fr)); gap: 1rem; padding: 0 var(--pad) 2rem; }
+.sopcard { --tc: var(--ink3); position: relative; display: flex; flex-direction: column; align-items: center; text-align: center; gap: .3rem;
+  padding: 1.5rem 1.1rem 1.1rem; border-radius: var(--rb); color: inherit; text-decoration: none; overflow: hidden; min-width: 0;
+  background: radial-gradient(120% 70% at 50% 0%, hsl(var(--h) 30% 16%) 0%, var(--surface) 62%);
+  border: 1px solid color-mix(in srgb, var(--ink) 7%, transparent); transition: transform .15s, border-color .15s; }
+.sopcard.t2 { --tc: var(--mint); }
+.sopcard.t3 { --tc: var(--sun); }
+.sopcard.t4 { --tc: var(--accent); }
+.sopcard.t5 { --tc: var(--lilac); }
+.sopcard.t6 { --tc: #ff8fb1; }
+.sopcard:hover { transform: translateY(-3px); border-color: color-mix(in srgb, var(--tc) 45%, transparent); }
+.sopcard:focus { outline: none; transform: translateY(-3px); border-color: var(--ink); box-shadow: 0 0 0 3px var(--ink); }
+.sopcard.me { border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
+.sopcard.hid { opacity: .7; }
+.sopring { position: relative; display: grid; place-items: center; width: 5.6rem; height: 5.6rem; border-radius: 50%; margin-bottom: .45rem;
+  background: conic-gradient(var(--tc) var(--p), color-mix(in srgb, var(--ink) 10%, transparent) 0); }
+.sopring::after { content: ''; position: absolute; inset: 4px; border-radius: 50%; background: var(--surface); }
+.sopring .uface { position: relative; z-index: 1; width: 4.6rem; height: 4.6rem; }
+.sopcard.on .sopring { box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 25%, transparent); }
+.sopname { display: flex; align-items: center; gap: .45rem; max-width: 100%; font-weight: 700; font-size: 1.1rem; }
+.sopname, .sopbio, .sopst { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.sopme { font-style: normal; font-size: .72rem; font-weight: 800; padding: .1rem .45rem; border-radius: 99px; background: var(--accent); color: var(--accent-ink); }
+.sopbio { color: var(--ink2); font-size: .88rem; font-style: italic; }
+.sopst { font-size: .88rem; color: var(--ink2); }
+.sopst.live { color: var(--accent-text); font-weight: 600; }
+.sopst.off { color: var(--ink3); }
+.sopfoot { display: flex; flex-direction: column; align-items: center; gap: .35rem; margin-top: auto; padding-top: .6rem; }
+.soptier { padding: .2rem .7rem; border-radius: 99px; font-size: .8rem; font-weight: 800; color: var(--tc);
+  background: color-mix(in srgb, var(--tc) 14%, transparent); border: 1px solid color-mix(in srgb, var(--tc) 35%, transparent); }
+.sopcard.t1 .soptier { color: var(--ink2); }
+.sopfoot small { color: var(--ink3); font-size: .8rem; }
+html.tv .sopeople { grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr)); }
+@media (max-width: 640px) {
+  .sopeople { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .7rem; }
+  .sopcard { padding: 1.1rem .7rem .9rem; }
+  .sopring { width: 4.4rem; height: 4.4rem; }
+  .sopring .uface { width: 3.6rem; height: 3.6rem; font-size: 1.5rem; }
+  .sopname { font-size: 1rem; }
+  .sopbio, .sopst { font-size: .8rem; }
+  .soptier { font-size: .72rem; padding: .15rem .55rem; }
+}
