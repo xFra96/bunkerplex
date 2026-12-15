@@ -6594,6 +6594,8 @@ function markMe() {
   if (nr) nr.hidden = !reqOn();
   var nf = document.getElementById('navsocial');
   if (nf) nf.hidden = !(CENTRAL && C.token);
+  if (CENTRAL && C.token) pollOnline();
+  renderOnlineBadge();
   var el = document.getElementById('navme');
   if (!el) return;
   var u = auth && auth.user;
@@ -13458,6 +13460,7 @@ function socialPersonCard(x) {
   var status = x.hidden ? '<span class="sopst off">Non mostra cosa guarda</span>'
     : w ? '<span class="sopst live"><b class="sodotlive"></b>' + (w.paused ? 'In pausa · ' : '') +
         esc(w.kind === 'episode' && w.show ? w.show + (w.season ? ' · S' + w.season + ' E' + w.episode : '') : w.title || '') + '</span>'
+    : !x.me && (C.online || []).indexOf(x.id) >= 0 ? '<span class="sopst live"><b class="sodotlive"></b>Online adesso</span>'
     : x.last ? '<span class="sopst">Ultima visione ' + socialWhen(x.last) + '</span>'
     : '<span class="sopst off">Ancora nessuna visione</span>';
   var stats = x.hidden ? '' : [x.movies ? x.movies + ' film' : '', x.episodes ? x.episodes + (x.episodes === 1 ? ' episodio' : ' episodi') : '',
@@ -13488,15 +13491,17 @@ async function socialPage() {
     var p = (await cloud('GET', '/social/people')).people || [];
     // Tu per primo, poi chi sta guardando, poi chi ha visto qualcosa di recente, poi per livello
     p.sort(function (a, b) {
-      var k = function (x) { return [x.me ? 0 : 1, (x.now || []).length ? 0 : 1, x.last ? 0 : 1]; };
+      var k = function (x) { return [x.me ? 0 : 1, (x.now || []).length ? 0 : 1, (C.online || []).indexOf(x.id) >= 0 ? 0 : 1, x.last ? 0 : 1]; };
       var ka = k(a), kb2 = k(b);
-      for (var i = 0; i < 3; i++) if (ka[i] !== kb2[i]) return ka[i] - kb2[i];
+      for (var i = 0; i < 4; i++) if (ka[i] !== kb2[i]) return ka[i] - kb2[i];
       if ((a.last || '') !== (b.last || '')) return (b.last || '') < (a.last || '') ? -1 : 1;
       return ((b.level || 0) - (a.level || 0)) || a.username.localeCompare(b.username);
     });
     var watching = p.filter(function (x) { return !x.me && (x.now || []).length; }).length;
+    var online = (C.online || []).length;
     body = '<p class="sopsum">' + (p.length === 1 ? '1 utente' : p.length + ' utenti') +
-      (watching ? ' · <b class="sodotlive"></b>' + (watching === 1 ? '1 sta guardando adesso' : watching + ' stanno guardando adesso') : '') + '</p>' +
+      (online ? ' · <b class="sodotlive"></b>' + online + ' online' : '') +
+      (watching ? ' · ' + (watching === 1 ? '1 sta guardando' : watching + ' stanno guardando') : '') + '</p>' +
       '<div class="sopeople">' + p.map(socialPersonCard).join('') + '</div>';
   } else {
     var f = await cloud('GET', '/social/feed');
@@ -14446,6 +14451,7 @@ if (!FLEX_GAP && window.MutationObserver) {
 async function render() {
   var token = ++renderToken;
   ssPending();
+  if (CENTRAL && C.token) pollOnline();
   var h = location.hash;
   if (!h || h === '#' || h === '#/') h = '#/home';
   closeModal(true);
@@ -15022,10 +15028,8 @@ function renderServerButton(btn) {
 
 function renderFriendsButton(btn) {
   if (!btn) return;
-  var on = cFriendsSheet()
-    ? (cache.cfn || C.friends || []).filter(function (f) {
-      return f.status === 'ok' && cFriendServers(f).some(function (x) { return x.s.online !== false; });
-    }).length
+  // Con l'account: quanti altri utenti sono online adesso (vedi pollOnline)
+  var on = cFriendsSheet() ? (C.online || []).length
     : friends.filter(function (f) { return f.online !== false; }).length;
   var show = cFriendsSheet() || friends.length > 0 || !!(auth && auth.cloud);
   btn.hidden = !show;
@@ -15036,6 +15040,39 @@ function renderFriendsButton(btn) {
     btn.setAttribute('data-sig', html);
   }
   btn.setAttribute('aria-label', on ? 'Utenti, ' + on + ' online' : 'Utenti');
+}
+
+// Utenti online: ogni minuto si dice al servizio che ci sei e si chiede chi c'e'.
+// Il numero va sull'icona Utenti (menu a sinistra e in alto)
+function pollOnline() {
+  if (pollOnline.started) return;
+  pollOnline.started = true;
+  var tick = function () {
+    clearTimeout(pollOnline.timer);
+    pollOnline.timer = setTimeout(tick, 60000);
+    if (document.hidden || !(CENTRAL && C.token)) return;
+    cloud('GET', '/social/online').then(function (r) {
+      var list = r.online || [];
+      if (JSON.stringify(list) === JSON.stringify(C.online || [])) return;
+      C.online = list;
+      renderOnlineBadge();
+      var fb = document.querySelector('.friendsbtn');
+      if (fb) renderFriendsButton(fb);
+    }, function () { /* niente: si riprova tra un minuto */ });
+  };
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) tick(); });
+  tick();
+}
+
+function renderOnlineBadge() {
+  var nf = document.getElementById('navsocial');
+  if (!nf) return;
+  var n = CENTRAL && C.token ? (C.online || []).length : 0;
+  var b = nf.querySelector('.railcount');
+  if (!n) { if (b) b.remove(); nf.removeAttribute('aria-label'); return; }
+  if (!b) { b = document.createElement('i'); b.className = 'frcount railcount'; nf.appendChild(b); }
+  b.textContent = n > 99 ? '99+' : String(n);
+  nf.setAttribute('aria-label', 'Utenti, ' + n + ' online');
 }
 
 function openFriendsNow() {

@@ -1765,6 +1765,20 @@ test('social: tutti amici di tutti, attività, mi piace, profilo con livello e t
   assert.equal((await t.call('POST', '/friends', { username: 'carla' }, anna)).status, 410);
 });
 
+test('utenti online: chi ha l\'app aperta da poco, senza chi nasconde cosa guarda', async () => {
+  const t = await twoFriends();
+  const anna = await t.login('anna', 'app');
+  const bob = await t.login('bob', 'app');
+  assert.deepEqual((await t.call('GET', '/social/online', undefined, anna)).body.online, []);
+  assert.deepEqual((await t.call('GET', '/social/online', undefined, bob)).body.online, [t.anna]);
+  assert.deepEqual((await t.call('GET', '/social/online', undefined, anna)).body.online, [t.bob]);
+  t.env.DB.raw.prepare('UPDATE presence SET t = t - 600 WHERE user_id = ?').run(t.bob);
+  assert.deepEqual((await t.call('GET', '/social/online', undefined, anna)).body.online, []);
+  await t.call('GET', '/social/online', undefined, bob);
+  await t.call('PUT', '/me/activity', { on: false }, bob);
+  assert.deepEqual((await t.call('GET', '/social/online', undefined, anna)).body.online, []);
+});
+
 test('profilo: foto e descrizione, commenti alle visioni, visti in comune', async () => {
   const t = await twoFriends();
   const raw = t.env.DB.raw;
