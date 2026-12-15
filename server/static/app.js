@@ -13436,6 +13436,32 @@ function socialComments(e, open) {
   return html ? '<div class="socoms">' + html + '</div>' : '';
 }
 
+// Il colore del grado (Spettatore, Appassionato, Cinefilo, Veterano, Maestro, Leggenda)
+function socialTier(rank) {
+  return { Spettatore: 1, Appassionato: 2, Cinefilo: 3, Veterano: 4, Maestro: 5, Leggenda: 6 }[rank] || 1;
+}
+
+// Una persona nella scheda Persone: foto con l'anello del livello, cosa fa, quanto ha visto
+function socialPersonCard(x) {
+  var w = (x.now || [])[0];
+  var tier = socialTier(x.rank);
+  var ring = x.hidden ? 0 : Math.round(Math.max(0.03, x.progress || 0) * 100);
+  var status = x.hidden ? '<span class="sopst off">Non mostra cosa guarda</span>'
+    : w ? '<span class="sopst live"><b class="sodotlive"></b>' + (w.paused ? 'In pausa · ' : '') +
+        esc(w.kind === 'episode' && w.show ? w.show + (w.season ? ' · S' + w.season + ' E' + w.episode : '') : w.title || '') + '</span>'
+    : x.last ? '<span class="sopst">Ultima visione ' + socialWhen(x.last) + '</span>'
+    : '<span class="sopst off">Ancora nessuna visione</span>';
+  var stats = x.hidden ? '' : [x.movies ? x.movies + ' film' : '', x.episodes ? x.episodes + (x.episodes === 1 ? ' episodio' : ' episodi') : '',
+    x.servers ? (x.servers === 1 ? '1 server' : x.servers + ' server') : ''].filter(Boolean).join(' · ');
+  return '<a class="sopcard f t' + tier + (x.me ? ' me' : '') + (w ? ' on' : '') + (x.hidden ? ' hid' : '') + '" href="#/utente/' + x.id + '" data-key="sop-' + x.id + '" style="--h:' + hue(x.username) + '">' +
+    '<span class="sopring" style="--p:' + ring + '%">' + face(x.username, 'big', x.avatar) + '</span>' +
+    '<span class="sopname">' + esc(x.username) + (x.me ? '<i class="sopme">Tu</i>' : '') + '</span>' +
+    (x.bio ? '<span class="sopbio">' + esc(x.bio) + '</span>' : '') +
+    status +
+    '<span class="sopfoot">' + (x.level ? '<span class="soptier">Liv. ' + x.level + ' · ' + esc(x.rank || '') + '</span>' : '') +
+      (stats ? '<small>' + stats + '</small>' : '') + '</span></a>';
+}
+
 function socialLevelPill(lv, rank) {
   return lv ? '<span class="solevel">Liv. ' + lv + ' · ' + esc(rank || '') + '</span>' : '';
 }
@@ -13451,16 +13477,18 @@ async function socialPage() {
   var body;
   if (SOCIAL.tab === 'people') {
     var p = (await cloud('GET', '/social/people')).people || [];
-    body = '<div class="panel stwide"><ol class="stboard">' + p.map(function (x) {
-      var w = (x.now || [])[0];
-      var sub = x.hidden ? 'non mostra cosa guarda' : w ? socialNowLine(w)
-        : x.last ? 'ultima visione ' + socialWhen(x.last) : 'ancora nessuna visione';
-      return '<li><a class="stperson f" href="#/utente/' + x.id + '" data-key="sop-' + x.id + '">' + face(x.username, 'mid', x.avatar) +
-        '<span class="stwho">' + esc(x.username) + (x.me ? ' (tu)' : '') + (x.bio ? '<small class="sobio">' + esc(x.bio) + '</small>' : '') +
-        '<small class="sosub">' + sub + '</small></span>' +
-        '<span class="stval">' + socialLevelPill(x.level, x.rank) +
-        (x.servers ? '<small>' + (x.servers === 1 ? '1 server condiviso' : x.servers + ' server condivisi') + '</small>' : '') + '</span></a></li>';
-    }).join('') + '</ol></div>';
+    // Tu per primo, poi chi sta guardando, poi chi ha visto qualcosa di recente, poi per livello
+    p.sort(function (a, b) {
+      var k = function (x) { return [x.me ? 0 : 1, (x.now || []).length ? 0 : 1, x.last ? 0 : 1]; };
+      var ka = k(a), kb2 = k(b);
+      for (var i = 0; i < 3; i++) if (ka[i] !== kb2[i]) return ka[i] - kb2[i];
+      if ((a.last || '') !== (b.last || '')) return (b.last || '') < (a.last || '') ? -1 : 1;
+      return ((b.level || 0) - (a.level || 0)) || a.username.localeCompare(b.username);
+    });
+    var watching = p.filter(function (x) { return !x.me && (x.now || []).length; }).length;
+    body = '<p class="sopsum">' + (p.length === 1 ? '1 utente' : p.length + ' utenti') +
+      (watching ? ' · <b class="sodotlive"></b>' + (watching === 1 ? '1 sta guardando adesso' : watching + ' stanno guardando adesso') : '') + '</p>' +
+      '<div class="sopeople">' + p.map(socialPersonCard).join('') + '</div>';
   } else {
     var f = await cloud('GET', '/social/feed');
     var live = (f.now || []).map(function (w) {

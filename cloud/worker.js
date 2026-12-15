@@ -880,7 +880,8 @@ async function socialRoutes(request, env, url, path, method, user) {
       return { id: r.id, username: r.username, me: r.id === user.id, hidden: !open, servers: r.servers || 0,
         avatar: p.avatar || '', bio: p.bio || '',
         now: open ? watching.get(r.id) || [] : [], last: open ? r.last || null : null,
-        level: open ? lv.level : null, rank: open ? lv.rank : null };
+        level: open ? lv.level : null, rank: open ? lv.rank : null, progress: open ? Math.min(1, lv.progress) : null,
+        movies: open ? s.m || 0 : null, episodes: open ? s.e || 0 : null };
     }) });
   }
   // Il profilo di un account
