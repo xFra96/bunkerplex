@@ -2037,6 +2037,23 @@ body:not(.kb) .atodorow:focus .chev { stroke: #f3dca0; }
 .achip.admin { background: #1d3550; color: #9fcbff; }
 .achip.warn { background: #3a2f12; color: #f3d48a; }
 .achip.ok { background: #173a36; color: #9fe8dd; }
+/* Plancia → scheda di un utente */
+.pill.ok { background: #173a36; color: #9fe8dd; }
+.uhead { display: flex; align-items: center; gap: 1.1rem; }
+.uhead .uname { display: block; font-size: 1.5rem; margin-bottom: .35rem; }
+.uacts { flex-wrap: wrap; margin-top: 0; }
+.ulogs { display: flex; flex-direction: column; }
+.ulog { display: grid; grid-template-columns: 11.5rem auto 1fr; align-items: baseline; gap: .2rem .7rem; padding: .55rem .2rem; }
+.ulog + .ulog { border-top: 1px solid #ffffff0f; }
+.ulogt { color: var(--ink2); font-size: .85rem; font-variant-numeric: tabular-nums; }
+.ulogd { min-width: 0; overflow-wrap: anywhere; }
+.ulog small { grid-column: 3; color: var(--ink2); font-size: .8rem; }
+.udanger { border: 1px solid #7a2b2b; }
+.udanger h2 { color: #ffb4b4; }
+@media (max-width: 640px) {
+  .ulog { grid-template-columns: 1fr auto; }
+  .ulogd, .ulog small { grid-column: 1 / -1; }
+}
 .urow .ptext small { margin-top: .3rem; }
 .urow .pacts .btn { padding: .5rem 1.1rem; }
 

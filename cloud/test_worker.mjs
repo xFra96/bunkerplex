@@ -1801,3 +1801,61 @@ test('profilo: foto e descrizione, commenti alle visioni, visti in comune', asyn
   assert.deepEqual([common.movies, common.shows], [1, 1]);
   assert.equal((await t.call('GET', '/social/users/' + t.anna, undefined, anna)).body.common, null);
 });
+
+test('plancia: scheda completa di un account, registro, esci ovunque ed eliminazione completa', async () => {
+  const t = await twoFriends();
+  const raw = t.env.DB.raw;
+  raw.prepare('UPDATE users SET admin = 1 WHERE id = ?').run(t.anna);
+  const admin = await t.login('anna', 'pwa');
+  const bob = await t.login('bob', 'app', 'Pixel di Bob');
+  // un tentativo sbagliato finisce nel registro
+  assert.equal((await t.call('POST', '/login', { username: 'bob', verifier: 'b'.repeat(64) })).status, 401);
+  // i server di bob, le sue visioni e un commento
+  await t.login('bob', 'server', 'PC di Bob');
+  raw.prepare("INSERT INTO server_creds(sid, owner_id, secret_hash, name, created, last_seen) VALUES('5555abcd', ?, 'x', 'PC Bob', 0, 0)").run(t.bob);
+  raw.prepare("INSERT INTO servers(user_id, sid, name, url, pin, t) VALUES(?, '5555abcd', 'PC Bob', 'https://b', '', 0)").run(t.bob);
+  raw.prepare('INSERT INTO watch_log(user_id, day, hour, k, kind, title, secs, done) VALUES(?,?,?,?,?,?,?,?)')
+    .run(t.bob, '2026-12-14', 21, 'm10', 'movie', 'Alien', 6000, 1);
+  raw.prepare('INSERT INTO state(user_id, k, w, t, rev) VALUES(?,?,1,1,1)').run(t.bob, 'm10');
+  await t.call('POST', '/social/comments', { ev: t.bob + ':2026-12-14:m10', text: 'Bello' }, bob);
+
+  // solo l'amministratore
+  assert.equal((await t.call('GET', '/admin/users/' + t.anna + '/detail', undefined, bob)).status, 403);
+  const d = (await t.call('GET', '/admin/users/' + t.bob + '/detail', undefined, admin)).body;
+  assert.equal(d.user.username, 'bob');
+  assert.equal(d.sessions.length, 2);
+  assert.ok(d.log.some((x) => x.ev === 'login' && /Pixel di Bob/.test(x.detail)));
+  assert.ok(d.log.some((x) => x.ev === 'login_fail'));
+  assert.deepEqual([d.watch.movies, d.watch.secs, d.library.seen], [1, 6000, 1]);
+  assert.equal(d.servers[0].name, 'PC Bob');
+  assert.equal(d.social.comments[0].text, 'Bello');
+  // moderazione commento
+  assert.equal((await t.call('DELETE', '/admin/comments/' + d.social.comments[0].id, undefined, admin)).status, 200);
+
+  // esci ovunque
+  assert.equal((await t.call('POST', '/admin/users/' + t.bob + '/logout-all', undefined, admin)).body.closed, 2);
+  assert.equal((await t.call('GET', '/me', undefined, bob)).status, 401);
+
+  // eliminazione: serve il nome; non se stessi; non l'ultimo amministratore
+  assert.equal((await t.call('DELETE', '/admin/users/' + t.bob, undefined, admin)).status, 400);
+  assert.equal((await t.call('DELETE', '/admin/users/' + t.bob + '?confirm=bobby', undefined, admin)).status, 400);
+  assert.equal((await t.call('DELETE', '/admin/users/' + t.anna + '?confirm=anna', undefined, admin)).status, 400);
+  const del = await t.call('DELETE', '/admin/users/' + t.bob + '?confirm=BOB', undefined, admin);
+  assert.equal(del.status, 200);
+  assert.equal(del.body.servers, 1);
+  for (const [table, col] of [['users', 'id'], ['sessions', 'user_id'], ['watch_log', 'user_id'], ['state', 'user_id'],
+    ['servers', 'user_id'], ['server_creds', 'owner_id'], ['user_log', 'user_id'], ['friends', 'b']]) {
+    assert.equal(raw.prepare(`SELECT COUNT(*) n FROM ${table} WHERE ${col} = ?`).get(t.bob).n, 0, table);
+  }
+  // il suo server torna all'adozione
+  assert.equal(raw.prepare("SELECT COUNT(*) n FROM server_released WHERE sid = '5555abcd'").get().n, 1);
+  // nel registro dell'amministratore resta la traccia
+  const mine = (await t.call('GET', '/admin/users/' + t.anna + '/detail', undefined, admin)).body;
+  assert.ok(mine.log.some((x) => /Account eliminato: bob/.test(x.detail)));
+
+  // un altro amministratore puo' eliminare anna (resta lui come amministratore)
+  t.addUser('carla');
+  raw.prepare("UPDATE users SET admin = 1 WHERE username = 'carla'").run();
+  const carla = await t.login('carla', 'pwa');
+  assert.equal((await t.call('DELETE', '/admin/users/' + t.anna + '?confirm=anna', undefined, carla)).status, 200);
+});

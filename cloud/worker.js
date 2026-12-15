@@ -42,6 +42,10 @@ const LOCK_SECONDS = 300;
 export default {
   async fetch(request, env) {
     try {
+      // Da dove arriva la richiesta: serve al registro degli accessi di ogni account (userLog)
+      const cf = request.cf || {};
+      env = { ...env, REQ: { ip: String(request.headers.get('CF-Connecting-IP') || '').slice(0, 64),
+        where: [cf.city, cf.country].filter(Boolean).join(', ').slice(0, 80) } };
       return await route(request, env);
     } catch (e) {
       if (e instanceof Reply) return e.response;
@@ -84,6 +88,32 @@ function fail(status, detail) {
 }
 
 const now = () => Date.now() / 1000;
+
+// ---- Registro di ogni account (per la Plancia dell'amministratore)
+// Accessi riusciti e sbagliati, uscite, password cambiate e le azioni dell'amministratore
+// su quell'account, con la rete da cui arrivano (spesso e' il server di casa a chiamare:
+// allora l'IP e' quello della sua casa). Si tengono gli ultimi USER_LOG_KEEP per account.
+const USER_LOG_KEEP = 1000;
+let userLogTable = null;
+async function ensureUserLog(env) {
+  if (userLogTable === env.DB) return;
+  await env.DB.prepare('CREATE TABLE IF NOT EXISTS user_log(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, ' +
+    't REAL NOT NULL, ev TEXT NOT NULL, detail TEXT, ip TEXT, place TEXT)').run();
+  await env.DB.prepare('CREATE INDEX IF NOT EXISTS user_log_user ON user_log(user_id, id)').run();
+  userLogTable = env.DB;
+}
+async function userLog(env, uid, ev, detail) {
+  try {
+    await ensureUserLog(env);
+    const r = env.REQ || {};
+    await env.DB.prepare('INSERT INTO user_log(user_id, t, ev, detail, ip, place) VALUES(?,?,?,?,?,?)')
+      .bind(uid, now(), ev, String(detail || '').slice(0, 200), r.ip || null, r.where || null).run();
+    if (Math.random() < 0.05) {
+      await env.DB.prepare('DELETE FROM user_log WHERE user_id = ? AND id <= (SELECT id FROM user_log WHERE user_id = ? ' +
+        'ORDER BY id DESC LIMIT 1 OFFSET ?)').bind(uid, uid, USER_LOG_KEEP).run();
+    }
+  } catch (e) { /* il registro non deve mai fermare la richiesta */ }
+}
 
 // La rete da cui arriva una richiesta: l'IPv4 pubblico, o i primi 64 bit dell'IPv6
 // (in casa i dispositivi cambiano la seconda meta' dell'indirizzo, non la prima)
@@ -137,6 +167,7 @@ const ACCESS_TTL = 12 * 3600;       // durata di un gettone d'accesso a un serve
 const RECLAIM_IDLE = 600;           // ri-presa della credenziale da un'altra sessione: solo se il server tace da 10 minuti
 
 const sessionKind = (k) => (SESSION_KINDS.includes(k) ? k : null);
+const KIND_LABEL = { server: 'Server', pwa: 'App web', tv: 'TV', app: 'App', browser: 'Browser' };
 
 let sessionCols = false;
 async function ensureSessionCols(env) {
@@ -2941,6 +2972,7 @@ async function newSession(env, user, device, kind) {
   const t = now();
   await env.DB.prepare('INSERT INTO sessions(token_hash, user_id, device, created, last_seen, kind) VALUES(?,?,?,?,?,?)')
     .bind(await sha256(token), user.id, String(device || '').slice(0, 80), t, t, sessionKind(kind)).run();
+  await userLog(env, user.id, 'login', [KIND_LABEL[sessionKind(kind)] || '', String(device || '').slice(0, 80)].filter(Boolean).join(' · '));
   return token;
 }
 
@@ -2973,6 +3005,7 @@ async function checkPassword(env, user, verifier) {
     const locked = fails >= LOCK_FAILS ? now() + LOCK_SECONDS : 0;
     await env.DB.prepare('UPDATE users SET fails = ?, locked_until = ? WHERE id = ?')
       .bind(locked ? 0 : fails, locked, user.id).run();
+    await userLog(env, user.id, locked ? 'locked' : 'login_fail', locked ? 'Bloccato per 5 minuti dopo ' + LOCK_FAILS + ' tentativi' : 'Tentativo ' + fails);
     fail(401, 'Nome utente o password sbagliati');
   }
   if (user.fails || user.locked_until) {
@@ -5067,6 +5100,7 @@ async function route(request, env) {
 
   if (path === '/logout' && method === 'POST') {
     await env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(user.token_hash).run();
+    await userLog(env, user.id, 'logout', user.s_device || '');
     return json({ ok: true });
   }
 
@@ -5094,6 +5128,7 @@ async function route(request, env) {
     // Password nuova: i dispositivi ricordati per la verifica in due passaggi chiedono di nuovo il codice
     await ensureTotp(env);
     await env.DB.prepare('DELETE FROM totp_trust WHERE user_id = ?').bind(user.id).run();
+    await userLog(env, user.id, 'password', username !== user.username ? 'Primo accesso: ha scelto il nome «' + username + '»' : 'Password cambiata');
     return json({ ok: true, user: userJson({ ...user, username, must_change: 0 }) });
   }
 
@@ -5450,10 +5485,11 @@ async function route(request, env) {
     }
     const sm2 = /^\/admin\/sessions\/(\d+)$/.exec(path);
     if (sm2 && method === 'DELETE') {
-      const r = await env.DB.prepare('SELECT token_hash FROM sessions WHERE rowid = ?').bind(Number(sm2[1])).first();
+      const r = await env.DB.prepare('SELECT token_hash, user_id, device FROM sessions WHERE rowid = ?').bind(Number(sm2[1])).first();
       if (!r) fail(404, 'Accesso non trovato');
       if (r.token_hash === user.token_hash) fail(400, 'È l\'accesso che stai usando: esci dal tuo account invece');
       await env.DB.prepare('DELETE FROM sessions WHERE rowid = ?').bind(Number(sm2[1])).run();
+      await userLog(env, r.user_id, 'admin', 'Accesso chiuso da ' + user.username + (r.device ? ': ' + r.device : ''));
       return json({ ok: true });
     }
 
@@ -5461,6 +5497,7 @@ async function route(request, env) {
     const sv = /^\/admin\/servers\/(\d+)\/([A-Za-z0-9_-]{1,64})$/.exec(path);
     if (sv && method === 'DELETE') {
       await env.DB.prepare('DELETE FROM servers WHERE user_id = ? AND sid = ?').bind(Number(sv[1]), sv[2]).run();
+      await userLog(env, Number(sv[1]), 'admin', 'Server ' + sv[2] + ' tolto dalla rubrica da ' + user.username);
       return json({ ok: true });
     }
 
@@ -5471,11 +5508,43 @@ async function route(request, env) {
       return json({ ok: true });
     }
 
-    const m = /^\/admin\/users\/(\d+)(\/password|\/google|\/email|\/role|\/active|\/link)?$/.exec(path);
+    // Un commento sotto una visione (moderazione)
+    const cm = /^\/admin\/comments\/(\d+)$/.exec(path);
+    if (cm && method === 'DELETE') {
+      await ensureSocial(env);
+      const c = await env.DB.prepare('SELECT user_id, text FROM social_comments WHERE id = ?').bind(Number(cm[1])).first();
+      if (!c) fail(404, 'Commento non trovato');
+      await env.DB.prepare('DELETE FROM social_comments WHERE id = ?').bind(Number(cm[1])).run();
+      await userLog(env, c.user_id, 'admin', 'Commento tolto da ' + user.username + ': «' + String(c.text).slice(0, 80) + '»');
+      return json({ ok: true });
+    }
+
+    const m = /^\/admin\/users\/(\d+)(\/password|\/google|\/email|\/role|\/active|\/link|\/detail|\/logout-all|\/totp)?$/.exec(path);
     if (m) {
       const id = Number(m[1]);
       const target = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(id).first();
       if (!target) fail(404, 'Account non trovato');
+      // La scheda completa dell'account: chi e', da dove entra, cosa guarda, cosa fa
+      if (m[2] === '/detail' && method === 'GET') return json(await adminUserDetail(env, target));
+      // Esci ovunque: chiude tutti gli accessi (server, app, TV); rientra con la password
+      if (m[2] === '/logout-all' && method === 'POST') {
+        if (id === user.id) fail(400, 'Per te stesso usa «Esci» sui singoli accessi');
+        const n = await env.DB.prepare('SELECT COUNT(*) n FROM sessions WHERE user_id = ?').bind(id).first('n');
+        await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id).run();
+        await userLog(env, id, 'admin', 'Tutti gli accessi (' + n + ') chiusi da ' + user.username);
+        return json({ ok: true, closed: n });
+      }
+      // Verifica in due passaggi spenta (ha perso il telefono e i codici di recupero)
+      if (m[2] === '/totp' && method === 'DELETE') {
+        await ensureTotp(env);
+        await env.DB.batch([
+          env.DB.prepare('UPDATE users SET totp_on = 0, totp_secret = NULL, totp_step = 0 WHERE id = ?').bind(id),
+          env.DB.prepare('DELETE FROM totp_recovery WHERE user_id = ?').bind(id),
+          env.DB.prepare('DELETE FROM totp_trust WHERE user_id = ?').bind(id)
+        ]);
+        await userLog(env, id, 'admin', 'Verifica in due passaggi spenta da ' + user.username);
+        return json({ ok: true });
+      }
       // Il link di attivazione da mandare a mano (WhatsApp, messaggio...): l'invito senza email
       if (m[2] === '/link' && method === 'POST') {
         if (!target.must_change) fail(409, 'Questo account è già attivo');
@@ -5487,6 +5556,7 @@ async function route(request, env) {
         const email = cleanEmail((await body(request)).email);
         if (email) await emailFree(env, email, id);
         await env.DB.prepare('UPDATE users SET email = ? WHERE id = ?').bind(email || null, id).run();
+        await userLog(env, id, 'admin', (email ? 'Email cambiata in ' + email : 'Email tolta') + ' da ' + user.username);
         return json({ ok: true });
       }
       // Ruolo: base (guarda e gestisce le sue cose) o amministratore (gestisce tutta BunkerPlex)
@@ -5499,6 +5569,7 @@ async function route(request, env) {
           if (n <= 1) fail(409, 'Serve almeno un amministratore');
         }
         await env.DB.prepare('UPDATE users SET admin = ? WHERE id = ?').bind(admin ? 1 : 0, id).run();
+        await userLog(env, id, 'admin', (admin ? 'Reso amministratore' : 'Reso base') + ' da ' + user.username);
         return json({ ok: true, role: admin ? 'admin' : 'base' });
       }
       // Attivo / disattivato: disattivato non entra piu' da nessuna parte
@@ -5508,6 +5579,7 @@ async function route(request, env) {
         // Gli accessi restano: i server se ne accorgono alla prossima sincronizzazione
         // (rispondono «disattivato») e lo fanno uscire; riattivato, riparte da dove era.
         await env.DB.prepare('UPDATE users SET disabled = ? WHERE id = ?').bind(on ? 0 : 1, id).run();
+        await userLog(env, id, 'admin', (on ? 'Riattivato' : 'Disattivato') + ' da ' + user.username);
         return json({ ok: true, active: on });
       }
       if (m[2] === '/google' && method === 'PUT') {
@@ -5521,6 +5593,7 @@ async function route(request, env) {
         }
         await env.DB.prepare('UPDATE users SET google_email = ?, google_sub = CASE WHEN ? = google_email THEN google_sub ELSE NULL END WHERE id = ?')
           .bind(gmail || null, gmail, id).run();
+        await userLog(env, id, 'admin', (gmail ? 'Google: ' + gmail : 'Google tolto') + ' da ' + user.username);
         return json({ ok: true });
       }
       if (m[2] === '/password' && method === 'POST') {
@@ -5541,50 +5614,173 @@ async function route(request, env) {
         if (to && plain && resetOn(env)) {
           try { await inviteMail(env, to, user.username, plain, !pendingName(target.username), url.origin, id); mailed = true; } catch (e) { mailed = false; }
         }
+        await userLog(env, id, 'admin', 'Password provvisoria nuova da ' + user.username + ' (tutti gli accessi chiusi)');
         return json({ ok: true, mailed });
       }
       if (!m[2] && method === 'DELETE') {
+        // Eliminazione completa: l'account e tutto quello che e' suo. Per conferma si scrive il
+        // nome dell'account (un invito non ancora accettato si annulla senza).
         if (id === user.id) fail(400, 'Non puoi eliminare il tuo account');
-        await ensureNotices(env);
-        await ensureCreds(env);
-        await ensureActivate(env);
-        await ensureMagic(env);
-        await ensureProfiles(env);
-        await ensureLists(env);
-        await ensureClaims(env);
-        await ensureStats(env);
-        await ensureRequests(env);
-        for (const c of (await env.DB.prepare('SELECT sid FROM server_creds WHERE owner_id = ?').bind(id).all()).results) {
-          await dropServerDns(env, c.sid);
+        const invite = pendingName(target.username) && target.must_change;
+        const typed = String(url.searchParams.get('confirm') || '').trim().toLowerCase();
+        if (!invite && typed !== String(target.username).toLowerCase()) fail(400, 'Per confermare scrivi il nome dell\'account: ' + target.username);
+        if (target.admin) {
+          const n = await env.DB.prepare('SELECT COUNT(*) n FROM users WHERE admin = 1 AND disabled = 0 AND id <> ?').bind(id).first('n');
+          if (n < 1) fail(409, 'È l\'ultimo amministratore: prima rendi amministratore un altro account');
         }
-        await env.DB.batch([
-          env.DB.prepare('DELETE FROM activations WHERE user_id = ?').bind(id),
-          env.DB.prepare('DELETE FROM magic_links WHERE user_id = ?').bind(id),
-          env.DB.prepare('DELETE FROM notices WHERE user_id = ?').bind(id),
-          env.DB.prepare('DELETE FROM notice_devices WHERE user_id = ?').bind(id),
-          env.DB.prepare('DELETE FROM notice_prefs WHERE user_id = ?').bind(id),
-          env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id),
-          env.DB.prepare('DELETE FROM settings WHERE user_id = ?').bind(id),
-          env.DB.prepare('DELETE FROM state WHERE user_id = ?').bind(id),
-          env.DB.prepare('DELETE FROM pstate WHERE user_id = ?').bind(id),
-          env.DB.prepare('DELETE FROM watch_log WHERE user_id = ?').bind(id),
-          env.DB.prepare('DELETE FROM list_items WHERE list_id IN (SELECT id FROM lists WHERE user_id = ?)').bind(id),
-          env.DB.prepare('DELETE FROM lists WHERE user_id = ?').bind(id),
-          env.DB.prepare('DELETE FROM requests WHERE from_id = ? OR to_id = ?').bind(id, id),
-          env.DB.prepare('DELETE FROM profiles WHERE user_id = ?').bind(id),
-          env.DB.prepare('DELETE FROM claims WHERE user_id = ?').bind(id),
-          env.DB.prepare('DELETE FROM friends WHERE a = ? OR b = ?').bind(id, id),
-          env.DB.prepare('DELETE FROM servers WHERE user_id = ?').bind(id),
-          env.DB.prepare('DELETE FROM server_creds WHERE owner_id = ?').bind(id),
-          env.DB.prepare('DELETE FROM tickets WHERE from_user = ? OR to_user = ?').bind(id, id),
-          env.DB.prepare('DELETE FROM users WHERE id = ?').bind(id)
-        ]);
-        return json({ ok: true });
+        const out = await deleteUserEverywhere(env, target);
+        await userLog(env, user.id, 'admin', (invite ? 'Invito annullato: ' + (target.email || target.username)
+          : 'Account eliminato: ' + target.username + (out.servers ? ' (' + out.servers + ' server scollegati)' : '')));
+        return json({ ok: true, ...out });
       }
     }
   }
 
   fail(404, 'Non trovato');
+}
+
+// ------------------------------------------------------------ scheda e eliminazione account (Plancia)
+
+async function tableSet(env) {
+  const r = await env.DB.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all();
+  return new Set(r.results.map((x) => x.name));
+}
+
+// Tutto di un account in una risposta, per la Plancia. Si leggono solo le tabelle che
+// esistono (alcune nascono alla prima volta che serve la loro funzione): niente da creare.
+async function adminUserDetail(env, u) {
+  await ensureUserLog(env);
+  const have = await tableSet(env);
+  const id = u.id;
+  const rows = async (table, sql, ...args) => (have.has(table) ? (await env.DB.prepare(sql).bind(...args).all()).results : []);
+  const one = async (table, sql, ...args) => (have.has(table) ? await env.DB.prepare(sql).bind(...args).first() : null);
+  const parse = (t) => { try { return JSON.parse(t); } catch (e) { return null; } };
+
+  const [log, sessions, profiles, owned, published, devices, pushDevs, castTvs, samsung, activity, totals, recent,
+    stateN, pstateN, lists, reqOut, reqIn, likesGiven, likesGot, comments, commentsGot, notices, backups, prof, totp] = await Promise.all([
+    rows('user_log', 'SELECT id, t, ev, detail, ip, place FROM user_log WHERE user_id = ? ORDER BY id DESC LIMIT 300', id),
+    rows('sessions', 'SELECT rowid AS id, * FROM sessions WHERE user_id = ? ORDER BY last_seen DESC', id),
+    rows('profiles', 'SELECT id, name, main, created FROM profiles WHERE user_id = ? ORDER BY main DESC, id', id),
+    rows('server_creds', 'SELECT * FROM server_creds WHERE owner_id = ? ORDER BY last_seen DESC', id),
+    rows('servers', 'SELECT sid, name, url, lan, friends, t FROM servers WHERE user_id = ? ORDER BY t DESC', id),
+    rows('ts_devices', 'SELECT host, label, kind, t FROM ts_devices WHERE user_id = ? ORDER BY t DESC', id),
+    rows('notice_devices', 'SELECT label, kind, created, last_seen FROM notice_devices WHERE user_id = ? ORDER BY last_seen DESC', id),
+    rows('cast_tvs', 'SELECT name, t FROM cast_tvs WHERE user_id = ? ORDER BY t DESC', id),
+    rows('samsung_tvs', 'SELECT model, name, t FROM samsung_tvs WHERE user_id = ? ORDER BY t DESC', id),
+    rows('activity', 'SELECT a.sid, a.data, a.t, c.name FROM activity a LEFT JOIN server_creds c ON c.sid = a.sid WHERE a.user_id = ? ORDER BY a.t DESC', id),
+    one('watch_log', "SELECT COALESCE(SUM(secs), 0) secs, COUNT(DISTINCT CASE WHEN done = 1 AND kind = 'movie' THEN k END) movies, " +
+      "COUNT(DISTINCT CASE WHEN done = 1 AND kind = 'episode' THEN k END) episodes, MIN(day) first, MAX(day) last FROM watch_log WHERE user_id = ?", id),
+    rows('watch_log', 'SELECT day, hour, k, kind, title, show, season, episode, secs, done FROM watch_log WHERE user_id = ? ' +
+      'ORDER BY day DESC, hour DESC LIMIT 150', id),
+    one('state', 'SELECT COUNT(*) items, SUM(CASE WHEN w = 1 THEN 1 ELSE 0 END) seen, SUM(CASE WHEN fav > 0 THEN 1 ELSE 0 END) fav, ' +
+      'SUM(CASE WHEN pos > 0 AND w = 0 THEN 1 ELSE 0 END) started FROM state WHERE user_id = ?', id),
+    one('pstate', 'SELECT COUNT(*) items FROM pstate WHERE user_id = ?', id),
+    rows('lists', 'SELECT l.id, l.name, l.pid, l.updated, (SELECT COUNT(*) FROM list_items i WHERE i.list_id = l.id) n FROM lists l ' +
+      'WHERE l.user_id = ? ORDER BY l.updated DESC', id),
+    rows('requests', 'SELECT r.id, r.k, r.state, r.created, r.t, u.username who, ti.title FROM requests r LEFT JOIN users u ON u.id = r.to_id ' +
+      'LEFT JOIN titles ti ON ti.k = r.k WHERE r.from_id = ? ORDER BY r.created DESC LIMIT 100', id),
+    rows('requests', 'SELECT r.id, r.k, r.state, r.created, r.t, u.username who, ti.title FROM requests r LEFT JOIN users u ON u.id = r.from_id ' +
+      'LEFT JOIN titles ti ON ti.k = r.k WHERE r.to_id = ? ORDER BY r.created DESC LIMIT 100', id),
+    one('social_likes', 'SELECT COUNT(*) n FROM social_likes WHERE user_id = ?', id),
+    one('social_likes', 'SELECT COUNT(*) n FROM social_likes WHERE owner_id = ? AND user_id <> ?', id, id),
+    rows('social_comments', 'SELECT c.id, c.ev, c.text, c.t, u.username owner FROM social_comments c LEFT JOIN users u ON u.id = c.owner_id ' +
+      'WHERE c.user_id = ? ORDER BY c.t DESC LIMIT 100', id),
+    one('social_comments', 'SELECT COUNT(*) n FROM social_comments WHERE owner_id = ? AND user_id <> ?', id, id),
+    rows('notices', 'SELECT kind, title, body, t FROM notices WHERE user_id = ? ORDER BY id DESC LIMIT 60', id),
+    one('backups', 'SELECT COUNT(*) n, COALESCE(SUM(size), 0) size, MAX(t) last FROM backups WHERE owner_id = ?', id),
+    one('user_profiles', 'SELECT bio, av, (avatar IS NOT NULL) has_avatar FROM user_profiles WHERE user_id = ?', id),
+    one('totp_trust', 'SELECT COUNT(*) n FROM totp_trust WHERE user_id = ? AND exp > ?', id, now())
+  ]);
+  const health = owned.length && have.has('server_health')
+    ? (await env.DB.prepare('SELECT sid, up_since, disks, disk_low FROM server_health WHERE sid IN (' + owned.map(() => '?').join(',') + ')')
+      .bind(...owned.map((c) => c.sid)).all()).results : [];
+  const pubBySid = new Map(published.map((p) => [p.sid, p]));
+  return {
+    user: {
+      id, username: u.username, email: u.email || '', google: u.google_email || '', google_linked: !!u.google_sub,
+      admin: !!u.admin, disabled: !!u.disabled, must_change: !!u.must_change, invited: pendingName(u.username),
+      created: u.created, no_password: !!u.no_password, totp: !!u.totp_on, totp_trusted: totp ? totp.n : 0,
+      share_activity: u.share_activity !== 0, fails: u.fails || 0, locked_until: u.locked_until > now() ? u.locked_until : 0,
+      bio: prof ? prof.bio || '' : '', avatar: prof && prof.has_avatar ? '/avatars/' + id + '.jpg?v=' + Math.round(prof.av || 0) : ''
+    },
+    log,
+    sessions: sessions.map((x) => ({ id: x.id, device: x.device || '', kind: x.kind || '', created: x.created, last_seen: x.last_seen })),
+    profiles,
+    servers: owned.map((c) => {
+      const p = pubBySid.get(c.sid) || {};
+      const h = health.find((x) => x.sid === c.sid) || {};
+      return { sid: c.sid, name: c.name || p.name || c.sid, version: c.build || c.version || '', created: c.created, last_seen: c.last_seen,
+        online: now() - (c.last_seen || 0) < ONLINE_SECONDS, url: p.url || '', lan: p.lan || '', shared: p.sid ? !!p.friends : null,
+        disk_low: h.disk_low || '' };
+    }),
+    published: published.filter((p) => !owned.some((c) => c.sid === p.sid)).map((p) => ({ ...p, friends: !!p.friends })),
+    devices: {
+      network: devices, push: pushDevs, cast: castTvs, samsung
+    },
+    watching: activity.map((a) => ({ server: a.name || a.sid, t: a.t, items: parse(a.data) || [] })).filter((a) => a.items.length),
+    watch: {
+      secs: totals ? Math.round(totals.secs) : 0, movies: totals ? totals.movies : 0, episodes: totals ? totals.episodes : 0,
+      first: totals ? totals.first : null, last: totals ? totals.last : null, recent
+    },
+    library: {
+      items: stateN ? stateN.items || 0 : 0, seen: stateN ? stateN.seen || 0 : 0, watchlist: stateN ? stateN.fav || 0 : 0,
+      started: stateN ? stateN.started || 0 : 0, profile_items: pstateN ? pstateN.items : 0, lists
+    },
+    requests: { sent: reqOut, received: reqIn },
+    social: { likes_given: likesGiven ? likesGiven.n : 0, likes_received: likesGot ? likesGot.n : 0, comments, comments_received: commentsGot ? commentsGot.n : 0 },
+    notices,
+    backups: backups || { n: 0, size: 0, last: null }
+  };
+}
+
+// Elimina un account e tutto quello che e' suo. I suoi server si scollegano come quando si
+// cedono: tornano alla pagina di adozione e chi e' davanti al PC li puo' adottare (i video
+// restano dove sono). I dispositivi nella rete Tailscale di BunkerPlex escono.
+async function deleteUserEverywhere(env, u) {
+  const id = u.id;
+  const have = await tableSet(env);
+  const sids = have.has('server_creds')
+    ? (await env.DB.prepare('SELECT sid FROM server_creds WHERE owner_id = ?').bind(id).all()).results.map((r) => r.sid) : [];
+  for (const sid of sids) await dropServerDns(env, sid).catch(() => null);
+  if (have.has('ts_devices') && env.TS_OAUTH_ID && env.TS_OAUTH_SECRET) {
+    try {
+      const ts = await tsAccess(env);
+      for (const d of (await userDevices(env, ts, id)) || []) await tsDeleteDevice(ts, d).catch(() => null);
+    } catch (e) { /* Tailscale non risponde: i dispositivi escono da soli quando restano spenti */ }
+  }
+  const st = [];
+  const del = (table, where, ...args) => { if (have.has(table)) st.push(env.DB.prepare('DELETE FROM ' + table + ' WHERE ' + where).bind(...args)); };
+  for (const sid of sids) {
+    del('activity', 'sid = ?', sid);
+    del('catalogs', 'sid = ?', sid);
+    del('server_look', 'sid = ?', sid);
+    del('server_health', 'sid = ?', sid);
+    del('cert_orders', 'sid = ?', sid);
+    del('server_releases', 'sid = ?', sid);
+    del('claims', 'sid = ?', sid);
+    del('servers', 'sid = ?', sid);
+    if (have.has('server_released')) st.push(env.DB.prepare('INSERT OR REPLACE INTO server_released(sid, at) VALUES(?, ?)').bind(sid, now()));
+  }
+  del('server_creds', 'owner_id = ?', id);
+  del('backup_parts', 'backup_id IN (SELECT id FROM backups WHERE owner_id = ?)', id);
+  del('backups', 'owner_id = ?', id);
+  del('list_items', 'list_id IN (SELECT id FROM lists WHERE user_id = ?)', id);
+  del('party_members', 'code IN (SELECT code FROM parties WHERE owner = ?) OR user_id = ?', id, id);
+  del('party_invites', 'code IN (SELECT code FROM parties WHERE owner = ?) OR user_id = ?', id, id);
+  del('parties', 'owner = ?', id);
+  for (const t of ['activations', 'magic_links', 'notices', 'notice_devices', 'notice_prefs', 'notice_seen', 'sessions', 'settings',
+    'state', 'pstate', 'watch_log', 'watch_alerts', 'lists', 'profiles', 'claims', 'servers', 'reset_codes', 'totp_recovery',
+    'login_2fa', 'totp_trust', 'tv_links', 'google_flows', 'activity', 'user_profiles', 'cast_tvs', 'cast_cmds', 'samsung_tvs',
+    'ts_devices', 'server_releases', 'user_log']) del(t, 'user_id = ?', id);
+  del('requests', 'from_id = ? OR to_id = ?', id, id);
+  del('friends', 'a = ? OR b = ?', id, id);
+  del('tickets', 'from_user = ? OR to_user = ?', id, id);
+  del('social_likes', 'user_id = ? OR owner_id = ?', id, id);
+  del('social_comments', 'user_id = ? OR owner_id = ?', id, id);
+  if (have.has('notices')) st.push(env.DB.prepare('UPDATE notices SET from_user = NULL WHERE from_user = ?').bind(id));
+  st.push(env.DB.prepare('DELETE FROM users WHERE id = ?').bind(id));
+  await env.DB.batch(st);
+  return { servers: sids.length };
 }
 
 // ------------------------------------------------------------ aggiornamenti
