@@ -349,6 +349,13 @@ html.tv .art .more { display: none; }
 .sheet .opts { overflow-y: auto; padding: 0 .7rem .9rem; }
 .opt { display: flex; align-items: center; width: 100%; text-align: left; padding: .8rem 1rem; border-radius: var(--r); font-size: 1.05rem; }
 .opt small { margin-left: auto; padding-left: 1rem; color: var(--ink2); }
+.sheet.wide { width: 44rem; }
+.opt.stack { flex-direction: column; align-items: flex-start; gap: .25rem; }
+.opt.stack .olab { display: flex; align-items: flex-start; width: 100%; overflow-wrap: anywhere; line-height: 1.35; }
+.opt.stack small { margin: 0; padding: 0 0 0 0; font-size: .88rem; line-height: 1.4; overflow-wrap: anywhere; }
+.opt.stack.sel small { padding-left: 1.5rem; }
+.opt.stack.sel .olab span:last-child, .opt.stack .olab { font-weight: inherit; }
+.opt.stack.info { font-weight: 700; color: var(--accent-text); border-bottom: 1px solid #ffffff14; border-radius: var(--r) var(--r) 0 0; margin-bottom: .3rem; }
 .opt .mark { width: 1.5rem; flex: none; color: var(--accent-text); }
 .opt.sel { font-weight: 700; }
 /* Scelta di piu' valori: una casella per riga e i pulsanti in fondo, sempre in vista */
