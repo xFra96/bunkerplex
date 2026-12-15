@@ -13357,7 +13357,12 @@ var statsActions = {
 // stanno guardando adesso e cosa hanno finito di vedere (con i «mi piace»), «Persone» =
 // tutti gli account col loro livello; ogni nome porta al profilo (#/utente/<id>) con
 // livello, titoli, visti di recente, film e serie viste. Tutto dal servizio account.
-var SOCIAL = { tab: 'feed', open: {} };
+// Si entra in Utenti sempre su Persone; Attività solo se la si sceglie (resta scelta
+// finché si va e si torna da un profilo)
+var SOCIAL = { tab: 'people', open: {} };
+window.addEventListener('hashchange', function () {
+  if (!/^#\/(utenti|amici|utente\/\d+)$/.test(location.hash)) SOCIAL.tab = 'people';
+});
 
 function socialOn() { return !!(CENTRAL && C.token); }
 
@@ -13469,7 +13474,7 @@ function socialLevelPill(lv, rank) {
 async function socialPage() {
   if (!socialOn()) return '<div class="page"><div class="empty"><p>Gli utenti si vedono con il tuo account BunkerPlex.</p></div></div>';
   loadMyProfile();
-  var tabs = [['feed', 'Attività'], ['people', 'Persone']].map(function (t) {
+  var tabs = [['people', 'Persone'], ['feed', 'Attività']].map(function (t) {
     var on = SOCIAL.tab === t[0];
     return '<button class="chip f' + (on ? ' on' : '') + '"' + (on ? ' aria-pressed="true"' : '') + ' data-act="soctab" data-arg="' + t[0] + '" data-key="soc-' + t[0] + '">' + t[1] + '</button>';
   }).join('');
@@ -13583,7 +13588,7 @@ function meProfileSheet() {
 }
 
 var socialActions = {
-  soctab: function (arg) { SOCIAL.tab = arg === 'people' ? 'people' : 'feed'; render(); },
+  soctab: function (arg) { SOCIAL.tab = arg === 'feed' ? 'feed' : 'people'; render(); },
   soctalk: function (arg) {
     // una visione aperta alla volta (Invio nella casella manda il commento di quella)
     var was = !!SOCIAL.open[arg];
