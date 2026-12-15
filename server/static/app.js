@@ -13598,6 +13598,12 @@ function meProfileSheet() {
 
 var socialActions = {
   soctab: function (arg) { SOCIAL.tab = arg === 'feed' ? 'feed' : 'people'; render(); },
+  // Dalla finestrella dell'icona Utenti: la pagina Utenti già sulla scheda scelta
+  soctabgo: function (arg) {
+    closeModal(true);
+    SOCIAL.tab = arg === 'feed' ? 'feed' : 'people';
+    if (location.hash === '#/utenti') render(); else location.hash = '#/utenti';
+  },
   soctalk: function (arg) {
     // una visione aperta alla volta (Invio nella casella manda il commento di quella)
     var was = !!SOCIAL.open[arg];
@@ -14941,27 +14947,54 @@ function cWatchingRows(f) {
   }).join('');
 }
 
+// La finestrella dell'icona Utenti (con l'account): in cima chi è online adesso, con foto,
+// cosa sta guardando e i server che condivide (da aprire); sotto gli altri, in piccolo.
+// La persona si tocca per il suo profilo, il server per le sue raccolte.
 function cFriendsNowRows() {
   var list = (cache.cfn || C.friends || []).filter(function (f) { return f.status === 'ok'; });
-  var on = [], off = [];
-  list.forEach(function (f) {
-    var srv = cFriendServers(f);
-    var live = srv.filter(function (x) { return x.s.online !== false; });
-    var rows = cWatchingRows(f) + live.map(function (x) {
-      return '<button class="actrow f" data-act="cpick" data-arg="' + x.idx + '" data-key="cfn-' + esc(x.s.sid) + '">' + avatar(x.s.name || f.username) +
-        '<span class="acttxt"><b>' + esc(x.s.name || f.username) + '</b><small>' + (C.sid === x.s.sid ? 'aperto adesso' : 'apri le sue raccolte') + '</small></span>' + CHEVRON + '</button>';
+  var online = C.online || [];
+  var isOn = function (f) { return online.indexOf(f.id) >= 0 || (f.now || []).length > 0; };
+  // prima chi sta guardando, poi gli altri online
+  var on = list.filter(isOn).sort(function (a, b) { return ((b.now || []).length ? 1 : 0) - ((a.now || []).length ? 1 : 0); });
+  var off = list.filter(function (f) { return !isOn(f); });
+  var chips = function (f) {
+    return cFriendServers(f).map(function (x) {
+      var up = x.s.online !== false, here = C.sid === x.s.sid;
+      return up ? '<button class="frchip f' + (here ? ' here' : '') + '" data-act="cpick" data-arg="' + x.idx + '" data-key="cfn-' + esc(x.s.sid) + '">' +
+          '<i class="odot" aria-hidden="true"></i>' + esc(x.s.name || f.username) + (here ? ' · aperto' : '') + '</button>'
+        : '<span class="frchip off"><i class="odot off" aria-hidden="true"></i>' + esc(x.s.name || f.username) + ' · spento</span>';
     }).join('');
-    var state = live.length ? 'online' : srv.length ? 'server spento' : 'non condivide';
-    var html = '<div class="frnow' + (live.length ? '' : ' off') + '"><p class="frwho"><span class="odot' + (live.length ? '' : ' off') + '" aria-hidden="true"></span>' +
-      esc(f.username) + '<small>' + state + '</small></p>' + rows + '</div>';
-    (live.length || (f.now || []).length ? on : off).push(html);
-  });
-  return '<div class="sheet actsheet" role="dialog" aria-label="Utenti"><h3>Utenti</h3><div class="actbody">' +
-    (on.length ? '<div class="actgroup"><h4>Online</h4>' + on.join('') + '</div>' : '') +
-    (off.length ? '<div class="actgroup"><h4>Offline</h4>' + off.join('') + '</div>' : '') +
+  };
+  var person = function (f) {
+    var w = (f.now || [])[0];
+    var line;
+    if (w) {
+      var isEp = w.kind === 'episode';
+      var left = w.duration > 0 ? Math.max(0, Math.round((w.duration - w.position) / 60)) : 0;
+      line = '<small class="frlive">' + (w.paused ? IC.pause : IC.play) + '<span>' + esc(isEp && w.show ? w.show : w.title || '') +
+        (isEp && w.season != null ? ' · S' + w.season + ' E' + w.episode : '') + '</span></small>' +
+        '<small>' + (w.paused ? 'In pausa' : 'Sta guardando') + (left ? ' · mancano ' + left + ' min' : '') + (w.server ? ' · su ' + esc(w.server) : '') + '</small>';
+    } else {
+      line = '<small class="frlive"><i class="odot" aria-hidden="true"></i><span>Online adesso</span></small>';
+    }
+    var c = chips(f);
+    return '<div class="frperson"><a class="frhead f" href="#/utente/' + f.id + '" data-key="cfp-' + f.id + '">' + face(f.username, 'mid', f.avatar) +
+      '<span class="acttxt"><b>' + esc(f.username) + '</b>' + line + '</span>' + CHEVRON + '</a>' +
+      (c ? '<div class="frchips">' + c + '</div>' : '') + '</div>';
+  };
+  var others = off.map(function (f) {
+    var up = cFriendServers(f).filter(function (x) { return x.s.online !== false; });
+    return '<a class="frmini f" href="#/utente/' + f.id + '" data-key="cfo-' + f.id + '">' + face(f.username, '', f.avatar) +
+      '<span class="acttxt"><b>' + esc(f.username) + '</b><small>' + (up.length ? 'server acceso' : 'offline') + '</small></span></a>';
+  }).join('');
+  return '<div class="sheet actsheet frsheet" role="dialog" aria-label="Utenti"><h3>Utenti<small>' +
+    (on.length ? '<i class="odot" aria-hidden="true"></i>' + (on.length === 1 ? '1 online adesso' : on.length + ' online adesso') : 'Nessuno online adesso') + '</small></h3>' +
+    '<div class="actbody">' +
+    (on.length ? '<div class="actgroup">' + on.map(person).join('') + '</div>' : '<p class="actempty">Quando qualcuno apre BunkerPlex lo vedi qui, con quello che sta guardando.</p>') +
+    (others ? '<div class="actgroup"><h4>Altri utenti</h4><div class="frminis">' + others + '</div></div>' : '') +
     (list.length ? '' : '<p class="actempty">Ancora nessun altro account.</p>') +
-    '<div class="actgroup"><button class="actrow f" data-act="actgo" data-arg="#/utenti" data-key="frnow-add">' +
-    '<span class="acttxt"><b>Attività degli utenti</b><small>Ultime visioni, mi piace e profili</small></span>' + CHEVRON + '</button></div></div></div>';
+    '</div><div class="frfoot"><button class="btn f" data-act="actgo" data-arg="#/utenti" data-key="frnow-people">Persone</button>' +
+    '<button class="btn f" data-act="soctabgo" data-arg="feed" data-key="frnow-feed">Attività</button></div></div>';
 }
 
 function friendsNowRows() {
@@ -15033,8 +15066,13 @@ function renderFriendsButton(btn) {
     : friends.filter(function (f) { return f.online !== false; }).length;
   var show = cFriendsSheet() || friends.length > 0 || !!(auth && auth.cloud);
   btn.hidden = !show;
-  // Passandoci sopra si allarga e dice cos'e' (il numero = amici online adesso)
-  var html = ICON_FRIENDS + '<span class="frlabel">' + (on ? 'Utenti online: ' + on : 'Utenti') + '</span>' + (on ? '<span class="frcount">' + on + '</span>' : '');
+  // Passandoci sopra si allarga e dice chi c'e': le foto e i nomi di chi è online
+  var who = cFriendsSheet() ? onlinePeople() : [];
+  var label = !on ? 'Utenti' : who.length
+    ? '<span class="frfaces">' + who.slice(0, 3).map(function (f) { return face(f.username, '', f.avatar); }).join('') + '</span>' +
+      esc(who.slice(0, 3).map(function (f) { return f.username; }).join(', ') + (on > 3 ? ' e altri ' + (on - 3) : '')) + ' · online'
+    : on + ' online';
+  var html = ICON_FRIENDS + '<span class="frlabel">' + label + '</span>' + (on ? '<span class="frcount">' + on + '</span>' : '');
   if (btn.getAttribute('data-sig') !== html) {
     btn.innerHTML = html;
     btn.setAttribute('data-sig', html);
@@ -15058,10 +15096,18 @@ function pollOnline() {
       renderOnlineBadge();
       var fb = document.querySelector('.friendsbtn');
       if (fb) renderFriendsButton(fb);
+      if (activityOpen() && modal.classList.contains('friendsnow')) renderActivity();
     }, function () { /* niente: si riprova tra un minuto */ });
   };
   document.addEventListener('visibilitychange', function () { if (!document.hidden) tick(); });
   tick();
+}
+
+// Gli utenti online (dall'elenco degli account: nome e foto), prima chi sta guardando
+function onlinePeople() {
+  var ids = C.online || [];
+  return (cache.cfn || C.friends || []).filter(function (f) { return ids.indexOf(f.id) >= 0; })
+    .sort(function (a, b) { return ((b.now || []).length ? 1 : 0) - ((a.now || []).length ? 1 : 0); });
 }
 
 function renderOnlineBadge() {
@@ -15069,10 +15115,12 @@ function renderOnlineBadge() {
   if (!nf) return;
   var n = CENTRAL && C.token ? (C.online || []).length : 0;
   var b = nf.querySelector('.railcount');
-  if (!n) { if (b) b.remove(); nf.removeAttribute('aria-label'); return; }
+  if (!n) { if (b) b.remove(); nf.removeAttribute('aria-label'); nf.removeAttribute('title'); return; }
   if (!b) { b = document.createElement('i'); b.className = 'frcount railcount'; nf.appendChild(b); }
   b.textContent = n > 99 ? '99+' : String(n);
+  var names = onlinePeople().map(function (f) { return f.username; });
   nf.setAttribute('aria-label', 'Utenti, ' + n + ' online');
+  nf.title = names.length ? 'Online: ' + names.slice(0, 6).join(', ') + (n > 6 ? ' e altri ' + (n - 6) : '') : n + ' utenti online';
 }
 
 function openFriendsNow() {
