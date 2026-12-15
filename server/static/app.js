@@ -8428,7 +8428,7 @@ function accMenu(id) {
   if (!a) return;
   var isMe = a.username.toLowerCase() === auth.user.name.toLowerCase();
   var invited = /^invito-[0-9a-f]{6}$/i.test(a.username);
-  var opts = [];
+  var opts = [{ value: 'accopen', label: 'Apri la scheda (registro, visioni, server…)' }];
   if (!isMe) opts.push({ value: 'accrole', label: a.admin ? 'Rendi base' : 'Rendi amministratore' });
   if (!isMe) opts.push({ value: 'accactive', label: a.disabled ? 'Riattiva' : 'Disattiva' });
   opts.push({ value: 'accemail', label: a.email ? 'Cambia email' : 'Aggiungi email' });
@@ -8517,7 +8517,8 @@ async function adminArea() {
           (isMe ? '<span class="achip">Tu</span>' : '') +
           '<span class="achip' + (a.admin ? ' admin' : '') + '">' + (a.admin ? 'Amministratore' : 'Base') + '</span>' + status +
           '<small>' + esc(meta.join(' · ')) + '</small></div>' +
-        '<div class="pacts"><button class="btn f" data-act="accmenu" data-arg="' + a.id + '" data-key="accm-' + a.id + '">Gestisci</button></div>' +
+        '<div class="pacts"><a class="btn primary f" href="#/settings/admin/u/' + a.id + '" data-key="accs-' + a.id + '">Scheda</a>' +
+          '<button class="btn f" data-act="accmenu" data-arg="' + a.id + '" data-key="accm-' + a.id + '">Gestisci</button></div>' +
         (cache.editEmail === a.id ? '<div class="joined aedit"><input class="field f" id="acmail-' + a.id + '" data-key="acmail-' + a.id + '" type="email" autocapitalize="none" maxlength="120" placeholder="Vuota per toglierla" value="' + esc(a.email || '') + '" data-enter="accemailsave">' +
           '<button class="btn f" data-act="accemailsave" data-arg="' + a.id + '" data-key="acmails-' + a.id + '">Salva</button></div>' : '') +
         '</div>';
@@ -8605,6 +8606,194 @@ async function adminArea() {
   }
 
   return settingsShell('admin', 'Amministrazione', 'Gestisci tutta BunkerPlex. Sei <b>amministratore</b>.', tabs + body);
+}
+
+// Plancia → Utenti → scheda di un account: tutto quello che serve per gestirlo.
+// Nella PWA centrale si chiede direttamente al servizio account (vale con qualunque
+// server scelto); dal browser di un server passa dal server di casa.
+function admCall(method, wpath, spath) {
+  if (CENTRAL && C.token) return cloud(method, wpath, method === 'GET' || method === 'DELETE' ? undefined : {});
+  return method === 'GET' ? api(spath) : api(spath, { method: method, headers: { 'Content-Type': 'application/json' }, body: '{}' });
+}
+
+var ULOG = { login: ['Entrato', 'ok'], login_fail: ['Password sbagliata', 'warn'], locked: ['Bloccato', 'warn'],
+  logout: ['Uscito', ''], password: ['Password', ''], admin: ['Amministrazione', 'admin'] };
+
+var UKIND = { server: 'Server', pwa: 'App web', tv: 'TV', app: 'App', browser: 'Browser' };
+function ustamp(sec) {
+  if (!sec) return '—';
+  return new Date(sec * 1000).toLocaleString('it-IT', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+function uhours(secs) {
+  var h = secs / 3600;
+  return h >= 10 ? Math.round(h) + ' h' : h >= 1 ? h.toFixed(1).replace('.', ',') + ' h' : Math.round(secs / 60) + ' min';
+}
+function uline(title, pills, small, act) {
+  return '<div class="acct"><div class="ptext"><b>' + esc(title) + '</b>' + (pills || []).map(function (p) {
+    return '<span class="pill' + (p[1] ? ' ' + p[1] : '') + '">' + esc(p[0]) + '</span>';
+  }).join('') + (small ? '<small>' + esc(small) + '</small>' : '') + '</div>' + (act ? '<div class="pacts">' + act + '</div>' : '') + '</div>';
+}
+function uwatchTitle(w) {
+  if (w.kind === 'episode' && w.show) return w.show + (w.season != null ? ' · S' + w.season + 'E' + w.episode : '') + (w.title && w.title !== w.show ? ' · ' + w.title : '');
+  return w.title || w.k;
+}
+
+async function adminUserPage(id) {
+  if (!adminHere()) { location.replace('#/settings'); return ''; }
+  var d;
+  try {
+    var res = await Promise.all([admCall('GET', '/admin/users/' + id + '/detail', '/accounts/' + id + '/detail'),
+      admCall('GET', '/admin/users', '/accounts').then(function (r) { return r.users || r; })]);
+    d = res[0];
+    cache.accounts = res[1];
+  } catch (e) {
+    return settingsShell('admin', 'Utente', '', '<div class="panel"><p>' + dot(false) + ' ' + esc(e.message) + '</p></div>' +
+      '<div class="actions"><a class="btn f" href="#/settings/admin" data-key="ub-back">Torna agli utenti</a></div>');
+  }
+  cache.adminTab = 'users';
+  cache.udetail = d;
+  var u = d.user, isMe = auth.user && u.username.toLowerCase() === String(auth.user.name).toLowerCase();
+  var title = u.invited ? (u.email || u.username) : u.username;
+  var chips = (isMe ? '<span class="achip">Tu</span>' : '') +
+    '<span class="achip' + (u.admin ? ' admin' : '') + '">' + (u.admin ? 'Amministratore' : 'Base') + '</span>' +
+    (u.disabled ? '<span class="achip warn">Disattivato</span>' : u.invited ? '<span class="achip warn">Invitato</span>'
+      : u.must_change ? '<span class="achip warn">Password provvisoria</span>' : '<span class="achip ok">Attivo</span>') +
+    (u.locked_until ? '<span class="achip warn">Bloccato per password sbagliate</span>' : '');
+  var lastLogin = (d.log.filter(function (x) { return x.ev === 'login'; })[0] || {}).t || 0;
+  var lastSeen = d.sessions.reduce(function (m, x) { return Math.max(m, x.last_seen || 0); }, 0);
+  var head = '<div class="panel asec uhead">' + face(title, 'big', u.avatar) + '<div class="ptext"><b class="uname">' + esc(title) + '</b>' + chips +
+    (u.bio ? '<small>«' + esc(u.bio) + '»</small>' : '') + '</div></div>';
+
+  var info = '<div class="panel asec"><h2>Account</h2><dl class="kv">' +
+    '<dt>Email</dt><dd>' + esc(u.email || '—') + '</dd>' +
+    '<dt>Google</dt><dd>' + esc(u.google ? u.google + (u.google_linked ? ' (collegato)' : ' (da collegare)') : '—') + '</dd>' +
+    '<dt>Creato il</dt><dd>' + ustamp(u.created) + '</dd>' +
+    '<dt>Ultimo ingresso</dt><dd>' + (lastLogin ? ustamp(lastLogin) : '—') + '</dd>' +
+    '<dt>Ultima attività</dt><dd>' + (lastSeen ? ago(lastSeen) : '—') + '</dd>' +
+    '<dt>Verifica in due passaggi</dt><dd>' + astate(u.totp, 'Attiva', 'Spenta') + (u.totp_trusted ? ' <small>' + u.totp_trusted + ' dispositivi ricordati</small>' : '') + '</dd>' +
+    '<dt>Entra solo con Google</dt><dd>' + (u.no_password ? 'Sì' : 'No') + '</dd>' +
+    '<dt>Mostra cosa guarda</dt><dd>' + astate(u.share_activity, 'Sì', 'No') + '</dd>' +
+    (u.fails ? '<dt>Password sbagliate di fila</dt><dd class="num">' + u.fails + '</dd>' : '') +
+    '</dl>' +
+    (cache.editEmail === u.id ? '<div class="joined aedit"><input class="field f" id="acmail-' + u.id + '" data-key="acmail-' + u.id + '" type="email" autocapitalize="none" maxlength="120" placeholder="Vuota per toglierla" value="' + esc(u.email || '') + '" data-enter="accemailsave">' +
+      '<button class="btn f" data-act="accemailsave" data-arg="' + u.id + '" data-key="acmails-' + u.id + '">Salva</button></div>' : '') +
+    '</div>';
+
+  var w = d.watch;
+  var kpis = '<div class="akpis">' +
+    akpi('active', uhours(w.secs), 'Guardato', w.first ? 'dal ' + new Date(w.first).toLocaleDateString('it-IT') : 'ancora niente') +
+    akpi('catalog', w.movies, 'Film finiti', w.episodes + ' episodi finiti') +
+    akpi('device', d.sessions.length, 'Accessi aperti', d.devices.push.length + ' con le notifiche') +
+    akpi('pcs', d.servers.length, 'Server suoi', d.servers.filter(function (x) { return x.online; }).length + ' accesi adesso') + '</div>';
+
+  var acts = [];
+  if (!isMe) acts.push('<button class="btn f" data-act="accrole" data-arg="' + u.id + '" data-key="ua-role">' + (u.admin ? 'Rendi base' : 'Rendi amministratore') + '</button>');
+  if (!isMe) acts.push('<button class="btn f" data-act="accactive" data-arg="' + u.id + '" data-key="ua-active">' + (u.disabled ? 'Riattiva' : 'Disattiva') + '</button>');
+  acts.push('<button class="btn f" data-act="accemail" data-arg="' + u.id + '" data-key="ua-email">' + (u.email ? 'Cambia email' : 'Aggiungi email') + '</button>');
+  acts.push('<button class="btn f" data-act="accreset" data-arg="' + u.id + '" data-key="ua-reset">' + (u.invited ? 'Rimanda l\'invito' : 'Nuova password provvisoria') + '</button>');
+  if (u.must_change && (u.email || u.google)) acts.push('<button class="btn f" data-act="acclink" data-arg="' + u.id + '" data-key="ua-link">Copia link di attivazione</button>');
+  if (!isMe && d.sessions.length) acts.push('<button class="btn f" data-act="ulogoutall" data-arg="' + u.id + '" data-key="ua-out">Esci ovunque</button>');
+  if (u.totp) acts.push('<button class="btn f" data-act="utotpoff" data-arg="' + u.id + '" data-key="ua-totp">Spegni verifica in due passaggi</button>');
+  var actions = '<div class="panel asec"><h2>Gestisci</h2><div class="actions uacts">' + acts.join('') + '</div></div>';
+
+  // Registro: i primi 40, poi «Mostra tutto»
+  var logAll = cache.ulogAll === u.id;
+  var logRows = d.log.slice(0, logAll ? d.log.length : 40).map(function (x) {
+    var l = ULOG[x.ev] || [x.ev, ''];
+    return '<div class="ulog"><span class="ulogt">' + ustamp(x.t) + '</span><span class="pill ' + l[1] + '">' + esc(l[0]) + '</span>' +
+      '<span class="ulogd">' + esc(x.detail || '') + '</span><small>' + esc([x.place, x.ip].filter(Boolean).join(' · ')) + '</small></div>';
+  }).join('');
+  var log = '<div class="panel asec"><h2>Registro<small> · ' + d.log.length + (d.log.length >= 300 ? '+' : '') + '</small></h2>' +
+    '<p class="anote">Ingressi, password sbagliate, uscite e azioni dell\'amministratore, con la rete da cui arrivano (spesso è la casa del server da cui entra). Si tiene da metà dicembre 2026.</p>' +
+    (logRows ? '<div class="ulogs">' + logRows + '</div>' : '<p class="aempty">Ancora niente.</p>') +
+    (!logAll && d.log.length > 40 ? '<div class="actions"><button class="btn f" data-act="ulogall" data-arg="' + u.id + '" data-key="ua-logall">Mostra tutto</button></div>' : '') + '</div>';
+
+  var sess = d.sessions.map(function (x) {
+    return uline(x.device || 'Dispositivo', [[UKIND[x.kind] || 'Server']], 'Entrato il ' + ustamp(x.created) + ' · ultimo uso ' + ago(x.last_seen),
+      '<button class="btn danger f" data-act="admsess" data-arg="' + x.id + '" data-key="us-' + x.id + '">Chiudi</button>');
+  }).join('');
+
+  var dv = d.devices;
+  var devs = dv.network.map(function (x) { return uline(x.label || x.host, [['Rete BunkerPlex'], [x.kind === 'pc' ? 'PC' : 'App']], x.host + ' · entrato ' + ago(x.t)); }).join('') +
+    dv.push.map(function (x) { return uline(x.label || 'Dispositivo', [['Notifiche'], [deviceLabel(x.kind)]], 'Dal ' + when(x.created) + (x.last_seen ? ' · visto ' + ago(x.last_seen) : '')); }).join('') +
+    dv.cast.map(function (x) { return uline(x.name, [['TV per Trasmetti']], 'Vista ' + ago(x.t)); }).join('') +
+    dv.samsung.map(function (x) { return uline(x.name || x.model || 'Samsung', [['TV Samsung']], (x.model || '') + ' · ' + ago(x.t)); }).join('');
+
+  var srvs = d.servers.map(function (x) {
+    var pills = [[x.online ? 'Acceso' : 'Spento', x.online ? '' : 'warn']];
+    if (x.shared !== null) pills.push([x.shared ? 'Condiviso con tutti' : 'Non condiviso']);
+    if (x.disk_low) pills.push(['Disco quasi pieno', 'warn']);
+    return uline(x.name, pills, [x.version ? 'Versione ' + x.version : '', 'adottato il ' + when(x.created), x.last_seen ? 'ultimo segnale ' + ago(x.last_seen) : ''].filter(Boolean).join(' · '));
+  }).join('') + d.published.map(function (x) {
+    return uline(x.name || x.sid, [['Solo in rubrica']], x.url + ' · ' + ago(x.t),
+      '<button class="btn danger f" data-act="admsrv" data-arg="' + u.id + ':' + esc(x.sid) + '" data-key="up-' + esc(x.sid) + '">Togli</button>');
+  }).join('');
+
+  var nowW = d.watching.map(function (a) {
+    return a.items.map(function (it) {
+      var t = it.show ? it.show + (it.season != null ? ' · S' + it.season + 'E' + it.episode : '') : it.title;
+      return uline(t || 'Titolo', [[it.paused ? 'In pausa' : 'In onda', it.paused ? 'warn' : ''], [a.server]],
+        (it.duration ? fmtTime(it.position || 0) + ' di ' + fmtTime(it.duration) + ' · ' : '') + ago(a.t));
+    }).join('');
+  }).join('');
+
+  var seen = w.recent.map(function (x) {
+    return uline(uwatchTitle(x), [[x.kind === 'movie' ? 'Film' : 'Episodio'], x.done ? ['Finito'] : null].filter(Boolean),
+      new Date(x.day).toLocaleDateString('it-IT', { day: 'numeric', month: 'short' }) + ' alle ' + x.hour + ':00 · ' + uhours(x.secs));
+  }).join('');
+
+  var lib = d.library;
+  var libHtml = '<div class="panel asec"><h2>Visti e liste</h2><dl class="kv">' +
+    '<dt>Titoli visti</dt><dd class="num">' + lib.seen + '</dd>' +
+    '<dt>Iniziati</dt><dd class="num">' + lib.started + '</dd>' +
+    '<dt>In «Da vedere»</dt><dd class="num">' + lib.watchlist + '</dd>' +
+    (lib.profile_items ? '<dt>Righe dei profili</dt><dd class="num">' + lib.profile_items + '</dd>' : '') +
+    lib.lists.map(function (l) { return '<dt>Lista «' + esc(l.name) + '»</dt><dd class="num">' + l.n + '</dd>'; }).join('') +
+    '<dt>Profili «Chi guarda?»</dt><dd>' + (d.profiles.length ? esc(d.profiles.map(function (p) { return p.name || 'Principale'; }).join(', ')) : 'Solo il principale') + '</dd>' +
+    '<dt>Backup dei suoi server</dt><dd>' + (d.backups.n ? d.backups.n + ' · ultimo ' + ago(d.backups.last) : '—') + '</dd>' +
+    '</dl></div>';
+
+  var STATE = { open: 'Aperta', done: 'Aggiunto', no: 'Rifiutata' };
+  var reqs = d.requests.sent.map(function (r) { return uline(r.title || r.k, [['Chiesta a ' + (r.who || '—')], [STATE[r.state] || r.state, r.state === 'open' ? 'warn' : '']], ustamp(r.created)); }).join('') +
+    d.requests.received.map(function (r) { return uline(r.title || r.k, [['Da ' + (r.who || '—')], [STATE[r.state] || r.state, r.state === 'open' ? 'warn' : '']], ustamp(r.created)); }).join('');
+
+  var so = d.social;
+  var comm = so.comments.map(function (c) {
+    return uline('«' + c.text + '»', [['Sotto una visione di ' + (c.owner || '—')]], ustamp(c.t),
+      '<button class="btn danger f" data-act="ucomdel" data-arg="' + c.id + '" data-key="uc-' + c.id + '">Togli</button>');
+  }).join('');
+
+  var nots = d.notices.map(function (n) { return uline(n.title || n.kind || 'Avviso', [[n.kind || 'avviso']], ustamp(n.t) + (n.body ? ' · ' + String(n.body).slice(0, 120) : '')); }).join('');
+
+  var danger = '';
+  if (!isMe) {
+    var ask = cache.udel === u.id;
+    danger = '<div class="panel asec udanger"><h2>' + (u.invited ? 'Annulla l\'invito' : 'Elimina l\'account') + '</h2>' +
+      (u.invited ? '<p class="anote">L\'invito non vale più e l\'email si può invitare di nuovo.</p>'
+        : '<p class="anote">Si cancella <b>tutto</b>, per sempre: accessi su ogni dispositivo, profili, visti e ripresa, liste, statistiche, mi piace e commenti, richieste, avvisi, foto e registro. ' +
+          (d.servers.length ? 'I suoi <b>' + d.servers.length + ' server</b> vengono scollegati: tornano alla pagina di adozione e chi è davanti al PC li può adottare (i video restano lì). ' : '') +
+          'Non si può annullare.</p>') +
+      (ask && !u.invited ? '<label class="flabel" for="udelname">Per confermare scrivi <b>' + esc(u.username) + '</b></label>' +
+          '<div class="joined"><input class="field f" id="udelname" data-key="udelname" autocomplete="off" autocapitalize="none" data-enter="udelgo">' +
+          '<button class="btn danger f" data-act="udelgo" data-arg="' + u.id + '" data-key="udelgo">Elimina per sempre</button></div>'
+        : '<div class="actions"><button class="btn danger f" data-act="udelask" data-arg="' + u.id + '" data-key="udelask">' + (u.invited ? 'Annulla invito' : 'Elimina account…') + '</button></div>') +
+      '</div>';
+  }
+
+  var body = '<div class="actions"><a class="btn f" href="#/settings/admin" data-key="ub-back">‹ Tutti gli utenti</a></div>' +
+    head + kpis + actions + info +
+    (nowW ? asection('Sta guardando adesso', '', nowW) : '') +
+    log +
+    asection('Accessi aperti', 'Server, app, TV e browser in cui è entrato. Chiudendone uno lì deve rientrare con la password.', sess, 'Nessun accesso aperto.') +
+    asection('Dispositivi', 'Nella rete di BunkerPlex, con le notifiche, TV per Trasmetti.', devs, 'Nessuno.') +
+    asection('Server', 'I server che ha adottato (e quelli solo nella sua rubrica).', srvs, 'Nessun server: guarda quelli degli altri.') +
+    asection('Visioni recenti', 'Ora per ora, dalle statistiche (le ultime 150 righe).', seen, 'Nessuna visione registrata.') +
+    libHtml +
+    asection('Richieste', '', reqs, 'Nessuna richiesta.') +
+    asection('Social', so.likes_given + ' mi piace dati · ' + so.likes_received + ' ricevuti · ' + so.comments_received + ' commenti ricevuti', comm, 'Nessun commento scritto.') +
+    asection('Avvisi ricevuti', 'Gli ultimi 60.', nots, 'Nessun avviso.') +
+    danger;
+  return settingsShell('admin', title, 'Scheda dell\'utente · tutto quello che serve per gestirlo.', body);
 }
 
 // Amici: due BunkerPlex in case diverse si mostrano a vicenda le raccolte.
@@ -11967,10 +12156,50 @@ var actions = {
     }, function (e) { toast(e.message); });
   },
   accremove: function (id) {
-    var a = (cache.accounts || []).filter(function (x) { return String(x.id) === String(id); })[0];
-    if (!a) return;
-    confirmBox('Eliminare l\'account «' + a.username + '»? Perde impostazioni, visti e lista su tutti i PC.', 'Sì, elimina', function () {
-      api('/accounts/' + a.id, { method: 'DELETE' }).then(function () { toast('Account eliminato'); render(); }, function (e) { toast(e.message); });
+    // Eliminare si fa dalla scheda, scrivendo il nome dell'account
+    cache.udel = Number(id);
+    location.hash = '#/settings/admin/u/' + id;
+  },
+  accopen: function (id) { location.hash = '#/settings/admin/u/' + id; },
+  ulogall: function (id) { cache.ulogAll = Number(id); render(); },
+  udelask: function (id) {
+    var d = cache.udetail;
+    if (d && d.user.invited) {
+      confirmBox('Annullare l\'invito a ' + (d.user.email || d.user.username) + '?', 'Sì, annulla', function () { actions.udelgo(id); });
+      return;
+    }
+    cache.udel = Number(id); render();
+    setTimeout(function () { var el = document.getElementById('udelname'); if (el) el.focus(); }, 50);
+  },
+  udelgo: function (id) {
+    var d = cache.udetail;
+    id = id || (d && d.user.id);
+    if (!d || String(d.user.id) !== String(id)) return;
+    var typed = d.user.invited ? '' : fieldValue('udelname').trim();
+    if (!d.user.invited && typed.toLowerCase() !== d.user.username.toLowerCase()) { toast('Scrivi esattamente «' + d.user.username + '» per confermare'); return; }
+    var q = typed ? '?confirm=' + encodeURIComponent(typed) : '';
+    admCall('DELETE', '/admin/users/' + id + q, '/accounts/' + id + q).then(function (r) {
+      cache.udel = null; cache.udetail = null; cache.accounts = null;
+      toast(d.user.invited ? 'Invito annullato' : 'Account eliminato' + (r && r.servers ? ': ' + r.servers + ' server scollegati' : ''));
+      location.hash = '#/settings/admin';
+    }, function (e) { toast(e.message); });
+  },
+  ulogoutall: function (id) {
+    confirmBox('Chiudere tutti gli accessi di questo account? Dovrà rientrare con la password su ogni dispositivo.', 'Sì, esci ovunque', function () {
+      admCall('POST', '/admin/users/' + id + '/logout-all', '/accounts/' + id + '/logout-all').then(function (r) {
+        toast('Accessi chiusi: ' + (r.closed || 0)); render();
+      }, function (e) { toast(e.message); });
+    });
+  },
+  utotpoff: function (id) {
+    confirmBox('Spegnere la verifica in due passaggi? Per entrare basterà la password (utile se ha perso il telefono).', 'Sì, spegni', function () {
+      admCall('DELETE', '/admin/users/' + id + '/totp', '/accounts/' + id + '/totp').then(function () { toast('Verifica in due passaggi spenta'); render(); },
+        function (e) { toast(e.message); });
+    });
+  },
+  ucomdel: function (cid) {
+    confirmBox('Togliere questo commento?', 'Sì, togli', function () {
+      admCall('DELETE', '/admin/comments/' + cid, '/admin/comments/' + cid).then(function () { toast('Commento tolto'); render(); }, function (e) { toast(e.message); });
     });
   },
   libkids: function (arg) {
@@ -13407,6 +13636,7 @@ var routes = [
   [/^#\/browse\/(\d+)(?:\?.*)?$/, browsePage],
   [/^#\/match\/(movie|show)\/(\d+)$/, matchPage],
   [/^#\/posters\/(movie|show)\/(\d+)$/, postersPage],
+  [/^#\/settings\/admin\/u\/(\d+)$/, adminUserPage],
   [/^#\/settings\/(\w+)$/, settingsArea],
   [/^#\/accounts$/, function () { location.replace('#/settings/people'); return ''; }],
   [/^#\/pair\/([A-Za-z0-9]+)$/, phonePairPage],

@@ -5525,8 +5525,31 @@ async def accounts_link(cloud_id: int):
 
 
 @app.delete("/api/accounts/{cloud_id}")
-async def accounts_delete(cloud_id: int):
-    return await cloud("DELETE", f"/admin/users/{cloud_id}", token=admin_token())
+async def accounts_delete(cloud_id: int, confirm: str = ""):
+    """Eliminazione completa: per conferma serve il nome dell'account (un invito no)."""
+    q = "?confirm=" + urllib.parse.quote(confirm[:80]) if confirm else ""
+    return await cloud("DELETE", f"/admin/users/{cloud_id}{q}", token=admin_token())
+
+
+@app.get("/api/accounts/{cloud_id}/detail")
+async def accounts_detail(cloud_id: int):
+    """La scheda completa di un account per la Plancia (registro, accessi, visioni...)."""
+    return await cloud("GET", f"/admin/users/{cloud_id}/detail", token=admin_token())
+
+
+@app.post("/api/accounts/{cloud_id}/logout-all")
+async def accounts_logout_all(cloud_id: int):
+    return await cloud("POST", f"/admin/users/{cloud_id}/logout-all", {}, admin_token())
+
+
+@app.delete("/api/accounts/{cloud_id}/totp")
+async def accounts_totp_off(cloud_id: int):
+    return await cloud("DELETE", f"/admin/users/{cloud_id}/totp", token=admin_token())
+
+
+@app.delete("/api/admin/comments/{cid}")
+async def admin_comment_drop(cid: int):
+    return await cloud("DELETE", f"/admin/comments/{cid}", token=admin_token())
 
 
 # ---- Amministrazione -----------------------------------------------------------
