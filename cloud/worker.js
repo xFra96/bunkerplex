@@ -45,6 +45,7 @@ export default {
       return await route(request, env);
     } catch (e) {
       if (e instanceof Reply) return e.response;
+      if (globalThis.BP_DEBUG) console.error(e);
       return json({ detail: 'Errore del servizio account' }, 500);
     }
   },
@@ -545,6 +546,76 @@ async function statsRoutes(request, env, url, path, method, user) {
     watched: { movies: (seen && seen.m) || 0, episodes: (seen && seen.e) || 0 } });
 }
 
+// ---- Profilo pubblico dell'account (15/12/2026): foto e due righe su di sé. La foto la
+// rimpicciolisce l'app (JPEG quadrato, max 512 px) e qui si tiene in D1; la serve
+// /avatars/<id>.jpg?v=<versione>, senza gettone (un <img> non lo manda), cache lunga.
+const AVATAR_MAX = 160 * 1024;    // byte del JPEG
+const BIO_MAX = 160;
+const userProfileTables = new WeakSet();   // per database (nei test ognuno ha il suo)
+async function ensureUserProfiles(env) {
+  if (userProfileTables.has(env.DB)) return;
+  await env.DB.prepare('CREATE TABLE IF NOT EXISTS user_profiles(user_id INTEGER PRIMARY KEY, avatar TEXT, av REAL NOT NULL DEFAULT 0, ' +
+    "bio TEXT NOT NULL DEFAULT '')").run();
+  userProfileTables.add(env.DB);
+}
+
+function avatarUrl(origin, id, av) {
+  return av ? origin + '/avatars/' + id + '.jpg?v=' + Math.round(av) : '';
+}
+
+// id -> {avatar, bio} di tutti gli account chiesti (null = tutti)
+async function publicProfiles(env, origin, ids) {
+  await ensureUserProfiles(env);
+  const rows = ids
+    ? (ids.length ? (await env.DB.prepare('SELECT user_id, av, bio FROM user_profiles WHERE user_id IN (' + ids.map(() => '?').join(',') + ')')
+      .bind(...ids).all()).results : [])
+    : (await env.DB.prepare('SELECT user_id, av, bio FROM user_profiles').all()).results;
+  const out = new Map();
+  for (const r of rows) out.set(r.user_id, { avatar: avatarUrl(origin, r.user_id, r.av), bio: r.bio || '' });
+  return out;
+}
+
+async function avatarRoute(env, path) {
+  const m = /^\/avatars\/(\d+)\.jpg$/.exec(path);
+  if (!m) return null;
+  await ensureUserProfiles(env);
+  const r = await env.DB.prepare('SELECT p.avatar FROM user_profiles p JOIN users u ON u.id = p.user_id WHERE p.user_id = ? AND u.disabled = 0')
+    .bind(Number(m[1])).first();
+  if (!r || !r.avatar) return new Response('', { status: 404 });
+  const bin = Uint8Array.from(atob(r.avatar), (c) => c.charCodeAt(0));
+  return new Response(bin, { headers: { 'Content-Type': 'image/jpeg', 'Cache-Control': 'public, max-age=31536000, immutable' } });
+}
+
+async function meProfileRoutes(request, env, path, method, user) {
+  if (path !== '/me/profile') return null;
+  await ensureUserProfiles(env);
+  const origin = new URL(request.url).origin;
+  if (method === 'PUT') {
+    const b = await body(request);
+    const cur = await env.DB.prepare('SELECT avatar, av, bio FROM user_profiles WHERE user_id = ?').bind(user.id).first()
+      || { avatar: null, av: 0, bio: '' };
+    let { avatar, av, bio } = cur;
+    if (typeof b.bio === 'string') bio = cleanText(b.bio, BIO_MAX);
+    if (b.image === null) { avatar = null; av = 0; }
+    else if (typeof b.image === 'string') {
+      const mm = /^data:image\/jpeg;base64,([A-Za-z0-9+/=]+)$/.exec(b.image);
+      if (!mm) fail(400, 'La foto deve essere un JPEG');
+      if (mm[1].length * 0.75 > AVATAR_MAX) fail(413, 'Foto troppo grande');
+      avatar = mm[1];
+      av = Math.max(now(), (cur.av || 0) + 1);
+    }
+    await env.DB.prepare('INSERT INTO user_profiles(user_id, avatar, av, bio) VALUES(?,?,?,?) ' +
+      'ON CONFLICT(user_id) DO UPDATE SET avatar = excluded.avatar, av = excluded.av, bio = excluded.bio')
+      .bind(user.id, avatar, av || 0, bio || '').run();
+    return json({ ok: true, avatar: avatarUrl(origin, user.id, av), bio: bio || '' });
+  }
+  if (method === 'GET') {
+    const p = (await publicProfiles(env, origin, [user.id])).get(user.id) || { avatar: '', bio: '' };
+    return json(p);
+  }
+  return null;
+}
+
 // ---- Social (15/12/2026): tutti gli account sono amici di tutti. Si vede cosa hanno
 // finito di guardare gli altri (dalle statistiche, watch_log done = 1), si mette «mi
 // piace» a una visione e si apre il profilo di un account. Chi spegne share_activity
@@ -553,15 +624,21 @@ async function statsRoutes(request, env, url, path, method, user) {
 // visti quel giorno. Il suo id: <account>:<giorno>:<titolo> (m<tmdb>, e<tmdb serie>, t...).
 const SOCIAL_DAYS = 30;           // l'attivita' degli ultimi 30 giorni
 const SOCIAL_MAX = 60;            // eventi per pagina
-let socialTables = false;
+const SOCIAL_COMMENTS_SHOWN = 20; // commenti mostrati per visione
+const COMMENT_MAX = 300;          // caratteri di un commento
+const socialTables = new WeakSet();
 async function ensureSocial(env) {
-  if (socialTables) return;
+  if (socialTables.has(env.DB)) return;
   await ensureStats(env);
   await ensureActivity(env);
   await env.DB.prepare('CREATE TABLE IF NOT EXISTS social_likes(ev TEXT NOT NULL, user_id INTEGER NOT NULL, owner_id INTEGER NOT NULL, ' +
     't REAL NOT NULL, PRIMARY KEY(ev, user_id))').run();
   await env.DB.prepare('CREATE INDEX IF NOT EXISTS social_likes_owner ON social_likes(owner_id)').run();
-  socialTables = true;
+  await env.DB.prepare('CREATE TABLE IF NOT EXISTS social_comments(id INTEGER PRIMARY KEY AUTOINCREMENT, ev TEXT NOT NULL, ' +
+    'user_id INTEGER NOT NULL, owner_id INTEGER NOT NULL, text TEXT NOT NULL, t REAL NOT NULL)').run();
+  await env.DB.prepare('CREATE INDEX IF NOT EXISTS social_comments_ev ON social_comments(ev)').run();
+  await ensureUserProfiles(env);
+  socialTables.add(env.DB);
 }
 
 // Cosa stanno guardando adesso gli altri account (che lo mostrano): id -> [{title, ...}]
@@ -638,8 +715,29 @@ async function socialEvents(env, me, who, days, limit) {
       e.liked = mine.some((l) => l.user_id === me);
       e.likers = mine.slice(-3).map((l) => l.username);
     }
+    // Commenti: tutti (pochi per visione), dal piu' vecchio
+    const cms = (await env.DB.prepare('SELECT c.id, c.ev, c.user_id, c.text, c.t, u.username FROM social_comments c ' +
+      'JOIN users u ON u.id = c.user_id WHERE u.disabled = 0 AND c.ev IN (' + ids.map(() => '?').join(',') + ') ORDER BY c.t')
+      .bind(...ids).all()).results;
+    for (const e of list) {
+      e.comments = cms.filter((c) => c.ev === e.id).slice(-SOCIAL_COMMENTS_SHOWN).map((c) => ({ id: c.id, text: c.text, t: c.t,
+        user: { id: c.user_id, username: c.username, me: c.user_id === me } }));
+      e.ncomments = cms.filter((c) => c.ev === e.id).length;
+    }
   }
   return list;
+}
+
+// Foto (e descrizione) degli account dentro le risposte del social: ogni oggetto con
+// user.id riceve user.avatar; gli oggetti account (con id e username) direttamente
+function socialDecorate(prof, items) {
+  const put = (u) => { if (u && u.id != null) { const p = prof.get(u.id); u.avatar = p ? p.avatar : ''; } };
+  for (const it of items) {
+    if (!it) continue;
+    put(it.user);
+    for (const c of it.comments || []) put(c.user);
+  }
+  return items;
 }
 
 // Visti da sempre (dalla tabella dei visti): film e serie, dai piu' recenti
@@ -661,6 +759,24 @@ async function socialSeen(env, uid) {
     counts: { movies: (count && count.m) || 0, episodes: (count && count.e) || 0, shows: (count && count.s) || 0 },
     movies: films.map((f) => card(f.k, {})).filter((c) => c.title),
     shows: eps.map((s) => card('s' + s.id, { episodes: s.n })).filter((c) => c.title)
+  };
+}
+
+// Visti da tutti e due (tu e un altro account): film e serie in comune
+async function socialCommon(env, me, other) {
+  const rows = (await env.DB.prepare(
+    "SELECT CASE WHEN a.k LIKE 'm%' THEN a.k ELSE 's' || substr(a.k, 2, instr(a.k, ':') - 2) END AS g, MAX(MAX(a.lp, a.t)) AS at " +
+    "FROM state a JOIN state b ON b.k = a.k AND b.user_id = ? AND b.w = 1 WHERE a.user_id = ? AND a.w = 1 AND (a.k LIKE 'm%' OR a.k LIKE 'e%:%') " +
+    'GROUP BY g ORDER BY at DESC LIMIT 200').bind(other, me).all()).results;
+  const top = rows.slice(0, 18).map((r) => r.g);
+  const meta = top.length ? await titlesFor(env, top) : {};
+  return {
+    movies: rows.filter((r) => r.g[0] === 'm').length, shows: rows.filter((r) => r.g[0] === 's').length,
+    titles: top.map((k) => {
+      const m = meta[k] || {};
+      return { k, kind: k[0] === 's' ? 'show' : 'movie', tmdb: Number(k.slice(1)), title: m.title || '', year: m.year || null,
+        poster: m.poster ? 'https://image.tmdb.org/t/p/w342' + m.poster : null };
+    }).filter((c) => c.title)
   };
 }
 
@@ -695,6 +811,8 @@ async function socialRoutes(request, env, url, path, method, user) {
   if (!path.startsWith('/social/')) return null;
   await ensureSocial(env);
   await ensureServerCols(env);
+  const origin = new URL(request.url).origin;
+  const prof = await publicProfiles(env, origin, null);
   // Le attivita' di tutti: chi sta guardando adesso e le visioni finite
   if (path === '/social/feed' && method === 'GET') {
     const watching = await watchingNow(env, user.id);
@@ -704,7 +822,15 @@ async function socialRoutes(request, env, url, path, method, user) {
     for (const [id, list] of watching) {
       for (const w of list) live.push({ user: { id, username: names.get(id) || '', me: id === user.id }, ...w });
     }
-    return json({ now: live, events: await socialEvents(env, user.id, 0, SOCIAL_DAYS, SOCIAL_MAX) });
+    // Le locandine di cosa si sta guardando (dai titoli gia' noti)
+    const keyOf = (w) => (w.tmdb ? (w.kind === 'episode' ? 's' : 'm') + w.tmdb : '');
+    const lk = [...new Set(live.map(keyOf).filter(Boolean))];
+    const lmeta = lk.length ? await titlesFor(env, lk) : {};
+    for (const w of live) {
+      const m = lmeta[keyOf(w)];
+      if (m && m.poster) w.poster = 'https://image.tmdb.org/t/p/w342' + m.poster;
+    }
+    return json({ now: socialDecorate(prof, live), events: socialDecorate(prof, await socialEvents(env, user.id, 0, SOCIAL_DAYS, SOCIAL_MAX)) });
   }
   // Tutti gli account: chi sono, cosa guardano adesso, quanti server condividono
   if (path === '/social/people' && method === 'GET') {
@@ -719,7 +845,9 @@ async function socialRoutes(request, env, url, path, method, user) {
       const open = r.share_activity !== 0 || r.id === user.id;
       const s = seen.get(r.id) || {};
       const lv = socialLevel(s.m, s.e);
+      const p = prof.get(r.id) || {};
       return { id: r.id, username: r.username, me: r.id === user.id, hidden: !open, servers: r.servers || 0,
+        avatar: p.avatar || '', bio: p.bio || '',
         now: open ? watching.get(r.id) || [] : [], last: open ? r.last || null : null,
         level: open ? lv.level : null, rank: open ? lv.rank : null };
     }) });
@@ -736,7 +864,9 @@ async function socialRoutes(request, env, url, path, method, user) {
     const servers = (await env.DB.prepare('SELECT s.sid, s.name, c.last_seen FROM servers s ' +
       'LEFT JOIN server_creds c ON c.sid = s.sid AND c.owner_id = s.user_id WHERE s.user_id = ? AND s.friends = 1 ORDER BY s.name')
       .bind(id).all()).results.map((s) => ({ sid: s.sid, name: s.name || 'PC', online: s.last_seen ? t - s.last_seen < ONLINE_SECONDS : null }));
-    const out = { user: { id: u.id, username: u.username, me, since: u.created, hidden: !me && u.share_activity === 0 }, servers };
+    const p = prof.get(id) || {};
+    const out = { user: { id: u.id, username: u.username, me, since: u.created, hidden: !me && u.share_activity === 0,
+      avatar: p.avatar || '', bio: p.bio || '' }, servers };
     if (out.user.hidden) return json(out);
     const likes = await env.DB.prepare('SELECT COUNT(*) n FROM social_likes WHERE owner_id = ?').bind(id).first('n');
     const seen = await socialSeen(env, id);
@@ -749,8 +879,44 @@ async function socialRoutes(request, env, url, path, method, user) {
     return json({ ...out, now: (await watchingNow(env, user.id)).get(id) || [],
       counts, level: socialLevel(counts.movies, counts.episodes),
       badges: socialBadges({ ...counts, binge: binge || 0, night: night || 0, servers: servers.length }),
-      movies: seen.movies, shows: seen.shows,
-      events: await socialEvents(env, user.id, id, 90, 30) });
+      movies: seen.movies, shows: seen.shows, common: me ? null : await socialCommon(env, user.id, id),
+      events: socialDecorate(prof, await socialEvents(env, user.id, id, 90, 30)) });
+  }
+  // Commenti a una visione (anche alle tue); li cancella chi li ha scritti o chi ha visto
+  if (path === '/social/comments' && method === 'POST') {
+    const b = await body(request);
+    const m = /^(\d+):(\d{4}-\d\d-\d\d):([^:]{2,90})$/.exec(String(b.ev || ''));
+    const text = cleanText(b.text, COMMENT_MAX);
+    if (!m) fail(400, 'Visione non valida');
+    if (!text) fail(400, 'Scrivi qualcosa');
+    const owner = Number(m[1]);
+    const who = await env.DB.prepare('SELECT share_activity FROM users WHERE id = ? AND disabled = 0').bind(owner).first();
+    if (!who || (who.share_activity === 0 && owner !== user.id)) fail(404, 'Visione non trovata');
+    const found = (await socialEvents(env, user.id, owner, 365, 400)).find((e) => e.id === b.ev);
+    if (!found) fail(404, 'Visione non trovata');
+    const n = await env.DB.prepare('SELECT COUNT(*) n FROM social_comments WHERE ev = ? AND user_id = ? AND t > ?')
+      .bind(b.ev, user.id, now() - 60).first('n');
+    if (n >= 5) fail(429, 'Piano: aspetta un attimo');
+    const r = await env.DB.prepare('INSERT INTO social_comments(ev, user_id, owner_id, text, t) VALUES(?,?,?,?,?)')
+      .bind(b.ev, user.id, owner, text, now()).run();
+    // Avvisi: a chi ha visto e a chi aveva gia' commentato (non a chi scrive)
+    const others = (await env.DB.prepare('SELECT DISTINCT user_id FROM social_comments WHERE ev = ? AND user_id != ?')
+      .bind(b.ev, user.id).all()).results.map((x) => x.user_id);
+    const to = new Set([owner, ...others]);
+    to.delete(user.id);
+    for (const uid of to) {
+      await notifySafe(env, uid, 'friends', user.username + (uid === owner ? ' ha commentato' : ' ha risposto'),
+        '«' + found.title + '»: ' + text.slice(0, 120), user.id);
+    }
+    return json({ ok: true, id: r.meta.last_row_id });
+  }
+  const cm = /^\/social\/comments\/(\d+)$/.exec(path);
+  if (cm && method === 'DELETE') {
+    const c = await env.DB.prepare('SELECT user_id, owner_id FROM social_comments WHERE id = ?').bind(Number(cm[1])).first();
+    if (!c) return json({ ok: true });
+    if (c.user_id !== user.id && c.owner_id !== user.id) fail(403, 'Non è tuo');
+    await env.DB.prepare('DELETE FROM social_comments WHERE id = ?').bind(Number(cm[1])).run();
+    return json({ ok: true });
   }
   // Mi piace (o non piu') a una visione di un altro account
   let lm = null;
@@ -1025,7 +1191,7 @@ async function partyRoutes(request, env, path, method, user) {
     const b = await body(request);
     const sid = cleanText(b.sid, 64);
     if (!sid || !Number.isInteger(b.item) || b.item <= 0) fail(400, 'Titolo non valido');
-    if (!(await canWatchOn(env, await serverOwner(env, sid), user.id))) fail(403, 'Questo server non è tuo né di un amico');
+    if (!(await canWatchOn(env, await serverOwner(env, sid), user.id))) fail(403, 'Questo server non è tuo né condiviso');
     // Pulizia: sale finite da un giorno
     await env.DB.prepare('DELETE FROM party_members WHERE seen < ?').bind(t - 86400).run();
     await env.DB.prepare('DELETE FROM party_invites WHERE t < ?').bind(t - 86400).run();
@@ -1184,7 +1350,7 @@ async function requestClose(env, r, state, sid, by) {
   await env.DB.prepare('UPDATE requests SET state = ?, sid = ?, t = ? WHERE id = ?').bind(state, sid || null, t, r.id).run();
   const meta = await titlesFor(env, [r.k]);
   const title = '«' + ((meta[r.k] && meta[r.k].title) || 'Il titolo') + '»';
-  const who = await env.DB.prepare('SELECT username FROM users WHERE id = ?').bind(r.to_id).first('username') || 'Il tuo amico';
+  const who = await env.DB.prepare('SELECT username FROM users WHERE id = ?').bind(r.to_id).first('username') || 'L\'altro utente';
   if (state === 'done') {
     await notifySafe(env, r.from_id, 'friends', title + ' è arrivato',
       who + ' l\'ha aggiunto' + (sid ? '' : ' al suo server') + ': lo trovi in BunkerPlex, in «Richieste».', by || r.to_id);
@@ -1272,11 +1438,11 @@ async function requestRoutes(request, env, url, path, method, user) {
     const k = catalogKeys([b.k])[0];
     if (!k) fail(400, 'Titolo non valido');
     const to = Number(b.to);
-    if (!Number.isInteger(to) || to === user.id || !(await areFriends(env, user.id, to))) fail(403, 'Puoi chiedere solo ai tuoi amici');
+    if (!Number.isInteger(to) || to === user.id || !(await areFriends(env, user.id, to))) fail(403, 'Non puoi chiederlo a questo account');
     const friend = await env.DB.prepare('SELECT id, username FROM users WHERE id = ? AND disabled = 0').bind(to).first();
     if (!friend) fail(404, 'Amico non trovato');
     const servers = await sharedServersOf(env, to);
-    if (!servers.length) fail(409, friend.username + ' non ha un server condiviso con gli amici');
+    if (!servers.length) fail(409, friend.username + ' non ha un server condiviso');
     const meta = await titlesFor(env, [k], { [k]: { title: b.title, year: b.year } });
     const title = (meta[k] && meta[k].title) || cleanText(b.title, 200) || 'un titolo';
     const has = serverWith(servers, k);
@@ -2077,7 +2243,7 @@ async function releasePublicRoutes(request, env, url, path, method) {
   const name = row.name || 'PC';
   if (method === 'GET') {
     return page('Cedi il server', '<h1>Cedi il server «' + esc(name) + '»?</h1>' +
-      '<p>Il server esce dal tuo account: tu e i tuoi amici non lo vedrete più. I video restano sul PC, e chi è davanti a quel PC ' +
+      '<p>Il server esce dal tuo account: né tu né gli altri utenti lo vedrete più. I video restano sul PC, e chi è davanti a quel PC ' +
       'può adottarlo di nuovo con il suo account.</p>' +
       '<form method="post" action="/cedi-server"><input type="hidden" name="t" value="' + esc(t) + '">' +
       '<button class="btn" type="submit">Sì, cedi il server</button></form>');
@@ -3638,7 +3804,7 @@ async function googleRoutes(request, env, url, path, method) {
   if (path === '/privacy' && method === 'GET') {
     return page('Privacy', '<h1>BunkerPlex · Privacy</h1>' +
       '<p>BunkerPlex è un media server personale. Questo servizio tiene solo ciò che serve agli account: ' +
-      'nome utente, un\'impronta della password (mai la password), impostazioni, visti e lista, amici e indirizzi dei propri server.</p>' +
+      'nome utente, un\'impronta della password (mai la password), impostazioni, visti e lista, foto e descrizione del profilo, indirizzi dei propri server.</p>' +
       '<p>Con «Entra con Google» riceve da Google soltanto l\'identificativo dell\'account e l\'indirizzo email, ' +
       'usati unicamente per riconoscerti all\'accesso. Niente viene venduto, condiviso con terzi o usato per pubblicità.</p>' +
       '<p>Per scollegare Google: BunkerPlex → Impostazioni → Account → Scollega Google, oppure da ' +
@@ -4485,7 +4651,7 @@ function paint(active){
    :'<p class="err">Questo browser non riceve notifiche push.</p>'+open);return}
  if(active){show('<p class="ok">● Notifiche attive su questo dispositivo.</p><button class="btn" id="t">Manda una prova</button><button class="btn alt" id="x">Spegni</button>'+open);
   document.getElementById('t').onclick=test;document.getElementById('x').onclick=off;return}
- show('<p>Ricevi un avviso quando arrivano film ed episodi nuovi, da te o dagli amici, e per amicizie e aggiornamenti.</p><button class="btn" id="a">Attiva le notifiche</button>'+open);
+ show('<p>Ricevi un avviso quando arrivano film ed episodi nuovi, da te o dagli altri utenti, per i mi piace e gli aggiornamenti.</p><button class="btn" id="a">Attiva le notifiche</button>'+open);
  document.getElementById('a').onclick=on}
 function when(t){return new Date(t*1000).toLocaleString('it-IT',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}
 api('/list').then(function(j){if(j.notices.some(function(n){return !n.read}))api('/read','POST',{all:true});ls.innerHTML=j.notices.length?j.notices.map(function(n){return '<div class="n'+(n.read?'':' new')+'"><b>'+esc(n.title)+'</b>'+esc(n.body)+'<br><small>'+when(n.t)+'</small></div>'}).join(''):'<p>Ancora nessun avviso.</p>';
@@ -4709,6 +4875,8 @@ async function route(request, env) {
   if (method === 'GET' || method === 'HEAD') {
     const asset = await pwaAsset(request, env, path);
     if (asset) return asset;
+    const av = await avatarRoute(env, path);
+    if (av) return av;
   }
 
   if (path === '/' && method === 'GET') {
@@ -4980,6 +5148,8 @@ async function route(request, env) {
   if (wl) return wl;
   const so = await socialRoutes(request, env, url, path, method, user);
   if (so) return so;
+  const mp = await meProfileRoutes(request, env, path, method, user);
+  if (mp) return mp;
 
   // ---- Impostazioni: {chiave: {v, t}}; vince il valore con t piu' recente
   if (path === '/settings' && method === 'GET') {
@@ -5039,7 +5209,8 @@ async function route(request, env) {
     }
     const out = rows.results.map((r) => ({ id: r.id, username: r.username, t: r.created, status: 'ok', servers: byUser.get(r.id) || [] }));
     const watching = await watchingNow(env, user.id);
-    for (const f of out) f.now = watching.get(f.id) || [];
+    const prof = await publicProfiles(env, new URL(request.url).origin, null);
+    for (const f of out) { f.now = watching.get(f.id) || []; f.avatar = (prof.get(f.id) || {}).avatar || ''; }
     // I propri server accesi: da ogni PC dell'account si arriva agli altri (anche
     // quelli che non condividono). lan = indirizzo nella rete di casa.
     const mine = await env.DB.prepare("SELECT sid, name, url, lan, pin, t FROM servers WHERE user_id = ? AND url <> ''").bind(user.id).all();
@@ -5059,7 +5230,7 @@ async function route(request, env) {
   // Le richieste d'amicizia non esistono più: le app di prima ricevono un messaggio chiaro
   if ((path === '/friends' && method === 'POST') || /^\/friends\/\d+(\/accept)?$/.test(path)) {
     if (method === 'DELETE') return json({ ok: true });
-    fail(410, 'Non serve più l\'amicizia: su BunkerPlex sono già tutti tuoi amici');
+    fail(410, 'Non serve più: su BunkerPlex vedi già tutti gli utenti');
   }
   // Tailscale dentro BunkerPlex: una chiave monouso (10 minuti) per far entrare il
   // dispositivo che la chiede (un PC, o l'app su telefono/TV fuori casa) nella rete
