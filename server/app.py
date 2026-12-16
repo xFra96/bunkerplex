@@ -571,6 +571,9 @@ def init_db():
     CREATE TABLE IF NOT EXISTS release_alerts(k TEXT PRIMARY KEY, t REAL);
     CREATE TABLE IF NOT EXISTS notice_out(
         id INTEGER PRIMARY KEY, user_id INT, body TEXT, t REAL);
+    -- Titoli nuovi in attesa di avviso: si raccolgono finche' i file smettono di arrivare
+    -- (una stagione copiata un po' alla volta = un avviso solo, vedi flush_new_titles)
+    CREATE TABLE IF NOT EXISTS notice_wait(item_id INTEGER PRIMARY KEY, user_id INT, t REAL);
     -- Titoli gia' passati dal catalogo, anche se poi tolti (m:<tmdb>, e:<serie>:<s>:<e>,
     -- f:<nome file>): un titolo riletto (disco sostituito, nuova scansione) non e' una novita'
     CREATE TABLE IF NOT EXISTS seen_titles(k TEXT PRIMARY KEY, t REAL);
@@ -5875,6 +5878,8 @@ async def duplicates_trash(request: Request):
 
 NOTICE_MAX_AGE = 2 * DAY
 NOTICE_SCAN_MAX = 5              # avvisi al massimo per ogni lettura delle raccolte
+NOTICE_QUIET = 20 * 60           # titoli nuovi: si avvisa dopo 20 minuti senza altri arrivi...
+NOTICE_WAIT_MAX = 4 * 3600       # ...o al massimo 4 ore dopo il primo (copie lunghe tutta la notte)
 notices_cloud = {}               # account -> {"at": quando, "notices": ultimi avvisi}
 
 
@@ -5896,6 +5901,19 @@ def _names(names, n=3):
     return out + (f" e altri {len(names) - n}" if len(names) > n else "")
 
 
+def _runs(nums):
+    """1,2,3,5,7,8 -> «1–3, 5, 7–8»: gli episodi che mancano non finiscono in mezzo a un intervallo."""
+    nums = sorted(set(nums))
+    out, i = [], 0
+    while i < len(nums):
+        j = i
+        while j + 1 < len(nums) and nums[j + 1] == nums[j] + 1:
+            j += 1
+        out.append(str(nums[i]) if i == j else f"{nums[i]}–{nums[j]}")
+        i = j + 1
+    return ", ".join(out)
+
+
 def _episodes_text(rows):
     seasons = sorted({r["season"] or 0 for r in rows})
     if len(rows) == 1:
@@ -5903,8 +5921,7 @@ def _episodes_text(rows):
         t = f"Stagione {r['season'] or 0}, episodio {r['episode'] or 0}"
         return t + (f" · {r['title']}" if r["title"] else "")
     if len(seasons) == 1:
-        eps = sorted(r["episode"] or 0 for r in rows)
-        return f"Stagione {seasons[0]}, episodi {eps[0]}–{eps[-1]}"
+        return f"Stagione {seasons[0]}, episodi {_runs(r['episode'] or 0 for r in rows)}"
     return f"Stagioni {seasons[0]}–{seasons[-1]}"
 
 
@@ -6011,13 +6028,52 @@ def announce_new(ids, lib_before, gone_names):
         con.close()
     with config_lock:
         owners = {lib["id"]: lib.get("owner") for lib in config.get("libraries") or []}
-    per_owner = {}
+    wait, t = [], time.time()
     for r in rows:
         if not lib_before.get(r["library_id"]) or os.path.basename(r["path"]).lower() in gone_names:
             continue
         uid = owners.get(r["library_id"])
         if uid is not None:
-            per_owner.setdefault(uid, []).append(r)
+            wait.append((r["id"], uid, t))
+    if not wait:
+        return
+    # Non si avvisa subito: i file di una stagione arrivano uno o due alla volta (download,
+    # copia) e ogni lettura ne trova pochi. Si aspetta che smettano (flush_new_titles)
+    con = db(raw=True)
+    try:
+        con.executemany("INSERT OR IGNORE INTO notice_wait(item_id, user_id, t) VALUES(?,?,?)", wait)
+        con.commit()
+    finally:
+        con.close()
+
+
+def flush_new_titles(force=False):
+    """Gli avvisi dei titoli nuovi raccolti in notice_wait: partono quando da NOTICE_QUIET
+    non arriva altro (o NOTICE_WAIT_MAX dopo il primo), un avviso per i film e uno per
+    serie con tutti gli episodi arrivati intanto. I file tolti nel frattempo non contano."""
+    con = db(raw=True)
+    try:
+        span = con.execute("SELECT MIN(t) a, MAX(t) b FROM notice_wait").fetchone()
+        if not span or span["a"] is None:
+            return
+        now = time.time()
+        if not force and now - span["b"] < NOTICE_QUIET and now - span["a"] < NOTICE_WAIT_MAX:
+            return
+        waiting = con.execute("SELECT item_id, user_id FROM notice_wait").fetchall()
+        con.execute("DELETE FROM notice_wait WHERE item_id IN (SELECT item_id FROM notice_wait WHERE t <= ?)", (span["b"],))
+        con.commit()
+        uid_of = {w["item_id"]: w["user_id"] for w in waiting}
+        rows = []
+        for part in chunks(list(uid_of), 400):
+            rows += con.execute(
+                "SELECT i.id, i.kind, i.path, i.title, i.year, i.season, i.episode, i.library_id, i.tmdb_id, "
+                "i.show_id, s.title AS show FROM items i LEFT JOIN shows s ON s.id = i.show_id "
+                f"WHERE i.id IN ({','.join('?' * len(part))})", part).fetchall()
+    finally:
+        con.close()
+    per_owner = {}
+    for r in sorted(rows, key=lambda r: (r["season"] or 0, r["episode"] or 0)):
+        per_owner.setdefault(uid_of[r["id"]], []).append(r)
     where = pc_name()
     for uid, items in per_owner.items():
         friends = bool(friends_shared(uid) and share_on())
@@ -6212,6 +6268,10 @@ def sync_loop():
             notice_update_available()
         except Exception as ex:
             print("Avviso dell'aggiornamento non preparato:", repr(ex), flush=True)
+        try:
+            flush_new_titles()
+        except Exception as ex:
+            print("Avvisi dei titoli nuovi non preparati:", repr(ex), flush=True)
         try:
             con = db(raw=True)
             try:

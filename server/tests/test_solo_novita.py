@@ -22,7 +22,7 @@ class SoloNovita(unittest.TestCase):
         self.root.mkdir()
         self.libs = [{"id": 1, "name": "Video", "folders": [str(self.root)], "owner": 7}]
         con = app.db(raw=True)
-        for t in ("items", "shows", "seen_titles"):
+        for t in ("items", "shows", "seen_titles", "notice_wait"):
             con.execute(f"DELETE FROM {t}")
         con.commit()
         con.close()
@@ -36,7 +36,7 @@ class SoloNovita(unittest.TestCase):
         os.utime(p, (t, t))
         return p
 
-    def scan(self):
+    def scan(self, flush=True):
         with mock.patch.object(app, "get_libraries", return_value=self.libs), \
                 mock.patch.dict(app.config, {"libraries": self.libs}), \
                 mock.patch.object(app, "probe", return_value={"duration": 1, "vcodec": "", "acodec": "", "pix": "",
@@ -45,6 +45,8 @@ class SoloNovita(unittest.TestCase):
                 mock.patch.object(app, "friends_shared", return_value=False), \
                 mock.patch.object(app, "queue_notice", side_effect=lambda uid, b: self.sent.append(b)):
             app.scan()
+            if flush:
+                app.flush_new_titles(force=True)
 
     def text(self):
         return " ".join(b["title"] + " " + b["body"] for b in self.sent)
@@ -91,6 +93,38 @@ class SoloNovita(unittest.TestCase):
         eps = [v for k, v in links.items() if "episodio" in k]
         self.assertEqual(len(eps), 1)
         self.assertRegex(eps[0], rf"^@[0-9a-f]{{8}}/#/show/{show}\?season=1$")
+
+    def test_episodi_a_rate_un_avviso_solo(self):
+        # Una stagione copiata un po' alla volta: ogni lettura ne trova uno o due,
+        # ma l'avviso parte uno solo, quando smettono di arrivare
+        self.video("Film Vecchio (2001).mkv")
+        self.scan()
+        self.sent.clear()
+        for e in (1, 2, 3, 5):
+            self.video(f"Lost/Season 1/Lost S01E0{e}.mkv")
+            self.scan(flush=False)
+            with mock.patch.object(app, "queue_notice", side_effect=lambda uid, b: self.sent.append(b)):
+                app.flush_new_titles()          # arrivano ancora file: si aspetta
+        self.assertEqual(self.sent, [])
+        self.scan()                             # niente di nuovo, ma intanto e' passato il tempo
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.sent[0]["title"], "Lost: 4 nuovi episodi")
+        self.assertIn("episodi 1–3, 5", self.sent[0]["body"])
+        self.sent.clear()
+        self.scan()
+        self.assertEqual(self.sent, [])
+
+    def test_attesa_massima(self):
+        con = app.db(raw=True)
+        old = time.time() - app.NOTICE_WAIT_MAX - 1
+        con.execute("INSERT INTO notice_wait(item_id, user_id, t) VALUES(999999, 7, ?)", (old,))
+        con.execute("INSERT INTO notice_wait(item_id, user_id, t) VALUES(999998, 7, ?)", (time.time(),))
+        con.commit()
+        con.close()
+        app.flush_new_titles()                  # file spariti: nessun avviso, ma la coda si svuota
+        con = app.db(raw=True)
+        self.assertEqual(con.execute("SELECT COUNT(*) FROM notice_wait").fetchone()[0], 0)
+        con.close()
 
     def test_scheda_gia_vista_con_altro_nome(self):
         con = app.db(raw=True)
