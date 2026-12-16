@@ -5599,6 +5599,18 @@ async def accounts_active(cloud_id: int, request: Request):
     return res
 
 
+@app.get("/api/admin/stats")
+async def admin_stats(days: int = 30):
+    """Plancia → Statistiche: i numeri di ogni account e di tutta BunkerPlex."""
+    return await cloud("GET", f"/admin/stats?days={int(days)}", token=admin_token())
+
+
+@app.get("/api/admin/stats/{cloud_id}")
+async def admin_stats_user(cloud_id: int, days: int = 30):
+    """Le statistiche di un account, per l'amministratore."""
+    return await cloud("GET", f"/stats?days={int(days)}&user={int(cloud_id)}", token=admin_token())
+
+
 @app.get("/api/admin/sessions")
 async def admin_sessions(user: int = 0):
     return await cloud("GET", "/admin/sessions" + (f"?user={user}" if user else ""), token=admin_token())

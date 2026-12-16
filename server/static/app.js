@@ -8404,7 +8404,7 @@ function googlePanel(u) {
 // ---------------------------------------------------------------- Amministrazione
 // Due ruoli per tutta BunkerPlex: base (guarda e gestisce le sue cose) e
 // amministratore (gestisce tutto). Amministrazione ha cinque schede.
-var ADMIN_TABS = [['home', 'Riepilogo'], ['users', 'Utenti'], ['access', 'Accessi'], ['net', 'Server e rete'], ['server', 'Questo server']];
+var ADMIN_TABS = [['home', 'Riepilogo'], ['users', 'Utenti'], ['stats', 'Statistiche'], ['access', 'Accessi'], ['net', 'Server e rete'], ['server', 'Questo server']];
 
 function when(sec) {
   return sec ? new Date(sec * 1000).toLocaleDateString('it-IT', { day: 'numeric', month: 'short', year: 'numeric' }) : '—';
@@ -8456,8 +8456,10 @@ async function adminArea() {
     var calls = [api('/admin/overview')];
     if (tab === 'users') calls.push(api('/accounts'));
     if (tab === 'access') calls.push(api('/admin/sessions').catch(function (e) { return { error: e.message }; }));
+    if (tab === 'stats') calls.push(admCall('GET', '/admin/stats?days=' + ADMST.days, '/admin/stats?days=' + ADMST.days));
     var res = await Promise.all(calls);
     data = res[0];
+    if (tab === 'stats') cache.admStats = res[1];
     if (tab === 'users') list = res[1];
     if (tab === 'access') sess = res[1];
   } catch (e) {
@@ -8471,6 +8473,7 @@ async function adminArea() {
   var cloudNote = data.cloud_error ? '<div class="panel"><p>' + dot(false) + ' ' + esc(data.cloud_error) + '</p></div>' : '';
   var body = '';
 
+  if (tab === 'stats') body = adminStatsHtml(cache.admStats);
   if (tab === 'home') {
     var n = c ? c.counts : null;
     // Cosa chiede attenzione: righe gialle che portano dove si sistema
@@ -8790,7 +8793,8 @@ async function adminUserPage(id) {
       '</div>';
   }
 
-  var body = '<div class="actions"><a class="btn f" href="#/settings/admin" data-key="ub-back">‹ Tutti gli utenti</a></div>' +
+  var body = '<div class="actions"><a class="btn f" href="#/settings/admin" data-key="ub-back">‹ Tutti gli utenti</a>' +
+    '<a class="btn primary f" href="#/stats/' + id + '" data-key="ub-stats">Statistiche</a></div>' +
     head + kpis + actions + info +
     (nowW ? asection('Sta guardando adesso', '', nowW) : '') +
     log +
@@ -13296,15 +13300,19 @@ function statSeries(st) {
   }, 'Tempo guardato nel periodo', 'wide');
 }
 
-async function statsPage() {
-  if (!CENTRAL || !C.token) {
+async function statsPage(uid) {
+  var other = uid && (!C.user || +uid !== C.user.id);
+  if (other && !adminHere()) { location.replace('#/stats'); return ''; }
+  if (other) cache.adminTab = 'stats';     // «‹ Plancia» torna sulle statistiche
+  if (!other && (!CENTRAL || !C.token)) {
     return '<div class="page"><div class="panel"><h1>Statistiche</h1><p>Le statistiche stanno nel tuo account BunkerPlex: aprile dall\'app o da ' +
       'bunkerplex-account.bunkerplex.workers.dev dopo essere entrato.</p></div></div>';
   }
   var q = cache.stats;
   var res;
   try {
-    res = [await cloud('GET', '/stats?days=' + q.days)];
+    res = [other ? await admCall('GET', '/stats?days=' + q.days + '&user=' + uid, '/admin/stats/' + uid + '?days=' + q.days)
+      : await cloud('GET', '/stats?days=' + q.days)];
   } catch (e) {
     return '<div class="page"><div class="panel"><h1>Statistiche</h1><p>' + esc(e.message) + '</p></div></div>';
   }
@@ -13315,7 +13323,9 @@ async function statsPage() {
     return '<button class="chip f' + (on ? ' on' : '') + '"' + (on ? ' aria-pressed="true"' : '') + ' data-act="stperiod" data-arg="' + p[0] +
       '" data-key="st-p' + p[0] + '">' + p[1] + '</button>';
   }).join('');
-  var head = '<div class="toolbar"><h1>' + (me ? 'Statistiche' : 'Statistiche di ' + esc(st.user.username)) + '</h1>' +
+  var head = (me ? '' : '<div class="actions stback"><a class="btn f" href="#/settings/admin" data-key="st-back">‹ Plancia · Statistiche</a>' +
+      '<a class="btn f" href="#/settings/admin/u/' + st.user.id + '" data-key="st-card">Scheda di ' + esc(st.user.username) + '</a></div>') +
+    '<div class="toolbar"><h1>' + (me ? 'Statistiche' : 'Statistiche di ' + esc(st.user.username)) + '</h1>' +
     '<div class="stperiods">' + periods + '</div></div>';
   var tiles = [[statDur(st.total, true), 'guardati'], [st.movies, st.movies === 1 ? 'film finito' : 'film finiti'],
     [st.episodes, st.episodes === 1 ? 'episodio finito' : 'episodi finiti'],
@@ -13358,7 +13368,70 @@ async function statsPage() {
   return '<div class="page wstats">' + head + tileHtml + body + foot + '</div>';
 }
 
+// ---- Plancia → Statistiche (16/12/2026): cosa fanno gli utenti, per l'amministratore.
+// Filtri: periodo, ordine, nome, solo chi ha guardato. Tocchi una persona e vedi le sue
+// statistiche complete (#/stats/<id>), come le vede lei.
+var ADMST = { days: 30, sort: 'secs', q: '', active: false };
+var ADMST_SORTS = [['secs', 'Tempo'], ['movies', 'Film'], ['episodes', 'Episodi'], ['last', 'Ultima visione'], ['name', 'Nome']];
+
+function adminStatsHtml(d) {
+  if (!d) return '<div class="panel"><p>Statistiche non disponibili.</p></div>';
+  var t = d.totals || {};
+  var chips = function (list, cur, act) {
+    return list.map(function (p) {
+      var on = String(p[0]) === String(cur);
+      return '<button class="chip f' + (on ? ' on' : '') + '"' + (on ? ' aria-pressed="true"' : '') + ' data-act="' + act + '" data-arg="' + p[0] +
+        '" data-key="' + act + '-' + p[0] + '">' + p[1] + '</button>';
+    }).join('');
+  };
+  var filters = '<div class="panel admstf">' +
+    '<div class="admstrow"><span class="admstl">Periodo</span><div class="stperiods">' + chips(STATS_PERIODS, d.days, 'admstdays') + '</div></div>' +
+    '<div class="admstrow"><span class="admstl">Ordina per</span><div class="stperiods">' + chips(ADMST_SORTS, ADMST.sort, 'admstsort') + '</div></div>' +
+    '<div class="admstrow"><span class="admstl">Cerca</span><div class="joined"><input class="field f" id="admstq" data-key="admstq" data-enter="admstfind" ' +
+      'placeholder="Nome dell\'utente" value="' + esc(ADMST.q) + '"><button class="btn f" data-act="admstfind" data-arg="1" data-key="admstfind">Filtra</button></div>' +
+      '<button class="chip f' + (ADMST.active ? ' on' : '') + '" data-act="admstactive" data-key="admstactive">Solo chi ha guardato</button></div></div>';
+  var tiles = '<div class="sttiles">' + [[statDur(t.secs || 0, true), 'guardati da tutti'], [(t.active || 0) + ' su ' + (t.users || 0), 'utenti che hanno guardato'],
+    [t.movies || 0, 'film finiti'], [t.episodes || 0, 'episodi finiti'], [t.online || 0, 'online adesso']].map(function (x) {
+    return '<div class="sttile"><b>' + esc(String(x[0])) + '</b><span>' + x[1] + '</span></div>';
+  }).join('') + '</div>';
+  var q = ADMST.q.trim().toLowerCase();
+  var list = (d.users || []).filter(function (u) {
+    return (!q || u.username.toLowerCase().indexOf(q) >= 0) && (!ADMST.active || u.secs > 0);
+  });
+  list.sort(function (a, b) {
+    var k = ADMST.sort;
+    if (k === 'name') return a.username.localeCompare(b.username);
+    if (k === 'last') return String(b.last || '').localeCompare(String(a.last || '')) || b.secs - a.secs;
+    return (b[k] || 0) - (a[k] || 0) || b.secs - a.secs || a.username.localeCompare(b.username);
+  });
+  var max = Math.max.apply(null, list.map(function (u) { return u.secs; }).concat([1]));
+  var rows = list.map(function (u) {
+    var bits = [u.movies + ' film', u.episodes + ' episodi', u.days + (u.days === 1 ? ' giorno' : ' giorni')];
+    return '<a class="admstu f' + (u.disabled ? ' off' : '') + '" href="#/stats/' + u.id + '" data-key="admstu-' + u.id + '">' +
+      '<span class="admstwho">' + face(u.username, 'mid') + '<span><b>' + esc(u.username) + '</b>' +
+        (u.online ? '<small class="admston"><i class="odot"></i>online adesso</small>'
+          : '<small>' + (u.seen ? 'nell\'app ' + ago(u.seen) : 'mai entrato') + '</small>') + '</span></span>' +
+      '<span class="admstnum"><b>' + (u.secs ? statDur(u.secs) : '—') + '</b><span class="sttrack"><i style="width:' + (u.secs ? Math.max(2, Math.round(u.secs / max * 100)) : 0) + '%"></i></span>' +
+        '<small>' + bits.join(' · ') + '</small></span>' +
+      '<span class="admstlast"><small>Ultima visione</small><b>' + (u.last ? socialWhen(u.last) : '—') + '</b>' +
+        (u.top ? '<small>Più visto: ' + esc(u.top) + '</small>' : '') + '</span>' + CHEVRON + '</a>';
+  }).join('');
+  var hours = (d.hours || []).map(function (s, h) { return { secs: s, label: 'Dalle ' + h + ' alle ' + (h + 1) }; });
+  var empty = !t.secs;
+  return filters + tiles +
+    '<div class="panel stwide"><h2>Utenti <small>' + list.length + (list.length === 1 ? ' persona' : ' persone') + ' · tocca per le statistiche complete</small></h2>' +
+      (rows ? '<div class="admstlist">' + rows + '</div>' : '<p class="kvnote">Nessuno con questi filtri.</p>') + '</div>' +
+    (empty ? '' : '<div class="panel stwide"><h2>Andamento</h2>' + statSeries({ days: d.days, series: d.series || [] }) + '</div>' +
+      '<div class="stgrid"><div class="panel"><h2>I più visti da tutti</h2>' + statList(d.titles || [], function (x) {
+        return ' · ' + x.viewers + (x.viewers === 1 ? ' persona' : ' persone');
+      }) + '</div><div class="panel"><h2>Quando si guarda</h2>' + statBars(hours, function (h) { return h % 6 ? '' : h + ':00'; }, 'Ore del giorno', 'hours') + '</div></div>');
+}
+
 var statsActions = {
+  admstdays: function (arg) { ADMST.days = +arg; cache.stats.days = +arg; render(); },
+  admstsort: function (arg) { ADMST.sort = arg; render(); },
+  admstactive: function () { ADMST.active = !ADMST.active; render(); },
+  admstfind: function () { var el = document.getElementById('admstq'); ADMST.q = el ? el.value : ''; render(); },
   stperiod: function (arg) { cache.stats.days = +arg; render(); },
   stclear: function () {
     confirmBox('Cancellare tutte le tue statistiche di visione? Visti e punti di ripresa restano.', 'Sì, cancella', function () {
@@ -13422,37 +13495,11 @@ function socialEvent(e, i, solo) {
   var like = who.me ? (e.likes ? '<span class="solikes">♥ ' + likeTxt + '</span>' : '')
     : '<button class="solike f' + (e.liked ? ' on' : '') + '" aria-pressed="' + (e.liked ? 'true' : 'false') + '" data-act="soclike" data-arg="' + esc(e.id) + '" data-key="sol-' + esc(e.id) + '">' +
       (e.liked ? '♥' : '♡') + ' ' + (e.likes ? likeTxt : 'Mi piace') + '</button>';
-  var n = e.ncomments || 0, open = !!SOCIAL.open[e.id];
-  var talk = '<button class="solike f' + (open ? ' on' : '') + '" aria-expanded="' + open + '" data-act="soctalk" data-arg="' + esc(e.id) + '" data-key="soc-' + esc(e.id) + '">' +
-    (n ? n + (n === 1 ? ' commento' : ' commenti') : 'Commenta') + '</button>';
   return '<div class="soev" data-ev="' + esc(e.id) + '">' + socialArt(e, 'soe' + i) + '<div class="sotxt">' +
     (solo ? '' : '<a class="sowho f" href="#/utente/' + who.id + '" data-key="sow-' + i + '">' + face(who.username, '', who.avatar) + '<b>' + esc(who.username) + (who.me ? ' (tu)' : '') + '</b></a>') +
     '<p>' + what + '<b>' + esc(e.title || '') + '</b>' + (e.year ? ' <small>(' + e.year + ')</small>' : '') + '</p>' +
     '<small>' + [socialEps(e), socialWhen(e.day, e.hour)].filter(Boolean).join(' · ') + '</small>' +
-    '<div class="soacts">' + like + talk + '</div>' + socialComments(e, open) + '</div></div>';
-}
-
-// I commenti di una visione: gli ultimi due sempre, tutti (e la casella) se aperta
-function socialComments(e, open) {
-  var list = e.comments || [];
-  var shown = open ? list : list.slice(-2);
-  var me = C.user || {};
-  var html = shown.map(function (c) {
-    var mine = c.user.me || (e.user && e.user.me);
-    return '<div class="socom">' + face(c.user.username, '', c.user.avatar) + '<p><a class="f" href="#/utente/' + c.user.id + '" data-key="socu-' + c.id + '"><b>' +
-      esc(c.user.username) + '</b></a> ' + esc(c.text) + ' <small>' + ago(c.t) + '</small></p>' +
-      (mine ? '<button class="socdel f" data-act="socdel" data-arg="' + c.id + '" data-key="socd-' + c.id + '" aria-label="Cancella il commento">×</button>' : '') + '</div>';
-  }).join('');
-  if (!open && list.length > shown.length) {
-    html = '<button class="somore f" data-act="soctalk" data-arg="' + esc(e.id) + '" data-key="socm-' + esc(e.id) + '">Tutti i ' + list.length + ' commenti</button>' + html;
-  }
-  if (open) {
-    var id = 'soci-' + e.id.replace(/[^a-z0-9]/gi, '-');
-    html += '<div class="joined socin">' + face(me.username || '', '', myAvatar()) +
-      '<input class="field f" id="' + id + '" data-key="' + id + '" maxlength="300" enterkeyhint="send" data-enter="socsend" placeholder="Scrivi un commento…" value="' + esc(fieldValue(id)) + '">' +
-      '<button class="btn primary f" data-act="socsend" data-arg="' + esc(e.id) + '" data-key="socs-' + esc(e.id) + '">Invia</button></div>';
-  }
-  return html ? '<div class="socoms">' + html + '</div>' : '';
+    '<div class="soacts">' + like + '</div></div></div>';
 }
 
 // Il colore del grado (Spettatore, Appassionato, Cinefilo, Veterano, Maestro, Leggenda)
@@ -13629,32 +13676,6 @@ var socialActions = {
     SOCIAL.tab = arg === 'feed' ? 'feed' : 'people';
     if (location.hash === '#/utenti') render(); else location.hash = '#/utenti';
   },
-  soctalk: function (arg) {
-    // una visione aperta alla volta (Invio nella casella manda il commento di quella)
-    var was = !!SOCIAL.open[arg];
-    SOCIAL.open = {};
-    SOCIAL.open[arg] = !was;
-    render().then(function () {
-      var el = SOCIAL.open[arg] && document.getElementById('soci-' + arg.replace(/[^a-z0-9]/gi, '-'));
-      if (el && !kb) el.focus();
-    });
-  },
-  socsend: function (arg) {
-    var id = 'soci-' + arg.replace(/[^a-z0-9]/gi, '-');
-    var el = document.getElementById(id);
-    var text = el ? el.value.trim() : '';
-    if (!text || actions.socsend.busy) return;
-    actions.socsend.busy = true;
-    cloud('POST', '/social/comments', { ev: arg, text: text }).then(function () {
-      actions.socsend.busy = false;
-      if (el) el.value = '';
-      lastHtml = '';
-      render();
-    }, function (e) { actions.socsend.busy = false; toast(e.message); });
-  },
-  socdel: function (arg) {
-    cloud('DELETE', '/social/comments/' + arg).then(function () { lastHtml = ''; render(); }, function (e) { toast(e.message); });
-  },
   // Il tuo profilo: foto (ritagliata tonda, 256x256) e due righe su di te
   profedit: function () { meProfileSheet(); },
   profphoto: async function () {
@@ -13699,6 +13720,7 @@ var socialActions = {
 
 var routes = [
   [/^#\/stats$/, statsPage],
+  [/^#\/stats\/(\d+)$/, statsPage],
   [/^#\/utenti$/, socialPage],
   [/^#\/amici$/, function () { location.replace('#/utenti'); return ''; }],
   [/^#\/utente\/(\d+)(?:\?ev=([^&]*))?$/, profilePage],

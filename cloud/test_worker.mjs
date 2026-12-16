@@ -1807,6 +1807,31 @@ test('utenti online: chi ha l\'app aperta da poco, senza chi nasconde cosa guard
   assert.deepEqual((await t.call('GET', '/social/online', undefined, anna)).body.online, []);
 });
 
+test('plancia: statistiche di tutti gli utenti, solo per l\'amministratore', async () => {
+  const t = await twoFriends();
+  const raw = t.env.DB.raw;
+  const anna = await t.login('anna', 'app');
+  const bob = await t.login('bob', 'app');
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Rome' }).format(new Date());
+  assert.equal((await t.call('GET', '/admin/stats', undefined, anna)).status, 403);
+  await t.call('GET', '/stats', undefined, bob);
+  const log = raw.prepare('INSERT INTO watch_log(user_id, day, hour, k, kind, title, show, season, episode, secs, done) VALUES(?,?,?,?,?,?,?,?,?,?,?)');
+  log.run(t.bob, today, 21, 'm1', 'movie', 'Dune', '', null, null, 6000, 1);
+  log.run(t.bob, today, 22, 'e5:1:1', 'episode', 'Ep', 'Lost', 1, 1, 2400, 1);
+  log.run(t.anna, today, 20, 'm1', 'movie', 'Dune', '', null, null, 3000, 0);
+  // bob non vede le statistiche di anna; l'amministratore si'
+  assert.equal((await t.call('GET', '/stats?user=' + t.anna, undefined, bob)).status, 403);
+  raw.prepare('UPDATE users SET admin = 1 WHERE id = ?').run(t.anna);
+  const s = (await t.call('GET', '/admin/stats?days=7', undefined, anna)).body;
+  assert.deepEqual([s.days, s.totals.secs, s.totals.movies, s.totals.episodes, s.totals.active], [7, 11400, 1, 1, 2]);
+  const b = s.users.find((u) => u.username === 'bob');
+  assert.deepEqual([b.secs, b.movies, b.episodes, b.days, b.last, b.top], [8400, 1, 1, 1, today, 'Dune']);
+  assert.deepEqual(s.titles[0], { title: 'Dune', kind: 'movie', secs: 9000, viewers: 2 });
+  assert.equal(s.hours[21], 6000);
+  const st = (await t.call('GET', '/stats?days=30&user=' + t.bob, undefined, anna)).body;
+  assert.deepEqual([st.user.username, st.user.me, st.total, st.movies], ['bob', false, 8400, 1]);
+});
+
 test('profilo: foto e descrizione, commenti alle visioni, visti in comune', async () => {
   const t = await twoFriends();
   const raw = t.env.DB.raw;

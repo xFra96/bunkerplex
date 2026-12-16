@@ -524,6 +524,76 @@ async function statsFor(env, uid, days) {
   };
 }
 
+// Plancia → Statistiche: i numeri di ogni account e di tutta BunkerPlex nel periodo
+async function adminStats(env, days) {
+  await ensureStats(env);
+  const t = now();
+  const since = statsSince(days, t);
+  const users = (await env.DB.prepare('SELECT id, username, admin, disabled, created FROM users ORDER BY username COLLATE NOCASE LIMIT 1000').all()).results;
+  const agg = new Map((await env.DB.prepare(
+    "SELECT user_id, SUM(secs) AS secs, COUNT(DISTINCT CASE WHEN done = 1 AND kind != 'episode' THEN k END) AS movies, " +
+    "COUNT(DISTINCT CASE WHEN done = 1 AND kind = 'episode' THEN k END) AS episodes, " +
+    'COUNT(DISTINCT CASE WHEN secs >= 60 THEN day END) AS days, MAX(day) AS last FROM watch_log WHERE day >= ? GROUP BY user_id'
+  ).bind(since).all()).results.map((r) => [r.user_id, r]));
+  // Titoli: per account (il piu' visto) e di tutti (quante ore, quante persone)
+  const names = (await env.DB.prepare(
+    "SELECT user_id, CASE WHEN kind = 'episode' THEN COALESCE(NULLIF(show, ''), title) ELSE title END AS name, kind, SUM(secs) AS secs " +
+    'FROM watch_log WHERE day >= ? GROUP BY user_id, name LIMIT 30000').bind(since).all()).results;
+  const fav = new Map(), titles = new Map();
+  for (const r of names) {
+    const f = fav.get(r.user_id);
+    if (!f || r.secs > f.secs) fav.set(r.user_id, r);
+    const g = titles.get(r.name) || { title: r.name, kind: r.kind === 'episode' ? 'show' : 'movie', secs: 0, viewers: 0 };
+    g.secs += r.secs; g.viewers++;
+    titles.set(r.name, g);
+  }
+  const hours = new Array(24).fill(0);
+  for (const r of (await env.DB.prepare('SELECT hour, SUM(secs) AS s FROM watch_log WHERE day >= ? GROUP BY hour').bind(since).all()).results) {
+    if (r.hour >= 0 && r.hour < 24) hours[r.hour] = Math.round(r.s);
+  }
+  // Andamento: un punto al giorno (fino a un mese) o al mese, con quante persone
+  const byDay = (await env.DB.prepare('SELECT day, SUM(secs) AS s, COUNT(DISTINCT user_id) AS n FROM watch_log WHERE day >= ? GROUP BY day')
+    .bind(since).all()).results;
+  const series = [];
+  if (days && days <= 31) {
+    const m = new Map(byDay.map((r) => [r.day, r]));
+    for (let i = days - 1; i >= 0; i--) {
+      const d = romeTime(t - i * 86400).day;
+      series.push({ k: d, secs: Math.round((m.get(d) || {}).s || 0), people: (m.get(d) || {}).n || 0 });
+    }
+  } else {
+    const months = new Map();
+    for (const r of byDay) {
+      const k = r.day.slice(0, 7);
+      const x = months.get(k) || { k, secs: 0, people: 0 };
+      x.secs += r.s; x.people = Math.max(x.people, r.n);
+      months.set(k, x);
+    }
+    for (const x of [...months.values()].sort((a, b) => (a.k < b.k ? -1 : 1))) series.push({ k: x.k, secs: Math.round(x.secs), people: x.people });
+  }
+  // Ultima volta nell'app (accessi) e chi e' online adesso
+  const seenAt = new Map((await env.DB.prepare('SELECT user_id, MAX(last_seen) AS t FROM sessions GROUP BY user_id').all()).results
+    .map((r) => [r.user_id, r.t]));
+  let online = new Set();
+  try {
+    online = new Set((await env.DB.prepare('SELECT user_id FROM presence WHERE t > ?').bind(t - ONLINE_WINDOW).all()).results.map((r) => r.user_id));
+  } catch (e) { /* tabella non ancora creata */ }
+  const list = users.map((u) => {
+    const a = agg.get(u.id) || {};
+    const f = fav.get(u.id);
+    return { id: u.id, username: u.username, admin: !!u.admin, disabled: !!u.disabled, created: u.created,
+      secs: Math.round(a.secs || 0), movies: a.movies || 0, episodes: a.episodes || 0, days: a.days || 0, last: a.last || null,
+      top: f ? f.name : '', seen: seenAt.get(u.id) || null, online: online.has(u.id) };
+  });
+  const sum = (k) => list.reduce((s, x) => s + x[k], 0);
+  return {
+    days, totals: { users: users.filter((u) => !u.disabled).length, active: list.filter((x) => x.secs > 0).length,
+      secs: sum('secs'), movies: sum('movies'), episodes: sum('episodes'), online: online.size },
+    users: list, hours, series,
+    titles: [...titles.values()].sort((a, b) => b.secs - a.secs).slice(0, 12).map((x) => ({ ...x, secs: Math.round(x.secs) }))
+  };
+}
+
 // La classifica: tu e gli amici che mostrano cosa guardano, nel periodo
 async function statsBoard(env, user, days) {
   await ensureStats(env);
@@ -567,13 +637,19 @@ async function statsRoutes(request, env, url, path, method, user) {
     return json({ ok: true });
   }
   if (method !== 'GET') return null;
-  // Statistiche personali: di un altro si vede il profilo (/social/users/:id), non i numeri
-  if (Number(url.searchParams.get('user') || user.id) !== user.id) fail(403, 'Le statistiche sono personali');
-  const st = await statsFor(env, user.id, days);
+  // Statistiche personali: di un altro si vede il profilo (/social/users/:id), non i numeri.
+  // L'amministratore invece vede anche quelle degli altri (Plancia → Statistiche)
+  const want = Number(url.searchParams.get('user') || user.id);
+  let who = user;
+  if (want !== user.id) {
+    if (!user.admin) fail(403, 'Le statistiche sono personali');
+    who = await env.DB.prepare('SELECT id, username FROM users WHERE id = ?').bind(want).first() || fail(404, 'Account non trovato');
+  }
+  const st = await statsFor(env, who.id, days);
   // Quello che l'account ha segnato come visto da sempre (anche prima delle statistiche)
   const seen = await env.DB.prepare("SELECT SUM(k LIKE 'm%') AS m, SUM(k LIKE 'e%') AS e FROM state WHERE user_id = ? AND w = 1")
-    .bind(user.id).first();
-  return json({ user: { id: user.id, username: user.username, me: true }, ...st,
+    .bind(who.id).first();
+  return json({ user: { id: who.id, username: who.username, me: who.id === user.id }, ...st,
     watched: { movies: (seen && seen.m) || 0, episodes: (seen && seen.e) || 0 } });
 }
 
@@ -5539,6 +5615,12 @@ async function route(request, env) {
         try { await inviteMail(env, gmail, user.username, plain, false, url.origin, created.id); mailed = true; } catch (e) { mailed = false; }
       }
       return json({ ok: true, mailed });
+    }
+
+    // Statistiche di tutti (16/12/2026, Francesco): l'amministratore vede cosa fanno gli utenti
+    if (path === '/admin/stats' && method === 'GET') {
+      const d = Number(url.searchParams.get('days') ?? 30);
+      return json(await adminStats(env, STATS_PERIODS.includes(d) ? d : 30));
     }
 
     // Amministrazione: i numeri di tutta BunkerPlex, i server pubblicati e i dispositivi nella rete
