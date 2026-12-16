@@ -4978,7 +4978,10 @@ async function noticeAccountRoutes(request, env, url, path, method, user) {
     const kind = ['update', 'releases'].includes(b.kind) ? b.kind : 'titles';
     const title = cleanText(b.title, 80) || fail(400, 'Manca il titolo');
     const text = cleanText(b.body, 240);
-    const sent = await env.DB.prepare('SELECT COUNT(*) n FROM notices WHERE from_user = ? AND t > ?').bind(user.id, now() - 3600).first('n');
+    // Si contano solo gli avvisi del server a te, non le copie agli amici (prima ogni
+    // avviso valeva 1 + numero di amici e la coda del server usciva col contagocce)
+    const sent = await env.DB.prepare("SELECT COUNT(*) n FROM notices WHERE user_id = ? AND from_user = ? AND t > ? " +
+      "AND kind IN ('titles', 'update', 'releases')").bind(user.id, user.id, now() - 3600).first('n');
     if (sent >= NOTICE_RATE) fail(429, 'Troppi avvisi: riprova più tardi');
     const link = noticeLink(b.link);
     const ids = [await notify(env, user.id, kind, title, text, user.id, link)];
