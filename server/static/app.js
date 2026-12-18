@@ -229,10 +229,6 @@ function applyPrefs(p) {
   }
 }
 
-function pullPrefs() {
-  return api('/me/prefs').then(applyPrefs).catch(function () {});
-}
-
 function sorted(o) {
   return JSON.stringify(Object.keys(o || {}).sort().map(function (k) { return [k, o[k]]; }));
 }
@@ -1250,12 +1246,6 @@ function cLocalCandidates(s) {
   if (lan) out.push(lanUrl('http://' + lan[1] + ':32500'));
   // Il server su questo stesso PC: solo da un computer (su telefono e TV non c'e')
   if (s.role === 'owner' && !APP && !MOBILE_UA) out.push('http://localhost:32500');
-  return out;
-}
-
-function cCandidates(s) {
-  var out = cLocalCandidates(s);
-  if (s.addresses && s.addresses.public) out.push(lanUrl(s.addresses.public));
   return out;
 }
 
@@ -5471,9 +5461,9 @@ function renderCastBar() {
       '<div class="ctxt"><b>' + esc(s.title) + '</b><span>' + (s.subtitle ? esc(s.subtitle) + ' · ' : '') +
         'su ' + esc(s.device_name) + ' · ' + castStateLabel(s) + '</span></div></div>' +
     '<div class="cctl">' +
-      '<button class="pbtn" data-cast="back" aria-label="Indietro di 10 secondi" title="Indietro di 10 secondi">' + castSkip('rew', 10) + '</button>' +
+      '<button class="pbtn" data-cast="back" aria-label="Indietro di 10 secondi" title="Indietro di 10 secondi">' + castSkipIcon('rew', 10) + '</button>' +
       '<button class="pbtn main" data-cast="' + (playing ? 'pause' : 'play') + '" aria-label="' + (playing ? 'Pausa' : 'Riprendi') + '">' + (playing ? IC.pause : IC.play) + '</button>' +
-      '<button class="pbtn" data-cast="fwd" aria-label="Avanti di 30 secondi" title="Avanti di 30 secondi">' + castSkip('fwd', 30) + '</button>' +
+      '<button class="pbtn" data-cast="fwd" aria-label="Avanti di 30 secondi" title="Avanti di 30 secondi">' + castSkipIcon('fwd', 30) + '</button>' +
       '<button class="pbtn" data-cast="stop" aria-label="Interrompi la trasmissione" title="Interrompi">' + IC.stop + '</button>' +
     '</div>' +
     '<div class="cline"><input class="cseek" type="range" min="0" max="' + Math.round(dur) + '" step="1" value="' + Math.round(s.position || 0) + '"' +
@@ -5481,7 +5471,7 @@ function renderCastBar() {
   bar.innerHTML = html;
 }
 
-function castSkip(kind, n) { return '<span class="sk">' + PIC[kind] + '<b>' + n + '</b></span>'; }
+function castSkipIcon(kind, n) { return '<span class="sk">' + PIC[kind] + '<b>' + n + '</b></span>'; }
 
 function castControl(what, to) {
   var s = castSession();
@@ -5615,9 +5605,9 @@ function renderCastRemote(force) {
       (dur ? '' : ' disabled') + ' style="--crp:' + pct.toFixed(1) + '%" aria-label="Posizione">' +
       '<div class="crtimes num"><span class="crcur">' + fmtTime(pos) + '</span><span>' + (dur ? '−' + fmtTime(Math.max(0, dur - pos)) : '') + '</span></div></div>' +
     '<div class="crctl">' +
-      '<button class="pbtn" data-cr="back" aria-label="Indietro di 10 secondi">' + castSkip('rew', 10) + '</button>' +
+      '<button class="pbtn" data-cr="back" aria-label="Indietro di 10 secondi">' + castSkipIcon('rew', 10) + '</button>' +
       '<button class="pbtn main" data-cr="' + (playing ? 'pause' : 'play') + '" aria-label="' + (playing ? 'Pausa' : 'Riprendi') + '">' + (playing ? IC.pause : IC.play) + '</button>' +
-      '<button class="pbtn" data-cr="fwd" aria-label="Avanti di 30 secondi">' + castSkip('fwd', 30) + '</button></div>' +
+      '<button class="pbtn" data-cr="fwd" aria-label="Avanti di 30 secondi">' + castSkipIcon('fwd', 30) + '</button></div>' +
     '<div class="crrow">' +
       '<button class="crbtn" data-cr="tracks"' + (hasTracks ? '' : ' disabled') + '>' + PIC.subs + '<span>Audio e sottotitoli</span></button>' +
       '<span class="crvol"><button class="pbtn" data-cr="voldown" aria-label="Abbassa il volume">−</button>' +
@@ -5983,7 +5973,6 @@ async function show(id) {
 // chiude da sola e a chi l'ha chiesta arriva «<utente> ha inserito il titolo richiesto
 // su <server>», con «Guarda» che apre quel server.
 function reqOn() { return CENTRAL && !!C.token; }
-var REQ_STATE = { open: 'In attesa', done: 'Inserito' };
 
 function reqRow(r, mine) {
   var meId = C.user && C.user.id;
@@ -8802,21 +8791,8 @@ async function adminUserPage(id) {
   return settingsShell('admin', title, 'Scheda dell\'utente · tutto quello che serve per gestirlo.', body);
 }
 
-// Amici: due BunkerPlex in case diverse si mostrano a vicenda le raccolte.
-// Si manda una richiesta, l'altro la accetta, e da li' in poi fa tutto da solo.
+// La qualita' che chi condivide il server concede agli altri utenti
 var QUALITIES = [['720', '720p (consigliata: leggera per la tua linea)'], ['1080', '1080p'], ['orig', 'Originale (serve una linea molto veloce)']];
-
-function whenSeen(sec) {
-  if (!sec) return 'mai collegato';
-  var d = new Date(sec * 1000);
-  return 'ultimo accesso ' + d.toLocaleDateString('it-IT') + ' alle ' + d.toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
-}
-
-// Come si arriva a questo server da fuori casa: di solito il Tailscale dentro
-// BunkerPlex; se il servizio account non lo offre, la porta aperta sul router
-// I tuoi altri PC (stesso account): le loro raccolte si vedono da qui, prima
-// dalla rete di casa e, fuori casa, da Tailscale.
-
 
 // I dispositivi dell'account nella rete di BunkerPlex: PC e app fuori casa, al massimo 4.
 // Togliere libera subito il posto; se questo PC aspetta un posto, si sceglie chi esce.
@@ -8868,20 +8844,6 @@ function openDevicesPopup() {
   }, function () { /* servizio account non raggiungibile: resta la notifica */ });
 }
 
-function reachState(sh) {
-  var pm = sh.portmap || {}, tn = sh.tailnet || {};
-  if (!sh.on) return 'Condivisione spenta: da fuori non entra nessuno.';
-  if (sh.manual) return dot(true) + ' Gli altri utenti ti raggiungono a <b>' + esc(sh.address) + '</b> (indirizzo scritto a mano).';
-  if (tn.on) return dot(true) + ' Collegato alla rete di BunkerPlex con il Tailscale integrato (<b>' + esc(tn.ip) + '</b>): niente porte da aprire sul router.';
-  if (tn.running && !tn.error && !(pm.ok && pm.public)) return 'Mi collego alla rete di BunkerPlex…';
-  if (sh.tailscale) return dot(true) + ' Gli altri utenti ti raggiungono con il Tailscale installato sul computer (<b>' + esc(sh.address) + '</b>).';
-  if (pm.ok && pm.public) return dot(true) + ' Tailscale integrato non disponibile: uso la porta aperta sul router (' + esc(pm.method) + '), <b>' + esc(sh.address) + '</b>.';
-  if (tn.error && tn.supported !== false) return dot(false) + ' Non riesco a collegarmi alla rete di BunkerPlex: ' + esc(tn.error) + '. Riprovo da solo.';
-  if (!sh.auto_port) return 'Apertura della porta sul router spenta: scrivi tu il tuo indirizzo quando mandi una richiesta.';
-  if (pm.error) return dot(false) + ' Tailscale integrato non disponibile e il router non apre la porta da solo: ' + esc(pm.error) + '.';
-  return 'Mi collego alla rete di BunkerPlex…';
-}
-
 // La condivisione di questo server con gli amici dell'account (gruppo «Server»): un
 // interruttore, il nome che vedono e lo stato del collegamento. Dal 15/12/2026 gli
 // amici sono tutti gli account: condividere vuol dire farlo vedere a tutti.
@@ -8925,8 +8887,6 @@ function serverAccessPanel(u) {
   if (!relogin && !offline) return '';
   return '<div class="panel"><h2>Accesso a questo server</h2>' + relogin + offline + '</div>';
 }
-
-
 
 // Un segno sulla voce Impostazioni quando c'e' una richiesta da guardare
 function markRequests() {
@@ -15078,18 +15038,6 @@ function cFriendServers(f) {
     if (s.role === 'friend' && s.owner && s.owner.id === f.id) out.push({ s: s, idx: idx });
   });
   return out;
-}
-
-function cWatchingRows(f) {
-  return (f.now || []).map(function (w) {
-    var isEp = w.kind === 'episode';
-    var name = isEp && w.show ? w.show : w.title;
-    var sub = isEp ? (w.season != null ? 'S' + w.season + ' · E' + w.episode + (w.title ? ' · ' + w.title : '') : w.title) : (w.year || '');
-    var left = w.duration > 0 ? Math.max(0, Math.round((w.duration - w.position) / 60)) : 0;
-    var note = (w.paused ? 'In pausa' : 'Sta guardando') + (left ? ' · mancano ' + left + ' min' : '') + (w.server ? ' · su ' + w.server : '');
-    return '<div class="actrow watching"><span class="wplay" aria-hidden="true">' + (w.paused ? IC.pause : IC.play) + '</span>' +
-      '<span class="acttxt"><small>' + esc(note) + '</small><b>' + esc(name) + '</b>' + (sub ? '<small>' + esc(String(sub)) + '</small>' : '') + '</span></div>';
-  }).join('');
 }
 
 // La finestrella dell'icona Utenti (con l'account): in cima chi è online adesso, con foto,
