@@ -91,7 +91,7 @@ test('un server prende la credenziale, manda la presenza e compare in GET /serve
   const cred = claim.body.credential;
 
   const hb = await t.call('POST', '/server/heartbeat',
-    { name: 'PC Anna', url: 'https://1.2.3.4:32501', lan: 'http://192.168.1.5:32500', pin: PIN, friends: true,
+    { name: 'PC Anna', lan: 'http://192.168.1.5:32500', friends: true,
       release: '3.42.1', commit: '50346bb53e58' }, cred);
   assert.equal(hb.status, 200);
   assert.equal(hb.body.owner.username, 'anna');
@@ -103,7 +103,7 @@ test('un server prende la credenziale, manda la presenza e compare in GET /serve
   assert.deepEqual([s.sid, s.role, s.online, s.addresses.lan], [SID, 'owner', true, 'http://192.168.1.5:32500']);
   assert.equal(s.build, '3.42.1 50346bb53e58');
   // Valori strani non passano
-  await t.call('POST', '/server/heartbeat', { name: 'PC Anna', url: 'https://1.2.3.4:32501', lan: 'https://192.168.1.5:32501', pin: PIN, friends: true, release: '<x>', commit: 'zz' }, cred);
+  await t.call('POST', '/server/heartbeat', { name: 'PC Anna', lan: 'http://192.168.1.5:32500', friends: true, release: '<x>', commit: 'zz' }, cred);
   assert.equal((await t.call('GET', '/servers', undefined, await t.login('anna', 'pwa'))).body.servers[0].build, '');
 
   const theirs = await t.call('GET', '/servers', undefined, await t.login('bob', 'pwa'));
@@ -120,7 +120,7 @@ test('GET /servers dice quale server e in casa (stessa rete) e porta amici e ric
   const carla = t.addUser('carla');
   assert.ok(carla);
   const cred = (await t.call('POST', `/servers/${SID}/claim`, {}, await t.login('anna', 'server'))).body.credential;
-  await t.call('POST', '/server/heartbeat', { name: 'PC', url: '', pin: PIN, friends: true }, cred, '5.6.7.8');
+  await t.call('POST', '/server/heartbeat', { name: 'PC', friends: true }, cred, '5.6.7.8');
   const tok = await t.login('anna', 'pwa');
   const home = await t.call('GET', '/servers', undefined, tok, '5.6.7.8');
   assert.equal(home.body.servers[0].local, true);
@@ -130,25 +130,15 @@ test('GET /servers dice quale server e in casa (stessa rete) e porta amici e ric
   // Niente piu' amicizie: tutti gli altri account, sempre 'ok'
   assert.deepEqual(fr, { bob: 'ok', carla: 'ok' });
   // IPv6: stessa rete se i primi 64 bit sono uguali
-  await t.call('POST', '/server/heartbeat', { name: 'PC', url: '', pin: PIN, friends: true }, cred, '2a01:1:2:3:aaaa:1:1:1');
+  await t.call('POST', '/server/heartbeat', { name: 'PC', friends: true }, cred, '2a01:1:2:3:aaaa:1:1:1');
   const v6 = await t.call('GET', '/servers', undefined, await t.login('bob', 'pwa'), '2a01:1:2:3:bbbb:2:2:2');
   assert.equal(v6.body.servers[0].local, true);
-});
-
-test('un server solo in casa (senza indirizzo da fuori) non va alle app di prima', async () => {
-  const t = await twoFriends();
-  const cred = (await t.call('POST', `/servers/${SID}/claim`, {}, await t.login('anna', 'server'))).body.credential;
-  await t.call('POST', '/server/heartbeat', { name: 'PC', url: '', lan: 'https://192.168.1.5:32501', pin: PIN, friends: true }, cred);
-  const old = await t.call('GET', '/friends', undefined, await t.login('anna', 'app'));
-  assert.equal(old.body.mine.length, 0);
-  const now = await t.call('GET', '/servers', undefined, await t.login('anna', 'pwa'));
-  assert.equal(now.body.servers.length, 1);
 });
 
 test('la credenziale non la porta via un telefono mentre il server e acceso', async () => {
   const t = await twoFriends();
   const cred = (await t.call('POST', `/servers/${SID}/claim`, {}, await t.login('anna', 'server'))).body.credential;
-  await t.call('POST', '/server/heartbeat', { name: 'PC', pin: PIN }, cred);
+  await t.call('POST', '/server/heartbeat', { name: 'PC' }, cred);
   const phone = await t.login('anna', 'app');
   assert.equal((await t.call('POST', `/servers/${SID}/claim`, {}, phone)).status, 409);
   // Un altro account non la prende mai
@@ -156,28 +146,19 @@ test('la credenziale non la porta via un telefono mentre il server e acceso', as
   // Il server stesso (sessione di tipo server) si', e la vecchia smette di valere
   const again = await t.call('POST', `/servers/${SID}/claim`, {}, await t.login('anna', 'server'));
   assert.equal(again.status, 200);
-  assert.equal((await t.call('POST', '/server/heartbeat', { pin: PIN }, cred)).status, 401);
-  assert.equal((await t.call('POST', '/server/heartbeat', { pin: PIN }, again.body.credential)).status, 200);
+  assert.equal((await t.call('POST', '/server/heartbeat', {}, cred)).status, 401);
+  assert.equal((await t.call('POST', '/server/heartbeat', {}, again.body.credential)).status, 200);
 });
 
-test('con la credenziale, i dati del server non si scrivono piu con il gettone di un utente', async () => {
+test('un server che l\'account non ha non si aggiunge con /servers/:sid/claim', async () => {
   const t = await twoFriends();
-  const pc = await t.login('anna', 'server');
-  const put = { sid: SID, name: 'x', url: 'https://evil.example', pin: PIN, friends: true };
-  assert.equal((await t.call('PUT', '/servers', put, pc)).status, 200);      // server di prima: va ancora
-  // Un server che l'account non ha non si aggiunge cosi' (ne' poi con /servers/:sid/claim)
-  const bobPc = await t.login('bob', 'server');
-  assert.equal((await t.call('PUT', '/servers', { ...put, sid: 'dddddddd' }, bobPc)).status, 428);
-  assert.equal((await t.call('POST', '/servers/dddddddd/claim', {}, bobPc)).status, 428);
-  await t.call('POST', `/servers/${SID}/claim`, {}, pc);
-  assert.equal((await t.call('PUT', '/servers', put, await t.login('anna', 'app'))).status, 409);
-  assert.equal((await t.call('DELETE', `/servers/${SID}`, undefined, pc)).status, 409);
+  assert.equal((await t.call('POST', '/servers/dddddddd/claim', {}, await t.login('bob', 'server'))).status, 428);
 });
 
 test('gettoni d\'accesso: firmati, verificabili con /keys, ruoli giusti', async () => {
   const t = await twoFriends();
   const cred = (await t.call('POST', `/servers/${SID}/claim`, {}, await t.login('anna', 'server'))).body.credential;
-  await t.call('POST', '/server/heartbeat', { name: 'PC', url: 'https://1.2.3.4:32501', pin: PIN, friends: true }, cred);
+  await t.call('POST', '/server/heartbeat', { name: 'PC', friends: true }, cred);
 
   const own = await t.call('POST', `/servers/${SID}/access`, {}, await t.login('anna', 'pwa'));
   assert.equal(own.status, 200);
@@ -208,7 +189,7 @@ test('gettoni d\'accesso: firmati, verificabili con /keys, ruoli giusti', async 
 test('un server che non condivide non da gettoni agli amici', async () => {
   const t = await twoFriends();
   const cred = (await t.call('POST', `/servers/${SID}/claim`, {}, await t.login('anna', 'server'))).body.credential;
-  await t.call('POST', '/server/heartbeat', { name: 'PC', url: 'https://1.2.3.4:32501', pin: PIN, friends: false }, cred);
+  await t.call('POST', '/server/heartbeat', { name: 'PC', friends: false }, cred);
   assert.equal((await t.call('POST', `/servers/${SID}/access`, { owner: t.anna }, await t.login('bob', 'pwa'))).status, 404);
   assert.equal((await t.call('GET', '/servers', undefined, await t.login('bob', 'pwa'))).body.servers.length, 0);
 });
@@ -235,7 +216,7 @@ test('dispositivi: elenco con il tipo, togliere uno, scadenza dopo 180 giorni', 
 test('il server si toglie dall\'account con la sua credenziale', async () => {
   const t = await twoFriends();
   const cred = (await t.call('POST', `/servers/${SID}/claim`, {}, await t.login('anna', 'server'))).body.credential;
-  await t.call('POST', '/server/heartbeat', { name: 'PC', pin: PIN }, cred);
+  await t.call('POST', '/server/heartbeat', { name: 'PC' }, cred);
   assert.equal((await t.call('GET', '/server/me', undefined, cred)).body.owner.username, 'anna');
   assert.equal((await t.call('DELETE', '/server', undefined, cred)).status, 200);
   assert.equal((await t.call('GET', '/server/me', undefined, cred)).status, 401);
@@ -248,7 +229,8 @@ test('fase 0: Tailscale senza nome rifiutato, GET /friends con piu amici', async
   t.env.DB.raw.prepare("INSERT INTO friends(a, b, status, t) VALUES(?, ?, 'ok', 0)").run(carla, t.anna);
   for (const [who, sid] of [['bob', 'bbbbbbbb'], ['carla', 'cccccccc']]) {
     t.known(who === 'bob' ? t.bob : carla, sid);   // server di prima, gia' nell'account
-    await t.call('PUT', '/servers', { sid, name: who, url: 'https://' + who + '.example', pin: PIN, friends: true }, await t.login(who, 'server'));
+    const c = (await t.call('POST', `/servers/${sid}/claim`, {}, await t.login(who, 'server'))).body.credential;
+    await t.call('POST', '/server/heartbeat', { name: who, friends: true }, c);
   }
   const fr = (await t.call('GET', '/friends', undefined, await t.login('anna', 'app'))).body.friends;
   assert.deepEqual(fr.map((f) => f.servers.map((s) => s.sid)).flat().sort(), ['bbbbbbbb', 'cccccccc']);
@@ -335,7 +317,7 @@ test('nome DNS del server nella rete di casa e indirizzo https in GET /servers',
   await withNet(net, async () => {
     const cred = (await t.call('POST', `/servers/${SID}/claim`, {}, await t.login('anna', 'server'))).body.credential;
     const hb = await t.call('POST', '/server/heartbeat',
-      { name: 'PC', lan: 'https://192.168.1.5:32501', pin: PIN, friends: true, secure_port: 32443 }, cred);
+      { name: 'PC', lan: 'http://192.168.1.5:32500', friends: true, secure_port: 32443 }, cred);
     assert.equal(hb.body.names.lan, '192-168-1-5.1234abcd.bpx.test');
     assert.equal(hb.body.domain, 'bpx.test');
     assert.deepEqual([...net.dns.values()].map((r) => [r.type, r.name, r.content]),
@@ -346,7 +328,7 @@ test('nome DNS del server nella rete di casa e indirizzo https in GET /servers',
     // Anche l'amico lo riceve: si collega direttamente (in casa del proprietario)
     assert.equal(f.addresses.secure_lan, 'https://192-168-1-5.1234abcd.bpx.test:32443');
     // Indirizzo di casa cambiato: nome nuovo, il vecchio sparisce
-    await t.call('POST', '/server/heartbeat', { name: 'PC', lan: 'https://10.0.0.7:32501', pin: PIN, secure_port: 32443 }, cred);
+    await t.call('POST', '/server/heartbeat', { name: 'PC', lan: 'http://10.0.0.7:32500', secure_port: 32443 }, cred);
     assert.deepEqual([...net.dns.values()].map((r) => r.name), ['10-0-0-7.1234abcd.bpx.test']);
     // Un indirizzo pubblico al posto di quello di casa: rifiutato
     assert.equal((await t.call('POST', '/server/heartbeat', { name: 'PC', lan: 'http://8.8.8.8:32500' }, cred)).status, 400);
@@ -354,7 +336,7 @@ test('nome DNS del server nella rete di casa e indirizzo https in GET /servers',
     await t.call('POST', '/server/heartbeat', { name: 'PC', lan: '' }, cred);
     assert.equal(net.dns.size, 0);
     // Il server se ne va: via anche i nomi
-    await t.call('POST', '/server/heartbeat', { name: 'PC', lan: 'https://192.168.1.5:32501', pin: PIN }, cred);
+    await t.call('POST', '/server/heartbeat', { name: 'PC', lan: 'http://192.168.1.5:32500' }, cred);
     await t.call('DELETE', '/server', undefined, cred);
     assert.equal(net.dns.size, 0);
   });
@@ -396,7 +378,7 @@ test('senza dominio configurato niente nomi e niente certificati', async () => {
   const t = await twoFriends();
   const cred = (await t.call('POST', `/servers/${SID}/claim`, {}, await t.login('anna', 'server'))).body.credential;
   const hb = await t.call('POST', '/server/heartbeat',
-    { name: 'PC', lan: 'https://192.168.1.5:32501', pin: PIN, secure_port: 32443 }, cred);
+    { name: 'PC', lan: 'http://192.168.1.5:32500', secure_port: 32443 }, cred);
   assert.deepEqual([hb.body.names, hb.body.domain], [{}, '']);
   assert.equal((await t.call('POST', '/server/cert/start', { csr: 'M'.repeat(300) }, cred)).status, 404);
   assert.equal((await t.call('GET', '/')).body.certs, false);
@@ -624,7 +606,7 @@ test('notifiche: le chiamate del dispositivo rispondono anche alla PWA di un ser
   const t = await twoFriends();
   const anna = await noticeDev(t, 'anna', 'web');
   const pre = await worker.fetch(new Request(`https://acc.test/avvisi/${anna.dev}/push`, { method: 'OPTIONS',
-    headers: { Origin: 'https://192.168.1.5:32501', 'Access-Control-Request-Method': 'POST' } }), t.env);
+    headers: { Origin: 'http://192.168.1.5:32500', 'Access-Control-Request-Method': 'POST' } }), t.env);
   assert.equal(pre.status, 204);
   assert.equal(pre.headers.get('Access-Control-Allow-Origin'), '*');
   const sub = { endpoint: 'https://push.example/abc', keys: { p256dh: 'B'.repeat(87), auth: 'a'.repeat(22) } };
@@ -693,7 +675,7 @@ test('collegamento con il codice: nuovo server, sostituzione sulla stessa macchi
   assert.equal((await t.call('POST', `/servers/${NEW}/claim`, {}, await t.login('anna', 'server'))).status, 428);
   // Il server vecchio (SID) della stessa macchina
   const old = (await t.call('POST', `/servers/${SID}/claim`, {}, await t.login('anna', 'server'))).body.credential;
-  await t.call('POST', '/server/heartbeat', { name: 'Salotto', pin: PIN, friends: true, machine: MACHINE }, old);
+  await t.call('POST', '/server/heartbeat', { name: 'Salotto', friends: true, machine: MACHINE }, old);
   // Reinstallazione: codice dal server nuovo
   const st = await t.call('POST', '/claim/start', { sid: NEW, machine: MACHINE, name: 'PC nuovo', version: '9' });
   assert.match(st.body.code, /^[A-Z2-9]{8}$/);
@@ -713,9 +695,9 @@ test('collegamento con il codice: nuovo server, sostituzione sulla stessa macchi
   const done = await t.call('POST', '/claim/poll', { code: st.body.code, poll: st.body.poll });
   assert.deepEqual([done.body.status, done.body.sid, done.body.owner.username, done.body.name], ['done', SID, 'anna', 'Salotto']);
   // La credenziale vecchia non vale piu', la nuova si'
-  assert.equal((await t.call('POST', '/server/heartbeat', { name: 'x', pin: PIN }, old)).status, 401);
+  assert.equal((await t.call('POST', '/server/heartbeat', { name: 'x' }, old)).status, 401);
   const cred = done.body.credential;
-  assert.equal((await t.call('POST', '/server/heartbeat', { name: 'Salotto', pin: PIN, friends: true, machine: MACHINE }, cred)).status, 200);
+  assert.equal((await t.call('POST', '/server/heartbeat', { name: 'Salotto', friends: true, machine: MACHINE }, cred)).status, 200);
   // Bob (amico) continua a vedere lo stesso server
   const theirs = await t.call('GET', '/servers', undefined, await t.login('bob', 'pwa'));
   assert.deepEqual(theirs.body.servers.map((s) => s.sid), [SID]);
@@ -1144,10 +1126,10 @@ test('la release annunciata da GitHub arriva ai server nella presenza', async ()
   assert.equal((await t.call('POST', '/release', { commit: C, version: 'v3.43' }, 'x'.repeat(40))).status, 401);
   assert.equal((await t.call('POST', '/release', { commit: C, version: 'v3.43' }, cred)).status, 401);
   assert.equal((await t.call('POST', '/release', { commit: 'zz', version: '3.43' }, t.env.RELEASE_KEY)).status, 400);
-  let hb = await t.call('POST', '/server/heartbeat', { name: 'PC', pin: PIN }, cred);
+  let hb = await t.call('POST', '/server/heartbeat', { name: 'PC' }, cred);
   assert.equal(hb.body.release, null);
   assert.equal((await t.call('POST', '/release', { commit: C, version: 'v3.43' }, t.env.RELEASE_KEY)).status, 200);
-  hb = await t.call('POST', '/server/heartbeat', { name: 'PC', pin: PIN }, cred);
+  hb = await t.call('POST', '/server/heartbeat', { name: 'PC' }, cred);
   assert.deepEqual([hb.body.release.commit, hb.body.release.version], [C, '3.43']);
   assert.equal((await t.call('GET', '/release')).body.release.commit, C);
 });
@@ -1257,7 +1239,7 @@ test('cedere un server: email al proprietario, conferma dal link, il server rice
   t.env.BREVO_API_KEY = 'x';
   t.env.DB.raw.prepare("UPDATE users SET email = 'anna@example.com' WHERE username = 'anna'").run();
   const cred = (await t.call('POST', `/servers/${SID}/claim`, {}, await t.login('anna', 'server'))).body.credential;
-  await t.call('POST', '/server/heartbeat', { name: 'PC', pin: PIN }, cred);
+  await t.call('POST', '/server/heartbeat', { name: 'PC' }, cred);
   const anna = await t.login('anna', 'pwa');
   // Bob non e' il proprietario
   assert.equal((await t.call('POST', `/servers/${SID}/release`, {}, await t.login('bob', 'pwa'))).status, 404);
@@ -1284,7 +1266,7 @@ test('cedere un server: email al proprietario, conferma dal link, il server rice
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 't=' + link[1] }), t.env);
   assert.equal(done.status, 200);
   // Il server lo scopre (410) e non si riprende con il gettone del vecchio proprietario
-  const hb = await t.call('POST', '/server/heartbeat', { name: 'PC', pin: PIN }, cred);
+  const hb = await t.call('POST', '/server/heartbeat', { name: 'PC' }, cred);
   assert.equal(hb.status, 410);
   assert.equal(hb.body.released, true);
   assert.equal((await t.call('POST', `/servers/${SID}/claim`, {}, await t.login('anna', 'server'))).status, 428);
@@ -1306,7 +1288,7 @@ test("sta guardando: il server lo dice, gli amici lo vedono; l'account lo spegne
   t.env.DB.raw.prepare('UPDATE users SET disabled = 1 WHERE id = ?').run(carla);
   const annaPc = await t.login('anna', 'server', 'PC di Anna');
   const cred = (await t.call('POST', `/servers/${SID}/claim`, { name: 'PC Anna' }, annaPc)).body.credential;
-  await t.call('POST', '/server/heartbeat', { name: 'Cinema di Anna', url: 'https://a.example', pin: PIN, friends: true }, cred);
+  await t.call('POST', '/server/heartbeat', { name: 'Cinema di Anna', friends: true }, cred);
   // bob guarda da ospite sul server di anna
   const w = { title: 'Pilot', kind: 'episode', show: 'Lost', season: 1, episode: 1, paused: false, position: 60, duration: 2600, path: '/x' };
   assert.equal((await t.call('POST', '/server/activity', { user: t.bob, now: [w] }, cred)).status, 200);
@@ -1488,7 +1470,7 @@ test('consigli: il server dice quali titoli ha, l’account e gli amici li ritro
   t.addUser('carla');
   const annaPc = await t.login('anna', 'server', 'PC di Anna');
   const cred = (await t.call('POST', `/servers/${SID}/claim`, { name: 'PC Anna' }, annaPc)).body.credential;
-  await t.call('POST', '/server/heartbeat', { name: 'Cinema di Anna', url: 'https://a.example', pin: PIN, friends: true }, cred);
+  await t.call('POST', '/server/heartbeat', { name: 'Cinema di Anna', friends: true }, cred);
   const put = await t.call('POST', '/server/catalog', { own: ['m603', 's1399', 'm27205', 'x1', 'm603'], shared: ['m603', 's1399'] }, cred);
   assert.equal(put.status, 200);
   assert.deepEqual([put.body.own, put.body.shared], [3, 2]);
@@ -1512,7 +1494,7 @@ test('novità degli amici: avviso quando un titolo «Da vedere» arriva sul serv
   const t = await twoFriends();
   const annaPc = await t.login('anna', 'server', 'PC di Anna');
   const cred = (await t.call('POST', `/servers/${SID}/claim`, { name: 'PC Anna' }, annaPc)).body.credential;
-  await t.call('POST', '/server/heartbeat', { name: 'Cinema di Anna', url: 'https://a.example', pin: PIN, friends: true }, cred);
+  await t.call('POST', '/server/heartbeat', { name: 'Cinema di Anna', friends: true }, cred);
   const bob = await t.login('bob', 'app');
   await t.call('POST', '/me/lists/watch/items', { k: 'm10', on: true, title: 'Dune', year: 2021 }, bob);
   await t.call('POST', '/me/lists/watch/items', { k: 's20', on: true, title: 'Dark', year: 2017 }, bob);
@@ -1641,7 +1623,7 @@ test('salute: avvisi «non risponde», «di nuovo acceso» e disco quasi pieno',
   const anna = await t.login('anna', 'app');
   const notes = async () => (await t.call('GET', '/notices', undefined, anna)).body.notices.filter((n) => n.kind === 'health');
   const disks = (free) => [{ name: 'G:', free: free * 1e9, total: 4000e9 }, { name: 'di BunkerPlex', free: 300e9, total: 500e9 }];
-  const hb = (free) => t.call('POST', '/server/heartbeat', { name: 'Fra Server', pin: PIN, disks: disks(free) }, cred);
+  const hb = (free) => t.call('POST', '/server/heartbeat', { name: 'Fra Server', disks: disks(free) }, cred);
   assert.equal((await hb(800)).status, 200);
   assert.equal((await notes()).length, 0);
   // Disco G: sotto il 5%: un avviso solo, anche alla presenza dopo
@@ -1689,7 +1671,7 @@ test('richieste globali: chiunque la prende in carico, evasa da sola col catalog
   const carlaId = t.addUser('carla');
   const annaPc = await t.login('anna', 'server', 'PC di Anna');
   const cred = (await t.call('POST', `/servers/${SID}/claim`, { name: 'PC Anna' }, annaPc)).body.credential;
-  await t.call('POST', '/server/heartbeat', { name: 'Cinema di Anna', url: 'https://a.example', pin: PIN, friends: true }, cred);
+  await t.call('POST', '/server/heartbeat', { name: 'Cinema di Anna', friends: true }, cred);
   await t.call('POST', '/server/catalog', { own: ['m603', 'm1'], shared: ['m603'] }, cred);
   const anna = await t.login('anna', 'app');
   const bob = await t.login('bob', 'app');

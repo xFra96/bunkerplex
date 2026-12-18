@@ -118,8 +118,6 @@ ip=$(ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null)
 export BUNKERPLEX_LAN_IP="$ip"
 # Impronta della macchina: dentro Docker il server non la vede (riconosce una reinstallazione sullo stesso Mac)
 export BUNKERPLEX_MACHINE=$(ioreg -rd1 -c IOPlatformExpertDevice 2>/dev/null | awk -F'"' '/IOPlatformUUID/ {print $4}')
-# Indirizzo Tailscale (100.64.0.0/10), se c'e': gli amici entrano da li' e sul router non si apre nulla
-export BUNKERPLEX_TAILSCALE_IP=$(ifconfig 2>/dev/null | awk '$1=="inet" && $2 ~ /^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\./ {print $2; exit}')
 
 # Il contenitore delle versioni precedenti si chiamava francoplex: terrebbe occupata la porta
 docker rm -f francoplex >/dev/null 2>&1
@@ -134,7 +132,7 @@ if ! docker compose up -d --build; then
 fi
 
 # Firewall del Mac: se e' acceso, deve lasciar entrare Docker (e' lui che
-# risponde sulle porte 32500, 32501 e 32443), altrimenti TV e telefoni restano su
+# risponde sulle porte 32500 e 32443), altrimenti TV e telefoni restano su
 # "Connessione..." per sempre. Si controlla senza permessi; se serve, macOS
 # chiede una volta la password per sistemarlo.
 fw=/usr/libexec/ApplicationFirewall/socketfilterfw
@@ -142,7 +140,7 @@ if [ -x "$fw" ] && "$fw" --getglobalstate 2>/dev/null | grep -q 'State = [12]'; 
   apps=()
   sleep 2
   # Il programma che ascolta davvero sulla porta, piu' quelli noti di Docker Desktop
-  for port in 32500 32501 32443; do
+  for port in 32500 32443; do
     for pid in $(lsof -nP -tiTCP:$port -sTCP:LISTEN 2>/dev/null); do
       p=$(ps -o comm= -p "$pid" 2>/dev/null)
       [ -n "$p" ] && apps+=("$p")

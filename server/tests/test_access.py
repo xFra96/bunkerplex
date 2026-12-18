@@ -229,19 +229,6 @@ class Presenza(unittest.TestCase):
         self.assertEqual([c[1] for c in self.calls], ["/server/heartbeat", f"/servers/{SID}/claim", "/server/heartbeat"])
         self.assertEqual(app.server_cred()["secret"], CRED)
 
-    def test_servizio_di_prima_resta_put_servers(self):
-        self.answers[f"/servers/{SID}/claim"] = app.accounts.CloudError(404, "Non trovato")
-        with mock.patch.object(app.accounts, "call", side_effect=self.cloud), \
-                mock.patch.object(app, "presence_url", return_value="https://1.2.3.4:32501"), \
-                mock.patch.object(app, "self_reach", return_value=True):
-            app.share_tls.update(on=True, pin="c" * 64)
-            try:
-                app.publish_presence(self.uid, "tok")
-            finally:
-                app.share_tls.update(on=False, pin="")
-        self.assertEqual([c[:2] for c in self.calls], [("POST", f"/servers/{SID}/claim"), ("PUT", "/servers")])
-        self.assertIs(app.cloud_v2["on"], False)
-
     def test_proprietario_cambiato(self):
         app.set_server_cred({"secret": "s_" + SID + "_" + "2" * 64, "owner": 99})
         self.answers[f"/servers/{SID}/claim"] = {"credential": CRED, "owner": {"id": OWNER, "username": "anna"}}

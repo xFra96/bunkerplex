@@ -378,12 +378,6 @@ try {
 try {
     $env:BUNKERPLEX_MACHINE = (Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Cryptography' -Name MachineGuid -ErrorAction Stop).MachineGuid
 } catch { }
-# Indirizzo Tailscale (100.64.0.0/10), se c'e': gli amici entrano da li' e sul router non si apre nulla
-try {
-    $env:BUNKERPLEX_TAILSCALE_IP = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop |
-        Where-Object { $_.IPAddress -match '^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.' } |
-        Select-Object -First 1 -ExpandProperty IPAddress
-} catch { }
 
 # Dopo un aggiornamento si scarica anche l'immagine di base piu' recente
 # (Python, ffmpeg): senza Internet si torna alla ricostruzione normale.
@@ -453,7 +447,7 @@ if ($missing) {
 
 # ---------------------------------------------------------------- 4b. Firewall
 # TV e telefoni arrivano da fuori: il firewall di Windows deve lasciar entrare
-# le porte 32500, 32501 e 32443 (anche con la rete impostata come "Pubblica").
+# le porte 32500 e 32443 (anche con la rete impostata come "Pubblica").
 # Firewall.ps1 lo controlla senza permessi; se serve sistemare chiede una volta
 # il consenso di Windows. Lanciato dall'aiutante nessuno puo' rispondere: si
 # rimanda alla prossima volta che si apre "Installa".

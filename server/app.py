@@ -13,7 +13,6 @@ import difflib
 import gzip
 import hashlib
 import hmac
-import http.client
 import io
 import ipaddress
 import base64
@@ -43,7 +42,7 @@ import zlib
 import zipfile
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -277,9 +276,7 @@ def get_libraries():
     # Con gli account ognuno vede le sue raccolte (e quelle che gli altri account
     # di questo PC hanno condiviso). Le letture in sottofondo vedono tutto.
     u = CURRENT.get()
-    if u is not None and u.get("friend"):        # un amico: solo le raccolte di quel profilo
-        out = [lib for lib in out if lib.get("owner") == u["id"]]
-    elif u is not None and u.get("guest"):       # amico entrato qui: quelle del proprietario
+    if u is not None and u.get("guest"):         # amico entrato qui: quelle del proprietario
         ids = set(u.get("libs") or [])
         out = [dict(lib, mine=False) for lib in out if lib["id"] in ids]
     elif u is not None:
@@ -524,16 +521,10 @@ def init_db():
     CREATE TABLE IF NOT EXISTS collections(
         id INTEGER PRIMARY KEY, name TEXT, overview TEXT, poster TEXT, backdrop TEXT,
         parts TEXT, updated REAL);
-    -- Titoli degli amici: visto e punto di ripresa restano qui (sul server dell'amico non si scrive nulla)
-    CREATE TABLE IF NOT EXISTS friend_state(
-        friend INT, item INT, show INT, position REAL DEFAULT 0, watched INT DEFAULT 0,
-        last_played REAL DEFAULT 0, PRIMARY KEY(friend, item));
-    -- Amici registrati su questo server (chi puo' guardare le raccolte da fuori) e i loro gettoni
-    CREATE TABLE IF NOT EXISTS accounts(
-        id INTEGER PRIMARY KEY, name TEXT UNIQUE COLLATE NOCASE, salt BLOB, hash BLOB,
-        approved INT DEFAULT 0, created REAL, last_seen REAL DEFAULT 0,
-        back_url TEXT, back_token TEXT);
-    CREATE TABLE IF NOT EXISTS share_sessions(token TEXT PRIMARY KEY, account INT, created REAL);
+    -- Del vecchio canale amici (porta 32501, tolto il 18/12/2026)
+    DROP TABLE IF EXISTS friend_state;
+    DROP TABLE IF EXISTS share_sessions;
+    DROP TABLE IF EXISTS accounts;
     -- Account di chi usa questo PC (copia locale di quelli del servizio account)
     CREATE TABLE IF NOT EXISTS users(
         id INTEGER PRIMARY KEY, cloud_id INT UNIQUE, name TEXT COLLATE NOCASE, admin INT DEFAULT 0,
@@ -587,8 +578,6 @@ def init_db():
                           ("items", "fav REAL DEFAULT 0"), ("shows", "fav REAL DEFAULT 0"),
                           # people: il cast con ruolo e foto (JSON). NULL = ancora da scaricare.
                           ("items", "people TEXT"), ("shows", "people TEXT"),
-                          # back_pin: impronta del certificato dell'amico che ha mandato la richiesta
-                          ("accounts", "back_pin TEXT"),
                           # offline_since: modifiche fatte offline, da mandare o scartare al rientro
                           ("users", "offline_since REAL DEFAULT 0"), ("users", "last_sync REAL DEFAULT 0"),
                           # offline: entrato senza password perche' il servizio account non rispondeva
@@ -600,10 +589,6 @@ def init_db():
                           ("items", "released TEXT"),
                           ("shows", "meta_at REAL"), ("shows", "meta_tries INT DEFAULT 0"),
                           ("shows", "status TEXT"), ("shows", "next_air TEXT"), ("shows", "last_air TEXT"),
-                          # Amici entrati con l'account (vedi share_ticket): cloud_from = il suo
-                          # account, profile = il profilo di qui che lo ha come amico (vede solo
-                          # le raccolte di quel profilo). NULL: vecchio collegamento con password
-                          ("accounts", "cloud_from INT"), ("accounts", "profile INT"),
                           # manual = quando la scheda e' stata scelta a mano con «Correggi scheda»
                           # (0: trovata da sola). fp, catalog_rev, catalog_at: della vecchia copia
                           # del catalogo nell'account, non piu' usati
@@ -3213,7 +3198,7 @@ class SmallAndFast:
         self.gzip = GZipMiddleware(inner, minimum_size=2048, compresslevel=5)
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] == "http" and (scope.get("server") or ("", 0))[1] != SHARE_PORT:
+        if scope["type"] == "http":
             learn_lan(scope)
         if scope["type"] == "http" and scope["path"].startswith(self.PLAYING):
             updater.playing()     # qualcuno sta guardando: l'aggiornamento automatico aspetta
@@ -3300,7 +3285,6 @@ def startup():
     updater.resume()      # l'aiutante sul PC stava aggiornando (e ha riacceso il server)?
     threading.Thread(target=updater.loop, args=(auto_update, notice_update_available), daemon=True).start()
     threading.Thread(target=updater.apps_loop, daemon=True).start()   # copie delle app per la prima installazione
-    threading.Thread(target=friends_loop, daemon=True).start()
     cast.scan_later()     # la lista di «Guarda su» pronta quando serve
     threading.Thread(target=sync_loop, daemon=True).start()
     threading.Thread(target=tmdb_shared_loop, daemon=True).start()
@@ -3309,10 +3293,8 @@ def startup():
     threading.Thread(target=releases_loop, daemon=True).start()
     if SECURE_PORT:
         threading.Thread(target=secure_loop, daemon=True).start()
-    if SHARE_PORT:
-        threading.Thread(target=share_listener, daemon=True).start()
+    if PUBLIC_PORT:
         threading.Thread(target=public_listener, daemon=True).start()
-        threading.Thread(target=portmap_loop, daemon=True).start()
         threading.Thread(target=tailnet_loop, daemon=True).start()
 
 
@@ -3369,7 +3351,6 @@ def merge_user(con, src, dst):
     con.execute("INSERT OR IGNORE INTO user_settings(user_id, k, v, t, dirty) "
                 "SELECT ?, k, v, t, 1 FROM user_settings WHERE user_id=? AND k<>'libraries'", (dst, src))
     con.execute("UPDATE user_sessions SET user_id=? WHERE user_id=?", (dst, src))
-    con.execute("UPDATE accounts SET profile=? WHERE profile=?", (dst, src))
     for table in ("user_items", "user_shows", "user_settings", "cloud_state"):
         con.execute(f"DELETE FROM {table} WHERE user_id=?", (src,))
     con.execute("DELETE FROM users WHERE id=?", (src,))
@@ -3556,42 +3537,6 @@ def session_user(token):
             "pname": r["pname"] or r["p_name"] or r["name"], "home": bool(r["home"])}
 
 
-def share_token_of(scope):
-    for k, v in scope.get("headers") or ():
-        if k == b"x-share-token":
-            return v.decode("latin-1").strip()
-    return ""
-
-
-share_profiles = {}              # impronta del gettone di un amico -> (profilo o None, quando letto)
-
-
-def share_viewer(token):
-    """Chi e' l'amico che chiede: per uno entrato con l'account, un «utente» che vede
-    solo le raccolte del profilo che lo ha come amico; None per i vecchi collegamenti."""
-    if not token or len(token) > 100:
-        return None
-    key = token_hash(token)
-    known = share_profiles.get(key)
-    if not known or time.time() - known[1] > 30:
-        con = db(raw=True)
-        try:
-            r = con.execute("SELECT a.profile FROM share_sessions s JOIN accounts a ON a.id=s.account "
-                            "WHERE s.token=?", (key,)).fetchone()
-        finally:
-            con.close()
-        if len(share_profiles) > 500:
-            share_profiles.clear()
-        known = share_profiles[key] = (r["profile"] if r else None, time.time())
-    uid = known[0]
-    if not uid:
-        return None
-    with config_lock:
-        libs = [l["id"] for l in config.get("libraries") or [] if l.get("owner") == uid]
-    return {"id": uid, "name": "", "admin": False, "linked": True, "must_change": False,
-            "libs": libs, "session": "", "friend": True}
-
-
 # ---- Senza Internet -------------------------------------------------------------
 # Senza Internet (o con il servizio account fermo) ogni profilo va avanti con la
 # sua copia su questo PC. Le modifiche restano segnate (dirty) e partono appena il
@@ -3629,7 +3574,7 @@ def pending_changes(con, uid):
 class AuthGate:
     """Le API rispondono a chi e' entrato su questo PC (con o senza
     account, con o senza Internet). Restano aperte: «Chi guarda?» e
-    l'accesso, la porta degli amici e /api/info (ridotta), che serve all'app
+    l'accesso e /api/info (ridotta), che serve all'app
     della TV per riconoscere il server e aggiornarsi."""
 
     def __init__(self, inner):
@@ -3651,20 +3596,11 @@ class AuthGate:
             # Nel percorso, e non nella domanda, resta anche ai segmenti HLS relativi.
             scope = dict(scope, path=keyed.group(2), raw_path=keyed.group(2).encode())
             path = scope["path"]
-        if path.startswith("/api/share/") or (scope.get("server") or ("", 0))[1] == SHARE_PORT:
-            # Un amico: con l'account vede (in sola lettura) solo le raccolte del profilo
-            # che lo ha come amico; con il vecchio collegamento a password, tutto il PC
-            ctx = CURRENT.set(share_viewer(share_token_of(scope)))
-            try:
-                await self.inner(scope, receive, send)
-            finally:
-                CURRENT.reset(ctx)
-            return
         # La porta interna dell'indirizzo pubblico (Funnel) arriva anche lei da 127.0.0.1
         from_funnel = (scope.get("server") or ("", 0))[1] == PUBLIC_PORT
         if tailnet_proc["p"] and not from_funnel and (scope.get("client") or ("",))[0] in ("127.0.0.1", "::1"):
             # Dentro il contenitore nessuno apre la 32500 da 127.0.0.1: chi arriva cosi'
-            # viene dalla rete Tailscale, dove agli amici spetta solo la 32501
+            # viene dalla rete Tailscale, che serve solo all'indirizzo pubblico (Funnel)
             await self._reply(send, 403, "Non disponibile")
             return
         user = session_user(session_token(scope))
@@ -4393,7 +4329,7 @@ def profile_owner(manage=False):
     """L'account che chiede (gia' entrato con la password su questo dispositivo).
     manage: per aggiungere, cambiare, togliere (mai da ospite)."""
     u = CURRENT.get()
-    if u is None or u.get("friend") or not u.get("session"):
+    if u is None or not u.get("session"):
         raise HTTPException(401, "Entra con il tuo account per continuare")
     if manage and u.get("guest"):
         raise HTTPException(403, "Da questo profilo i profili non si cambiano")
@@ -4775,7 +4711,7 @@ async def remove_local_user(uid):
                 lib.update(owner=heir["id"], synced=False)
         save_config()
     user_cache.clear()
-    await asyncio.to_thread(forget_account_friends, uid, token)
+    await asyncio.to_thread(forget_account_server, uid)
     if token:
         try:
             await asyncio.to_thread(accounts.call, "POST", "/logout", {}, token, 6)
@@ -4783,37 +4719,18 @@ async def remove_local_user(uid):
             pass
 
 
-def forget_account_friends(uid, token):
-    """L'account non c'e' piu' su questo PC: via i
-    collegamenti ai suoi amici, gli ingressi dei suoi amici e il suo indirizzo nella rubrica."""
-    for f in [f for f in get_friends() if f.get("via") == "account" and f.get("owner") == uid]:
-        friend_drop(f["n"])
+def forget_account_server(uid):
+    """L'account non c'e' piu' su questo PC: se era il proprietario, il server esce dall'account."""
+    cred = server_cred()
+    if not cred:
+        return
     con = db(raw=True)
     try:
-        gone = [r["id"] for r in con.execute("SELECT id FROM accounts WHERE profile=?", (uid,))]
+        others = con.execute("SELECT 1 FROM users WHERE cloud_id=? AND id<>?", (cred["owner"], uid)).fetchone()
     finally:
         con.close()
-    for a in gone:
-        account_drop(a)
-    with config_lock:
-        had = (config.get("presence") or {}).pop(str(uid), None)
-        if had:
-            save_config()
-    cred = server_cred()
-    if cred:
-        con = db(raw=True)
-        try:
-            others = con.execute("SELECT 1 FROM users WHERE cloud_id=? AND id<>?", (cred["owner"], uid)).fetchone()
-        finally:
-            con.close()
-        if not others:               # era il proprietario: il server esce dall'account
-            drop_server_cred()
-    if had and token:
-        try:
-            accounts.call("DELETE", f"/servers/{pc_id()}", token=token, timeout=6)
-        except Exception:
-            pass
-    friends_cloud.pop(uid, None)
+    if not others:
+        drop_server_cred()
 
 
 @app.post("/api/auth/setup")
@@ -5011,7 +4928,7 @@ def internet_reachable():
 def home_client(request):
     """Chi chiede e' nella rete di casa (indirizzo privato) o su questo PC? Mai dalla
     porta dell'indirizzo pubblico (Funnel), che arriva anche lei da 127.0.0.1."""
-    if (request.scope.get("server") or ("", 0))[1] in (PUBLIC_PORT, SHARE_PORT):
+    if (request.scope.get("server") or ("", 0))[1] == PUBLIC_PORT:
         return False
     try:
         a = ipaddress.ip_address(request.client.host if request.client else "")
@@ -5537,7 +5454,7 @@ def manager_only():
     u = CURRENT.get()
     if u is not None and u.get("home"):
         raise HTTPException(403, "Senza Internet, entrati da casa, si guarda soltanto: le impostazioni si cambiano quando torna la rete")
-    if u is None or u.get("friend") or u.get("guest") or not can_manage(u["id"], u.get("admin")):
+    if u is None or u.get("guest") or not can_manage(u["id"], u.get("admin")):
         raise HTTPException(403, "Solo un amministratore o il proprietario di questo server può cambiarlo")
     return u
 
@@ -5596,8 +5513,7 @@ async def admin_server_drop(uid: int, sid: str):
 
 
 def local_overview():
-    """Questo server: account entrati qui, accessi aperti (browser, TV, telefoni),
-    amici che entrano da fuori."""
+    """Questo server: account entrati qui e accessi aperti (browser, TV, telefoni)."""
     owner = server_owner()
     con = db(raw=True)
     try:
@@ -5613,22 +5529,20 @@ def local_overview():
                     for r in con.execute("SELECT s.rowid, s.user_id, s.device, s.created, s.last_seen, u.name "
                                          "FROM user_sessions s LEFT JOIN users u ON u.id=s.user_id "
                                          "ORDER BY s.last_seen DESC LIMIT 300")]
-        guests = [{"id": r["id"], "name": r["name"], "approved": bool(r["approved"]), "last_seen": r["last_seen"] or 0}
-                  for r in con.execute("SELECT id, name, approved, last_seen FROM accounts ORDER BY approved, name COLLATE NOCASE")]
     finally:
         con.close()
     with config_lock:
         nlibs = len(config.get("libraries") or [])
     upd = updater.snapshot()
     return {"name": pc_name(), "release": upd.get("release") or "", "update": bool(upd.get("enabled") and upd.get("available")) and sees_updates(),
-            "auto_update": auto_update(), "share": share_on(), "libraries": nlibs,
-            "users": users, "sessions": sessions, "guests": guests}
+            "auto_update": auto_update(), "share": owner is not None and friends_shared(owner), "libraries": nlibs,
+            "users": users, "sessions": sessions}
 
 
 @app.get("/api/admin/overview")
 async def admin_overview():
     u = CURRENT.get()
-    if u is None or u.get("friend") or not u.get("admin"):
+    if u is None or not u.get("admin"):
         raise HTTPException(403, "Amministrazione è solo per gli amministratori")
     out = {"server": await asyncio.to_thread(local_overview), "cloud": None, "cloud_error": ""}
     try:
@@ -6035,7 +5949,7 @@ def flush_new_titles(force=False):
         per_owner.setdefault(uid_of[r["id"]], []).append(r)
     where = pc_name()
     for uid, items in per_owner.items():
-        friends = bool(friends_shared(uid) and share_on())
+        friends = friends_shared(uid)
         for title, text, route in new_titles_notices(items):
             body = {"kind": "titles", "title": title, "body": f"{text} · su {where}", "link": notice_link(route)}
             if friends:
@@ -6163,7 +6077,7 @@ async def notices_read(request: Request):
 @app.get("/api/notices")
 async def notices_get():
     u = CURRENT.get()
-    if u is None or u.get("friend") or not u["linked"]:
+    if u is None or not u["linked"]:
         return {"linked": False}
     uid, token = profile_token()
     prefs, devices = await asyncio.gather(cloud("GET", "/notices/prefs", None, token),
@@ -6352,8 +6266,6 @@ def sync_user(uid, token, via_cred=False):
         apply_cloud_state(-lid)
     if via_cred:
         publish_presence(uid, token)
-    else:
-        sync_friends(uid, token)      # amici dell'account (un servizio di prima risponde 404: niente)
     sync_notices(uid, token)          # avvisi per telefoni e tablet: partono quelli in coda, arrivano gli ultimi
     con = db(raw=True)
     try:
@@ -6623,7 +6535,7 @@ def update_notice():
 # (solo «Casa») decide chi e' davanti al server, come prima.
 # E solo dalle impostazioni del server aperte in casa (sul PC del server o nella
 # stessa rete, vedi home_client): mai dalle app, da fuori casa, dal servizio
-# account o dalla porta 32501 degli amici e degli altri tuoi PC. Per il resto il
+# account o dall'indirizzo pubblico. Per il resto il
 # server si aggiorna da solo (aggiornamento automatico).
 
 def server_owner():
@@ -6648,7 +6560,7 @@ def sees_updates(u=None):
     u = CURRENT.get() if u is None else u
     if u is None:
         return server_owner() is None
-    if u.get("friend") or u.get("guest"):
+    if u.get("guest"):
         return False
     return can_update(u.get("id"))
 
@@ -6659,7 +6571,7 @@ def update_json(uid=None, request=None):
     out["changelog"] = updater.changelog()
     if uid is None:
         u = CURRENT.get()
-        uid = u["id"] if u is not None and not u.get("friend") else -1
+        uid = u["id"] if u is not None else -1
     out["can_update"] = can_update(uid)
     # Aggiorna solo il proprietario (Francesco 09/12: niente piu' eccezione per gli amici)
     out["can_install"] = out["can_update"]
@@ -6672,7 +6584,7 @@ def update_owner_only(request):
     """Solo il proprietario, e solo dalla rete di casa (Francesco 09/12: anche
     l'aggiornamento manuale, niente piu' eccezione per gli amici)."""
     u = CURRENT.get()
-    if u is None or u.get("friend") or u.get("guest") or not can_update(u["id"]):
+    if u is None or u.get("guest") or not can_update(u["id"]):
         raise HTTPException(403, "Solo il proprietario di questo server può aggiornarlo")
     if not home_client(request):
         raise HTTPException(403, "Il server si aggiorna dalle sue impostazioni aperte in casa, "
@@ -6804,7 +6716,7 @@ def backup_loop():
 def backup_owner_only(request, home=True):
     """Backup e ripristino: solo il proprietario, e il ripristino solo da casa."""
     u = CURRENT.get()
-    if u is None or u.get("friend") or u.get("guest") or not can_update(u["id"]):
+    if u is None or u.get("guest") or not can_update(u["id"]):
         raise HTTPException(403, "Solo il proprietario di questo server può gestire i backup")
     if home and not home_client(request):
         raise HTTPException(403, "Il backup si ripristina dalle impostazioni aperte in casa, "
@@ -6977,13 +6889,6 @@ def apk_version(path=None):
     return seen["version"]
 
 
-def other_addresses():
-    """Gli altri indirizzi da cui l'app raggiunge questo PC fuori casa: quello del
-    Tailscale installato sul computer (la tua rete Tailscale, solo i tuoi dispositivi)."""
-    ts = tailscale_ip()
-    return [f"http://{ts}:32500"] if ts else []
-
-
 @app.get("/api/info")
 def info():
     apk_code, apk_name = apk_version()
@@ -6992,9 +6897,9 @@ def info():
         return {"app": "bunkerplex", "name": SERVER_NAME, "version": VERSION, "api": API_LEVEL, "login": True,
                 "release": updater.release(), "commit": updater.current_commit()[:7],
                 "apk": APK_PATH.is_file(), "apk_version": apk_code, "apk_version_name": apk_name,
-                "addresses": other_addresses(), "cloud": accounts.cloud_url(), "sid": pc_id()}
+                "cloud": accounts.cloud_url(), "sid": pc_id()}
     me = CURRENT.get()
-    if me.get("linked") and not me.get("friend"):
+    if me.get("linked"):
         refresh_notices_soon(me.get("id"))     # letti/non letti come sugli altri dispositivi
     con = db()
     owner_view = sees_updates()
@@ -7004,7 +6909,7 @@ def info():
             "app": "bunkerplex", "name": SERVER_NAME, "version": VERSION, "api": API_LEVEL,
             # Numero di versione del programma (es. 2026.11.23.2) e commit installato
             "release": updater.release(), "commit": updater.current_commit()[:7],
-            "addresses": other_addresses(), "cloud": accounts.cloud_url(), "sid": pc_id(),
+            "cloud": accounts.cloud_url(), "sid": pc_id(),
             # Questo PC non entra nella rete di BunkerPlex: l'account ha gia' 4 dispositivi
             "devices_full": tailnet["limit"] is not None,
             "movies": con.execute("SELECT COUNT(*) FROM items WHERE kind='movie'").fetchone()[0],
@@ -7024,24 +6929,17 @@ def info():
             # Aggiornamento del server: solo per il padrone (vedi sees_updates)
             "update": updater.available() if owner_view else False,
             "update_auto": auto_update() if owner_view else False,
-            # Richieste di amicizia arrivate all'account di chi guarda
-            "friend_requests": sum(1 for f in (friends_cloud.get((CURRENT.get() or {}).get("id")) or {})
-                                   .get("friends", []) if f.get("status") == "received"),
             "updated": update_notice() if owner_view else None,      # appena aggiornato: le novita'
             # Doppioni da sistemare (solo per chi gestisce il server)
             "duplicates": duplicates_count() if (CURRENT.get() or {}).get("id") is not None
-                and not (CURRENT.get() or {}).get("friend")
                 and can_manage(CURRENT.get()["id"], CURRENT.get().get("admin")) else 0,
             # Gli ultimi avvisi dell'account (nuovi titoli, amici...), anche per la campanella
-            "notices": [] if (CURRENT.get() or {}).get("friend") else [
+            "notices": [
                 n for n in recent_notices((CURRENT.get() or {}).get("id"))
                 if owner_view or n.get("kind") != "update"],
             # Le segnalazioni della campanella gia' aperte, da qualunque dispositivo dell'account
-            "notices_seen": [] if (CURRENT.get() or {}).get("friend") else
+            "notices_seen":
                 (notices_cloud.get((CURRENT.get() or {}).get("id")) or {}).get("seen") or [],
-            # Richieste di condivisione degli amici ancora da approvare
-            "share_requests": con.execute(
-                "SELECT COUNT(*) FROM accounts WHERE approved=0").fetchone()[0] if share_on() else 0,
             # Come procede l'aggiornamento delle schede (Impostazioni → Catalogo)
             "catalog": catalog_status(con),
         }
@@ -7168,7 +7066,7 @@ def suggest_folders(budget=8.0, max_dirs=40000):
 @app.get("/api/setup/suggest")
 async def setup_suggest():
     u = CURRENT.get()
-    if u is None or u.get("guest") or u.get("friend"):
+    if u is None or u.get("guest"):
         raise HTTPException(403, "Le raccolte le sceglie chi gestisce il server")
     return await asyncio.to_thread(suggest_folders)
 
@@ -7186,7 +7084,6 @@ def libraries_list():
     finally:
         con.close()
     out = []
-    elsewhere = self_synced()
     states = {}
 
     def state(p):   # una volta sola per cartella: ogni controllo tocca il disco
@@ -7198,9 +7095,6 @@ def libraries_list():
         paths = files.get(lib["id"], [])
         out.append({
             "id": lib["id"], "name": lib["name"], "sync": lib.get("sync_id") or "",
-            # tutta su un altro tuo PC, che la fa vedere da lì: nel menu c'è già sotto quel PC
-            "remote": bool(lib.get("sync_id")) and lib["sync_id"] in elsewhere
-                      and not any(state(p).get("online") for p in lib["folders"]),
             "mine": lib.get("mine", True), "shared": bool(lib.get("shared")),
             "movies": movies.get(lib["id"], 0), "shows": shows.get(lib["id"], 0),
             "folders": [dict(state(p), count=sum(1 for x in paths if x.startswith(p + "/")))
@@ -7222,8 +7116,6 @@ def slim(d):
 @app.get("/api/libraries/{lib_id}/items")
 def library_items(lib_id: int):
     """Tutto il contenuto di una raccolta: film e serie insieme."""
-    if lib_id >= FRIEND_BASE:
-        return friend_library_items(lib_id)
     return [slim(x) for x in all_library_items(lib_id)]
 
 
@@ -7268,7 +7160,7 @@ async def libraries_create(request: Request):
 async def libraries_rename(lib_id: int, request: Request):
     body = await read_json(request)
     u = CURRENT.get()
-    if u is not None and (u.get("guest") or u.get("friend")):
+    if u is not None and u.get("guest"):
         raise HTTPException(403, "Da questo profilo le raccolte non si cambiano")
     get_libraries()
     with config_lock:
@@ -7639,8 +7531,6 @@ async def show_watched(show_id: int, request: Request):
     body = await read_json(request)
     season = body.get("season")
     season = season if isinstance(season, int) and not isinstance(season, bool) else None
-    if show_id >= FRIEND_BASE:
-        return await in_thread(friend_show_watched, show_id, bool(body.get("watched")), season)
     con = db()
     try:
         if season is None:
@@ -7694,11 +7584,7 @@ def set_show_fav(con, show_id, fav):
 
 
 @app.get("/api/home")
-def home(src: str = ""):
-    """src: il server scelto all'apertura. "here" = solo questo, "f<n>" = solo quello
-    dell'amico (o il tuo altro PC) n; vuoto = tutto insieme."""
-    if src.startswith("f") and src[1:].isdigit():
-        return friend_home(int(src[1:]))
+def home():
     con = db()
     try:
         shows = {r["id"]: r for r in con.execute("SELECT * FROM shows")}
@@ -7744,9 +7630,6 @@ def home(src: str = ""):
                              "items": [x for _, x in recent[:24]]})
         sagas = sorted((collection_json(con, r) for r in collection_rows(con)),
                        key=lambda c: c["latest"] or 0, reverse=True)[:24]
-        if src != "here":
-            cont = friend_continue(con, cont)
-            rows += friend_home_rows()
         return {"continue": cont, "nextup": nextup, "libraries": rows, "collections": sagas,
                 "top_movies": top_movies, "mylist": my_list(con)[:24], "has_libraries": bool(libs)}
     finally:
@@ -8136,7 +8019,7 @@ def catalog_push(force=False):
     if not cred or owner is None:
         return False
     own = catalog_keys(visible_libs(owner))
-    shared = catalog_keys(guest_libs()) if share_on() else []
+    shared = catalog_keys(guest_libs()) if friends_shared(owner) else []
     sig = hashlib.sha256((" ".join(own) + "|" + " ".join(shared)).encode()).hexdigest()
     if not force and sig == catalog_sent["sig"] and time.time() - catalog_sent["at"] < 12 * 3600:
         return False
@@ -8388,8 +8271,6 @@ async def set_fav(request: Request):
         target = int(body.get("id"))
     except (TypeError, ValueError):
         raise HTTPException(400, "Richiesta non valida")
-    if target >= FRIEND_BASE:
-        raise HTTPException(400, "«La mia lista» vale solo per i titoli di questo server")
     con = db()
     try:
         fav = time.time() if body.get("fav") else 0
@@ -8430,8 +8311,6 @@ def collections_list():
 
 @app.get("/api/collections/{coll_id}")
 def collection_detail(coll_id: int):
-    if coll_id >= FRIEND_BASE:
-        return friend_collection(coll_id)
     con = db()
     try:
         rows = collection_rows(con, coll_id)
@@ -8470,8 +8349,6 @@ def shows_list(library: int = 0):
 
 @app.get("/api/shows/{show_id}")
 def show_detail(show_id: int):
-    if show_id >= FRIEND_BASE:
-        return friend_show(show_id)
     con = db()
     try:
         s = get_show(con, show_id)
@@ -8497,8 +8374,6 @@ def show_detail(show_id: int):
 
 @app.get("/api/items/{item_id}")
 def item_detail(item_id: int):
-    if item_id >= FRIEND_BASE:
-        return friend_item(item_id)
     con = db()
     try:
         r = get_item(con, item_id)
@@ -8529,8 +8404,6 @@ def item_detail(item_id: int):
 
 @app.get("/api/play/{item_id}")
 def play(item_id: int):
-    if item_id >= FRIEND_BASE:
-        return friend_play(item_id)
     con = db()
     try:
         r = get_item(con, item_id)
@@ -8592,8 +8465,6 @@ def guest_cap(out, r):
 def marks(item_id: int):
     """Le sigle di un episodio (o i titoli di coda di un film): il player le richiede
     se all'avvio non erano pronte."""
-    if item_id >= FRIEND_BASE:
-        return {"marks_pending": False}
     con = db()
     try:
         return marks_info(get_item(con, item_id))
@@ -8606,8 +8477,6 @@ async def progress(item_id: int, request: Request):
     body = await read_json(request)
     pos = float(body.get("position") or 0)
     dur = float(body.get("duration") or 0)
-    if item_id >= FRIEND_BASE:
-        return await in_thread(friend_progress, item_id, pos, dur, bool(body.get("ended")))
     return save_progress(item_id, pos, dur, bool(body.get("ended")))
 
 
@@ -8648,8 +8517,6 @@ now_lock = threading.Lock()
 
 def note_playing(what, pos, dur, ended):
     u = CURRENT.get()
-    if u is not None and u.get("friend"):
-        return
     key = (u["id"], u.get("sid") or u["id"]) if u else (None, None)
     t = time.time()
     with now_lock:
@@ -8659,7 +8526,7 @@ def note_playing(what, pos, dur, ended):
             now_playing.pop(key, None)
         else:
             old = now_playing.get(key)
-            same = old and old["what"].get("id") == what.get("id") and old["what"].get("friend") == what.get("friend")
+            same = old and old["what"].get("id") == what.get("id")
             # In pausa: il punto di ripresa non si muove tra un giro e l'altro
             paused = bool(same and abs(pos - old["pos"]) < 1)
             now_playing[key] = {"what": what, "t": t, "pos": pos, "dur": dur, "paused": paused,
@@ -8736,7 +8603,7 @@ def watching_now(uid, libs=None):
         for k in ("year", "season", "episode"):
             if isinstance(w.get(k), int):
                 d[k] = w[k]
-        if not w.get("friend") and (libs is None or w.get("lib") in libs):
+        if libs is None or w.get("lib") in libs:
             d["id"] = w["id"]
             if w.get("show_id"):
                 d["show_id"] = w["show_id"]
@@ -8747,8 +8614,6 @@ def watching_now(uid, libs=None):
 @app.post("/api/watched/{item_id}")
 async def set_watched(item_id: int, request: Request):
     body = await read_json(request)
-    if item_id >= FRIEND_BASE:
-        return await in_thread(friend_set_watched, item_id, bool(body.get("watched")))
     con = db()
     try:
         get_item(con, item_id)
@@ -8817,8 +8682,6 @@ thumb_slots = threading.Semaphore(2)
 @app.get("/api/thumb/{item_id}")
 def thumb(item_id: int):
     """Fotogramma del video, usato quando non c'e' una locandina."""
-    if item_id >= FRIEND_BASE:
-        return friend_thumb(item_id)
     target = IMG / f"thumb_{item_id}.jpg"
     if not target.exists():
         con = db()
@@ -8875,8 +8738,6 @@ def shift_vtt(text, offset):
 
 @app.get("/api/subs/{item_id}/{index}")
 def subs(item_id: int, index: int, offset: float = 0):
-    if item_id >= FRIEND_BASE:
-        return friend_subs(item_id, index, offset)
     con = db()
     try:
         r = get_item(con, item_id)
@@ -9445,8 +9306,6 @@ def subs_online_quota():
 def subs_online_search(item_id: int, langs: str = ""):
     """Sottotitoli disponibili su internet per questo video (Subdl e OpenSubtitles
     insieme), i piu' adatti prima."""
-    if item_id >= FRIEND_BASE:
-        return {"ok": False, "error": "Si scaricano solo per i video di questo PC: chiedilo al proprietario"}
     con = db()
     try:
         r = get_item(con, item_id)
@@ -9637,7 +9496,7 @@ async def subs_online_get(item_id: int, request: Request):
     release = str(body.get("release") or "")[:120]
     if body.get("remove"):
         return await asyncio.to_thread(subs_online_remove, item_id, lang)
-    if item_id >= FRIEND_BASE or file_id <= 0:
+    if file_id <= 0:
         return {"ok": False, "error": "Richiesta non valida"}
 
     with subs_refs_lock:
@@ -9719,7 +9578,7 @@ def subs_slot_files(folder, slot):
 def subs_online_remove(item_id: int, lang: str = ""):
     """Toglie il sottotitolo scaricato da internet in quella lingua (sbagliato o non serve)."""
     lang = re.sub(r"[^a-z]", "", lang.lower())[:3]
-    if item_id >= FRIEND_BASE or not lang or lang == "xx":
+    if not lang or lang == "xx":
         return {"ok": False, "error": "Richiesta non valida"}
     folder = SUBS_DIR / str(item_id)
     try:
@@ -9778,8 +9637,6 @@ async def save_opensubtitles(request: Request):
 @app.api_route("/api/stream/{item_id}", methods=["GET", "HEAD"])
 def stream(item_id: int, request: Request):
     """File originale, con supporto Range (serve per andare avanti/indietro)."""
-    if item_id >= FRIEND_BASE:
-        return friend_stream(item_id, request)
     con = db()
     try:
         row = get_item(con, item_id)
@@ -9863,8 +9720,6 @@ def audio_tracks(path):
 @app.get("/api/tracks/{item_id}")
 def tracks(item_id: int):
     """Tracce audio tra cui scegliere nel player (lingua)."""
-    if item_id >= FRIEND_BASE:
-        return friend_tracks(item_id)
     con = db()
     try:
         r = get_item(con, item_id)
@@ -10029,8 +9884,6 @@ def transcode(item_id: int, start: float = 0, vcopy: int = 0, audio: int = 0, ao
     'height' HEIGHTS_OK: qualita' adattiva scelta dal player in base alla banda
     misurata: video rimpicciolito con tetto ai dati al secondo (0 = qualita' piena)."""
     aout = aout if aout in AOUTS else ""
-    if item_id >= FRIEND_BASE:
-        return friend_transcode(item_id, start, vcopy, audio, aout)
     height = height if height in HEIGHTS_OK else 0
     cap = guest_cap_height()
     if cap:
@@ -10445,7 +10298,7 @@ def abr_master_get(item_id: int, tok: str, audio: int = 0):
     u = CURRENT.get()
     if u is None:
         raise HTTPException(401, "Scegli chi guarda per continuare")
-    if item_id >= FRIEND_BASE or not HLS_TOK.match(tok):
+    if not HLS_TOK.match(tok):
         raise HTTPException(404)
     con = db()
     try:
@@ -10508,52 +10361,15 @@ async def abr_get(item_id: int, tok: str, variant: str, name: str):
     return FileResponse(path, media_type="video/mp2t", headers={"Cache-Control": "no-store"})
 
 
-# --------------------------------------------------------------------------
-# Amici: due BunkerPlex in case diverse si mostrano a vicenda le raccolte
-# --------------------------------------------------------------------------
-# Chi offre: accende la condivisione; gli amici si registrano (nome + password)
-# dal loro BunkerPlex e aspettano che il padrone di casa li approvi. Da li' in
-# poi le loro richieste portano un gettone e possono SOLO leggere il catalogo e
-# guardare i video, e solo sotto /api/share/. Tutto il resto del server resta
-# com'era (senza password, pensato per la rete di casa) e NON va esposto:
-# per questo c'e' una seconda porta (SHARE_PORT) che risponde soltanto a
-# /api/share/ ed e' l'unica da far raggiungere agli amici.
-# Chi guarda: il suo server fa da tramite (catalogo, immagini, video), quindi
-# TV e browser continuano a parlare solo con il server di casa propria.
-
-SHARE_PORT = int(os.environ.get("SHARE_PORT", "32501") or 0)
-FRIEND_BASE = 1_000_000_000      # da qui in su un id e' di un amico: base + posto dell'amico + id suo
-FRIEND_SPAN = 50_000_000
-FRIEND_MAX = 20                  # 20 amici: gli id restano dentro un intero a 32 bit (app TV)
-FRIENDS_DIR = DATA / "friends"   # copia locale di catalogo e immagini: si sfoglia anche se l'amico e' spento
-QUALITIES = ("720", "1080", "orig")
-
-
 async def in_thread(fn, *args):
     return await asyncio.to_thread(fn, *args)     # to_thread porta con se' l'account della richiesta
-
-
-# ---- Lato di chi offre: account degli amici --------------------------------
-
-share_tokens = {}                # impronta del gettone -> (account, approvato, quando controllato)
-login_fails = {}                 # nome -> [errori, fermo fino a]
-register_times = []              # registrazioni recenti (freno contro chi ci prova a raffica)
-ACCOUNT_NAME = re.compile(r"^[\w .\-]{2,30}$")
-
-
-def share_on():
-    """La porta degli amici e' aperta: con gli account basta che un profilo condivida
-    con i suoi amici (un solo interruttore, «Condividi con gli amici»); l'interruttore
-    del server resta per i vecchi collegamenti con indirizzo e password."""
-    return bool((config.get("share") or {}).get("on")) or any(friends_shared(i) for i in linked_ids())
 
 
 _linked = {"at": 0.0, "ids": []}
 
 
 def linked_ids():
-    """I profili collegati a un account su questo PC (ricontati ogni 5 secondi: si
-    chiede a ogni richiesta degli amici)."""
+    """I profili collegati a un account su questo PC (ricontati ogni 5 secondi)."""
     if not auth_on():
         return []
     if time.time() - _linked["at"] > 5:
@@ -10566,268 +10382,8 @@ def linked_ids():
     return list(_linked["ids"])
 
 
-# ---- I propri PC: da ogni server dove sei entrato con l'account si arriva agli
-# altri tuoi server accesi (rete di casa se ci sei, altrimenti Tailscale), anche
-# se non condividi con gli amici. Sempre: il tuo server e' sempre tuo, in casa e fuori.
-
-def self_reach(uid):
-    return True
-
-
-def self_wanted():
-    """C'e' qui almeno un account collegato: i suoi altri PC (e le sue app fuori
-    casa) lo raggiungono sempre, quindi servono la porta 32501 e Tailscale."""
-    return bool(linked_ids())
-
-
-def share_open():
-    """La porta 32501 risponde: per gli amici (share_on) o per gli altri PC dell'account."""
-    return share_on() or self_wanted()
-
-
 def token_hash(token):
     return hashlib.sha256(token.encode("utf-8", "replace")).hexdigest()
-
-
-def password_hash(password, salt):
-    return hashlib.scrypt(password.encode("utf-8"), salt=salt, n=2 ** 14, r=8, p=1, dklen=32)
-
-
-def new_session(con, account):
-    """Un gettone nuovo per l'account (sul disco resta solo la sua impronta)."""
-    token = secrets.token_urlsafe(32)
-    con.execute("INSERT INTO share_sessions(token, account, created) VALUES(?,?,?)",
-                (token_hash(token), account, time.time()))
-    # Al massimo 10 dispositivi per account: i piu' vecchi decadono
-    con.execute("DELETE FROM share_sessions WHERE account=? AND token NOT IN "
-                "(SELECT token FROM share_sessions WHERE account=? ORDER BY created DESC LIMIT 10)",
-                (account, account))
-    return token
-
-
-def share_guard(request: Request):
-    """Chi puo' usare /api/share/...: solo un amico registrato e approvato (o un
-    altro PC dello stesso account)."""
-    if not LEGACY_FRIENDS:
-        raise HTTPException(410, "Gli altri server si aprono dall'app BunkerPlex, con il tuo account")
-    if not share_open():
-        raise HTTPException(403, "La condivisione è spenta su questo server")
-    token = request.headers.get("x-share-token", "")
-    if not token:
-        raise HTTPException(401, "Accesso riservato agli amici registrati")
-    key = token_hash(token)
-    known = share_tokens.get(key)
-    if not known or time.time() - known[2] > 30:
-        con = db()
-        try:
-            r = con.execute("SELECT a.id, a.approved, a.last_seen, a.cloud_from, a.profile, u.cloud_id FROM share_sessions s "
-                            "JOIN accounts a ON a.id=s.account LEFT JOIN users u ON u.id=a.profile "
-                            "WHERE s.token=?", (key,)).fetchone()
-            if r and r["approved"] and time.time() - (r["last_seen"] or 0) > 300:
-                con.execute("UPDATE accounts SET last_seen=? WHERE id=?", (time.time(), r["id"]))
-                con.commit()
-        finally:
-            con.close()
-        if not r:
-            raise HTTPException(401, "Accesso non valido: ripeti l'accesso")
-        if len(share_tokens) > 500:
-            share_tokens.clear()
-        mine = bool(r["cloud_from"]) and r["cloud_from"] == r["cloud_id"]     # un altro PC dello stesso account
-        known = share_tokens[key] = (r["id"], bool(r["approved"]), time.time(), mine, r["profile"] if mine else None)
-        if r["approved"]:
-            friend_nudge(r["id"])
-    if not known[1]:
-        raise HTTPException(403, "Registrazione in attesa di approvazione")
-    if not known[3] and not share_on():
-        raise HTTPException(403, "La condivisione è spenta su questo server")
-    request.state.share_account = known[0]
-    request.state.share_self = known[4]     # un altro PC (o l'app) dello stesso account: il suo profilo qui
-
-
-def friend_nudge(account):
-    """L'amico si e' appena fatto vivo qui: vuol dire che il suo PC e' acceso. Se da
-    questa parte risultava spento (o in attesa), si riprova subito invece di aspettare."""
-    for f in get_friends():
-        if f.get("account") == account and (friend_status.get(f["n"]) or {}).get("online") is not True:
-            threading.Thread(target=friend_sync, args=(f,), daemon=True).start()
-
-
-def _credentials(body):
-    name = re.sub(r"\s+", " ", str(body.get("name") or "")).strip()
-    password = str(body.get("password") or "")
-    if not ACCOUNT_NAME.match(name):
-        raise HTTPException(400, "Nome non valido: da 2 a 30 lettere, numeri o spazi")
-    if not 8 <= len(password) <= 200:
-        raise HTTPException(400, "La password deve avere almeno 8 caratteri")
-    return name, password
-
-
-@app.post("/api/share/register")
-async def share_register(request: Request):
-    """Un amico chiede di entrare: l'account nasce spento, lo accende il padrone di casa."""
-    if not share_on():
-        raise HTTPException(403, "La condivisione è spenta su questo server")
-    body = await read_json(request)
-    name, password = _credentials(body)
-    # 'back': chi chiede offre gia' le sue raccolte (indirizzo + gettone per entrare da lui).
-    # Si usano solo se e quando il padrone di casa approva la richiesta.
-    back = body.get("back") if isinstance(body.get("back"), dict) else {}
-    back_url = back_token = back_pin = ""
-    if isinstance(back.get("token"), str) and 20 <= len(back["token"]) <= 200:
-        try:
-            back_url, back_token = friend_address(back.get("url")), back["token"]
-            if re.fullmatch(r"[0-9a-f]{64}", str(back.get("pin") or "")):
-                back_pin = back["pin"]
-        except HTTPException:
-            pass
-    now = time.time()
-    register_times[:] = [t for t in register_times if now - t < 3600]
-    if len(register_times) >= 10:
-        raise HTTPException(429, "Troppe registrazioni: riprova più tardi")
-    register_times.append(now)
-
-    def work():
-        con = db()
-        try:
-            if con.execute("SELECT 1 FROM accounts WHERE name=? COLLATE NOCASE", (name,)).fetchone():
-                raise HTTPException(409, "Questo nome è già registrato: scegline un altro, oppure usa «Accedi»")
-            if con.execute("SELECT COUNT(*) FROM accounts WHERE approved=0").fetchone()[0] >= 30:
-                raise HTTPException(429, "Troppe richieste in attesa: riprova più tardi")
-            salt = secrets.token_bytes(16)
-            cur = con.execute("INSERT INTO accounts(name, salt, hash, approved, created, back_url, back_token, "
-                              "back_pin) VALUES(?,?,?,0,?,?,?,?)",
-                              (name, salt, password_hash(password, salt), now, back_url, back_token, back_pin))
-            token = new_session(con, cur.lastrowid)
-            con.commit()
-            return {"ok": True, "token": token, "approved": False, "server": SERVER_NAME}
-        finally:
-            con.close()
-
-    return await in_thread(work)
-
-
-@app.post("/api/share/login")
-async def share_login(request: Request):
-    """Accesso con un account gia' registrato (per esempio da un altro PC)."""
-    if not share_on():
-        raise HTTPException(403, "La condivisione è spenta su questo server")
-    name, password = _credentials(await read_json(request))
-    fail = login_fails.get(name.lower())
-    if fail and fail[0] >= 5 and time.time() < fail[1]:
-        raise HTTPException(429, "Troppi tentativi: riprova tra qualche minuto")
-
-    def work():
-        con = db()
-        try:
-            r = con.execute("SELECT * FROM accounts WHERE name=? COLLATE NOCASE", (name,)).fetchone()
-            # Il conto si fa anche se il nome non esiste: stessi tempi, stessa risposta
-            good = hmac.compare_digest(password_hash(password, r["salt"] if r else b"0" * 16),
-                                       r["hash"] if r else b"")
-            if not r or not good:
-                if len(login_fails) > 1000:
-                    login_fails.clear()
-                count = (fail[0] if fail else 0) + 1
-                login_fails[name.lower()] = [count, time.time() + min(900, 30 * count)]
-                raise HTTPException(401, "Nome o password sbagliati")
-            login_fails.pop(name.lower(), None)
-            token = new_session(con, r["id"])
-            con.commit()
-            return {"ok": True, "token": token, "approved": bool(r["approved"]), "server": SERVER_NAME}
-        finally:
-            con.close()
-
-    return await in_thread(work)
-
-
-@app.post("/api/share/ticket")
-async def share_ticket(request: Request):
-    """Un amico dell'account entra con un biglietto del servizio account: lo si fa
-    controllare li' (vale una volta sola, solo tra amici, solo per questo server) e
-    l'amico riceve un gettone come quelli dei vecchi collegamenti, ma vede solo le
-    raccolte del profilo di cui e' amico. Lo stesso vale per un altro PC dello
-    stesso account (biglietto da te a te)."""
-    if not share_open():
-        raise HTTPException(403, "La condivisione è spenta su questo server")
-    body = await read_json(request)
-    ticket, to = str(body.get("ticket") or ""), body.get("to")
-    if not re.fullmatch(r"[0-9a-f]{64}", ticket) or not isinstance(to, int):
-        raise HTTPException(400, "Richiesta non valida")
-    con = db(raw=True)
-    try:
-        p = con.execute("SELECT id, token FROM users WHERE cloud_id=? AND token IS NOT NULL", (to,)).fetchone()
-    finally:
-        con.close()
-    if not p or not ((friends_shared(p["id"]) and share_on()) or self_reach(p["id"])):
-        raise HTTPException(404, "Su questo server quell'account non condivide")
-    try:
-        res = await asyncio.to_thread(accounts.call, "POST", "/tickets/check",
-                                      {"ticket": ticket, "sid": pc_id()}, p["token"])
-    except accounts.CloudOffline:
-        raise HTTPException(503, "Il server non raggiunge il servizio account")
-    except accounts.CloudError as ex:
-        raise HTTPException(403, ex.detail)
-    who = res.get("from") or {}
-    if not isinstance(who.get("id"), int):
-        raise HTTPException(403, "Biglietto non valido")
-    if who["id"] == to:
-        if not self_reach(p["id"]):
-            raise HTTPException(403, "Questo PC non si fa raggiungere dagli altri tuoi PC")
-    elif not (friends_shared(p["id"]) and share_on()):
-        raise HTTPException(404, "Su questo server quell'account non condivide")
-    return await in_thread(lambda: share_account_token(who, p["id"]))
-
-
-def share_account_token(who, profile):
-    """Ingresso (gettone /api/share) per un account amico, o per un altro PC o app dello
-    stesso account, dopo un biglietto o un gettone d'accesso del servizio account."""
-    con = db(raw=True)
-    try:
-        r = con.execute("SELECT id FROM accounts WHERE cloud_from=? AND profile=?", (who["id"], profile)).fetchone()
-        if r:
-            account = r["id"]
-            con.execute("UPDATE accounts SET approved=1 WHERE id=?", (account,))
-        else:
-            base = "@" + re.sub(r"[^\w.\-]", "", str(who.get("username") or ""))[:24]
-            name, i = base, 1
-            while con.execute("SELECT 1 FROM accounts WHERE name=? COLLATE NOCASE", (name,)).fetchone():
-                i += 1
-                name = f"{base} {i}"
-            salt = secrets.token_bytes(16)   # nessuna password: si entra solo con i biglietti
-            account = con.execute(
-                "INSERT INTO accounts(name, salt, hash, approved, created, cloud_from, profile) "
-                "VALUES(?,?,?,1,?,?,?)", (name, salt, password_hash(secrets.token_urlsafe(24), salt),
-                                          time.time(), who["id"], profile)).lastrowid
-        token = new_session(con, account)
-        con.commit()
-        return {"ok": True, "token": token, "approved": True, "server": pc_name()}
-    finally:
-        con.close()
-
-
-@app.post("/api/share/access")
-async def share_access(request: Request):
-    """Come /api/share/ticket, ma con un gettone d'accesso del servizio account
-    (POST /servers/<sid>/access): firmato, si controlla qui (vedi access_claims)."""
-    if not share_open():
-        raise HTTPException(403, "La condivisione è spenta su questo server")
-    body = await read_json(request)
-    c = await asyncio.to_thread(access_claims, str(body.get("token") or ""))
-    if not c:
-        raise HTTPException(403, "Gettone non valido o scaduto")
-    con = db(raw=True)
-    try:
-        p = con.execute("SELECT id FROM users WHERE cloud_id=?", (c["own"],)).fetchone()
-    finally:
-        con.close()
-    if not p:
-        raise HTTPException(404, "Su questo server quell'account non c'è")
-    who = {"id": int(c["sub"]), "username": str(c.get("name") or "")}
-    if who["id"] == c["own"]:
-        if not self_reach(p["id"]):
-            raise HTTPException(403, "Questo PC non si fa raggiungere dagli altri tuoi PC")
-    elif c["role"] != "friend" or not (friends_shared(p["id"]) and share_on()):
-        raise HTTPException(404, "Su questo server quell'account non condivide")
-    return await in_thread(lambda: share_account_token(who, p["id"]))
 
 
 @app.post("/api/auth/access")
@@ -11048,7 +10604,7 @@ def media_sign(msg):
 @app.post("/api/access/media")
 def access_media():
     u = CURRENT.get()
-    if not u or u.get("friend") or not u.get("linked"):
+    if not u or not u.get("linked"):
         raise HTTPException(403, "Chiavi dei video solo per il proprietario e chi vede i server condivisi")
     exp = int(time.time()) + MEDIA_TTL
     msg = f"{u['id']}.{exp}"
@@ -11281,310 +10837,6 @@ class Cors:
 app.add_middleware(Cors)
 
 
-@app.get("/api/sharing")
-def sharing_status():
-    """Per Impostazioni (rete di casa): stato della condivisione e amici registrati."""
-    manager_only()
-    con = db()
-    try:
-        accounts = [{"id": r["id"], "name": r["name"], "approved": bool(r["approved"]),
-                     "created": r["created"], "last_seen": r["last_seen"] or 0,
-                     "back_url": r["back_url"] or "", "via": "account" if r["cloud_from"] else ""}
-                    for r in con.execute("SELECT * FROM accounts ORDER BY approved, name COLLATE NOCASE")]
-    finally:
-        con.close()
-    sh = config.get("share") or {}
-    return {"on": share_on(), "port": SHARE_PORT, "accounts": accounts, "guest_quality": guest_quality(),
-            "address": my_address(), "manual": bool(sh.get("manual") and sh.get("address")),
-            "tls": share_tls["on"], "auto_port": sh.get("auto_port", True) is not False,
-            "tailscale": tailscale_ip(), "lan": lan["ip"],
-            "portmap": {k: portmap[k] for k in ("ok", "method", "ip", "port", "public", "error", "at")},
-            "tailnet": {"on": tailnet_on(), "ip": tailnet["ip"], "error": tailnet["error"],
-                        "running": bool(tailnet_proc["p"]), "supported": tailnet["supported"],
-                        "limit": tailnet["limit"]}}
-
-
-@app.post("/api/sharing")
-async def sharing_set(request: Request):
-    manager_only()
-    body = await read_json(request)
-    u = CURRENT.get()
-    if body.get("on") and auth_on() and not (u and u["linked"]):
-        raise HTTPException(403, "Per condividere con gli altri utenti entra con un account (Impostazioni → Account)")
-    address = friend_address(body["address"]) if body.get("address") else None
-    with config_lock:
-        sh = config.setdefault("share", {})
-        if "on" in body:
-            sh["on"] = bool(body["on"])
-        if "auto_port" in body:
-            sh["auto_port"] = bool(body["auto_port"])
-        if address:
-            sh.update(address=address, manual=True)
-        elif "address" in body:          # campo svuotato: si torna all'indirizzo trovato da solo
-            sh["manual"] = False
-        if str(body.get("guest_quality") or "") in GUEST_QUALITIES:
-            config["guest_quality"] = str(body["guest_quality"])
-        save_config()
-    portmap_wake.set()                   # apre o richiude subito la porta sul router
-    tailnet_wake.set()
-    return {"ok": True, "on": share_on()}
-
-
-@app.post("/api/sharing/accounts/{account}")
-async def sharing_approve(account: int, request: Request):
-    """Accetta (o sospende) la richiesta di un amico. Accettando, lo scambio e'
-    reciproco: se lui ha offerto le sue raccolte, compaiono qui da sole."""
-    manager_only()
-    body = await read_json(request)
-    con = db()
-    try:
-        done = con.execute("UPDATE accounts SET approved=? WHERE id=?",
-                           (1 if body.get("approved") else 0, account))
-        con.commit()
-        r = con.execute("SELECT * FROM accounts WHERE id=?", (account,)).fetchone()
-    finally:
-        con.close()
-    share_tokens.clear()
-    if not done.rowcount:
-        raise HTTPException(404, "Account non trovato")
-    linked = False
-    if body.get("approved") and r["back_url"] and r["back_token"]:
-        friends = get_friends()
-        if not any(f["url"] == r["back_url"] for f in friends) and len(friends) < FRIEND_MAX:
-            friend_store(r["name"], r["back_url"], "", r["back_token"], account, r["back_pin"])
-            linked = True
-    return {"ok": True, "linked": linked}
-
-
-@app.delete("/api/sharing/accounts/{account}")
-def sharing_remove(account: int):
-    """Toglie un amico: non entra piu' qui, e le sue raccolte spariscono da questo server."""
-    manager_only()
-    con = db()
-    try:
-        r = con.execute("SELECT back_url FROM accounts WHERE id=?", (account,)).fetchone()
-    finally:
-        con.close()
-    account_drop(account)
-    for f in get_friends():
-        if f.get("account") == account or (r and r["back_url"] and f["url"] == r["back_url"]):
-            friend_drop(f["n"])
-    return {"ok": True}
-
-
-def account_drop(account):
-    con = db()
-    try:
-        con.execute("DELETE FROM share_sessions WHERE account=?", (account,))
-        con.execute("DELETE FROM accounts WHERE id=?", (account,))
-        con.commit()
-    finally:
-        con.close()
-    share_tokens.clear()
-
-
-def account_for_friend(label):
-    """L'account con cui l'amico a cui si manda una richiesta potra' entrare qui
-    (gia' approvato: la richiesta parte da noi). Restituisce (id, gettone)."""
-    con = db()
-    try:
-        base = re.sub(r"[^\w .\-]", " ", label).strip()[:24] or "Amico"
-        name, i = base, 1
-        while len(name) < 2 or con.execute("SELECT 1 FROM accounts WHERE name=? COLLATE NOCASE", (name,)).fetchone():
-            i += 1
-            name = f"{base} {i}"
-        salt = secrets.token_bytes(16)       # password a caso: si entra solo con il gettone
-        cur = con.execute("INSERT INTO accounts(name, salt, hash, approved, created) VALUES(?,?,?,1,?)",
-                          (name, salt, password_hash(secrets.token_urlsafe(24), salt), time.time()))
-        token = new_session(con, cur.lastrowid)
-        con.commit()
-        return cur.lastrowid, token
-    finally:
-        con.close()
-
-
-# ---- Lato di chi offre: cosa puo' leggere un amico -------------------------
-# Solo lettura del catalogo e video. Niente impostazioni, cartelle, scansioni,
-# aggiornamenti, "visto", lista: quelle strade qui sotto non esistono.
-
-share = APIRouter(prefix="/api/share", dependencies=[Depends(share_guard)])
-
-
-def _own(i):
-    """Un amico vede solo i titoli di questo server, non quelli degli amici di questo server."""
-    if i < 0 or i >= FRIEND_BASE:
-        raise HTTPException(404, "Elemento non trovato")
-    return i
-
-
-def scrub(x):
-    """Toglie dal catalogo cio' che riguarda chi abita qui (visto, ripresa, lista)."""
-    if isinstance(x, list):
-        for v in x:
-            scrub(v)
-    elif isinstance(x, dict):
-        for k in ("position", "start"):
-            if k in x:
-                x[k] = 0
-        for k in ("watched", "fav"):
-            if k in x:
-                x[k] = False
-        for k in ("where", "disk", "unplugged"):   # i percorsi dei dischi restano a casa
-            x.pop(k, None)
-        if x.get("kind") == "show" and "episodes" in x:
-            x["unwatched"] = x["episodes"]
-        elif x.get("kind") == "collection" and "count" in x:
-            x["unwatched"] = x["count"]
-        for v in x.values():
-            scrub(v)
-    return x
-
-
-@share.get("/info")
-def share_info():
-    return {"app": "bunkerplex", "name": SERVER_NAME, "version": VERSION, "share": 1}
-
-
-@share.get("/libraries")
-def share_libraries():
-    """Le raccolte, senza i percorsi delle cartelle."""
-    return [{"id": l["id"], "name": l["name"], "movies": l["movies"], "shows": l["shows"], "sync": l["sync"]}
-            for l in libraries_list()]
-
-
-@share.get("/libraries/{lib_id}/items")
-def share_library_items(lib_id: int):
-    return scrub(all_library_items(_own(lib_id)))
-
-
-@share.get("/shows/{show_id}")
-def share_show(show_id: int):
-    return scrub(show_detail(_own(show_id)))
-
-
-@share.get("/items/{item_id}")
-def share_item(item_id: int):
-    return scrub(item_detail(_own(item_id)))
-
-
-@share.get("/collections/{coll_id}")
-def share_collection(coll_id: int):
-    return scrub(collection_detail(_own(coll_id)))
-
-
-@share.get("/play/{item_id}")
-def share_play(item_id: int):
-    p = play(_own(item_id))
-    if isinstance(p, Response):   # file su un disco scollegato: agli amici niente percorsi
-        raise HTTPException(404, "Questo titolo adesso non è disponibile: è su un disco non collegato")
-    return scrub(p)
-
-
-@share.get("/tracks/{item_id}")
-def share_tracks(item_id: int):
-    return tracks(_own(item_id))
-
-
-@share.get("/image/{name}")
-def share_image(name: str):
-    return image(name)
-
-
-@share.get("/thumb/{item_id}")
-def share_thumb(item_id: int):
-    return thumb(_own(item_id))
-
-
-@share.get("/subs/{item_id}/{index}")
-def share_subs(item_id: int, index: int, offset: float = 0):
-    return subs(_own(item_id), index, offset)
-
-
-@share.api_route("/stream/{item_id}", methods=["GET", "HEAD"])
-def share_stream(item_id: int, request: Request):
-    return stream(_own(item_id), request)
-
-
-@share.get("/transcode/{item_id}")
-def share_transcode(item_id: int, start: float = 0, vcopy: int = 0, audio: int = 0, height: int = 0,
-                    aout: str = ""):
-    """'height' (720 o 1080): conversione leggera, a misura della linea di casa."""
-    return run_transcode(_own(item_id), start, vcopy, audio, height if height in HEIGHTS_OK else 0,
-                         aout if aout in AOUTS else "")
-
-
-@share.get("/hls/{item_id}/{tok}/{name}")
-async def share_hls(item_id: int, tok: str, name: str, start: float = 0, vcopy: int = 0, audio: int = 0,
-                    height: int = 0):
-    """La conversione di /api/share/transcode in HLS, per il player dell'iPhone
-    (AVPlayer vuole HLS o un file intero, non un MP4 a flusso)."""
-    item_id = _own(item_id)
-    height = height if height in HEIGHTS_OK else 0
-    return await hls_serve(item_id, tok, name, start, vcopy, audio, shared=True,
-                           make_src=lambda: run_transcode(item_id, start, vcopy, audio, height, "aac"))
-
-
-@share.get("/now")
-def share_now():
-    """Cosa sta guardando adesso l'amico che ti ha tra i suoi amici (o tu, su un
-    altro tuo PC). Si spegne con «Mostra agli amici cosa stai guardando»."""
-    v = CURRENT.get()
-    return {"watching": watching_now(v["id"] if v else None, set(v.get("libs") or []) if v else None)}
-
-
-@share.post("/hello")
-async def share_hello(request: Request):
-    """L'amico avvisa che il suo indirizzo e' cambiato (capita con le linee di
-    casa). Vale solo per il collegamento di ritorno verso di lui: e' l'unica cosa
-    che un amico puo' scrivere qui."""
-    body = await read_json(request)
-    url = friend_address(body.get("url"))
-    account = request.state.share_account
-    changed = None
-    with config_lock:
-        for f in config.get("friends") or []:
-            if f.get("account") == account and f["url"] != url:
-                f["url"] = url
-                changed = f["n"]
-                save_config()
-    if changed:
-        friend_status.pop(changed, None)
-    return {"ok": True}
-
-
-app.include_router(share)
-
-
-class ShareOnly:
-    """La porta per gli amici: lascia passare soltanto /api/share/..."""
-
-    def __init__(self, inner):
-        self.inner = inner
-
-    async def __call__(self, scope, receive, send):
-        if scope["type"] != "http":
-            return
-        if scope["path"].startswith("/api/share/"):
-            await self.inner(scope, receive, send)
-            return
-        body = json.dumps({"detail": "Non disponibile"}).encode()
-        await send({"type": "http.response.start", "status": 404,
-                    "headers": [(b"content-type", b"application/json"),
-                                (b"content-length", str(len(body)).encode())]})
-        await send({"type": "http.response.body", "body": body})
-
-
-def share_listener():
-    try:
-        import uvicorn
-        cert = share_cert()
-        tls = {"ssl_certfile": cert[0], "ssl_keyfile": cert[1]} if cert else {}
-        uvicorn.run(ShareOnly(app), host="0.0.0.0", port=SHARE_PORT, lifespan="off",
-                    log_level="warning", **tls)
-    except BaseException as ex:      # porta occupata: il resto del server va avanti lo stesso
-        print("Porta per gli amici non disponibile:", SHARE_PORT, ex, flush=True)
-
-
 # ---- Da ovunque: BunkerPlex su un indirizzo https pubblico (Tailscale Funnel) ----
 # Il proprietario lo accende in Impostazioni → App: il Tailscale del contenitore
 # pubblica https://bunkerplex-<id>.<rete>.ts.net, e quell'indirizzo porta a una
@@ -11669,399 +10921,44 @@ async def public_set(request: Request):
     return {"ok": True, "wanted": public_wanted()}
 
 
-# ---- Lato di chi guarda: collegamento con il server dell'amico -------------
+# ---- Indirizzo di casa ---------------------------------------------------------
+# Chi apre BunkerPlex da casa scrive l'indirizzo di questo PC (es. 192.168.1.50):
+# dentro Docker e' l'unico modo per conoscerlo. Va nella presenza (vedi lan_url).
 
-friend_status = {}               # posto dell'amico -> {online, tried, error, synced}
-friend_locks = {}
-fc_memory = {}                   # file della copia locale -> (data di modifica, contenuto)
-
-
-class FriendDown(Exception):
-    def __init__(self, message, code=0):
-        super().__init__(message)
-        self.code = code
-
-
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):     # il gettone non segue mai un reindirizzamento
-        return None
-
-
-friend_opener = urllib.request.build_opener(_NoRedirect)
-
-
-# ---- Porta per gli amici: cifratura e apertura sul router ------------------
-# Perche' un amico arrivi da Internet senza installare nulla servono due cose,
-# e il server le fa da solo:
-# 1. la porta per gli amici parla HTTPS con un certificato creato qui; ogni
-#    amico ne ricorda l'impronta al primo collegamento e da li' in poi non
-#    accetta altro (password, gettone e video non viaggiano in chiaro);
-# 2. il server chiede al router di casa di aprire quella sola porta (NAT-PMP,
-#    poi UPnP), come fanno Plex e le console. Se il router non lo permette o
-#    l'operatore non da' un indirizzo pubblico, lo dice e resta la strada di
-#    Tailscale. Niente servizi esterni: si parla solo con il proprio router.
-
-SHARE_CERT = DATA / "share_cert.pem"
-SHARE_KEY = DATA / "share_key.pem"
-NATPMP_PORT = int(os.environ.get("NATPMP_PORT", "5351"))
-SSDP_PORT = int(os.environ.get("SSDP_PORT", "1900"))
-IN_DOCKER = Path("/.dockerenv").exists()
-# Gli indirizzi che i router di casa usano quasi sempre
-ROUTERS = ("192.168.1.1", "192.168.0.1", "192.168.1.254", "192.168.178.1", "192.168.100.1",
-           "192.168.2.1", "192.168.8.1", "192.168.50.1", "192.168.68.1", "192.168.88.1",
-           "192.168.10.1", "192.168.3.1", "192.168.0.254", "192.168.4.1", "192.168.5.1",
-           "192.168.11.1", "192.168.31.1", "192.168.123.254", "10.0.0.1", "10.0.0.138",
-           "10.0.1.1", "10.1.1.1", "172.16.0.1")
-share_tls = {"on": False, "pin": ""}
-lan = {"ip": ""}                 # l'indirizzo di questo PC in casa (lo si impara da chi apre l'app)
-portmap = {"ok": False, "method": "", "router": "", "ip": "", "port": 0, "public": False,
-           "error": "", "at": 0.0}
-portmap_wake = threading.Event()
+lan = {"ip": ""}
 LAN_NET = re.compile(r"^(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)\d")
 # Gli indirizzi di Tailscale (100.64.0.0/10)
 TS_NET = re.compile(r"^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}$")
-TLS_ANY = ssl.create_default_context()
-TLS_ANY.check_hostname = False
-TLS_ANY.verify_mode = ssl.CERT_NONE      # non ci si fida di un ente: si confronta l'impronta ricordata
-
-
-def share_cert():
-    """Il certificato della porta per gli amici (creato una volta, resta con il
-    catalogo). None se non si riesce a crearlo: la porta resta in chiaro."""
-    try:
-        if not (SHARE_CERT.is_file() and SHARE_KEY.is_file()):
-            subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt",
-                            "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", str(SHARE_KEY),
-                            "-out", str(SHARE_CERT), "-days", "7300", "-subj", "/CN=BunkerPlex"],
-                           capture_output=True, timeout=60, check=True)
-        der = ssl.PEM_cert_to_DER_cert(SHARE_CERT.read_text("ascii"))
-        share_tls.update(on=True, pin=hashlib.sha256(der).hexdigest())
-        return str(SHARE_CERT), str(SHARE_KEY)
-    except Exception as ex:
-        print("Certificato per gli amici non creato (la porta resta non cifrata):", repr(ex), flush=True)
-        return None
 
 
 def learn_lan(scope):
-    """Chi apre BunkerPlex da casa scrive l'indirizzo di questo PC (es. 192.168.1.50):
-    dentro Docker e' l'unico modo per conoscerlo, e serve per parlare con il router."""
     for k, v in scope.get("headers") or ():
         if k == b"host":
             host = v.decode("latin-1").rsplit(":", 1)[0]
             if LAN_NET.match(host) and re.fullmatch(r"[\d.]{7,15}", host) and host != lan["ip"]:
                 lan["ip"] = host
-                portmap_wake.set()
-            elif TS_NET.match(host) and host not in (tailscale_ip(), tailnet["ip"]):
-                learn_tailscale(host)
+                sync_soon()              # indirizzo nuovo: subito nella presenza
             return
 
 
-def tailscale_ip():
-    """L'indirizzo Tailscale di questo PC: lo passa "Installa BunkerPlex" oppure
-    lo si impara da chi apre l'app passando da Tailscale. Vuoto = niente Tailscale."""
-    env = os.environ.get("BUNKERPLEX_TAILSCALE_IP", "").strip()
-    if TS_NET.match(env):
-        return env
-    return (config.get("share") or {}).get("tailscale", "")
-
-
-def learn_tailscale(ip):
-    with config_lock:
-        config.setdefault("share", {})["tailscale"] = ip
-        save_config()
-    portmap_wake.set()                   # con Tailscale la porta sul router si richiude
-    for f in get_friends():              # indirizzo nuovo: lo si dice subito agli amici
-        threading.Thread(target=friend_sync, args=(f,), daemon=True).start()
-
-
-def auto_port():
-    """Si apre la porta sul router solo se non c'e' Tailscale: con Tailscale gli
-    amici entrano da li' e l'indirizzo pubblico di casa non si da' a nessuno."""
-    return (config.get("share") or {}).get("auto_port", True) is not False and not tailscale_ip()
-
-
-def my_address():
-    """L'indirizzo con cui un amico raggiunge questo server: quello scritto a
-    mano, poi quello del Tailscale dentro BunkerPlex, poi quello di un Tailscale
-    installato sul computer, poi quello pubblico trovato aprendo la porta sul router."""
-    sh = config.get("share") or {}
-    if sh.get("manual") and sh.get("address"):
-        return sh["address"]
-    if tailnet_on() and SHARE_PORT:
-        return f"{'https' if share_tls['on'] else 'http'}://{tailnet['ip']}:{SHARE_PORT}"
-    if tailscale_ip() and SHARE_PORT:
-        return f"{'https' if share_tls['on'] else 'http'}://{tailscale_ip()}:{SHARE_PORT}"
-    if portmap["ok"] and portmap["public"]:
-        return f"{'https' if share_tls['on'] else 'http'}://{portmap['ip']}:{portmap['port']}"
-    return sh.get("address") or ""
-
-
-def router_candidates():
-    fixed = os.environ.get("ROUTER_IP", "")
-    if fixed:                    # router indicato a mano: non si cerca altrove
-        return [fixed]
-    out = [(config.get("share") or {}).get("router", "")]
-    if lan["ip"]:
-        net = lan["ip"].rsplit(".", 1)[0]
-        out += [net + ".1", net + ".254"]
-    out += ROUTERS
-    seen = []
-    for r in out:
-        if r and r not in seen:
-            seen.append(r)
-    return seen
-
-
-def natpmp_scan(routers):
-    """Chi tra i possibili router risponde a NAT-PMP: [(router, indirizzo pubblico)]."""
-    found = []
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    try:
-        s.settimeout(0.3)
-        for attempt in range(2):
-            for r in routers:
-                try:
-                    s.sendto(b"\x00\x00", (r, NATPMP_PORT))
-                except OSError:
-                    pass
-            end = time.time() + 0.7
-            while time.time() < end:
-                try:
-                    data, addr = s.recvfrom(64)
-                except socket.timeout:
-                    continue
-                except OSError:      # su Windows: "porta irraggiungibile" di un indirizzo vuoto
-                    continue
-                if len(data) >= 12 and data[1] == 128 and data[2:4] == b"\x00\x00" \
-                        and addr[0] in routers and addr[0] not in [f[0] for f in found]:
-                    found.append((addr[0], socket.inet_ntoa(data[8:12])))
-            if found:
-                break
-    finally:
-        s.close()
-    return found
-
-
-def natpmp_map(router, port, lifetime):
-    """Chiede al router di girare la porta 'port' a questo PC. Restituisce la
-    porta pubblica ottenuta, None se rifiuta. lifetime=0 la richiude."""
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    try:
-        s.settimeout(0.8)
-        ask = struct.pack("!BBHHHI", 0, 2, 0, port, port if lifetime else 0, lifetime)
-        for attempt in range(3):
-            try:
-                s.sendto(ask, (router, NATPMP_PORT))
-                data, _ = s.recvfrom(64)
-            except OSError:
-                continue
-            if len(data) >= 16 and data[1] == 130:
-                _, _, result, _, _, external, _ = struct.unpack("!BBHIHHI", data[:16])
-                return (external or port) if result == 0 else None
-    finally:
-        s.close()
-    return None
-
-
-LOCAL_HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
-IGD_SERVICES = ("WANIPConnection", "WANPPPConnection")
-
-
-def ssdp_find(routers):
-    """Cerca il router che parla UPnP: prima con la ricerca normale (funziona
-    quando il server gira direttamente sul PC), poi chiedendo uno per uno agli
-    indirizzi probabili (dentro Docker la ricerca normale non esce).
-    Restituisce gli indirizzi delle descrizioni trovate."""
-    found = []
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    try:
-        s.settimeout(0.3)
-        for st in ("urn:schemas-upnp-org:device:InternetGatewayDevice:1",
-                   "urn:schemas-upnp-org:device:InternetGatewayDevice:2", "upnp:rootdevice"):
-            msg = ("M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\n"
-                   f"MX: 1\r\nST: {st}\r\n\r\n").encode()
-            for target in ([] if os.environ.get("ROUTER_IP") else ["239.255.255.250"]) + list(routers):
-                try:
-                    s.sendto(msg, (target, 1900 if target.startswith("239.") else SSDP_PORT))
-                except OSError:
-                    pass
-        end = time.time() + 1.6
-        while time.time() < end:
-            try:
-                data, addr = s.recvfrom(2048)
-            except OSError:
-                continue
-            m = re.search(rb"(?im)^location:\s*(http://\S+)", data)
-            if m:
-                loc = m.group(1).decode("latin-1")
-                host = urllib.parse.urlsplit(loc).hostname or ""
-                # La descrizione deve stare sul dispositivo che ha risposto, in casa
-                if host == addr[0] and (LAN_NET.match(host) or host in routers) and loc not in found:
-                    found.append(loc)
-    finally:
-        s.close()
-    return found
-
-
-def upnp_service(location):
-    """Dalla descrizione del router: (indirizzo dei comandi, tipo di servizio)."""
-    with LOCAL_HTTP.open(location, timeout=4) as r:
-        xml = r.read(1 << 20)
-    import xml.etree.ElementTree as ET
-    root = ET.fromstring(xml)
-    base = location
-    for el in root.iter():
-        tag = el.tag.rsplit("}", 1)[-1]
-        if tag == "URLBase" and (el.text or "").strip().startswith("http://"):
-            base = el.text.strip()
-        if tag == "service":
-            fields = {c.tag.rsplit("}", 1)[-1]: (c.text or "").strip() for c in el}
-            if any(name in fields.get("serviceType", "") for name in IGD_SERVICES) and fields.get("controlURL"):
-                control = urllib.parse.urljoin(base, fields["controlURL"])
-                if urllib.parse.urlsplit(control).hostname == urllib.parse.urlsplit(location).hostname:
-                    return control, fields["serviceType"]
-    return None
-
-
-def upnp_call(control, service, action, args):
-    body = ('<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" '
-            's:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body>'
-            f'<u:{action} xmlns:u="{service}">' +
-            "".join(f"<{k}>{v}</{k}>" for k, v in args) + f"</u:{action}></s:Body></s:Envelope>").encode()
-    req = urllib.request.Request(control, data=body, method="POST", headers={
-        "Content-Type": 'text/xml; charset="utf-8"', "SOAPAction": f'"{service}#{action}"'})
-    try:
-        with LOCAL_HTTP.open(req, timeout=5) as r:
-            return r.read(1 << 16).decode("utf-8", "replace")
-    except urllib.error.HTTPError as ex:
-        text = ex.read(1 << 16).decode("utf-8", "replace")
-        ex.close()
-        m = re.search(r"<errorCode>(\d+)</errorCode>", text)
-        raise OSError(f"UPnP {m.group(1) if m else ex.code}")
-
-
-def upnp_map(location, port):
-    """Apre la porta con UPnP. Restituisce (comandi, servizio, indirizzo pubblico)."""
-    found = upnp_service(location)
-    if not found:
-        raise OSError("il router non offre l'apertura delle porte")
-    control, service = found
-    client = lan["ip"]
-    if not client and not IN_DOCKER:     # server direttamente sul PC: l'indirizzo e' quello della scheda di rete
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        try:
-            s.connect((urllib.parse.urlsplit(control).hostname, 9))
-            client = s.getsockname()[0]
-        finally:
-            s.close()
-    if not client:
-        raise OSError("apri una volta BunkerPlex dalla TV o dal telefono: serve per conoscere l'indirizzo di questo PC")
-    args = [("NewRemoteHost", ""), ("NewExternalPort", port), ("NewProtocol", "TCP"),
-            ("NewInternalPort", port), ("NewInternalClient", client), ("NewEnabled", 1),
-            ("NewPortMappingDescription", "BunkerPlex amici"), ("NewLeaseDuration", 7200)]
-    try:
-        upnp_call(control, service, "AddPortMapping", args)
-    except OSError as ex:
-        if "725" not in str(ex):         # 725: il router accetta solo aperture senza scadenza
-            raise
-        upnp_call(control, service, "AddPortMapping", args[:-1] + [("NewLeaseDuration", 0)])
-    text = upnp_call(control, service, "GetExternalIPAddress", [])
-    m = re.search(r"<NewExternalIPAddress>\s*([\d.]+)\s*</NewExternalIPAddress>", text)
-    return control, service, m.group(1) if m else ""
-
-
-def is_public(ip):
-    try:
-        return ipaddress.ip_address(ip).is_global
-    except ValueError:
-        return False
-
-
-def portmap_open():
-    """Apre (o rinnova) la porta per gli amici sul router di casa."""
-    port = SHARE_PORT
-    before = my_address()
-    routers = router_candidates()
-    done, error = None, "il router non risponde: attiva UPnP (o NAT-PMP) nelle sue impostazioni, oppure usa Tailscale"
-    for router, ip in natpmp_scan(routers):
-        external = natpmp_map(router, port, 7200)
-        if external:
-            done = {"method": "NAT-PMP", "router": router, "ip": ip, "port": external}
-            break
-    if not done:
-        for location in ssdp_find(routers):
-            try:
-                control, service, ip = upnp_map(location, port)
-                done = {"method": "UPnP", "router": urllib.parse.urlsplit(location).hostname, "ip": ip,
-                        "port": port, "control": control, "service": service}
-                break
-            except Exception as ex:
-                error = f"il router ha rifiutato ({ex})"
-    if not done:
-        portmap.update(ok=False, public=False, error=error, at=time.time())
-        return
-    public = is_public(done["ip"])
-    portmap.update(done, ok=True, public=public, at=time.time(),
-                   error="" if public else "il router ha aperto la porta, ma il tuo operatore non ti dà un "
-                                           "indirizzo pubblico (o c'è un secondo router davanti): da fuori non ci si arriva. Usa Tailscale")
-    with config_lock:
-        sh = config.setdefault("share", {})
-        if sh.get("router") != done["router"]:
-            sh["router"] = done["router"]
-            save_config()
-    if my_address() != before:
-        # Indirizzo nuovo (per esempio l'operatore l'ha cambiato): lo si dice subito agli amici
-        for f in get_friends():
-            threading.Thread(target=friend_sync, args=(f,), daemon=True).start()
-
-
-def portmap_close():
-    try:
-        if portmap["method"] == "NAT-PMP":
-            natpmp_map(portmap["router"], SHARE_PORT, 0)
-        elif portmap["method"] == "UPnP":
-            upnp_call(portmap["control"], portmap["service"], "DeletePortMapping",
-                      [("NewRemoteHost", ""), ("NewExternalPort", portmap["port"]), ("NewProtocol", "TCP")])
-    except Exception:
-        pass
-    portmap.update(ok=False, public=False, method="", error="", at=time.time())
-
-
-def portmap_loop():
-    """Tiene aperta la porta finche' la condivisione e' accesa: rinnovo ogni 25
-    minuti, nuovo tentativo ogni 5 se il router non ha risposto."""
-    while True:
-        try:
-            if SHARE_PORT and share_on() and auto_port() and not tailnet_on():
-                portmap_open()
-            elif portmap["ok"]:
-                portmap_close()
-            else:
-                portmap.update(error="", at=time.time())
-        except Exception as ex:
-            portmap.update(ok=False, public=False, error="errore: " + str(ex)[:120], at=time.time())
-        portmap_wake.wait(1500 if portmap["ok"] else 300)
-        portmap_wake.clear()
-        time.sleep(1)
-
-
 # ---- Tailscale dentro BunkerPlex --------------------------------------------
-# Per far arrivare un amico senza toccare router, firewall o porte, BunkerPlex
-# porta con se' Tailscale: il server scarica da solo il programma ufficiale
-# (pkgs.tailscale.com, impronta controllata), lo fa girare dentro Docker in modalita'
-# "userspace" (niente driver, niente permessi speciali) ed entra nella rete
-# Tailscale di BunkerPlex con una chiave monouso che gli da' il servizio account.
-# Il collegamento parte da qui verso l'esterno: va bene anche dietro il firewall
-# di Windows, il doppio router o l'operatore senza indirizzo pubblico. Tra due PC
-# il traffico e' diretto quando si puo' (altrimenti passa dai relay di Tailscale),
-# sempre cifrato; sopra resta la porta 32501 in HTTPS con l'impronta ricordata.
-# Nella rete di BunkerPlex le regole lasciano passare solo la 32501.
-# Gira solo se serve: quando questo PC condivide o ha amici dell'account.
+# Serve solo all'indirizzo pubblico (Funnel, vedi sopra). BunkerPlex porta con se'
+# Tailscale: il server scarica da solo il programma ufficiale (pkgs.tailscale.com,
+# impronta controllata), lo fa girare dentro Docker in modalita' "userspace" (niente
+# driver, niente permessi speciali) ed entra nella rete Tailscale di BunkerPlex con
+# una chiave monouso che gli da' il servizio account. Il collegamento parte da qui
+# verso l'esterno: va bene anche dietro il firewall di Windows, il doppio router o
+# l'operatore senza indirizzo pubblico. Nella rete di BunkerPlex non si entra in
+# nessuna porta: arriva solo il Funnel.
+
+
+class TailnetError(Exception):
+    pass
+
 
 TS_DIR = DATA / "tailscale"
 TS_RUN = Path(os.environ.get("TS_RUN_DIR", "/tmp/bunkerplex-tailscale"))
 TS_SOCK = TS_RUN / "tailscaled.sock"
-TS_PROXY = int(os.environ.get("TS_PROXY_PORT", "32510"))
 TS_PKGS = "https://pkgs.tailscale.com/stable/"
 TS_ARCH = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64",
            "armv7l": "arm", "armv6l": "arm", "i686": "386", "i386": "386"}
@@ -12078,19 +10975,7 @@ def tailnet_on():
 
 
 def tailnet_wanted():
-    if os.environ.get("BUNKERPLEX_TAILSCALE", "1") == "0" or not auth_on():
-        return False
-    if public_wanted():
-        return True
-    if tailnet["supported"] is False and time.time() - tailnet["at"] < 6 * 3600:
-        return False                 # il servizio account non da' chiavi: si riprova piu' tardi
-    sh = config.get("share") or {}
-    if share_on() and not (sh.get("manual") and sh.get("address")):
-        return True
-    with config_lock:
-        if any(f.get("via") == "account" for f in config.get("friends") or []):
-            return True
-    return self_wanted() and not (sh.get("manual") and sh.get("address"))
+    return os.environ.get("BUNKERPLEX_TAILSCALE", "1") != "0" and auth_on() and public_wanted()
 
 
 def tailnet_binaries():
@@ -12153,8 +11038,7 @@ def tailnet_start():
     log = open(TS_RUN / "tailscaled.log", "ab")
     tailnet_proc["p"] = subprocess.Popen(
         [str(TS_RUN / "tailscaled"), "--tun=userspace-networking", "--statedir", str(TS_DIR / "stato"),
-         "--socket", str(TS_SOCK), "--port", "0", "--no-logs-no-support",
-         "--outbound-http-proxy-listen", f"127.0.0.1:{TS_PROXY}"],
+         "--socket", str(TS_SOCK), "--port", "0", "--no-logs-no-support"],
         stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
     log.close()
     for _ in range(40):
@@ -12185,7 +11069,7 @@ def tailnet_key():
     finally:
         con.close()
     if not rows:
-        raise FriendDown("serve essere entrati con un account")
+        raise TailnetError("serve essere entrati con un account")
     rows = sorted(rows, key=lambda r: not friends_shared(r["id"]))
     body = {"sid": pc_id(), "host": "bunkerplex-" + pc_id(), "kind": "pc", "label": pc_name()}
     if tailnet["replace"]:
@@ -12199,13 +11083,13 @@ def tailnet_key():
             # Troppi dispositivi nell'account: l'interfaccia chiede quale togliere
             tailnet.update(limit={"limit": ex.data.get("limit") or 4, "devices": ex.data["devices"]})
         tailnet["replace"] = ""
-        raise FriendDown(ex.detail, ex.status)
+        raise TailnetError(ex.detail)
     except accounts.CloudOffline:
-        raise FriendDown("niente Internet")
+        raise TailnetError("niente Internet")
     tailnet.update(limit=None, replace="")
     key = str(got.get("key") or "")
     if not key.startswith("tskey-"):
-        raise FriendDown("risposta non valida dal servizio account")
+        raise TailnetError("risposta non valida dal servizio account")
     tailnet["supported"] = True
     return key
 
@@ -12220,7 +11104,7 @@ def tailnet_check():
         up = tailnet_cli("up", "--authkey", key, "--hostname", "bunkerplex-" + pc_id(),
                          "--accept-dns=false", "--accept-routes=false", "--reset", timeout=90)
         if up.returncode:
-            raise FriendDown((up.stderr or up.stdout or "ingresso non riuscito").strip()[:200])
+            raise TailnetError((up.stderr or up.stdout or "ingresso non riuscito").strip()[:200])
         st = json.loads(tailnet_cli("status", "--json", "--peers=false", timeout=15).stdout or "{}")
         state = str(st.get("BackendState") or "")
     ips = [ip for ip in (st.get("Self") or {}).get("TailscaleIPs") or [] if TS_NET.match(str(ip))]
@@ -12228,11 +11112,11 @@ def tailnet_check():
 
 
 def tailnet_loop():
-    """Tiene acceso Tailscale finche' serve. Quando cambia l'indirizzo 100.x lo
-    si pubblica subito nella rubrica degli amici."""
+    """Tiene acceso Tailscale finche' serve. Quando cambia l'indirizzo pubblico lo
+    si manda subito nella presenza."""
     wait = 20
     while True:
-        before = my_address()
+        before = public["url"]
         try:
             if tailnet_wanted():
                 p = tailnet_proc["p"]
@@ -12247,1075 +11131,21 @@ def tailnet_loop():
                 tailnet_stop()
                 public.update(url="", on=False)
         except Exception as ex:
-            msg = str(ex) if isinstance(ex, (FriendDown, OSError)) else repr(ex)
+            msg = str(ex) if isinstance(ex, (TailnetError, OSError)) else repr(ex)
             tailnet.update(state="", ip="", error=msg[:200], at=time.time())
             print("Tailscale:", msg[:300], flush=True)
             wait = min(max(wait * 2, 60), 1800)
-        if my_address() != before:
-            portmap_wake.set()           # con Tailscale la porta sul router non serve piu'
-            sync_soon()                  # indirizzo nuovo nella rubrica degli amici
-            for f in get_friends():
-                if f.get("via") != "account":
-                    threading.Thread(target=friend_sync, args=(f,), daemon=True).start()
+        if public["url"] != before:
+            sync_soon()
         tailnet_wake.wait(wait)
         tailnet_wake.clear()
 
 
-def via_tailnet(url):
-    """Un indirizzo della rete di BunkerPlex: ci si arriva solo passando da Tailscale."""
-    try:
-        return bool(TS_NET.match(urllib.parse.urlsplit(url).hostname or ""))
-    except ValueError:
-        return False
-
-
-def tailnet_proxy():
-    if not tailnet_on():
-        raise FriendDown("collegamento con gli amici in preparazione")
-    return urllib.request.ProxyHandler({"http": f"http://127.0.0.1:{TS_PROXY}",
-                                        "https": f"http://127.0.0.1:{TS_PROXY}"})
-
-
-# Il vecchio canale tra server (amici e altri tuoi PC dentro il tuo server, porta 32501)
-# e' spento (Francesco 09/12, «un solo BunkerPlex»): gli amici e gli altri server si
-# aprono dall'app, direttamente, con l'account. Si riaccende solo per prova con
-# BUNKERPLEX_LEGACY_FRIENDS=1.
-LEGACY_FRIENDS = os.environ.get("BUNKERPLEX_LEGACY_FRIENDS", "") == "1"
-
-
-def get_friends():
-    """I collegamenti agli amici. Dentro la richiesta di un profilo, solo quelli che
-    vede lui: i vecchi (del PC) e quelli degli amici del suo account."""
-    if not LEGACY_FRIENDS:
-        return []
-    with config_lock:
-        out = json.loads(json.dumps(config.get("friends") or []))
-    u = CURRENT.get()
-    if u is not None and u.get("guest"):
-        return []                    # gli amici del proprietario non sono suoi
-    if u is not None and not u.get("friend"):
-        out = [f for f in out if not f.get("owner") or f["owner"] == u["id"]]
-    return out
-
-
-def friend_by_n(n):
-    for f in get_friends():
-        if f["n"] == n:
-            return f
-    return None
-
-
-def fvid(n, rid):
-    return FRIEND_BASE + (n - 1) * FRIEND_SPAN + rid
-
-
-def friend_of(vid):
-    """Da un id 'di un amico' a (amico, id sul suo server)."""
-    n, rid = divmod(vid - FRIEND_BASE, FRIEND_SPAN)
-    f = friend_by_n(n + 1)
-    if not f:
-        raise HTTPException(404, "Questo amico non è più tra i tuoi collegamenti")
-    return f, rid
-
-
-def friend_quality():
-    q = str(config.get("friend_quality") or "720")
-    return q if q in QUALITIES else "720"
-
-
-def friend_mark(n, online, error=""):
-    if n:
-        friend_status.setdefault(n, {}).update(online=online, tried=time.time(), error=error)
-
-
-def friend_usable(n):
-    """Un amico appena trovato spento non si riprova a ogni richiesta: per 30
-    secondi si risponde subito con la copia locale (la Home non deve aspettare)."""
-    s = friend_status.get(n) or {}
-    return s.get("online") is not False or time.time() - s.get("tried", 0) > 30
-
-
-lan_fails = {}                   # indirizzo di casa -> quando non ha risposto
-
-
-def friend_open(f, path, timeout=5, headers=None, method="GET", data=None):
-    """Un altro tuo PC si prova prima nella rete di casa (se ci sei e' piu' veloce
-    e va anche senza Internet), poi da Tailscale. Per 2 minuti dopo un tentativo a
-    vuoto l'indirizzo di casa si salta, cosi' fuori casa non si aspetta."""
-    lan_ = f.get("lan") or ""
-    if lan_ and lan_ != f["url"] and time.time() - lan_fails.get(lan_, 0) > 120:
-        try:
-            r = friend_open_at(f, lan_, path, min(timeout, 2), headers, method, data)
-            if f.get("n"):
-                friend_status.setdefault(f["n"], {})["route"] = "lan"
-            return r
-        except urllib.error.HTTPError:
-            raise                        # il PC risponde: l'errore e' suo, non della strada
-        except Exception:
-            lan_fails[lan_] = time.time()
-    r = friend_open_at(f, f["url"], path, timeout, headers, method, data)
-    if f.get("n"):
-        friend_status.setdefault(f["n"], {})["route"] = "tailscale" if via_tailnet(f["url"]) else "internet"
-    return r
-
-
-def friend_open_at(f, base, path, timeout=5, headers=None, method="GET", data=None):
-    h = {"X-Share-Token": f.get("token") or "", "User-Agent": "BunkerPlex/" + VERSION}
-    h.update(headers or {})
-    req = urllib.request.Request(base + "/api/share" + path, data=data, headers=h, method=method)
-    # Verso un 100.x si passa dal Tailscale dentro BunkerPlex, se e' acceso
-    # (altrimenti, come prima, dal Tailscale eventualmente installato sul computer)
-    extra = [tailnet_proxy()] if via_tailnet(base) and tailnet_on() else []
-    if not base.startswith("https://"):
-        if extra:
-            return urllib.request.build_opener(_NoRedirect, *extra).open(req, timeout=timeout)
-        return friend_opener.open(req, timeout=timeout)
-    pin = f.get("pin")
-
-    class Pinned(http.client.HTTPSConnection):
-        """Collegamento cifrato che accetta solo il certificato ricordato per questo
-        amico (al primo collegamento non c'e' ancora: lo si prende e lo si ricorda)."""
-
-        def connect(self):
-            super().connect()
-            got = hashlib.sha256(self.sock.getpeercert(True)).hexdigest()
-            if pin and not hmac.compare_digest(got, pin):
-                self.close()
-                raise ssl.SSLError("certificato cambiato")
-            f["_pin"] = got
-
-    class Handler(urllib.request.HTTPSHandler):
-        def https_open(self, r):
-            return self.do_open(Pinned, r, context=TLS_ANY)
-
-    return urllib.request.build_opener(_NoRedirect, Handler, *extra).open(req, timeout=timeout)
-
-
-def friend_set(n, **fields):
-    with config_lock:
-        for f in config.get("friends") or []:
-            if f["n"] == n:
-                f.update(fields)
-                save_config()
-                return
-
-
-def http_detail(ex):
-    try:
-        return str(json.loads(ex.read(4096)).get("detail") or "")[:200]
-    except Exception:
-        return ""
-
-
-def friend_json(f, path, timeout=5, body=None):
-    """Una risposta JSON dal server dell'amico. FriendDown se non si arriva a lui
-    o se rifiuta l'accesso; mai attese lunghe."""
-    n = f.get("n")
-    headers = {"Accept-Encoding": "gzip"}
-    data = None
-    if body is not None:
-        data = json.dumps(body).encode()
-        headers["Content-Type"] = "application/json"
-    try:
-        with friend_open(f, path, timeout, headers, "POST" if data else "GET", data) as r:
-            raw = r.read(64 << 20)
-            if (r.headers.get("Content-Encoding") or "").lower() == "gzip":
-                raw = gzip.decompress(raw)
-            out = json.loads(raw)
-    except urllib.error.HTTPError as ex:
-        detail = http_detail(ex)
-        ex.close()
-        if ex.code == 404 and body is None:
-            friend_mark(n, True)
-            raise HTTPException(404, "Questo titolo non c'è più su quel server")
-        friend_mark(n, False, detail or f"errore {ex.code}")
-        raise FriendDown(detail or f"errore {ex.code}", ex.code)
-    except Exception as ex:
-        why = "non raggiungibile"
-        if "certificato cambiato" in str(ex):
-            why = ("il certificato del suo server è cambiato: se ha reinstallato BunkerPlex, "
-                   "togli l'amico e rimanda la richiesta")
-        friend_mark(n, False, why)
-        raise FriendDown(why)
-    friend_mark(n, True)
-    if n and f.get("_pin") and not f.get("pin"):     # primo collegamento cifrato: da ora vale solo questo certificato
-        f["pin"] = f["_pin"]
-        friend_set(n, pin=f["pin"])
-    return out
-
-
-def friend_bytes(f, path, timeout=6, limit=8 << 20, mark=True):
-    """Un file piccolo (immagine, sottotitoli) dall'amico; None se non arriva."""
-    n = f["n"]
-    if not friend_usable(n):
-        return None
-    try:
-        with friend_open(f, path, timeout) as r:
-            data = r.read(limit + 1)
-    except urllib.error.HTTPError as ex:
-        ex.close()
-        return None
-    except Exception:
-        if mark:
-            friend_mark(n, False, "non raggiungibile")
-        return None
-    return data if 0 < len(data) <= limit else None
-
-
-# ---- Copia locale del catalogo dell'amico ----------------------------------
-
-def fc_path(n, name):
-    return FRIENDS_DIR / str(n) / name
-
-
-def fc_load(n, name):
-    """(contenuto, eta' in secondi) di un file della copia locale; (None, 0) se manca."""
-    p = fc_path(n, name)
-    try:
-        mtime = p.stat().st_mtime
-    except OSError:
-        return None, 0
-    known = fc_memory.get(str(p))
-    if not known or known[0] != mtime:
-        try:
-            known = (mtime, json.loads(p.read_text("utf-8")))
-        except (OSError, ValueError):
-            return None, 0
-        if len(fc_memory) > 300:
-            fc_memory.clear()
-        fc_memory[str(p)] = known
-    return known[1], max(0, time.time() - mtime)
-
-
-def fc_save(n, name, data):
-    if not friend_by_n(n):           # tolto nel frattempo: non si ricrea la sua cartella
-        return
-    p = fc_path(n, name)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(".tmp%d" % threading.get_ident())
-    tmp.write_text(json.dumps(data, ensure_ascii=False), "utf-8")
-    os.replace(tmp, p)
-
-
-def friend_data(f, name, path, max_age=600, timeout=5):
-    """Catalogo dell'amico: la copia locale se e' fresca, altrimenti si chiede a
-    lui (attesa breve); se non risponde va bene anche la copia vecchia."""
-    n = f["n"]
-    cached, age = fc_load(n, name)
-    if cached is not None and age < max_age:
-        return cached
-    if friend_usable(n):
-        try:
-            data = friend_json(f, path, timeout)
-            fc_save(n, name, data)
-            return data
-        except FriendDown:
-            pass
-    if cached is not None:
-        return cached
-    raise HTTPException(502, f"«{f['name']}» non è raggiungibile e questa pagina non è ancora in memoria")
-
-
-def friend_sync(f):
-    """Aggiorna la copia locale di raccolte ed elenchi (in sottofondo)."""
-    n = f["n"]
-    lock = friend_locks.setdefault(n, threading.Lock())
-    if not lock.acquire(blocking=False):
-        return
-    try:
-        if f.get("via") == "account" and not f.get("token"):
-            friend_ticket_login(f)       # amico dell'account: si entra col biglietto
-        try:
-            libs = friend_json(f, "/libraries", timeout=6)
-        except FriendDown as ex:
-            if f.get("via") != "account" or ex.code != 401:
-                raise
-            friend_ticket_login(f)       # gettone non piu' valido: biglietto nuovo
-            libs = friend_json(f, "/libraries", timeout=6)
-        clean = []
-        for l in libs if isinstance(libs, list) else []:
-            if isinstance(l, dict) and _is_id(l.get("id")):
-                clean.append({"id": l["id"], "name": str(l.get("name") or "Raccolta")[:40],
-                              "movies": int(_num(l.get("movies"))), "shows": int(_num(l.get("shows"))),
-                              "sync": l["sync"] if re.fullmatch(r"[0-9a-f]{16}", str(l.get("sync") or "")) else ""})
-        fc_save(n, "libraries.json", clean)
-        everything = []
-        for l in clean:
-            items = friend_json(f, f"/libraries/{l['id']}/items", timeout=20)
-            if isinstance(items, list):
-                fc_save(n, f"lib_{l['id']}.json", items)
-                everything += items
-        friend_status.setdefault(n, {})["synced"] = time.time()
-        friend_hello(f)
-        # Le locandine: scaricate una volta, poi si vedono anche con l'amico spento
-        for x in everything:
-            m = F_IMG.match(x.get("poster") or "") if isinstance(x, dict) else None
-            if m and not fc_path(n, "img/" + m.group(1)).exists():
-                if not friend_by_n(n) or not friend_image_file(f, m.group(1)):
-                    break
-                time.sleep(0.05)
-    except FriendDown as ex:
-        if f.get("via") == "account" and (friend_status.get(n) or {}).get("online") is not False:
-            friend_mark(n, False, str(ex))
-    except Exception as ex:
-        print("Amico", f.get("name"), "- aggiornamento non riuscito:", ex, flush=True)
-    finally:
-        lock.release()
-
-
-def friend_hello(f):
-    """Dice all'amico a quale indirizzo trova questo server, se e' cambiato
-    dall'ultima volta (cosi' il collegamento di ritorno non si perde)."""
-    mine = my_address()
-    if not mine or not f.get("account") or f.get("told") == mine:
-        return
-    try:
-        with friend_open(f, "/hello", 6, {"Content-Type": "application/json"}, "POST",
-                         json.dumps({"url": mine}).encode()) as r:
-            r.read(4096)
-        friend_set(f["n"], told=mine)
-    except Exception:
-        pass                     # si riprova al prossimo giro
-
-
-def friends_loop():
-    """Tiene aggiornata la copia locale: ogni 10 minuti se l'amico risponde,
-    un tentativo al minuto se e' spento. Mai dentro una richiesta dell'utente."""
-    while True:
-        time.sleep(15)
-        try:
-            for f in get_friends():
-                s = friend_status.get(f["n"]) or {}
-                due = 600 if s.get("online") and s.get("synced") else 60
-                if time.time() - max(s.get("tried", 0) if not s.get("online") else 0,
-                                     s.get("synced", 0)) >= due:
-                    friend_sync(f)
-        except Exception as ex:
-            print("Amici:", ex, flush=True)
-
-
-# ---- Dal catalogo dell'amico a quello che l'interfaccia si aspetta ---------
-
-F_IMG = re.compile(r"^/api/image/([\w.\-]{1,120}\.(?:jpg|jpeg|png|webp))$", re.I)
-F_REF = re.compile(r"^/api/(thumb|stream|transcode)/(\d{1,8})$")
-F_SUB = re.compile(r"^/api/subs/(\d{1,8})/(\d{1,3})$")
-F_ID = {"id", "show_id", "library_id", "next"}
-F_URL = {"poster", "backdrop", "thumb", "photo", "url", "transcode"}
-F_NUM = {"year", "year_to", "season", "episode", "count", "total", "episodes", "seasons_count",
-         "unwatched", "number", "bits", "size", "index", "duration", "position", "added_at",
-         "latest", "rating", "start", "width", "height", "intro_start", "intro_end", "credits",
-         "recap_start", "recap_end"}
-F_CODE = {"vcodec", "acodec", "codec", "lang"}
-F_KINDS = ("movie", "episode", "show", "collection")
-
-
-def _is_id(v):
-    return isinstance(v, int) and not isinstance(v, bool) and 0 < v < FRIEND_SPAN
-
-
-def _num(v):
-    return v if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else 0
-
-
-def f_url(n, v):
-    """Gli indirizzi dentro il catalogo dell'amico diventano indirizzi di questo
-    server (che fa da tramite). Qualsiasi altra cosa viene scartata."""
-    if not isinstance(v, str):
-        return None
-    m = F_IMG.match(v)
-    if m:
-        return f"/api/friend/{n}/image/{m.group(1)}"
-    m = F_REF.match(v)
-    if m:
-        return f"/api/{m.group(1)}/{fvid(n, int(m.group(2)))}"
-    m = F_SUB.match(v)
-    if m:
-        return f"/api/subs/{fvid(n, int(m.group(1)))}/{m.group(2)}"
-    return None
-
-
-def friend_states(n):
-    """Visto e punto di ripresa dei titoli di un amico (tenuti qui, in locale)."""
-    con = db()
-    try:
-        rows = {r["item"]: r for r in con.execute("SELECT * FROM friend_state WHERE friend=?", (n,))}
-    finally:
-        con.close()
-    seen = {}
-    for r in rows.values():
-        if r["watched"] and r["show"]:
-            seen[r["show"]] = seen.get(r["show"], 0) + 1
-    return rows, seen
-
-
-def f_adapt(f, x, st=None):
-    """Ricopia un pezzo di catalogo dell'amico: id e indirizzi tradotti, tipi
-    controllati (non ci si fida alla cieca di un altro server), stato locale."""
-    n = f["n"]
-    if isinstance(x, list):
-        return [f_adapt(f, v, st) for v in x]
-    if not isinstance(x, dict):
-        return x if isinstance(x, (str, bool)) or x is None else (_num(x) if _num(x) == x else None)
-    out = {}
-    for k, v in x.items():
-        if k in F_ID:
-            out[k] = fvid(n, v) if _is_id(v) else (0 if k == "next" else None)
-        elif k in F_URL:
-            out[k] = f_url(n, v)
-        elif k in F_NUM and not isinstance(v, list):    # 'episodes' e' un numero nella serie, un elenco nella stagione
-            out[k] = v if v is not None and _num(v) == v and not isinstance(v, bool) else None
-        elif k in F_CODE:
-            out[k] = re.sub(r"[^a-z0-9_]", "", str(v or "").lower())[:20]
-        elif k == "quality":
-            out[k] = v if v in ("4K", "1080p", "720p", "SD") else ""
-        elif k == "kind":
-            out[k] = v if v in F_KINDS else "movie"
-        else:
-            out[k] = f_adapt(f, v, st)
-    kind = out.get("kind")
-    if kind:
-        out["friend"] = f["name"]
-        out["friend_self"] = bool(f.get("self"))       # un altro tuo PC, non un amico
-        out["fav"] = False
-        for k in ("genres", "actors"):
-            if not isinstance(out.get(k), list):
-                out[k] = []
-        rid = x.get("id")
-        if kind in ("movie", "episode"):
-            s = st[0].get(rid) if st else None
-            out["watched"] = bool(s and s["watched"])
-            out["position"] = s["position"] if s and not s["watched"] else 0
-        elif kind == "show":
-            eps = int(out.get("episodes") or 0)
-            done = min(eps, st[1].get(rid, 0)) if st else 0
-            out["unwatched"] = eps - done
-            out["watched"] = eps > 0 and done == eps
-        else:
-            out["unwatched"] = int(out.get("count") or 0)
-            out["watched"] = False
-    return out
-
-
-def _up_next(items):
-    started = [e for e in items if (e.get("position") or 0) > 20 and not e.get("watched")]
-    unwatched = [e for e in items if not e.get("watched")]
-    return started[0] if started else (unwatched[0] if unwatched else (items[0] if items else None))
-
-
-def friend_library_items(vid):
-    f, rid = friend_of(vid)
-    # Sempre dalla copia locale se c'e' (la rinfresca friends_loop): risposta immediata
-    items = friend_data(f, f"lib_{rid}.json", f"/libraries/{rid}/items", max_age=10 ** 9, timeout=15)
-    return f_adapt(f, [x for x in items if isinstance(x, dict)] if isinstance(items, list) else [],
-                   friend_states(f["n"]))
-
-
-def _detail(f, name, path):
-    d = friend_data(f, name, path)
-    if not isinstance(d, dict):
-        raise HTTPException(502, f"Risposta non valida dal server di «{f['name']}»")
-    return f_adapt(f, d, friend_states(f["n"]))
-
-
-def friend_show(vid):
-    f, rid = friend_of(vid)
-    d = _detail(f, f"show_{rid}.json", f"/shows/{rid}")
-    seasons = [s for s in d.get("seasons") or [] if isinstance(s, dict) and isinstance(s.get("episodes"), list)]
-    d["seasons"] = seasons
-    eps = [e for s in seasons for e in s["episodes"] if isinstance(e, dict)]
-    d["episodes"] = len(eps)
-    d["unwatched"] = sum(1 for e in eps if not e.get("watched"))
-    d["watched"] = bool(eps) and d["unwatched"] == 0
-    d["up_next"] = _up_next(eps)
-    return d
-
-
-def friend_item(vid):
-    f, rid = friend_of(vid)
-    return _detail(f, f"item_{rid}.json", f"/items/{rid}")
-
-
-def friend_collection(vid):
-    f, rid = friend_of(vid)
-    d = _detail(f, f"coll_{rid}.json", f"/collections/{rid}")
-    items = [x for x in d.get("items") or [] if isinstance(x, dict)]
-    d["items"] = items
-    d["missing"] = [m for m in d.get("missing") or [] if isinstance(m, dict)]
-    d["unwatched"] = sum(1 for x in items if not x.get("watched"))
-    d["watched"] = bool(items) and d["unwatched"] == 0
-    d["up_next"] = _up_next(items)
-    return d
-
-
-def friend_item_meta(f, rid):
-    """La scheda di un titolo dell'amico, cosi' com'e' arrivata (None se non si ha)."""
-    try:
-        d = friend_data(f, f"item_{rid}.json", f"/items/{rid}", max_age=7 * 86400, timeout=4)
-    except HTTPException:
-        return None
-    return d if isinstance(d, dict) else None
-
-
-def friend_put_state(n, rid, show, position, watched, played, forget=False):
-    """forget: non visto, come mai iniziato (si azzera anche quando l'hai guardato)."""
-    con = db()
-    try:
-        con.execute(
-            "INSERT INTO friend_state(friend, item, show, position, watched, last_played) VALUES(?,?,?,?,?,?) "
-            "ON CONFLICT(friend, item) DO UPDATE SET show=COALESCE(excluded.show, show), "
-            "position=excluded.position, watched=excluded.watched, "
-            "last_played=CASE WHEN excluded.last_played>0 THEN excluded.last_played ELSE last_played END",
-            (n, rid, show, position, 1 if watched else 0, played))
-        if forget:
-            con.execute("UPDATE friend_state SET last_played=0 WHERE friend=? AND item=?", (n, rid))
-        con.commit()
-    finally:
-        con.close()
-
-
-def _show_of(meta):
-    return meta["show_id"] if meta and _is_id(meta.get("show_id")) else None
-
-
-def friend_progress(vid, pos, dur, ended):
-    """Punto di ripresa di un titolo dell'amico: resta su questo server."""
-    f, rid = friend_of(vid)
-    meta = friend_item_meta(f, rid)
-    dur = dur or _num((meta or {}).get("duration"))
-    finished = ended or (dur > 0 and pos / dur > 0.93)
-    friend_put_state(f["n"], rid, _show_of(meta), 0 if finished else pos, finished, time.time())
-    m = meta or {}
-    note_playing({"id": rid, "friend": f["n"], "kind": m.get("kind"), "title": m.get("title") or "",
-                  "year": m.get("year"), "show": m.get("show_title") if isinstance(m.get("show_title"), str) else "",
-                  "season": m.get("season"), "episode": m.get("episode")}, pos, dur, finished)
-    return {"ok": True, "watched": finished}
-
-
-def friend_set_watched(vid, on):
-    f, rid = friend_of(vid)
-    friend_put_state(f["n"], rid, _show_of(friend_item_meta(f, rid)), 0, on, 0, forget=not on)
-    return {"ok": True}
-
-
-def friend_show_watched(vid, on, season=None):
-    f, rid = friend_of(vid)
-    d = friend_data(f, f"show_{rid}.json", f"/shows/{rid}")
-    for s in (d.get("seasons") or []) if isinstance(d, dict) else []:
-        if not isinstance(s, dict) or (season is not None and s.get("season") != season):
-            continue
-        for e in s.get("episodes") or []:
-            if isinstance(e, dict) and _is_id(e.get("id")):
-                friend_put_state(f["n"], e["id"], rid, 0, on, 0, forget=not on)
-    return {"ok": True}
-
-
-def friend_play(vid):
-    """Avvio di un titolo dell'amico. Per non intasare la sua linea, di norma il
-    video arriva convertito (720p o 1080p): lo decide 'friend_quality'."""
-    f, rid = friend_of(vid)
-    try:
-        p = friend_json(f, f"/play/{rid}", timeout=6)
-    except FriendDown as ex:
-        raise HTTPException(502, f"«{f['name']}» non è raggiungibile ({ex}): riprova più tardi")
-    if not isinstance(p, dict):
-        raise HTTPException(502, f"Risposta non valida dal server di «{f['name']}»")
-    friend_item_meta(f, rid)         # la scheda serve poi a «Continua a guardare»
-    out = f_adapt(f, p)
-    out["friend"] = f["name"]
-    out["friend_self"] = bool(f.get("self"))
-    out["subs_online"] = False      # i video dell'amico non si toccano: li scarica lui
-    out["subs"] = [s for s in out.get("subs") or [] if isinstance(s, dict) and s.get("url")]
-    s = friend_states(f["n"])[0].get(rid)
-    out["start"] = s["position"] if s and not s["watched"] else 0
-    quality = friend_quality()
-    if f.get("self") and (friend_status.get(f["n"]) or {}).get("route") == "lan":
-        quality = "orig"             # un altro tuo PC nella rete di casa: il file com'e'
-    out["friend_quality"] = quality
-    if quality != "orig":
-        # Arriva convertito: nel player conta la qualita' che vedi, non quella del file
-        rank = ["SD", "720p", "1080p", "4K"]
-        q = out.get("quality") or ""
-        if q in rank and rank.index(q) > rank.index(quality + "p"):
-            out["quality"] = quality + "p"
-        # Sempre convertito. Il browser lo capisce da 'browser_direct'; l'app TV prova
-        # prima 'url': li' trova un file che non e' un video e passa da sola alla conversione.
-        out.update(browser_direct=False, url="/api/friend/convert", vcodec="h264", bits=8, hdr=False)
-    return out
-
-
-def friend_tracks(vid):
-    f, rid = friend_of(vid)
-    try:
-        t = friend_json(f, f"/tracks/{rid}", timeout=8)
-    except FriendDown:
-        t = None
-    t = f_adapt(f, t) if isinstance(t, dict) else {}
-    t["audio"] = [a for a in t.get("audio") or [] if isinstance(a, dict)]
-    return t
-
-
-def friend_image_file(f, name):
-    """Un'immagine dell'amico, dalla copia locale (scaricata la prima volta)."""
-    target = fc_path(f["n"], "img/" + name)
-    if target.is_file():
-        return target
-    data = friend_bytes(f, "/image/" + name)
-    if not data:
-        return None
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_suffix(".tmp%d" % threading.get_ident())
-    tmp.write_bytes(data)
-    os.replace(tmp, target)
-    return target
-
-
-@app.get("/api/friend/{n}/image/{name}")
-def friend_image(n: int, name: str):
-    f = friend_by_n(n)
-    if not f or not F_IMG.match("/api/image/" + name):
-        raise HTTPException(404)
-    target = friend_image_file(f, name)
-    if not target:
-        raise HTTPException(404)
-    return FileResponse(target, headers={"Cache-Control": "public, max-age=31536000, immutable",
-                                         "X-Content-Type-Options": "nosniff"})
-
-
-@app.get("/api/friend/convert")
-def friend_convert():
-    """Non e' un video, apposta: vedi friend_play."""
-    return Response(b"BunkerPlex: questo titolo arriva convertito.\n" * 40,
-                    media_type="application/octet-stream", headers={"Cache-Control": "no-store"})
-
-
-def friend_thumb(vid):
-    f, rid = friend_of(vid)
-    target = fc_path(f["n"], f"img/thumb_{rid}.jpg")
-    if not target.is_file():
-        # Il fotogramma lo prepara il PC dell'amico: puo' volerci un po', e non dice nulla sul collegamento
-        data = friend_bytes(f, f"/thumb/{rid}", timeout=20, mark=False)
-        if not data or data[:2] != b"\xff\xd8":
-            raise HTTPException(404)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        tmp = target.with_suffix(".tmp%d" % threading.get_ident())
-        tmp.write_bytes(data)
-        os.replace(tmp, target)
-    return FileResponse(target, headers={"Cache-Control": "public, max-age=86400",
-                                         "X-Content-Type-Options": "nosniff"})
-
-
-def friend_subs(vid, index, offset):
-    f, rid = friend_of(vid)
-    data = friend_bytes(f, f"/subs/{rid}/{int(index)}?offset={max(0.0, offset):.1f}", timeout=8)
-    if not data:
-        raise HTTPException(404)
-    return Response(data, media_type="text/vtt; charset=utf-8",
-                    headers={"X-Content-Type-Options": "nosniff"})
-
-
-def friend_pipe(f, path, request=None):
-    """Fa passare un video dall'amico al dispositivo, senza tenerne copia."""
-    headers, method = {}, "GET"
-    if request is not None:
-        method = request.method
-        if request.headers.get("range"):
-            headers["Range"] = request.headers["range"]
-    try:
-        up = friend_open(f, path, 30, headers, method)
-    except urllib.error.HTTPError as ex:
-        code, total = ex.code, ex.headers.get("Content-Range") or ""
-        ex.close()
-        if code == 416:
-            return Response(status_code=416, headers={"Content-Range": total})
-        raise HTTPException(404 if code == 404 else 502,
-                            "File non trovato sul disco del server" if code == 404
-                            else f"«{f['name']}» ha rifiutato la richiesta")
-    except Exception:
-        friend_mark(f["n"], False, "non raggiungibile")
-        raise HTTPException(502, f"«{f['name']}» non è raggiungibile")
-    keep = {k: up.headers[k] for k in ("Content-Length", "Content-Range", "Accept-Ranges")
-            if up.headers.get(k)}
-    keep["Cache-Control"] = "no-store"
-    keep["X-Content-Type-Options"] = "nosniff"
-    ctype = (up.headers.get("Content-Type") or "").split(";")[0].strip().lower()
-    if not ctype.startswith(("video/", "audio/")):
-        ctype = "application/octet-stream"
-    if method == "HEAD":
-        up.close()
-        return Response(status_code=up.status, headers=keep, media_type=ctype)
-
-    async def body():
-        # Come per la conversione di casa: se il dispositivo chiude o salta, il
-        # 'finally' chiude subito il collegamento e il PC dell'amico smette di lavorare.
-        loop = asyncio.get_running_loop()
-        try:
-            while True:
-                chunk = await loop.run_in_executor(None, up.read1, 256 * 1024)
-                if not chunk:
-                    break
-                yield chunk
-        finally:
-            up.close()
-
-    return StreamingResponse(body(), status_code=up.status, headers=keep, media_type=ctype)
-
-
-def friend_stream(vid, request):
-    f, rid = friend_of(vid)
-    return friend_pipe(f, f"/stream/{rid}", request)
-
-
-def friend_transcode(vid, start, vcopy, audio, aout=""):
-    f, rid = friend_of(vid)
-    q = {"start": f"{max(0.0, start):.2f}", "audio": max(0, audio)}
-    quality = friend_quality()
-    if quality == "orig":
-        q["vcopy"] = 1 if vcopy else 0
-        if aout:
-            q["aout"] = aout
-    else:
-        q["height"] = quality
-    return friend_pipe(f, f"/transcode/{rid}?" + urllib.parse.urlencode(q))
-
-
-# ---- Home e menu: le raccolte degli amici ----------------------------------
-
-def friend_home_rows():
-    """Una fila per ogni raccolta di ogni amico. Solo dalla copia locale: la
-    Home non aspetta mai la rete."""
-    rows = []
-    here = local_syncs()
-    for f in get_friends():
-        try:
-            n = f["n"]
-            libs, _ = fc_load(n, "libraries.json")
-            st = None
-            for l in libs or []:
-                items, _ = fc_load(n, f"lib_{l['id']}.json")
-                items = [x for x in items or [] if isinstance(x, dict)]
-                if not items:
-                    continue
-                items.sort(key=lambda x: _num(x.get("latest")) or _num(x.get("added_at")), reverse=True)
-                st = st or friend_states(n)
-                if f.get("self") and l.get("sync") and l["sync"] in here:
-                    continue             # c'e' anche qui: la fila e' quella della raccolta di qui
-                rows.append({"id": fvid(n, l["id"]), "name": l["name"], "friend": f["name"],
-                             "friend_self": bool(f.get("self")),
-                             "offline": (friend_status.get(n) or {}).get("online") is False,
-                             "items": f_adapt(f, items[:24], st)})
-        except Exception as ex:
-            print("Amici (Home):", ex, flush=True)
-    return rows
-
-
-def friend_n_of(vid):
-    return (vid - FRIEND_BASE) // FRIEND_SPAN + 1 if isinstance(vid, int) and vid >= FRIEND_BASE else 0
-
-
-def friend_home(n):
-    """La Home di un solo server di un amico (o di un tuo altro PC)."""
-    rows = [r for r in friend_home_rows() if friend_n_of(r["id"]) == n] if friend_by_n(n) else []
-    con = db()
-    try:
-        cont = [c for c in friend_continue(con, []) if friend_n_of(c.get("id")) == n]
-    finally:
-        con.close()
-    return {"continue": cont, "nextup": [], "libraries": rows, "collections": [], "top_movies": [],
-            "mylist": [], "has_libraries": bool(rows), "friend": n}
-
-
-def friend_continue(con, cont):
-    """Aggiunge a «Continua a guardare» i titoli degli amici lasciati a meta'."""
-    try:
-        rows = con.execute("SELECT * FROM friend_state WHERE position>20 AND watched=0 "
-                           "ORDER BY last_played DESC LIMIT 20").fetchall()
-        states = {}
-        for r in rows:
-            f = friend_by_n(r["friend"])
-            meta, _ = fc_load(r["friend"], f"item_{r['item']}.json") if f else (None, 0)
-            if isinstance(meta, dict):
-                if r["friend"] not in states:
-                    states[r["friend"]] = friend_states(r["friend"])
-                cont.append(dict(f_adapt(f, meta, states[r["friend"]]), last_played=r["last_played"]))
-    except Exception as ex:
-        print("Amici (Home):", ex, flush=True)
-    cont.sort(key=lambda x: x.get("last_played") or 0, reverse=True)
-    return cont[:20]
-
-
-# ---- Impostazioni: aggiungere e togliere amici -----------------------------
-
-def friend_address(raw):
-    """Indirizzo scritto a mano -> https://host:porta (cifrato e sulla porta degli
-    amici, se non e' scritto altro)."""
-    raw = str(raw or "").strip()
-    if not raw:
-        raise HTTPException(400, "Scrivi l'indirizzo dell'amico")
-    if "://" not in raw:
-        raw = "https://" + raw
-    try:
-        u = urllib.parse.urlsplit(raw)
-        port, host = u.port, u.hostname
-    except ValueError:
-        raise HTTPException(400, "Indirizzo non valido")
-    if u.scheme not in ("http", "https") or not host:
-        raise HTTPException(400, "Indirizzo non valido")
-    if ":" in host:
-        host = f"[{host}]"
-    return f"{u.scheme}://{host}:{port or 32501}"
-
-
-def local_syncs():
-    """Le raccolte (sync_id) che qui hanno almeno una cartella raggiungibile: per
-    quelle si usano i file di qui, non quelli di un altro tuo PC."""
-    return {l["sync_id"] for l in get_libraries() if l.get("sync_id")
-            and any(folder_state(p).get("online") for p in l["folders"])}
-
-
-def self_synced():
-    """Le raccolte (sync_id) che si vedono da un altro tuo PC."""
-    out = set()
-    if CURRENT.get() is None:
-        return out
-    for f in get_friends():
-        if f.get("self"):
-            libs, _ = fc_load(f["n"], "libraries.json")
-            out.update(l.get("sync") for l in libs or [] if l.get("sync"))
-    return out
-
-
-@app.get("/api/friends")
-def friends_list():
-    out = []
-    # Una raccolta che c'e' anche qui, con le sue cartelle: si usa quella di qui
-    here = local_syncs()
-    for f in get_friends():
-        n = f["n"]
-        s = friend_status.get(n) or {}
-        libs, age = fc_load(n, "libraries.json")
-        mine = bool(f.get("self"))
-        out.append({"n": n, "name": f["name"], "url": f["url"], "user": f.get("user") or "", "via": f.get("via") or "",
-                    "self": mine, "route": s.get("route") or "",
-                    "online": s.get("online"), "error": s.get("error") or "",
-                    "synced": time.time() - age if libs is not None else 0,
-                    "libraries": [{"id": fvid(n, l["id"]), "name": l["name"],
-                                   "movies": l["movies"], "shows": l["shows"]} for l in libs or []
-                                  if not (mine and l.get("sync") and l["sync"] in here)]})
-    return {"friends": out, "quality": friend_quality()}
-
-
-friend_now_cache = {}            # posto dell'amico -> (quando, cosa guarda)
-
-
-def friend_now(f):
-    """Cosa guarda adesso l'amico (o il tuo altro PC). Domanda breve, senza segnarlo
-    spento se non risponde: per quello c'e' gia' l'aggiornamento in sottofondo."""
-    n = f["n"]
-    hit = friend_now_cache.get(n)
-    if hit and time.time() - hit[0] < 10:
-        return hit[1]
-    got = []
-    if f.get("token") and (friend_status.get(n) or {}).get("online") is not False:
-        try:
-            with friend_open(f, "/now", 3, {"Accept-Encoding": "identity"}) as r:
-                data = json.loads(r.read(64 << 10))
-            for w in (data.get("watching") if isinstance(data, dict) else None) or []:
-                if not isinstance(w, dict) or not isinstance(w.get("title"), str):
-                    continue
-                d = {"title": w["title"][:120], "kind": "episode" if w.get("kind") == "episode" else "movie",
-                     "show": str(w.get("show") or "")[:120], "paused": bool(w.get("paused")),
-                     "position": int(_num(w.get("position"))), "duration": int(_num(w.get("duration")))}
-                for k in ("year", "season", "episode"):
-                    if _is_id(w.get(k)):
-                        d[k] = w[k]
-                # Un titolo che si puo' aprire da qui: con l'id «dell'amico» di questo server
-                if _is_id(w.get("id")):
-                    d["id"] = fvid(n, w["id"])
-                    if _is_id(w.get("show_id")):
-                        d["show_id"] = fvid(n, w["show_id"])
-                got.append(d)
-                if len(got) >= 4:
-                    break
-        except Exception:
-            got = []                 # server di prima (senza /now) o non raggiungibile adesso
-    friend_now_cache[n] = (time.time(), got)
-    return got
-
-
-@app.get("/api/friends/now")
-def friends_now():
-    """Per il riquadro Amici: chi sta guardando cosa, sui server accesi."""
-    fs = [f for f in get_friends() if f.get("token")]
-    if not fs:
-        return {"now": {}}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(fs))) as ex:
-        res = list(ex.map(friend_now, fs))
-    return {"now": {str(f["n"]): w for f, w in zip(fs, res) if w}}
-
-
-@app.post("/api/friends")
-async def friends_add(request: Request):
-    """Collega il server di un amico: ci si registra da lui (o si accede con un
-    account gia' fatto). La password non viene conservata: resta solo il gettone."""
-    manager_only()
-    body = await read_json(request)
-    name = re.sub(r"\s+", " ", str(body.get("name") or "")).strip()[:30]
-    url = friend_address(body.get("url"))
-    user, password = _credentials({"name": body.get("user"), "password": body.get("password")})
-    friends = get_friends()
-    if any(f["url"] == url for f in friends):
-        raise HTTPException(409, "Questo indirizzo è già tra i tuoi amici")
-    if len(friends) >= FRIEND_MAX:
-        raise HTTPException(400, f"Puoi collegare al massimo {FRIEND_MAX} amici")
-    probe = {"url": url, "token": ""}
-    ask = {"name": user, "password": password}
-    account = None
-    if body.get("register"):
-        # Richiesta di condivisione reciproca: insieme alla richiesta si offre l'ingresso
-        # qui. Serve sapere a quale indirizzo l'amico raggiunge questo server.
-        typed = friend_address(body["my_url"]) if body.get("my_url") else ""
-        if not share_on():
-            # Prima richiesta: si accende la condivisione e si prova ad aprire la porta sul router
-            with config_lock:
-                config.setdefault("share", {})["on"] = True
-                save_config()
-            asked = time.time()
-            portmap_wake.set()
-            tailnet_wake.set()
-            if not typed:
-                for _ in range(40):
-                    if portmap["at"] >= asked or tailnet_on():
-                        break
-                    await asyncio.sleep(0.25)
-        if typed and typed != my_address():
-            with config_lock:
-                config.setdefault("share", {}).update(address=typed, manual=True)
-                save_config()
-        mine = typed or my_address()
-        if not mine:
-            raise HTTPException(400, "Non sono riuscito ad aprire la porta sul router ("
-                                     + (portmap["error"] or "nessuna risposta") + "). Scrivi tu il tuo indirizzo, "
-                                     "per esempio quello di Tailscale")
-        account, token = await in_thread(account_for_friend, name or user)
-        ask["back"] = {"url": mine, "token": token, "pin": share_tls["pin"]}
-    path = "/register" if body.get("register") else "/login"
-    try:
-        try:
-            got = await in_thread(friend_json, probe, path, 8, ask)
-        except FriendDown as ex:
-            # Indirizzo scritto senza http/https: se dall'altra parte la porta non e' cifrata si riprova in chiaro
-            if ex.code or "://" in str(body.get("url")):
-                raise
-            probe = {"url": "http://" + url[len("https://"):], "token": ""}
-            got = await in_thread(friend_json, probe, path, 8, ask)
-            url = probe["url"]
-    except FriendDown as ex:
-        if account:
-            account_drop(account)
-        if ex.code:
-            raise HTTPException(400, f"Il server dell'amico risponde: {ex}")
-        raise HTTPException(502, "Non riesco a raggiungere questo indirizzo: controlla che sia giusto, "
-                                 "che il PC dell'amico sia acceso e che la condivisione sia attiva")
-    if not isinstance(got, dict) or not isinstance(got.get("token"), str) or not got["token"]:
-        if account:
-            account_drop(account)
-        raise HTTPException(502, "A quell'indirizzo non risponde un BunkerPlex")
-    n = friend_store(name or str(got.get("server") or "Amico")[:30], url, user, got["token"], account,
-                     probe.get("_pin"))
-    return {"ok": True, "n": n, "approved": bool(got.get("approved"))}
-
-
-def friend_store(name, url, user, token, account=None, pin=None, extra=None):
-    """Mette un amico tra i collegamenti e comincia subito a scaricarne gli elenchi."""
-    with config_lock:
-        current = config.setdefault("friends", [])
-        used = {f["n"] for f in current}
-        n = next(i for i in range(1, FRIEND_MAX + 2) if i not in used)
-        f = {"n": n, "name": name, "url": url, "user": user, "token": token}
-        if account:
-            f["account"] = account       # l'account con cui lui entra qui: se ne va insieme a lui
-        if pin:
-            f["pin"] = pin               # impronta del suo certificato: si accetta solo quello
-        f.update(extra or {})            # amico dell'account: via, owner, fid, sid
-        current.append(f)
-        save_config()
-    shutil.rmtree(FRIENDS_DIR / str(n), ignore_errors=True)
-    friend_status.pop(n, None)
-    threading.Thread(target=friend_sync, args=(f,), daemon=True).start()
-    return n
-
-
-@app.delete("/api/friends/{n}")
-def friends_remove(n: int):
-    """Toglie un amico: spariscono le sue raccolte e lui non entra piu' qui."""
-    manager_only()
-    f = friend_by_n(n)
-    if f and f.get("account"):
-        account_drop(f["account"])
-    return friend_drop(n)
-
-
-def friend_drop(n):
-    with config_lock:
-        config["friends"] = [f for f in config.get("friends") or [] if f["n"] != n]
-        save_config()
-    con = db()
-    try:
-        con.execute("DELETE FROM friend_state WHERE friend=?", (n,))
-        con.commit()
-    finally:
-        con.close()
-    shutil.rmtree(FRIENDS_DIR / str(n), ignore_errors=True)
-    friend_status.pop(n, None)
-    fc_memory.clear()
-    return {"ok": True}
-
-
-@app.post("/api/friends/{n}/refresh")
-def friends_refresh(n: int):
-    """Riprova subito il collegamento e riscarica gli elenchi (in sottofondo)."""
-    f = friend_by_n(n)
-    if not f:
-        raise HTTPException(404, "Amico non trovato")
-    threading.Thread(target=friend_sync, args=(f,), daemon=True).start()
-    return {"ok": True}
-
-
-@app.post("/api/friends/quality")
-async def friends_quality(request: Request):
-    manager_only()
-    body = await read_json(request)
-    q = str(body.get("quality") or "")
-    if q not in QUALITIES:
-        raise HTTPException(400, "Richiesta non valida")
-    with config_lock:
-        config["friend_quality"] = q
-        save_config()
-    return {"ok": True}
-
-
-# ---- Amici dell'account ------------------------------------------------------------
-# Con un profilo collegato a un account gli amici sono quelli dell'account: si
-# aggiungono col nome del loro account e accettano da qualsiasi loro PC. Il servizio
-# account fa da rubrica: ogni server che condivide vi pubblica indirizzo e impronta
-# del certificato, e gli amici li leggono da li' (anche quando l'indirizzo cambia).
-# Per entrare si chiede al servizio un biglietto (vedi share_ticket). Ogni server
-# di un amico diventa un collegamento come quelli di prima (config «friends», con
-# via = "account" e owner = il profilo di qui), visibile solo a quel profilo.
-# I vecchi collegamenti con indirizzo e password restano come sono.
-
-friends_cloud = {}               # profilo -> {"at", "friends": [...], "supported"}
-
+# ---- Condivisione e presenza -------------------------------------------------------
 
 def friends_shared(uid):
-    """Il profilo condivide le sue raccolte con i suoi amici (scelta dell'account)."""
+    """L'account condivide le raccolte di questo server con tutti gli altri utenti."""
     return user_setting(uid, "friends_share") is True
-
-
-def presence_url():
-    """L'indirizzo da pubblicare per gli amici: solo cifrato (con impronta da controllare)."""
-    url = my_address()
-    return url if url.startswith("https://") and share_tls["pin"] else ""
 
 
 def lan_url():
@@ -13400,8 +11230,6 @@ def release_local():
             drop_profile_state(con, p["id"])
         con.execute("DELETE FROM profiles")
         con.execute("DELETE FROM users")
-        con.execute("DELETE FROM accounts")
-        con.execute("DELETE FROM share_sessions")
         con.commit()
     finally:
         con.close()
@@ -13438,10 +11266,7 @@ def disk_report():
 
 
 def heartbeat_body(uid):
-    friends = bool(friends_shared(uid) and share_on())
-    pin = share_tls["pin"] if share_tls["on"] else ""
-    return {"name": pc_name(), "machine": machine_id(), "url": presence_url() if (friends or self_reach(uid)) else "",
-            "lan": lan_url(), "pin": pin, "friends": friends, "version": VERSION,
+    return {"name": pc_name(), "machine": machine_id(), "lan": lan_url(), "friends": friends_shared(uid), "version": VERSION,
             # Il programma installato: cosi' dall'account si vede quando si e' aggiornato
             "release": updater.release(), "commit": updater.current_commit()[:12],
             "secure_port": SECURE_PORT if secure["on"] else 0,
@@ -13615,7 +11440,7 @@ def claim_info():
 def claim_user_token():
     """Il gettone dell'account di chi chiede (entrato con la password su questo PC)."""
     u = CURRENT.get()
-    if u is None or u.get("friend") or u.get("guest") or not u.get("linked"):
+    if u is None or u.get("guest") or not u.get("linked"):
         raise HTTPException(401, "Entra con il tuo account per collegare il server")
     con = db(raw=True)
     try:
@@ -13670,7 +11495,7 @@ async def release_request(request: Request):
     proprietario il link di conferma. Dopo la conferma il server esce dall'account
     (alla presenza successiva il servizio risponde 410, vedi release_local)."""
     u = CURRENT.get()
-    if u is None or u.get("friend") or u.get("guest") or u["id"] != server_owner():
+    if u is None or u.get("guest") or u["id"] != server_owner():
         raise HTTPException(403, "Solo il proprietario può cedere il server")
     if not server_cred():
         raise HTTPException(409, "Questo server non è collegato a un account")
@@ -13743,7 +11568,7 @@ def heartbeat(body, cred):
         secure_wake.set()           # dominio nuovo: si chiede il certificato
 
 
-def presence_v2(uid, token):
+def publish_presence(uid, token):
     """Presenza con la credenziale del server. False = va fatta come prima (PUT /servers).
     token: gettone dell'account, o la credenziale stessa (s_...) quando il proprietario
     e' entrato solo dalla PWA o dalla TV."""
@@ -13788,32 +11613,6 @@ def presence_v2(uid, token):
     return True
 
 
-def publish_presence(uid, token):
-    if presence_v2(uid, token):
-        return
-    want = None
-    friends = friends_shared(uid) and share_on()
-    if (friends or self_reach(uid)) and presence_url():
-        want = {"sid": pc_id(), "name": pc_name(), "url": presence_url(), "pin": share_tls["pin"],
-                "lan": lan_url(), "friends": friends}
-    key = str(uid)
-    with config_lock:
-        had = (config.get("presence") or {}).get(key)
-    if want == had:
-        return
-    if want:
-        accounts.call("PUT", "/servers", want, token)
-    elif had:
-        accounts.call("DELETE", f"/servers/{pc_id()}", token=token)
-    with config_lock:
-        pres = config.setdefault("presence", {})
-        if want:
-            pres[key] = want
-        else:
-            pres.pop(key, None)
-        save_config()
-
-
 def look_of(raw):
     """L'aspetto di un server dal servizio account: icona (nome) e indirizzo dell'immagine."""
     if not isinstance(raw, dict):
@@ -13824,142 +11623,10 @@ def look_of(raw):
             "image": image if image.startswith("https://") else ""}
 
 
-def sync_friends(uid, token):
-    """Dentro la sincronizzazione dell'account: amici, collegamenti ai loro server,
-    chi puo' entrare qui, il proprio indirizzo nella rubrica."""
-    try:
-        res = accounts.call("GET", "/friends", token=token)
-    except accounts.CloudError as ex:
-        if ex.status != 404:
-            raise
-        friends_cloud[uid] = {"at": time.time(), "friends": [], "supported": False}
-        return                   # servizio account di prima: niente amici dell'account
-    lst = [f for f in res.get("friends") or [] if isinstance(f, dict) and isinstance(f.get("id"), int)]
-    friends_cloud[uid] = {"at": time.time(), "friends": lst, "supported": True,
-                          "mine": [{"sid": str(s.get("sid") or ""), "name": str(s.get("name") or ""),
-                                    "look": look_of(s.get("look"))}
-                                   for s in res.get("mine") or [] if isinstance(s, dict)],
-                          "looks": {k: look_of(v) for k, v in (res.get("looks") or {}).items()
-                                    if isinstance(k, str)} if isinstance(res.get("looks"), dict) else {}}
-    ok = [f for f in lst if f.get("status") == "ok"]
-    # 1. I collegamenti ai server degli amici
-    wanted = {}
-    for fr in ok:
-        servers = [s for s in fr.get("servers") or [] if isinstance(s, dict) and s.get("sid") != pc_id()]
-        for s in servers:
-            try:
-                url = friend_address(s.get("url"))
-            except HTTPException:
-                continue
-            if not re.fullmatch(r"[0-9a-f]{64}", str(s.get("pin") or "")):
-                continue
-            name = str(fr.get("username") or "Amico") + (" · " + str(s["name"]) if len(servers) > 1 and s.get("name") else "")
-            wanted[(fr["id"], s["sid"])] = {"name": name[:30], "url": url, "pin": s["pin"], "lan": ""}
-    # 1b. Gli altri PC del tuo account (accesi e raggiungibili): le tue raccolte da lì
-    me = res.get("me")
-    mine_ok = isinstance(me, int) and not isinstance(me, bool) and self_reach(uid)
-    if mine_ok:
-        for s in res.get("mine") or []:
-            if not isinstance(s, dict) or not re.fullmatch(r"[0-9a-f]{8}", str(s.get("sid") or "")) \
-                    or s["sid"] == pc_id() or not re.fullmatch(r"[0-9a-f]{64}", str(s.get("pin") or "")):
-                continue
-            try:
-                url = friend_address(s.get("url"))
-            except HTTPException:
-                continue
-            try:
-                lan_ = friend_address(s.get("lan")) if str(s.get("lan") or "").startswith("https://") else ""
-            except HTTPException:
-                lan_ = ""
-            wanted[(me, s["sid"])] = {"name": str(s.get("name") or "Il tuo altro PC")[:30], "url": url,
-                                      "pin": s["pin"], "lan": lan_, "self": True}
-    for f in get_friends():
-        if f.get("via") != "account" or f.get("owner") != uid:
-            continue
-        w = wanted.pop((f.get("fid"), f.get("sid")), None)
-        if w is None:
-            friend_drop(f["n"])          # non piu' amici (o quel server non condivide piu')
-        elif (w["url"], w["pin"], w["name"], w["lan"]) != (f["url"], f.get("pin"), f["name"], f.get("lan") or ""):
-            fields = {"url": w["url"], "name": w["name"], "lan": w["lan"]}
-            if w["pin"] != f.get("pin"):
-                fields.update(pin=w["pin"], token="")
-            friend_set(f["n"], **fields)
-            friend_status.pop(f["n"], None)
-    for (fid, sid), w in wanted.items():
-        if len(get_friends()) >= FRIEND_MAX:
-            break
-        extra = {"via": "account", "owner": uid, "fid": fid, "sid": sid}
-        if w.get("self"):
-            extra.update(self=True, lan=w["lan"])
-        friend_store(w["name"], w["url"], "", "", None, w["pin"], extra=extra)
-        tailnet_wake.set()               # per arrivare da lui serve Tailscale anche qui
-    # 2. Chi entra qui con l'account: solo gli amici di adesso
-    ids = {f["id"] for f in ok}
-    if mine_ok:
-        ids.add(me)                      # i tuoi altri PC
-    con = db(raw=True)
-    try:
-        gone = [r["id"] for r in con.execute("SELECT id, cloud_from FROM accounts WHERE profile=?", (uid,))
-                if r["cloud_from"] not in ids]
-    finally:
-        con.close()
-    for a in gone:
-        account_drop(a)
-    # 2b. Gli amici entrati qui come ospiti: se il proprietario non e' piu' loro amico, fuori
-    if uid == server_owner():
-        friends_ok = {f["id"] for f in ok}
-        con = db(raw=True)
-        try:
-            out = [r["id"] for r in con.execute("SELECT id, cloud_id FROM users WHERE guest=1")
-                   if r["cloud_id"] not in friends_ok]
-            for gid in out:
-                con.execute("UPDATE users SET guest=0 WHERE id=?", (gid,))
-                con.execute("DELETE FROM user_sessions WHERE user_id=?", (gid,))
-            con.commit()
-        finally:
-            con.close()
-        if out:
-            user_cache.clear()
-    # 3. Il proprio indirizzo nella rubrica (se il profilo condivide)
-    publish_presence(uid, token)
-
-
-def friend_ticket_login(f):
-    """Entra dal server di un amico dell'account con un biglietto del servizio account."""
-    con = db(raw=True)
-    try:
-        p = con.execute("SELECT token FROM users WHERE id=? AND token IS NOT NULL", (f.get("owner"),)).fetchone()
-    finally:
-        con.close()
-    if not p:
-        raise FriendDown("ridai la password del tuo account per vedere gli amici")
-    try:
-        ticket = accounts.call("POST", "/tickets", {"to": f["fid"], "sid": f["sid"]}, p["token"]).get("ticket")
-    except accounts.CloudOffline:
-        raise FriendDown("niente Internet")
-    except accounts.CloudError as ex:
-        raise FriendDown(ex.detail, ex.status)
-    got = friend_json({"url": f["url"], "lan": f.get("lan") or "", "pin": f.get("pin"), "token": ""}, "/ticket", 8,
-                      {"ticket": ticket, "to": f["fid"]})
-    if not isinstance(got, dict) or not isinstance(got.get("token"), str) or not got["token"]:
-        raise FriendDown("risposta non valida")
-    f["token"] = got["token"]
-    friend_set(f["n"], token=got["token"])
-
-
-def self_pc(n):
-    """Un altro PC del tuo account (collegamento «I tuoi PC»), o 404."""
-    f = friend_by_n(n)
-    u = CURRENT.get()
-    if not f or not f.get("self") or u is None or f.get("owner") != u["id"]:
-        raise HTTPException(404, "PC non trovato")
-    return f
-
-
 def profile_token():
     u = CURRENT.get()
     if u is None or not u["linked"]:
-        raise HTTPException(400, "Per gli amici dell'account entra con un account")
+        raise HTTPException(400, "Serve entrare con un account")
     con = db(raw=True)
     try:
         r = con.execute("SELECT token FROM users WHERE id=?", (u["id"],)).fetchone()
@@ -13968,56 +11635,6 @@ def profile_token():
     if not r or not r["token"]:
         raise HTTPException(401, "Ridai la password del tuo account (Impostazioni → Account)")
     return u["id"], r["token"]
-
-
-async def friends_cloud_call(method, path, body=None):
-    uid, token = profile_token()
-    res = await cloud(method, path, body, token)
-    try:
-        await asyncio.to_thread(sync_friends, uid, token)
-    except Exception as ex:
-        print("Amici dell'account:", repr(ex), flush=True)
-    return res
-
-
-@app.get("/api/account-friends")
-async def account_friends():
-    u = CURRENT.get()
-    if u is None or not u["linked"]:
-        return {"linked": False}
-    info = friends_cloud.get(u["id"])
-    if info is None or time.time() - info["at"] > 60:
-        try:                         # prima apertura: si chiede subito al servizio
-            uid, token = profile_token()
-            await asyncio.to_thread(sync_friends, uid, token)
-        except Exception:
-            pass
-        info = friends_cloud.get(u["id"]) or {}
-    local = {(f.get("fid"), f.get("sid")): f for f in get_friends() if f.get("via") == "account"}
-    out = []
-    for fr in info.get("friends") or []:
-        servers = []
-        for s in fr.get("servers") or []:
-            lf = local.get((fr["id"], s.get("sid")))
-            st = (friend_status.get(lf["n"]) if lf else None) or {}
-            servers.append({"name": str(s.get("name") or ""), "online": st.get("online"), "sid": s.get("sid"),
-                            "error": st.get("error") or "", "n": lf["n"] if lf else None, "look": look_of(s.get("look"))})
-        out.append({"id": fr["id"], "username": fr.get("username") or "", "status": fr.get("status"),
-                    "servers": servers})
-    mine = []
-    for s in info.get("mine") or []:
-        if s["sid"] == pc_id():
-            continue
-        lf = next((f for f in local.values() if f.get("self") and f.get("sid") == s["sid"]), None)
-        st = (friend_status.get(lf["n"]) if lf else None) or {}
-        mine.append({"name": s["name"], "online": st.get("online"), "error": st.get("error") or "",
-                     "route": st.get("route") or "", "n": lf["n"] if lf else None, "look": s.get("look") or look_of(None)})
-    return {"linked": True, "supported": info.get("supported"), "loaded": bool(info), "friends": out,
-            "mine": mine, "self_reach": self_reach(u["id"]),
-            "share_activity": user_setting(u["id"], "share_activity") is not False, "reachable": bool((config.get("presence") or {}).get(str(u["id"]))),
-            "sharing": friends_shared(u["id"]), "address": presence_url(), "pc": pc_name(),
-            "published": bool((config.get("presence") or {}).get(str(u["id"]))),
-            "share_on": share_on(), "here_look": (info.get("looks") or {}).get(pc_id()) or look_of(None)}
 
 
 # ---- I dispositivi dell'account nella rete di BunkerPlex (al massimo 4: lo decide
@@ -14064,74 +11681,29 @@ async def devices_replace(request: Request):
     return {"ok": True}
 
 
-@app.post("/api/account-friends")
-async def account_friends_add(request: Request):
-    name = str((await read_json(request)).get("username") or "").strip()
-    if not name:
-        raise HTTPException(400, "Scrivi il nome dell'account del tuo amico")
-    return await friends_cloud_call("POST", "/friends", {"username": name})
+# ---- Condivisione: un interruttore per account e server (Francesco 15/12: tutti gli
+# account sono amici di tutti). Acceso, il server lo dice nella presenza (friends) e
+# gli altri utenti lo trovano in «Cosa guardi oggi?». La qualita' la sceglie chi condivide.
+
+@app.get("/api/sharing")
+def sharing_status():
+    uid, _ = profile_token()
+    return {"sharing": friends_shared(uid), "pc": pc_name(), "guest_quality": guest_quality()}
 
 
-@app.post("/api/account-friends/{fid}/accept")
-async def account_friends_accept(fid: int):
-    return await friends_cloud_call("POST", f"/friends/{fid}/accept")
-
-
-@app.delete("/api/account-friends/{fid}")
-async def account_friends_remove(fid: int):
-    return await friends_cloud_call("DELETE", f"/friends/{fid}")
-
-
-@app.post("/api/account-friends/share")
-async def account_friends_share(request: Request):
-    """Condividi le tue raccolte con i tuoi amici: accende anche la porta degli amici."""
-    uid, token = profile_token()
-    on = bool((await read_json(request)).get("on"))
-    put_user_setting(uid, "friends_share", on)
-    if on:
-        # Basta questo interruttore: la porta degli amici si apre da sola (vedi share_on)
-        _linked["at"] = 0.0
-        asked = time.time()
-        portmap_wake.set()
-        tailnet_wake.set()
-        for _ in range(40):          # si aspetta un attimo il router o Tailscale: l'indirizzo va pubblicato
-            if portmap["at"] >= asked or tailnet_on() or (config.get("share") or {}).get("manual"):
-                break
-            await asyncio.sleep(0.25)
-    try:
-        await asyncio.to_thread(sync_friends, uid, token)
-    except Exception as ex:
-        print("Amici dell'account:", repr(ex), flush=True)
-    return {"ok": True, "address": presence_url()}
-
-
-@app.post("/api/account-friends/activity")
-async def account_friends_activity(request: Request):
-    """Mostra agli amici (e agli altri tuoi PC) cosa stai guardando: vale per l'account."""
-    u = CURRENT.get()
-    if u is None or not u["linked"] or u.get("guest"):
-        raise HTTPException(400, "Per gli amici dell'account entra con un account")
-    put_user_setting(u["id"], "share_activity", bool((await read_json(request)).get("on")))
-    return {"ok": True}
-
-
-@app.post("/api/account-friends/self")
-async def account_friends_self(request: Request):
-    """I tuoi altri PC: da qui vedi le loro raccolte e loro vedono quelle di qui."""
-    uid, token = profile_token()
-    on = bool((await read_json(request)).get("on"))
-    put_user_setting(uid, "self_reach", on)
-    tailnet_wake.set()
-    if on:
-        for _ in range(40):          # si aspetta un attimo Tailscale: l'indirizzo va pubblicato
-            if tailnet_on() or (config.get("share") or {}).get("manual"):
-                break
-            await asyncio.sleep(0.25)
-    try:
-        await asyncio.to_thread(sync_friends, uid, token)
-    except Exception as ex:
-        print("Amici dell'account:", repr(ex), flush=True)
-    return {"ok": True}
+@app.post("/api/sharing")
+async def sharing_set(request: Request):
+    uid, _ = profile_token()
+    body = await read_json(request)
+    if "on" in body:
+        put_user_setting(uid, "friends_share", bool(body["on"]))
+    if str(body.get("guest_quality") or "") in GUEST_QUALITIES:
+        manager_only()
+        with config_lock:
+            config["guest_quality"] = str(body["guest_quality"])
+            save_config()
+    sync_soon()                      # subito nella presenza
+    return {"ok": True, "sharing": friends_shared(uid)}
 
 
 @app.post("/api/pc-name")
@@ -14160,7 +11732,6 @@ def apk():
 # ---- Indirizzi del PC e QR per scaricare l'app --------------------------------
 
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "[::1]"}
-public_ip = {"ip": "", "source": "", "at": 0.0}
 
 
 def private_ip(host_header=""):
@@ -14176,32 +11747,9 @@ def private_ip(host_header=""):
     return lan["ip"]
 
 
-def find_public_ip():
-    """L'indirizzo con cui la casa esce su Internet: lo dice il router (se la porta
-    per gli amici e' aperta), altrimenti il servizio account. Ricordato 10 minuti."""
-    if portmap.get("ok") and portmap.get("ip"):
-        public_ip.update(ip=portmap["ip"], source="router", at=time.time())
-        return public_ip
-    if time.time() - public_ip["at"] < 600 and public_ip["ip"]:
-        return public_ip
-    try:
-        ip = str(accounts.call("GET", "/ip", timeout=6).get("ip") or "")
-        if re.fullmatch(r"[\d.]{7,15}|[0-9a-fA-F:]{3,45}", ip):
-            public_ip.update(ip=ip, source="servizio account", at=time.time())
-    except Exception:
-        pass
-    return public_ip
-
-
 @app.get("/api/network")
-async def network(request: Request):
-    pub = await asyncio.to_thread(find_public_ip)
-    return {"private": private_ip(request.headers.get("host", "")), "port": 32500,
-            "public": pub["ip"], "public_source": pub["source"],
-            "friends_port": SHARE_PORT, "friends_open": bool(portmap.get("ok") and portmap.get("public")),
-            "tailnet": tailnet["ip"] if tailnet_on() else "",
-            # Il Tailscale installato sul computer: da li' i tuoi dispositivi entrano anche dal browser
-            "tailscale": tailscale_ip()}
+def network(request: Request):
+    return {"private": private_ip(request.headers.get("host", "")), "port": 32500}
 
 
 @app.get("/api/apk-link")
@@ -14249,15 +11797,6 @@ def tmdb_art(name, w=342):
 
 
 def cast_media(user, item_id, kind, audio=0, hint=None):
-    if item_id >= FRIEND_BASE:
-        if kind != "app" or not hint:
-            raise cast.CastError("I titoli degli altri utenti si possono mandare solo a una TV con l'app BunkerPlex")
-        # La TV con l'app lo apre da se' (come dal telefono): qui bastano titolo e locandina
-        h = hint if isinstance(hint, dict) else {}
-        return {"title": str(h.get("title") or "")[:200], "subtitle": str(h.get("subtitle") or "")[:200],
-                "duration": float(h.get("duration") or 0), "size": 0, "mime": "video/mp4", "ext": ".mp4",
-                "seekable": True, "plan": {"mode": "direct"}, "poster": "",
-                "poster_path": str(h.get("poster") or "")[:500], "resume": 0, "next_title": "", "next_item": 0}
     tok = CURRENT.set(user)
     con = db()
     try:
@@ -14378,10 +11917,10 @@ cast.setup(cast_lan_ip, cast_media, cast_save, cast_next, cast_launch)
 
 def cast_here(request, u):
     """Le TV che il server trova sono quelle della SUA rete di casa: le vede e le comanda
-    solo chi e' li' (stessa rete o questo PC) ed e' di casa. Un amico (ospite o dalla
-    porta degli amici) o chi arriva da fuori (Tailscale, indirizzo pubblico) non deve mai
+    solo chi e' li' (stessa rete o questo PC) ed e' di casa. Un ospite o chi arriva da
+    fuori (indirizzo pubblico) non deve mai
     vedere i dispositivi del proprietario: i suoi sono nella sua rete."""
-    return bool(u) and not u.get("friend") and not u.get("guest") and home_client(request)
+    return bool(u) and not u.get("guest") and home_client(request)
 
 
 def cast_user(request):
@@ -14502,8 +12041,8 @@ async def cast_phone(request: Request):
         audio = int(body.get("audio") or 0)
     except (TypeError, ValueError):
         raise HTTPException(400, "Titolo non valido")
-    if item <= 0 or item >= FRIEND_BASE:
-        raise HTTPException(400, "Apri il server del proprietario per mandare i suoi titoli alla TV")
+    if item <= 0:
+        raise HTTPException(400, "Titolo non valido")
     try:
         media = await in_thread(cast_media, u, item, kind, audio, None)
     except cast.CastError as ex:

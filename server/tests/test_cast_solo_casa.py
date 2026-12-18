@@ -39,8 +39,7 @@ class SoloInCasa(unittest.TestCase):
 
     def test_da_fuori_mai(self):
         self.come({"id": 1})
-        for req in (richiesta("8.8.8.8"), richiesta("127.0.0.1", app.PUBLIC_PORT),
-                    richiesta("100.95.1.2", app.SHARE_PORT)):
+        for req in (richiesta("8.8.8.8"), richiesta("127.0.0.1", app.PUBLIC_PORT)):
             self.assertFalse(app.cast_available(req)["any"])
             with self.assertRaises(HTTPException):
                 app.cast_devices(req)
@@ -71,10 +70,6 @@ class DalTelefono(unittest.TestCase):
         self.assertNotIn("plan", out)
         self.assertEqual(out["audio"], 1)
         self.assertIsNotNone(app.cast.ticket(out["video"].split("/")[4]))
-
-    def test_titoli_di_altri_server_no(self):
-        with self.assertRaises(HTTPException):
-            self.chiedi({"item": app.FRIEND_BASE + 3})
 
 
 if __name__ == "__main__":
