@@ -3187,11 +3187,8 @@ class SmallAndFast:
     """Comprime elenchi e pagine (l'elenco di una raccolta pesa centinaia di KB:
     compresso arriva alla TV in un quinto del tempo). Video e immagini passano
     cosi' come sono: sono gia' compressi e devono restare 'saltabili'."""
-    RAW = ("/api/stream", "/api/transcode", "/api/hls/", "/api/abr/", "/api/image", "/api/thumb", "/BunkerPlex.apk",
-           "/api/share/stream", "/api/share/transcode", "/api/share/hls/",
-           "/api/share/image", "/api/share/thumb", "/api/friend/")
-    PLAYING = ("/api/stream", "/api/transcode", "/api/hls/", "/api/abr/", "/api/progress", "/api/share/stream",
-               "/api/share/transcode", "/api/share/hls/")
+    RAW = ("/api/stream", "/api/transcode", "/api/hls/", "/api/abr/", "/api/image", "/api/thumb", "/BunkerPlex.apk")
+    PLAYING = ("/api/stream", "/api/transcode", "/api/hls/", "/api/abr/", "/api/progress")
 
     def __init__(self, inner):
         self.inner = inner
@@ -3200,6 +3197,8 @@ class SmallAndFast:
     async def __call__(self, scope, receive, send):
         if scope["type"] == "http":
             learn_lan(scope)
+            if (scope.get("server") or (None, 0))[1] == PUBLIC_PORT:
+                public_need(PUBLIC_IDLE)     # qualcuno lo usa da fuori: il Funnel resta acceso
         if scope["type"] == "http" and scope["path"].startswith(self.PLAYING):
             updater.playing()     # qualcuno sta guardando: l'aggiornamento automatico aspetta
         if scope["type"] == "http" and not scope["path"].startswith(self.RAW):
@@ -3296,6 +3295,7 @@ def startup():
     if PUBLIC_PORT:
         threading.Thread(target=public_listener, daemon=True).start()
         threading.Thread(target=tailnet_loop, daemon=True).start()
+        threading.Thread(target=wake_loop, daemon=True).start()
 
 
 # ---- Account ------------------------------------------------------------------
@@ -10838,23 +10838,53 @@ app.add_middleware(Cors)
 
 
 # ---- Da ovunque: BunkerPlex su un indirizzo https pubblico (Tailscale Funnel) ----
-# Il proprietario lo accende in Impostazioni → App: il Tailscale del contenitore
-# pubblica https://bunkerplex-<id>.<rete>.ts.net, e quell'indirizzo porta a una
-# porta interna (PUBLIC_PORT, solo 127.0.0.1) con tutto BunkerPlex. Il login resta
-# obbligatorio come in casa (AuthGate); serve per la web app di iPhone e iPad (e
-# per qualsiasi browser) fuori casa, senza installare niente.
+# Il Tailscale del contenitore pubblica https://bunkerplex-<id>.<rete>.ts.net, e
+# quell'indirizzo porta a una porta interna (PUBLIC_PORT, solo 127.0.0.1) con tutto
+# BunkerPlex. Il login resta obbligatorio come in casa (AuthGate).
+# Acceso SOLO quando serve: chi apre il server da fuori lo chiede al servizio account
+# (POST /servers/:sid/wake), il server lo legge ogni 15 secondi (wake_loop) e lo
+# accende; si spegne dopo un'ora senza visite da fuori.
 # La rete di BunkerPlex deve permetterlo: nella policy di Tailscale l'attributo
 # "funnel" per tag:bunkerplex e i certificati HTTPS accesi (pagina DNS).
 PUBLIC_PORT = int(os.environ.get("PUBLIC_PORT", "32502") or 0)
-public = {"on": False, "url": "", "error": "", "at": 0.0}
+public = {"on": False, "url": "", "error": "", "at": 0.0, "until": 0.0}
+PUBLIC_IDLE = 3600               # acceso fino a un'ora dopo l'ultima visita da fuori
+WAKE_EVERY = 15                  # ogni quanto si chiede al servizio se qualcuno lo vuole
+
+
+def public_allowed():
+    """Qui c'e' un account: il server si puo' raggiungere da fuori (BUNKERPLEX_PUBLIC=0
+    lo esclude del tutto per chi proprio non lo vuole)."""
+    return (bool(PUBLIC_PORT) and os.environ.get("BUNKERPLEX_PUBLIC", "1") != "0"
+            and bool(linked_ids()))
 
 
 def public_wanted():
-    """L'indirizzo pubblico e' sempre acceso quando qui c'e' un account: il proprietario
-    raggiunge il suo server da ovunque, e gli amici se condivide. Non c'e' piu' un
-    interruttore; BUNKERPLEX_PUBLIC=0 lo spegne per chi proprio non lo vuole."""
-    return (bool(PUBLIC_PORT) and os.environ.get("BUNKERPLEX_PUBLIC", "1") != "0"
-            and bool(linked_ids()))
+    """Il Funnel va acceso adesso: qualcuno l'ha chiesto o lo sta usando da poco."""
+    return public_allowed() and time.time() < public["until"]
+
+
+def public_need(seconds):
+    """Tiene acceso il Funnel almeno per altri `seconds`; se e' spento lo accende subito."""
+    public["until"] = max(public["until"], time.time() + seconds)
+    if not public["on"]:
+        tailnet_wake.set()
+
+
+def wake_loop():
+    """Chiede al servizio account se qualcuno vuole aprire il server da fuori, e spegne
+    il Funnel quando non serve piu'."""
+    while True:
+        time.sleep(WAKE_EVERY)
+        try:
+            cred = server_cred()
+            if cred and public_allowed() and tailnet_on():
+                if accounts.call("GET", "/server/wake", token=cred["secret"]).get("wake"):
+                    public_need(10 * 60)
+            if public["on"] and not public_wanted():
+                tailnet_wake.set()
+        except (accounts.CloudError, accounts.CloudOffline):
+            pass
 
 
 def public_listener():
@@ -10892,7 +10922,7 @@ def public_sync():
         tailnet_cli("serve", "reset", timeout=30)
         active = False
     url = ""
-    if active:
+    if tailnet_on():                 # l'indirizzo resta lo stesso anche a Funnel spento
         try:
             me = json.loads(tailnet_cli("status", "--json", "--peers=false", timeout=15).stdout or "{}")
             name = str((me.get("Self") or {}).get("DNSName") or "").rstrip(".")
@@ -10906,19 +10936,18 @@ def public_sync():
 @app.get("/api/public")
 def public_state():
     url = public["url"] if public["on"] else ""
-    return {"wanted": public_wanted(), "on": bool(url), "url": url, "error": public["error"],
+    return {"wanted": public_allowed(), "on": bool(url), "url": url, "error": public["error"],
             "svg": qr_svg(url) if url else "", "available": bool(PUBLIC_PORT) and auth_on(),
             "tailnet": tailnet_on()}
 
 
 @app.post("/api/public")
 async def public_set(request: Request):
-    """Di prima («Da ovunque» a scelta): ora l'indirizzo pubblico e' sempre acceso.
-    Resta per le app vecchie, e serve solo a riprovare subito dopo un errore."""
+    """Riprova subito ad accendere l'indirizzo pubblico (dopo un errore)."""
     manager_only()
     public.update(error="")
-    tailnet_wake.set()
-    return {"ok": True, "wanted": public_wanted()}
+    public_need(10 * 60)
+    return {"ok": True, "wanted": public_allowed()}
 
 
 # ---- Indirizzo di casa ---------------------------------------------------------
@@ -10975,7 +11004,7 @@ def tailnet_on():
 
 
 def tailnet_wanted():
-    return os.environ.get("BUNKERPLEX_TAILSCALE", "1") != "0" and auth_on() and public_wanted()
+    return os.environ.get("BUNKERPLEX_TAILSCALE", "1") != "0" and auth_on() and public_allowed()
 
 
 def tailnet_binaries():
@@ -11271,7 +11300,7 @@ def heartbeat_body(uid):
             "release": updater.release(), "commit": updater.current_commit()[:12],
             "secure_port": SECURE_PORT if secure["on"] else 0,
             # Da fuori casa: l'indirizzo pubblico (Funnel), se acceso. Lo usa la PWA.
-            "public": public["url"] if public["on"] and public["url"].startswith("https://") else "",
+            "public": public["url"] if public["url"].startswith("https://") else "",
             "disks": disk_report()}
 
 
@@ -11569,7 +11598,7 @@ def heartbeat(body, cred):
 
 
 def publish_presence(uid, token):
-    """Presenza con la credenziale del server. False = va fatta come prima (PUT /servers).
+    """Presenza con la credenziale del server.
     token: gettone dell'account, o la credenziale stessa (s_...) quando il proprietario
     e' entrato solo dalla PWA o dalla TV."""
     if cloud_v2["on"] is False or uid != server_owner():

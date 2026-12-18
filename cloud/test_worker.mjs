@@ -135,6 +135,21 @@ test('GET /servers dice quale server e in casa (stessa rete) e porta amici e ric
   assert.equal(v6.body.servers[0].local, true);
 });
 
+test('Funnel a richiesta: chi apre il server da fuori lo sveglia', async () => {
+  const t = await twoFriends();
+  const cred = (await t.call('POST', `/servers/${SID}/claim`, {}, await t.login('anna', 'server'))).body.credential;
+  await t.call('POST', '/server/heartbeat', { name: 'PC', friends: false }, cred);
+  assert.equal((await t.call('GET', '/server/wake', undefined, cred)).body.wake, false);
+  const bob = await t.login('bob', 'pwa');
+  assert.equal((await t.call('POST', `/servers/${SID}/wake`, {}, bob)).status, 404);    // non condivide
+  assert.equal((await t.call('POST', `/servers/${SID}/wake`, {}, await t.login('anna', 'pwa'))).status, 200);
+  assert.equal((await t.call('GET', '/server/wake', undefined, cred)).body.wake, true);
+  t.env.DB.raw.prepare('UPDATE server_creds SET wake = 0').run();
+  await t.call('POST', '/server/heartbeat', { name: 'PC', friends: true }, cred);
+  assert.equal((await t.call('POST', `/servers/${SID}/wake`, {}, bob)).status, 200);
+  assert.equal((await t.call('GET', '/server/wake', undefined, cred)).body.wake, true);
+});
+
 test('la credenziale non la porta via un telefono mentre il server e acceso', async () => {
   const t = await twoFriends();
   const cred = (await t.call('POST', `/servers/${SID}/claim`, {}, await t.login('anna', 'server'))).body.credential;

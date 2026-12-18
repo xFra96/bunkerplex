@@ -1,7 +1,9 @@
-"""Il server e' sempre raggiungibile dal proprietario (in casa e fuori) e, se condivide,
-dagli altri utenti: un solo interruttore. Avvio (da server/): python -m unittest tests.test_sempre_raggiungibile"""
+"""Il server e' raggiungibile dal proprietario (in casa e fuori) e, se condivide,
+dagli altri utenti: un solo interruttore. Il Funnel si accende solo quando serve. Avvio (da server/): python -m unittest tests.test_sempre_raggiungibile"""
+import asyncio
 import os
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -18,14 +20,29 @@ class SempreRaggiungibile(unittest.TestCase):
     def linked(self, ids):
         return mock.patch.object(app, "linked_ids", return_value=ids)
 
-    def test_indirizzo_pubblico_sempre_con_un_account(self):
-        with self.linked([1]):
+    def test_funnel_solo_quando_serve(self):
+        with self.linked([1]), mock.patch.dict(app.public, {"on": True, "until": 0.0}):
+            self.assertTrue(app.public_allowed())
+            self.assertFalse(app.public_wanted())        # nessuno l'ha chiesto
+            app.public_need(60)
             self.assertTrue(app.public_wanted())
-        with self.linked([]):
-            self.assertFalse(app.public_wanted())
+        with self.linked([]), mock.patch.dict(app.public, {"until": time.time() + 60}):
+            self.assertFalse(app.public_wanted())        # senza account mai
+
+    def test_visita_da_fuori_lo_tiene_acceso(self):
+        with mock.patch.dict(app.public, {"on": True, "until": 0.0}):
+            mw = app.SmallAndFast(lambda *a: None)
+            mw.gzip = mw.inner = self._noop
+            asyncio.run(mw({"type": "http", "path": "/api/info", "headers": [], "server": ("127.0.0.1", app.PUBLIC_PORT)}, None, None))
+            self.assertGreater(app.public["until"], time.time() + app.PUBLIC_IDLE - 5)
+
+    @staticmethod
+    async def _noop(*a):
+        return None
 
     def test_si_spegne_solo_dall_ambiente(self):
-        with self.linked([1]), mock.patch.dict(os.environ, {"BUNKERPLEX_PUBLIC": "0"}):
+        with self.linked([1]), mock.patch.dict(os.environ, {"BUNKERPLEX_PUBLIC": "0"}), \
+                mock.patch.dict(app.public, {"until": time.time() + 60}):
             self.assertFalse(app.public_wanted())
 
     def test_un_solo_interruttore_per_gli_altri_utenti(self):
@@ -35,7 +52,8 @@ class SempreRaggiungibile(unittest.TestCase):
             self.assertFalse(app.heartbeat_body(1)["friends"])
 
     def test_indirizzo_di_casa_diretto(self):
-        with mock.patch.dict(app.lan, {"ip": "192.168.1.5"}), mock.patch.dict(os.environ, {"BUNKERPLEX_LAN_IP": ""}):
+        with mock.patch.dict(app.lan, {"ip": "192.168.1.5"}), mock.patch.dict(os.environ, {"BUNKERPLEX_LAN_IP": ""}), \
+                mock.patch.object(app, "friends_shared", return_value=False):
             self.assertEqual(app.heartbeat_body(1)["lan"], "http://192.168.1.5:32500")
 
 
