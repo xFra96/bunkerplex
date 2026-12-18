@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { readFileSync, writeFileSync, mkdtempSync } from 'node:fs';
+import { readFileSync, readdirSync, writeFileSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -18,7 +18,10 @@ const worker = (await import(pathToFileURL(copy).href)).default;
 // D1 finto: prepare/bind/first/all/run e batch, sopra node:sqlite
 function fakeD1() {
   const db = new DatabaseSync(':memory:');
-  db.exec(readFileSync(join(here, 'schema.sql'), 'utf8'));
+  // le migrazioni in ordine, come le applica wrangler su D1
+  for (const f of readdirSync(join(here, 'migrations')).filter((n) => n.endsWith('.sql')).sort()) {
+    db.exec(readFileSync(join(here, 'migrations', f), 'utf8'));
+  }
   const stmt = (sql, args = []) => ({
     bind: (...a) => stmt(sql, a),
     first: async (col) => {
@@ -1728,6 +1731,7 @@ test('richieste: quelle vecchie a un amico diventano globali, l\'amico le ha in 
   const raw = t.env.DB.raw;
   raw.prepare("INSERT INTO requests(from_id, to_id, k, note, state, created, t) VALUES(?,?,'m9','', 'open', 1, 1)").run(t.bob, t.anna);
   raw.prepare("INSERT INTO requests(from_id, to_id, k, note, state, created, t) VALUES(?,?,'m8','', 'no', 1, 1)").run(t.bob, t.anna);
+  raw.exec(readFileSync(join(here, 'migrations', '0002_richieste_globali.sql'), 'utf8'));
   const bob = await t.login('bob', 'app');
   const sent = (await t.call('GET', '/requests', undefined, bob)).body.sent;
   assert.deepEqual(sent.map((x) => [x.state, x.takers.map((y) => y.name).join()]), [['open', 'anna'], ['open', 'anna']]);
@@ -1739,7 +1743,6 @@ test('social: tutti amici di tutti, attività, profilo con livello e titoli', as
   const carla = t.addUser('carla');
   const raw = t.env.DB.raw;
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Rome' }).format(new Date());
-  // Le tabelle si creano alla prima chiamata
   const anna = await t.login('anna', 'app');
   const bob = await t.login('bob', 'app');
   await t.login('carla', 'app');

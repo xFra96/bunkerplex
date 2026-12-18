@@ -30,6 +30,8 @@ run_worker_first = true
 binding = "DB"
 database_name = "bunkerplex"
 database_id = "fa7bbd79-1744-4fb1-a8b7-2bd91032ad4a"
+# Lo schema: cloud/migrations/, applicate dal giro «Pubblica il Worker» prima di pubblicare
+migrations_dir = "migrations"
 
 # Una volta a settimana: tiene viva la chiave di Brevo (BREVO_CRON in worker.js).
 # Ogni ora: avviso ai telefoni se e' uscita un'app Android nuova (announceApp).
