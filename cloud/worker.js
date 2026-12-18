@@ -94,17 +94,8 @@ const now = () => Date.now() / 1000;
 // su quell'account, con la rete da cui arrivano (spesso e' il server di casa a chiamare:
 // allora l'IP e' quello della sua casa). Si tengono gli ultimi USER_LOG_KEEP per account.
 const USER_LOG_KEEP = 1000;
-let userLogTable = null;
-async function ensureUserLog(env) {
-  if (userLogTable === env.DB) return;
-  await env.DB.prepare('CREATE TABLE IF NOT EXISTS user_log(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, ' +
-    't REAL NOT NULL, ev TEXT NOT NULL, detail TEXT, ip TEXT, place TEXT)').run();
-  await env.DB.prepare('CREATE INDEX IF NOT EXISTS user_log_user ON user_log(user_id, id)').run();
-  userLogTable = env.DB;
-}
 async function userLog(env, uid, ev, detail) {
   try {
-    await ensureUserLog(env);
     const r = env.REQ || {};
     await env.DB.prepare('INSERT INTO user_log(user_id, t, ev, detail, ip, place) VALUES(?,?,?,?,?,?)')
       .bind(uid, now(), ev, String(detail || '').slice(0, 200), r.ip || null, r.where || null).run();
@@ -126,15 +117,6 @@ function netKey(request) {
 
 // Le colonne aggiunte dopo alla tabella dei server (lan, friends): si aggiungono
 // da sole alla prima chiamata, cosi' il database non va ritoccato a mano.
-let serverCols = false;
-async function ensureServerCols(env) {
-  if (serverCols) return;
-  const cols = (await env.DB.prepare('PRAGMA table_info(servers)').all()).results.map((c) => c.name);
-  if (!cols.includes('lan')) await env.DB.prepare('ALTER TABLE servers ADD COLUMN lan TEXT').run();
-  if (!cols.includes('friends')) await env.DB.prepare('ALTER TABLE servers ADD COLUMN friends INTEGER NOT NULL DEFAULT 1').run();
-  if (!cols.includes('token_hash')) await env.DB.prepare('ALTER TABLE servers ADD COLUMN token_hash TEXT').run();
-  serverCols = true;
-}
 
 // Indirizzo e impronta di un server li scrive solo la sessione del PC che l'ha
 // registrato: un altro dispositivo dell'account (un telefono, un gettone rubato)
@@ -169,38 +151,10 @@ const RECLAIM_IDLE = 600;           // ri-presa della credenziale da un'altra se
 const sessionKind = (k) => (SESSION_KINDS.includes(k) ? k : null);
 const KIND_LABEL = { server: 'Server', pwa: 'App web', tv: 'TV', app: 'App', browser: 'Browser' };
 
-let sessionCols = false;
-async function ensureSessionCols(env) {
-  if (sessionCols) return;
-  const cols = (await env.DB.prepare('PRAGMA table_info(sessions)').all()).results.map((c) => c.name);
-  if (!cols.includes('kind')) await env.DB.prepare('ALTER TABLE sessions ADD COLUMN kind TEXT').run();
-  // reauth: fino a quando questa sessione ha confermato che e' lei (password o codice)
-  if (!cols.includes('reauth')) await env.DB.prepare('ALTER TABLE sessions ADD COLUMN reauth REAL').run();
-  sessionCols = true;
-}
-
-let credTable = false;
-async function ensureCreds(env) {
-  if (credTable) return;
-  await ensureServerCols(env);
-  await env.DB.batch([
-    env.DB.prepare('CREATE TABLE IF NOT EXISTS server_creds(sid TEXT PRIMARY KEY, owner_id INTEGER NOT NULL, ' +
-      'secret_hash TEXT NOT NULL, name TEXT, version TEXT, created REAL NOT NULL, last_seen REAL NOT NULL DEFAULT 0)'),
-    env.DB.prepare('CREATE INDEX IF NOT EXISTS server_creds_owner ON server_creds(owner_id)'),
-    env.DB.prepare('CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT)'),
-    // Server ceduti (vedi «Cedere un server»): il server lo scopre alla prima chiamata (410)
-    env.DB.prepare('CREATE TABLE IF NOT EXISTS server_released(sid TEXT PRIMARY KEY, at REAL NOT NULL)'),
-    env.DB.prepare('CREATE TABLE IF NOT EXISTS server_releases(token_hash TEXT PRIMARY KEY, sid TEXT NOT NULL, ' +
-      'user_id INTEGER NOT NULL, exp REAL NOT NULL, sent REAL NOT NULL)')
-  ]);
-  credTable = true;
-}
-
 // La credenziale di un server: "Bearer s_<sid>_<64 hex>"
 async function authServer(request, env) {
   const m = /^Bearer s_([0-9a-f]{8})_([0-9a-f]{64})$/.exec(request.headers.get('Authorization') || '');
   if (!m) fail(401, 'Credenziale del server mancante');
-  await ensureCreds(env);
   const c = await env.DB.prepare('SELECT * FROM server_creds WHERE sid = ?').bind(m[1]).first();
   if (!c && await env.DB.prepare('SELECT 1 FROM server_released WHERE sid = ?').bind(m[1]).first()) {
     throw new Reply(json({ detail: 'Il proprietario ha ceduto questo server: si adotta di nuovo', released: true }, 410));
@@ -219,7 +173,6 @@ function cleanUrl(raw) {
 
 // Chiave ES256 per firmare i gettoni d'accesso: creata la prima volta, poi sempre la stessa
 async function accessKeys(env) {
-  await ensureCreds(env);
   let saved = await env.DB.prepare("SELECT v FROM kv WHERE k = 'access'").first('v');
   if (!saved) {
     const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
@@ -274,28 +227,9 @@ async function areFriends(env, a, b) {
 // proprietario che guardano li'), lo vedono gli amici dell'account. Vale per l'account:
 // users.share_activity = 0 lo spegne ovunque, su qualsiasi server si guardi.
 const ACTIVITY_SECONDS = 90;      // senza notizie da tanto: non sta piu' guardando
-let activityTables = false;
-async function ensureActivity(env) {
-  if (activityTables) return;
-  await env.DB.prepare('CREATE TABLE IF NOT EXISTS activity(user_id INTEGER NOT NULL, sid TEXT NOT NULL, data TEXT NOT NULL, ' +
-    't REAL NOT NULL, PRIMARY KEY(user_id, sid))').run();
-  const cols = (await env.DB.prepare('PRAGMA table_info(users)').all()).results.map((c) => c.name);
-  if (!cols.includes('share_activity')) await env.DB.prepare('ALTER TABLE users ADD COLUMN share_activity INTEGER NOT NULL DEFAULT 1').run();
-  activityTables = true;
-}
 
 // ---- Consigli: dove si trovano i titoli consigliati (vedi /server/catalog e /catalogs/match)
-let catalogTables = false;
 const CATALOG_MAX = 60000;
-async function ensureCatalogs(env) {
-  if (catalogTables) return;
-  await env.DB.prepare('CREATE TABLE IF NOT EXISTS catalogs(sid TEXT PRIMARY KEY, own TEXT NOT NULL, shared TEXT NOT NULL, ' +
-    't REAL NOT NULL)').run();
-  // ever: tutti i titoli condivisi che il server ha avuto almeno una volta, anche se poi
-  // tolti (disco sostituito, file riletti): se tornano non sono una novita'
-  try { await env.DB.prepare("ALTER TABLE catalogs ADD COLUMN ever TEXT NOT NULL DEFAULT ''").run(); } catch (e) { /* c'e' gia' */ }
-  catalogTables = true;
-}
 
 function catalogKeys(list) {
   if (!Array.isArray(list)) return [];
@@ -315,17 +249,9 @@ function catalogKeys(list) {
 // non e' una novita': un disco che si stacca o si sostituisce non rimanda gli avvisi.
 const WATCH_ALERT_DAYS = 60;
 const WATCH_ALERT_MAX = 3;         // avvisi singoli per amico a ogni elenco, poi uno riassuntivo
-let watchAlertTable = false;
-async function ensureWatchAlerts(env) {
-  if (watchAlertTable) return;
-  await env.DB.prepare('CREATE TABLE IF NOT EXISTS watch_alerts(user_id INTEGER NOT NULL, k TEXT NOT NULL, t REAL NOT NULL, ' +
-    'PRIMARY KEY(user_id, k))').run();
-  watchAlertTable = true;
-}
 
 async function watchlistArrivals(env, srv, added) {
   if (!added.length) return 0;
-  await ensureServerCols(env);
   const s = await env.DB.prepare('SELECT name, friends FROM servers WHERE sid = ? AND user_id = ?').bind(srv.sid, srv.owner_id).first();
   if (!s || !s.friends) return 0;
   // Gia' su un altro server condiviso dello stesso amico: non e' una novita'
@@ -338,8 +264,6 @@ async function watchlistArrivals(env, srv, added) {
   }
   const fids = await friendIds(env, srv.owner_id);
   if (!fids.length) return 0;
-  await ensureProfiles(env);
-  await ensureWatchAlerts(env);
   const t = now();
   let sent = 0;
   for (let i = 0; i < added.length; i += 90) {
@@ -388,15 +312,6 @@ async function watchlistArrivals(env, srv, added) {
 // i salti in avanti non contano). Si tiene un totale per giorno, ora e titolo, all'ora
 // italiana. Le vede chi le ha e, se l'account mostra agli amici cosa guarda
 // (share_activity), anche gli amici: lo stesso interruttore spegne entrambe le cose.
-let statsTables = false;
-async function ensureStats(env) {
-  if (statsTables) return;
-  await env.DB.prepare('CREATE TABLE IF NOT EXISTS watch_log(user_id INTEGER NOT NULL, day TEXT NOT NULL, hour INTEGER NOT NULL, ' +
-    'k TEXT NOT NULL, kind TEXT NOT NULL, title TEXT, show TEXT, season INTEGER, episode INTEGER, genres TEXT, ' +
-    'secs REAL NOT NULL DEFAULT 0, done INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(user_id, day, hour, k))').run();
-  await env.DB.prepare('CREATE INDEX IF NOT EXISTS watch_log_day ON watch_log(user_id, day)').run();
-  statsTables = true;
-}
 
 const ROME_PARTS = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Rome', year: 'numeric', month: '2-digit', day: '2-digit',
   hour: '2-digit', hourCycle: 'h23' });
@@ -443,7 +358,6 @@ function watchCredits(old, oldT, items, t) {
 
 async function logWatch(env, uid, credits, t) {
   if (!credits.length) return;
-  await ensureStats(env);
   const { day, hour } = romeTime(t);
   await env.DB.batch(credits.map((c) => env.DB.prepare(
     'INSERT INTO watch_log(user_id, day, hour, k, kind, title, show, season, episode, genres, secs, done) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ' +
@@ -461,7 +375,6 @@ function statsSince(days, t) {
 
 // Le statistiche di un account in un periodo (days = 0: da sempre)
 async function statsFor(env, uid, days) {
-  await ensureStats(env);
   const t = now();
   const since = statsSince(days, t);
   const rows = (await env.DB.prepare('SELECT day, hour, k, kind, title, show, genres, secs, done FROM watch_log ' +
@@ -526,7 +439,6 @@ async function statsFor(env, uid, days) {
 
 // Plancia → Statistiche: i numeri di ogni account e di tutta BunkerPlex nel periodo
 async function adminStats(env, days) {
-  await ensureStats(env);
   const t = now();
   const since = statsSince(days, t);
   const users = (await env.DB.prepare('SELECT id, username, admin, disabled, created FROM users ORDER BY username COLLATE NOCASE LIMIT 1000').all()).results;
@@ -596,8 +508,6 @@ async function adminStats(env, days) {
 
 // La classifica: tu e gli amici che mostrano cosa guardano, nel periodo
 async function statsBoard(env, user, days) {
-  await ensureStats(env);
-  await ensureActivity(env);
   const since = statsSince(days, now());
   // Le statistiche sono personali (15/12/2026): qui c'e' solo l'account stesso
   const rows = (await env.DB.prepare(
@@ -632,7 +542,6 @@ async function statsRoutes(request, env, url, path, method, user) {
   if (path === '/stats/friends' && method === 'GET') return json({ days, people: await statsBoard(env, user, days) });
   if (path !== '/stats') return null;
   if (method === 'DELETE') {
-    await ensureStats(env);
     await env.DB.prepare('DELETE FROM watch_log WHERE user_id = ?').bind(user.id).run();
     return json({ ok: true });
   }
@@ -658,13 +567,6 @@ async function statsRoutes(request, env, url, path, method, user) {
 // /avatars/<id>.jpg?v=<versione>, senza gettone (un <img> non lo manda), cache lunga.
 const AVATAR_MAX = 160 * 1024;    // byte del JPEG
 const BIO_MAX = 160;
-const userProfileTables = new WeakSet();   // per database (nei test ognuno ha il suo)
-async function ensureUserProfiles(env) {
-  if (userProfileTables.has(env.DB)) return;
-  await env.DB.prepare('CREATE TABLE IF NOT EXISTS user_profiles(user_id INTEGER PRIMARY KEY, avatar TEXT, av REAL NOT NULL DEFAULT 0, ' +
-    "bio TEXT NOT NULL DEFAULT '')").run();
-  userProfileTables.add(env.DB);
-}
 
 function avatarUrl(origin, id, av) {
   return av ? origin + '/avatars/' + id + '.jpg?v=' + Math.round(av) : '';
@@ -672,7 +574,6 @@ function avatarUrl(origin, id, av) {
 
 // id -> {avatar, bio} di tutti gli account chiesti (null = tutti)
 async function publicProfiles(env, origin, ids) {
-  await ensureUserProfiles(env);
   const rows = ids
     ? (ids.length ? (await env.DB.prepare('SELECT user_id, av, bio FROM user_profiles WHERE user_id IN (' + ids.map(() => '?').join(',') + ')')
       .bind(...ids).all()).results : [])
@@ -685,7 +586,6 @@ async function publicProfiles(env, origin, ids) {
 async function avatarRoute(env, path) {
   const m = /^\/avatars\/(\d+)\.jpg$/.exec(path);
   if (!m) return null;
-  await ensureUserProfiles(env);
   const r = await env.DB.prepare('SELECT p.avatar FROM user_profiles p JOIN users u ON u.id = p.user_id WHERE p.user_id = ? AND u.disabled = 0')
     .bind(Number(m[1])).first();
   if (!r || !r.avatar) return new Response('', { status: 404 });
@@ -695,7 +595,6 @@ async function avatarRoute(env, path) {
 
 async function meProfileRoutes(request, env, path, method, user) {
   if (path !== '/me/profile') return null;
-  await ensureUserProfiles(env);
   const origin = new URL(request.url).origin;
   if (method === 'PUT') {
     const b = await body(request);
@@ -731,19 +630,9 @@ async function meProfileRoutes(request, env, path, method, user) {
 // visti quel giorno. Il suo id: <account>:<giorno>:<titolo> (m<tmdb>, e<tmdb serie>, t...).
 const SOCIAL_DAYS = 30;           // l'attivita' degli ultimi 30 giorni
 const SOCIAL_MAX = 60;            // eventi per pagina
-const socialTables = new WeakSet();
-async function ensureSocial(env) {
-  if (socialTables.has(env.DB)) return;
-  await ensureStats(env);
-  await ensureActivity(env);
-  await ensureUserProfiles(env);
-  socialTables.add(env.DB);
-}
 
 // Cosa stanno guardando adesso gli altri account (che lo mostrano): id -> [{title, ...}]
 async function watchingNow(env, me) {
-  await ensureActivity(env);
-  await ensureCreds(env);
   const acts = await env.DB.prepare(
     "SELECT a.user_id, a.data, COALESCE(sv.name, sc.name, '') AS sname FROM activity a JOIN users u ON u.id = a.user_id " +
     'LEFT JOIN server_creds sc ON sc.sid = a.sid LEFT JOIN servers sv ON sv.sid = a.sid AND sv.user_id = sc.owner_id ' +
@@ -900,8 +789,6 @@ async function socialOnline(env, me) {
 async function socialRoutes(request, env, url, path, method, user) {
   if (!path.startsWith('/social/')) return null;
   if (path === '/social/online' && method === 'GET') return json({ online: await socialOnline(env, user.id) });
-  await ensureSocial(env);
-  await ensureServerCols(env);
   const origin = new URL(request.url).origin;
   const prof = await publicProfiles(env, origin, null);
   // Le attivita' di tutti: chi sta guardando adesso e le visioni finite
@@ -951,7 +838,6 @@ async function socialRoutes(request, env, url, path, method, user) {
     const u = await env.DB.prepare('SELECT id, username, created, share_activity FROM users WHERE id = ? AND disabled = 0').bind(id).first();
     if (!u) fail(404, 'Account non trovato');
     const me = id === user.id;
-    await ensureCreds(env);
     const t = now();
     const servers = (await env.DB.prepare('SELECT s.sid, s.name, c.last_seen FROM servers s ' +
       'LEFT JOIN server_creds c ON c.sid = s.sid AND c.owner_id = s.user_id WHERE s.user_id = ? AND s.friends = 1 ORDER BY s.name')
@@ -987,15 +873,6 @@ async function socialRoutes(request, env, url, path, method, user) {
 const CAST_ONLINE = 45;           // secondi: oltre, la TV e' spenta o chiusa
 const CAST_CMD_TTL = 60;          // un comando non preso entro un minuto non vale piu'
 const CAST_CMDS = ['load', 'play', 'pause', 'seek', 'stop', 'volume', 'audio', 'sub'];
-const castTables = new WeakSet();     // per database (nei test ognuno ha il suo)
-async function ensureCast(env) {
-  if (castTables.has(env.DB)) return;
-  await env.DB.prepare('CREATE TABLE IF NOT EXISTS cast_tvs(user_id INTEGER NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, ' +
-    'data TEXT NOT NULL, t REAL NOT NULL, PRIMARY KEY(user_id, id))').run();
-  await env.DB.prepare('CREATE TABLE IF NOT EXISTS cast_cmds(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, ' +
-    'tv TEXT NOT NULL, data TEXT NOT NULL, t REAL NOT NULL)').run();
-  castTables.add(env.DB);
-}
 const castId = (raw) => String(raw || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
 
 // Stessa casa? L'indirizzo da cui la TV e il telefono escono su Internet (IPv6: la rete
@@ -1029,7 +906,6 @@ function castSnap(b) {
 
 async function castRoutes(request, env, path, method, user) {
   if (!path.startsWith('/cast/')) return null;
-  await ensureCast(env);
   const t = now();
   // La TV: stato e comandi in attesa
   if (path === '/cast/tv' && method === 'POST') {
@@ -1110,20 +986,6 @@ async function castRoutes(request, env, path, method, user) {
 const PARTY_ALIVE = 40;           // secondi senza notizie: quel membro non c'e' piu'
 const PARTY_WAIT = 15 * 60;       // un invito vale finche' qualcuno guarda, o 15 minuti
 const PARTY_MAX = 8;              // persone per sala
-let partyTables = false;
-async function ensureParty(env) {
-  if (partyTables) return;
-  await env.DB.batch([
-    env.DB.prepare('CREATE TABLE IF NOT EXISTS parties(code TEXT PRIMARY KEY, owner INTEGER NOT NULL, sid TEXT NOT NULL, ' +
-      'data TEXT NOT NULL, created REAL NOT NULL, t REAL NOT NULL)'),
-    env.DB.prepare('CREATE TABLE IF NOT EXISTS party_members(code TEXT NOT NULL, user_id INTEGER NOT NULL, name TEXT NOT NULL, ' +
-      'state TEXT NOT NULL, pos REAL NOT NULL, joined REAL NOT NULL, seen REAL NOT NULL, PRIMARY KEY(code, user_id))'),
-    env.DB.prepare('CREATE TABLE IF NOT EXISTS party_invites(code TEXT NOT NULL, user_id INTEGER NOT NULL, t REAL NOT NULL, ' +
-      'declined INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(code, user_id))'),
-    env.DB.prepare('CREATE INDEX IF NOT EXISTS party_invites_user ON party_invites(user_id)')
-  ]);
-  partyTables = true;
-}
 
 function partyCode() {
   const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -1136,7 +998,6 @@ const partyPos = (d, t) => d.pos + (d.playing ? Math.max(0, t - d.at) : 0);
 
 // Chi puo' guardare sul server sid: il proprietario e i suoi amici
 async function serverOwner(env, sid) {
-  await ensureCreds(env);
   const c = await env.DB.prepare('SELECT owner_id FROM server_creds WHERE sid = ?').bind(sid).first('owner_id');
   if (c) return c;
   return await env.DB.prepare('SELECT user_id FROM servers WHERE sid = ? ORDER BY user_id LIMIT 1').bind(sid).first('user_id');
@@ -1211,7 +1072,6 @@ async function partyInvite(env, p, user, ids, t) {
 
 async function partyRoutes(request, env, path, method, user) {
   if (!path.startsWith('/party')) return null;
-  await ensureParty(env);
   const t = now();
   // Chi posso invitare per questo server
   if (path === '/party/friends' && method === 'GET') {
@@ -1335,42 +1195,10 @@ async function partyRoutes(request, env, path, method, user) {
 // evasa da sola e chi l'ha chiesta riceve «<utente> ha inserito il titolo richiesto su
 // <server>». Chi chiede puo' annullarla. requests.to_id resta 0 (prima: l'amico scelto),
 // by_id e' chi l'ha inserito; chi l'ha presa in carico sta in request_takers.
-let requestTables = false;
 const REQUEST_OPEN_MAX = 30;        // richieste aperte per account
 const REQUEST_KEEP_DAYS = 60;       // quelle chiuse si tengono 2 mesi
-async function ensureRequests(env) {
-  if (requestTables) return requestsMigrate(env);
-  await ensureLists(env);
-  await env.DB.batch([
-    env.DB.prepare('CREATE TABLE IF NOT EXISTS requests(id INTEGER PRIMARY KEY, from_id INTEGER NOT NULL, to_id INTEGER NOT NULL, ' +
-      "k TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', state TEXT NOT NULL, sid TEXT, created REAL NOT NULL, t REAL NOT NULL)"),
-    env.DB.prepare('CREATE INDEX IF NOT EXISTS requests_to ON requests(to_id, state)'),
-    env.DB.prepare('CREATE INDEX IF NOT EXISTS requests_from ON requests(from_id, state)'),
-    env.DB.prepare('CREATE TABLE IF NOT EXISTS request_takers(rid INTEGER NOT NULL, user_id INTEGER NOT NULL, t REAL NOT NULL, ' +
-      'PRIMARY KEY(rid, user_id))'),
-    env.DB.prepare('CREATE INDEX IF NOT EXISTS request_takers_user ON request_takers(user_id)')
-  ]);
-  const cols = (await env.DB.prepare('PRAGMA table_info(requests)').all()).results.map((c) => c.name);
-  if (!cols.includes('by_id')) await env.DB.prepare('ALTER TABLE requests ADD COLUMN by_id INTEGER').run();
-  requestTables = true;
-  await requestsMigrate(env);
-}
-// Le richieste di prima, fatte a un amico: diventano globali, l'amico le ha in carico
-async function requestsMigrate(env) {
-  if (await env.DB.prepare('SELECT 1 FROM requests WHERE to_id <> 0 LIMIT 1').first()) {
-    await env.DB.batch([
-      env.DB.prepare('INSERT OR IGNORE INTO request_takers(rid, user_id, t) SELECT id, to_id, t FROM requests WHERE to_id <> 0'),
-      env.DB.prepare("UPDATE requests SET by_id = to_id WHERE to_id <> 0 AND state = 'done' AND by_id IS NULL"),
-      env.DB.prepare("UPDATE requests SET state = 'open', t = ? WHERE to_id <> 0 AND state = 'no'").bind(now()),
-      env.DB.prepare('UPDATE requests SET to_id = 0 WHERE to_id <> 0')
-    ]);
-  }
-}
-
 // I server di un utente che condivide con gli altri, col loro catalogo condiviso
 async function sharedServersOf(env, uid) {
-  await ensureServerCols(env);
-  await ensureCatalogs(env);
   return (await env.DB.prepare('SELECT s.sid, s.name, k.shared AS keys FROM servers s LEFT JOIN catalogs k ON k.sid = s.sid ' +
     'WHERE s.user_id = ? AND s.friends = 1').bind(uid).all()).results;
 }
@@ -1380,7 +1208,6 @@ function serverWith(servers, k) {
 
 // Chi puo' aggiungere titoli: gli altri utenti con almeno un server condiviso
 async function requestFriends(env, user) {
-  await ensureServerCols(env);
   const rows = (await env.DB.prepare('SELECT u.id, u.username, s.name FROM servers s JOIN users u ON u.id = s.user_id ' +
     'WHERE s.friends = 1 AND u.disabled = 0 AND u.id <> ? ORDER BY u.username COLLATE NOCASE').bind(user.id).all()).results;
   const by = new Map();
@@ -1390,8 +1217,6 @@ async function requestFriends(env, user) {
 
 // Un server condiviso di un altro utente che ha gia' il titolo
 async function requestHasAlready(env, uid, k) {
-  await ensureServerCols(env);
-  await ensureCatalogs(env);
   return await env.DB.prepare('SELECT s.sid, s.name, u.id AS uid, u.username FROM servers s JOIN catalogs k ON k.sid = s.sid ' +
     "JOIN users u ON u.id = s.user_id WHERE s.friends = 1 AND u.disabled = 0 AND s.user_id <> ? AND (' ' || k.shared || ' ') LIKE ? LIMIT 1")
     .bind(uid, '% ' + k + ' %').first();
@@ -1429,8 +1254,6 @@ async function requestClose(env, r, by, sid, serverName) {
 async function requestsFromCatalog(env, srv, shared) {
   if (!shared.length) return;
   try {
-    await ensureRequests(env);
-    await ensureServerCols(env);
     const s = await env.DB.prepare('SELECT user_id, friends, name FROM servers WHERE sid = ? ORDER BY user_id LIMIT 1').bind(srv.sid).first();
     if (!s || !s.friends) return;
     const owner = (await serverOwner(env, srv.sid)) || s.user_id;
@@ -1440,7 +1263,6 @@ async function requestsFromCatalog(env, srv, shared) {
     for (const r of open) {
       if (!has.has(r.k)) continue;
       await requestClose(env, r, owner, srv.sid, s.name || 'PC');
-      await ensureWatchAlerts(env);
       await env.DB.prepare('INSERT INTO watch_alerts(user_id, k, t) VALUES(?,?,?) ON CONFLICT(user_id, k) DO UPDATE SET t = excluded.t')
         .bind(r.from_id, r.k, now()).run();
     }
@@ -1466,7 +1288,6 @@ async function requestSearch(env, q) {
 
 async function requestRoutes(request, env, url, path, method, user) {
   if (path !== '/requests' && !path.startsWith('/requests/')) return null;
-  await ensureRequests(env);
   const t = now();
 
   if (path === '/requests/search' && method === 'GET') {
@@ -1622,7 +1443,6 @@ async function serverRoutes(request, env, path, method) {
     const name = String(b.name || '').slice(0, 40);
     const securePort = Number.isInteger(b.secure_port) && b.secure_port > 0 && b.secure_port < 65536 ? b.secure_port : 0;
     const t = now();
-    await ensureClaims(env);
     await env.DB.batch([
       env.DB.prepare('UPDATE server_creds SET last_seen = ?, name = ?, version = ?, secure_port = ?, machine = COALESCE(?, machine), ' +
         'build = ? WHERE sid = ?')
@@ -1647,7 +1467,6 @@ async function serverRoutes(request, env, path, method) {
     const uid = Number(b.user);
     if (!Number.isInteger(uid) || uid <= 0) fail(400, 'Account non valido');
     if (uid !== srv.owner_id && !await areFriends(env, uid, srv.owner_id)) fail(403, 'Account non attivo');
-    await ensureActivity(env);
     const items = (Array.isArray(b.now) ? b.now : []).slice(0, 4).map(cleanWatching).filter(Boolean);
     // Il tempo guardato dall'ultima notizia va nelle statistiche
     const prev = await env.DB.prepare('SELECT data, t FROM activity WHERE user_id = ? AND sid = ?').bind(uid, srv.sid).first();
@@ -1672,7 +1491,6 @@ async function serverRoutes(request, env, path, method) {
   // altro server dell'account o di un amico. Niente nomi, percorsi o file.
   if (path === '/server/catalog' && method === 'POST') {
     const b = await body(request);
-    await ensureCatalogs(env);
     const own = catalogKeys(b.own), shared = catalogKeys(b.shared);
     const prev = await env.DB.prepare('SELECT shared, ever FROM catalogs WHERE sid = ?').bind(srv.sid).first();
     const ever = new Set(prev ? ((prev.ever || '') + ' ' + (prev.shared || '')).split(' ').filter(Boolean) : []);
@@ -1733,7 +1551,6 @@ async function serverRoutes(request, env, path, method) {
   // Il server si toglie dall'account (es. il proprietario lo scollega dal PC)
   if (path === '/server' && method === 'DELETE') {
     await dropServerDns(env, srv.sid);
-    await ensureCatalogs(env);
     await env.DB.prepare('DELETE FROM catalogs WHERE sid = ?').bind(srv.sid).run();
     await env.DB.batch([
       env.DB.prepare('DELETE FROM server_creds WHERE sid = ?').bind(srv.sid),
@@ -1750,19 +1567,6 @@ const BACKUP_MAX = 28 * 1024 * 1024;    // base64 di un backup (circa 20 MB)
 const BACKUP_KEEP = 3;                  // copie per server
 const BACKUP_DAY = 8;                   // copie al giorno per server, al massimo
 const BACKUP_AGE = 90 * 86400;          // copie di server spariti: si tengono 90 giorni
-let backupTable = false;
-
-async function ensureBackups(env) {
-  if (backupTable) return;
-  await env.DB.batch([
-    env.DB.prepare('CREATE TABLE IF NOT EXISTS backups(id INTEGER PRIMARY KEY, owner_id INTEGER NOT NULL, sid TEXT NOT NULL, ' +
-      'name TEXT, server_name TEXT, size INTEGER, t REAL NOT NULL, parts INTEGER NOT NULL, key TEXT NOT NULL)'),
-    env.DB.prepare('CREATE INDEX IF NOT EXISTS backups_owner ON backups(owner_id, t)'),
-    env.DB.prepare('CREATE TABLE IF NOT EXISTS backup_parts(backup_id INTEGER NOT NULL, n INTEGER NOT NULL, data TEXT NOT NULL, ' +
-      'PRIMARY KEY(backup_id, n))')
-  ]);
-  backupTable = true;
-}
 
 async function dropBackups(env, ids) {
   for (const id of ids) {
@@ -1775,14 +1579,12 @@ async function dropBackups(env, ids) {
 
 // Le copie vecchie dei server che non mandano piu' backup (una volta l'ora, dal cron)
 async function pruneBackups(env) {
-  await ensureBackups(env);
   const old = await env.DB.prepare('SELECT b.id FROM backups b WHERE b.t < ? AND NOT EXISTS ' +
     '(SELECT 1 FROM backups n WHERE n.sid = b.sid AND n.t > b.t)').bind(now() - BACKUP_AGE).all();
   await dropBackups(env, old.results.map((r) => r.id));
 }
 
 async function backupRoutes(request, env, srv, path, method) {
-  await ensureBackups(env);
   if (path === '/server/backup' && method === 'POST') {
     const b = await body(request);
     const data = String(b.data || '');
@@ -1833,7 +1635,6 @@ async function backupRoutes(request, env, srv, path, method) {
 // Il server ha gia' la sua credenziale: allora i suoi dati li scrive solo lui
 // Il server ha gia' la sua credenziale: allora i suoi dati li scrive solo lui
 async function hasCredential(env, uid, sid) {
-  await ensureCreds(env);
   return !!await env.DB.prepare('SELECT 1 FROM server_creds WHERE sid = ? AND owner_id = ?').bind(sid, uid).first();
 }
 
@@ -1854,22 +1655,6 @@ const PROFILE_COLORS = ['', '#e50914', '#f5a623', '#2ecc71', '#1abc9c', '#3498db
 const PIN_FAILS = 5;
 const PIN_LOCK = 300;
 
-let profileTables = false;
-async function ensureProfiles(env) {
-  if (profileTables) return;
-  await env.DB.batch([
-    env.DB.prepare('CREATE TABLE IF NOT EXISTS profiles(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, ' +
-      'main INTEGER NOT NULL DEFAULT 0, name TEXT, avatar TEXT, color TEXT, ' +
-      'pin_hash TEXT, pin_fails INTEGER NOT NULL DEFAULT 0, pin_locked REAL NOT NULL DEFAULT 0, created REAL NOT NULL)'),
-    env.DB.prepare('CREATE INDEX IF NOT EXISTS profiles_user ON profiles(user_id)'),
-    env.DB.prepare('CREATE TABLE IF NOT EXISTS pstate(user_id INTEGER NOT NULL, pid INTEGER NOT NULL, k TEXT NOT NULL, ' +
-      'pos REAL NOT NULL DEFAULT 0, w INTEGER NOT NULL DEFAULT 0, fav REAL NOT NULL DEFAULT 0, lp REAL NOT NULL DEFAULT 0, ' +
-      't REAL NOT NULL, rev INTEGER NOT NULL, PRIMARY KEY(user_id, pid, k))'),
-    env.DB.prepare('CREATE INDEX IF NOT EXISTS pstate_rev ON pstate(user_id, pid, rev)')
-  ]);
-  profileTables = true;
-}
-
 function profileJson(user, r) {
   const main = !r || !!r.main;
   return { id: main ? 0 : r.id, name: (r && r.name) || user.username, avatar: (r && r.avatar) || '',
@@ -1877,7 +1662,6 @@ function profileJson(user, r) {
 }
 
 async function profileRows(env, user) {
-  await ensureProfiles(env);
   return (await env.DB.prepare('SELECT * FROM profiles WHERE user_id = ? ORDER BY main DESC, created, id').bind(user.id).all()).results;
 }
 
@@ -1889,7 +1673,6 @@ async function profilesOf(env, user) {
 
 // La riga di un profilo dell'account (id 0: il principale, che puo' non avere ancora una riga)
 async function profileRow(env, user, id) {
-  await ensureProfiles(env);
   if (id === 0) return await env.DB.prepare('SELECT * FROM profiles WHERE user_id = ? AND main = 1').bind(user.id).first();
   const r = await env.DB.prepare('SELECT * FROM profiles WHERE user_id = ? AND id = ? AND main = 0').bind(user.id, id).first();
   if (!r) fail(404, 'Questo profilo non c\'è più');
@@ -1980,7 +1763,6 @@ async function profileRoutes(request, env, url, path, method, user) {
     const id = Number(pm[1]);
     if (id === 0) fail(400, 'Il profilo principale è l\'account: non si toglie');
     const row = await profileRow(env, user, id);
-    await ensureLists(env);
     await env.DB.batch([
       env.DB.prepare('DELETE FROM pstate WHERE user_id = ? AND pid = ?').bind(user.id, row.id),
       env.DB.prepare('DELETE FROM list_items WHERE list_id IN (SELECT id FROM lists WHERE user_id = ? AND pid = ?)').bind(user.id, row.id),
@@ -2063,20 +1845,6 @@ async function stateProfile(env, user, url) {
 const MAX_LISTS = 50;
 const MAX_LIST_ITEMS = 1000;
 const LIST_KEY = /^[ms]\d{1,9}$/;
-
-let listTables = false;
-async function ensureLists(env) {
-  if (listTables) return;
-  await ensureProfiles(env);
-  await env.DB.batch([
-    env.DB.prepare('CREATE TABLE IF NOT EXISTS lists(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, pid INTEGER NOT NULL DEFAULT 0, ' +
-      'name TEXT NOT NULL, created REAL NOT NULL, updated REAL NOT NULL)'),
-    env.DB.prepare('CREATE INDEX IF NOT EXISTS lists_user ON lists(user_id, pid)'),
-    env.DB.prepare('CREATE TABLE IF NOT EXISTS list_items(list_id INTEGER NOT NULL, k TEXT NOT NULL, added REAL NOT NULL, PRIMARY KEY(list_id, k))'),
-    env.DB.prepare('CREATE TABLE IF NOT EXISTS titles(k TEXT PRIMARY KEY, title TEXT, year INTEGER, poster TEXT, t REAL NOT NULL)')
-  ]);
-  listTables = true;
-}
 
 function listName(v) {
   const n = String(v || '').replace(/\s+/g, ' ').trim().slice(0, 40);
@@ -2164,7 +1932,6 @@ async function setWatch(env, user, pid, k, on) {
 
 async function listRoutes(request, env, url, path, method, user) {
   if (path !== '/me/lists' && !path.startsWith('/me/lists/')) return null;
-  await ensureLists(env);
   const pid = await stateProfile(env, user, url);
 
   // Tutte le liste, con i loro titoli (dal piu' recente)
@@ -2242,22 +2009,6 @@ async function listRoutes(request, env, url, path, method, user) {
 const CLAIM_TTL = 15 * 60;
 const CLAIM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
-let claimTable = false;
-async function ensureClaims(env) {
-  if (claimTable) return;
-  await ensureCreds(env);
-  await ensureCertTables(env);
-  await env.DB.prepare('CREATE TABLE IF NOT EXISTS claims(code TEXT PRIMARY KEY, sid TEXT NOT NULL, machine TEXT, ' +
-    'name TEXT, version TEXT, poll_hash TEXT NOT NULL, user_id INTEGER, target TEXT, secret TEXT, exp REAL NOT NULL)').run();
-  const cols = (await env.DB.prepare('PRAGMA table_info(server_creds)').all()).results.map((c) => c.name);
-  if (!cols.includes('machine')) await env.DB.prepare('ALTER TABLE server_creds ADD COLUMN machine TEXT').run();
-  if (!cols.includes('build')) await env.DB.prepare('ALTER TABLE server_creds ADD COLUMN build TEXT').run();
-  // pc: il browser del PC che ha mostrato il QR (vedi claimUserRoutes): entra da solo
-  const ccols = (await env.DB.prepare('PRAGMA table_info(claims)').all()).results.map((c) => c.name);
-  if (!ccols.includes('pc')) await env.DB.prepare('ALTER TABLE claims ADD COLUMN pc TEXT').run();
-  claimTable = true;
-}
-
 // Il programma installato sul server: numero della release (es. 3.42.1) e commit
 // (es. 50346bb), per vedere quando un server si e' aggiornato. "" se non lo manda.
 function cleanBuild(b) {
@@ -2289,7 +2040,6 @@ function claimCode() {
 }
 
 async function claimRow(env, raw) {
-  await ensureClaims(env);
   const code = cleanCode(raw);
   const c = code.length === 8 ? await env.DB.prepare('SELECT * FROM claims WHERE code = ?').bind(code).first() : null;
   if (!c || c.exp < now()) fail(404, 'Codice sbagliato o scaduto: sul server ne compare uno nuovo');
@@ -2312,7 +2062,6 @@ async function sameMachine(env, user, machine, sid) {
 const RELEASE_TTL = 86400;
 async function releasePublicRoutes(request, env, url, path, method) {
   if (path !== '/cedi-server') return null;
-  await ensureCreds(env);
   let t = url.searchParams.get('t') || '';
   if (method === 'POST') t = String(new URLSearchParams(await request.text()).get('t') || '');
   if (method !== 'GET' && method !== 'POST') return null;
@@ -2344,7 +2093,6 @@ async function releasePublicRoutes(request, env, url, path, method) {
 
 async function claimPublicRoutes(request, env, path, method) {
   if (path === '/claim/start' && method === 'POST') {
-    await ensureClaims(env);
     const b = await body(request);
     const sid = String(b.sid || '');
     if (!/^[0-9a-f]{8}$/.test(sid)) fail(400, 'Server non valido');
@@ -2357,7 +2105,6 @@ async function claimPublicRoutes(request, env, path, method) {
     return json({ code, poll, exp: Math.floor(now() + CLAIM_TTL) });
   }
   if (path === '/claim/poll' && method === 'POST') {
-    await ensureClaims(env);
     const b = await body(request);
     const c = await env.DB.prepare('SELECT * FROM claims WHERE code = ?').bind(cleanCode(b.code)).first();
     if (!c || !sameString(c.poll_hash, await sha256(String(b.poll || '')))) fail(404, 'Codice scaduto');
@@ -2444,17 +2191,8 @@ async function serverAsOwner(request, env, path, method) {
 const LOOK_ICONS = ['tv', 'film', 'home', 'star', 'heart', 'music', 'game', 'cloud'];
 const LOOK_MAX = 150000;        // caratteri del data URL (circa 110 KB di immagine)
 
-let lookTable = false;
-async function ensureLook(env) {
-  if (lookTable) return;
-  await env.DB.prepare('CREATE TABLE IF NOT EXISTS server_look(sid TEXT PRIMARY KEY, owner_id INTEGER NOT NULL, ' +
-    'icon TEXT, image TEXT, v REAL NOT NULL)').run();
-  lookTable = true;
-}
-
 // sid -> {icon, image} per un elenco di server
 async function looksFor(env, origin, sids) {
-  await ensureLook(env);
   const list = [...new Set(sids)].filter((x) => /^[0-9a-f]{8}$/.test(x));
   const map = new Map();
   if (!list.length) return map;
@@ -2467,7 +2205,6 @@ async function looksFor(env, origin, sids) {
 }
 
 async function ownsServer(env, uid, sid) {
-  await ensureCreds(env);
   return !!(await env.DB.prepare('SELECT 1 FROM servers WHERE user_id = ? AND sid = ?').bind(uid, sid).first() ||
     await env.DB.prepare('SELECT 1 FROM server_creds WHERE owner_id = ? AND sid = ?').bind(uid, sid).first());
 }
@@ -2479,8 +2216,6 @@ async function userServerRoutes(request, env, path, method, user) {
   // Un server prende (o riprende) la sua credenziale con il gettone del proprietario
   const cm = /^\/servers\/([0-9a-f]{8})\/claim$/.exec(path);
   if (cm && method === 'POST') {
-    await ensureCreds(env);
-    await ensureSessionCols(env);
     const sid = cm[1];
     const b = await body(request);
     const c = await env.DB.prepare('SELECT owner_id, last_seen FROM server_creds WHERE sid = ?').bind(sid).first();
@@ -2508,13 +2243,10 @@ async function userServerRoutes(request, env, path, method, user) {
   // local = la sua presenza arriva dalla stessa rete di chi chiede (e' «in casa»).
   // friends = gli amici e le richieste, per la scelta del server (aggiungi/accetta).
   if (path === '/servers' && method === 'GET') {
-    await ensureServerCols(env);
-    await ensureCertTables(env);
     const t = now();
     const here = netKey(request);
     const online = (seen) => (seen ? t - seen < ONLINE_SECONDS : null);   // null = non si sa (server di prima)
     const local = (s) => !!here && s.ip === here && online(s.last_seen) !== false;
-    await ensureClaims(env);
     const own = await env.DB.prepare('SELECT s.sid, s.name, s.url, s.lan, s.public, s.pin, s.friends, s.t, s.ip, c.last_seen, c.secure_port, c.machine, c.version, c.build, ' +
       '(SELECT d.name FROM server_dns d WHERE d.sid = s.sid LIMIT 1) AS dns FROM servers s ' +
       'LEFT JOIN server_creds c ON c.sid = s.sid AND c.owner_id = s.user_id WHERE s.user_id = ?').bind(user.id).all();
@@ -2557,9 +2289,6 @@ async function userServerRoutes(request, env, path, method, user) {
     const skip = typeof b.skip === 'string' ? b.skip : '';
     const matches = {};
     if (!want.length) return json({ matches });
-    await ensureCatalogs(env);
-    await ensureServerCols(env);
-    await ensureCreds(env);
     const t = now();
     const own = await env.DB.prepare('SELECT s.sid, s.name, k.own AS keys, c.last_seen FROM servers s JOIN catalogs k ON k.sid = s.sid ' +
       'LEFT JOIN server_creds c ON c.sid = s.sid AND c.owner_id = s.user_id WHERE s.user_id = ?').bind(user.id).all();
@@ -2593,7 +2322,6 @@ async function userServerRoutes(request, env, path, method, user) {
   if (lm && method === 'PUT') {
     const sid = lm[1];
     if (!await ownsServer(env, user.id, sid)) fail(404, 'Server non trovato tra i tuoi');
-    await ensureLook(env);
     const b = await body(request);
     const old = await env.DB.prepare('SELECT * FROM server_look WHERE sid = ?').bind(sid).first();
     let icon = old ? old.icon : '';
@@ -2617,7 +2345,6 @@ async function userServerRoutes(request, env, path, method, user) {
   // Un gettone per entrare in un server: proprio (owner) o di un amico (friend)
   const am = /^\/servers\/([0-9a-f]{8})\/access$/.exec(path);
   if (am && method === 'POST') {
-    await ensureCreds(env);
     const sid = am[1];
     const b = await body(request);
     const ownerId = b.owner === undefined || b.owner === null ? user.id : Number(b.owner);
@@ -2644,7 +2371,6 @@ async function userServerRoutes(request, env, path, method, user) {
   // e, alla prima chiamata, torna alla schermata di adozione.
   const rm = /^\/servers\/([0-9a-f]{8})\/release$/.exec(path);
   if (rm && method === 'POST') {
-    await ensureCreds(env);
     const sid = rm[1];
     const own = await env.DB.prepare('SELECT s.name FROM servers s JOIN server_creds c ON c.sid = s.sid AND c.owner_id = s.user_id ' +
       'WHERE s.user_id = ? AND s.sid = ?').bind(user.id, sid).first();
@@ -2677,7 +2403,6 @@ async function userServerRoutes(request, env, path, method, user) {
   // Un proprio server non lo si vuole piu' nell'elenco (anche se e' spento)
   const fm = /^\/servers\/([0-9a-f]{8})\/forget$/.exec(path);
   if (fm && method === 'POST') {
-    await ensureCreds(env);
     if (await hasCredential(env, user.id, fm[1])) await dropServerDns(env, fm[1]);
     await env.DB.batch([
       env.DB.prepare('DELETE FROM server_creds WHERE sid = ? AND owner_id = ?').bind(fm[1], user.id),
@@ -2691,7 +2416,6 @@ async function userServerRoutes(request, env, path, method, user) {
 // I dispositivi entrati nell'account (sessioni): vederli e toglierli
 async function deviceRoutes(env, path, method, user) {
   if (path === '/devices' && method === 'GET') {
-    await ensureSessionCols(env);
     const rows = await env.DB.prepare('SELECT rowid, token_hash, device, kind, created, last_seen FROM sessions WHERE user_id = ? ' +
       'ORDER BY last_seen DESC').bind(user.id).all();
     return json({ devices: rows.results.map((r) => ({ id: r.rowid, label: r.device || '', kind: r.kind || '',
@@ -2734,28 +2458,6 @@ function privateIPv4(ip) {
   return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
 }
 
-let certTables = false;
-async function ensureCertTables(env) {
-  if (certTables) return;
-  await ensureCreds(env);
-  await env.DB.batch([
-    env.DB.prepare('CREATE TABLE IF NOT EXISTS server_dns(name TEXT PRIMARY KEY, sid TEXT NOT NULL, ip TEXT NOT NULL, ' +
-      'record_id TEXT NOT NULL, t REAL NOT NULL)'),
-    env.DB.prepare('CREATE INDEX IF NOT EXISTS server_dns_sid ON server_dns(sid)'),
-    env.DB.prepare('CREATE TABLE IF NOT EXISTS cert_orders(sid TEXT PRIMARY KEY, order_url TEXT NOT NULL, ' +
-      'authz_url TEXT NOT NULL, chall_url TEXT, finalize_url TEXT NOT NULL, txt_id TEXT, csr TEXT NOT NULL, ' +
-      'status TEXT NOT NULL, triggered REAL NOT NULL DEFAULT 0, created REAL NOT NULL)')
-  ]);
-  const cols = (await env.DB.prepare('PRAGMA table_info(server_creds)').all()).results.map((c) => c.name);
-  if (!cols.includes('secure_port')) await env.DB.prepare('ALTER TABLE server_creds ADD COLUMN secure_port INTEGER NOT NULL DEFAULT 0').run();
-  // Indirizzo pubblico del server (Tailscale Funnel): la PWA lo usa fuori casa
-  const scols = (await env.DB.prepare('PRAGMA table_info(servers)').all()).results.map((c) => c.name);
-  if (!scols.includes('public')) await env.DB.prepare("ALTER TABLE servers ADD COLUMN public TEXT NOT NULL DEFAULT ''").run();
-  // Da quale rete (IP pubblico) arriva la presenza: chi apre l'app dalla stessa rete lo ha «in casa»
-  if (!scols.includes('ip')) await env.DB.prepare("ALTER TABLE servers ADD COLUMN ip TEXT NOT NULL DEFAULT ''").run();
-  certTables = true;
-}
-
 async function cfApi(env, method, path, payload) {
   const r = await fetch('https://api.cloudflare.com/client/v4/zones/' + env.CF_ZONE_ID + path, {
     method, headers: { Authorization: 'Bearer ' + env.CF_API_TOKEN, 'Content-Type': 'application/json' },
@@ -2770,7 +2472,6 @@ async function cfApi(env, method, path, payload) {
 // Torna { lan: nome } (vuoto se non si puo'); gli errori non fermano la presenza.
 async function syncServerDns(env, sid, lanIp) {
   if (!dnsOn(env)) return {};
-  await ensureCertTables(env);
   const want = privateIPv4(lanIp) ? dashed(lanIp) + '.' + sid + '.' + env.SERVER_DOMAIN : '';
   const have = (await env.DB.prepare('SELECT name, ip, record_id FROM server_dns WHERE sid = ?').bind(sid).all()).results;
   try {
@@ -2792,7 +2493,6 @@ async function syncServerDns(env, sid, lanIp) {
 
 async function dropServerDns(env, sid) {
   if (!dnsOn(env)) return;
-  await ensureCertTables(env);
   const have = (await env.DB.prepare('SELECT name, record_id FROM server_dns WHERE sid = ?').bind(sid).all()).results;
   for (const h of have) await cfApi(env, 'DELETE', '/dns_records/' + h.record_id).catch(() => null);
   await env.DB.prepare('DELETE FROM server_dns WHERE sid = ?').bind(sid).run();
@@ -2884,7 +2584,6 @@ async function dropOrder(env, o) {
 async function certStart(env, srv, csr) {
   if (!certOn(env)) fail(404, 'I certificati non sono attivi nel servizio account');
   if (!/^[A-Za-z0-9_-]{100,4000}$/.test(String(csr || ''))) fail(400, 'Richiesta di certificato non valida');
-  await ensureCertTables(env);
   const old = await env.DB.prepare('SELECT * FROM cert_orders WHERE sid = ?').bind(srv.sid).first();
   if (old && now() - old.created < ORDER_TTL) return { status: 'pending', retry: 15 };
   if (old) await dropOrder(env, old);
@@ -2923,7 +2622,6 @@ async function certStart(env, srv, csr) {
 // Un passo avanti: verifica, poi firma, poi il certificato. Il server chiama ogni ~15 s.
 async function certPoll(env, srv) {
   if (!certOn(env)) fail(404, 'I certificati non sono attivi nel servizio account');
-  await ensureCertTables(env);
   const o = await env.DB.prepare('SELECT * FROM cert_orders WHERE sid = ?').bind(srv.sid).first();
   if (!o) fail(404, 'Nessuna richiesta di certificato in corso');
   const gone = async (error) => { await dropOrder(env, o); return { status: 'invalid', error }; };
@@ -3019,7 +2717,6 @@ function userJson(u) {
 // kind: che cosa e' entrato (server, pwa, tv, app, browser; vedi SESSION_KINDS)
 async function newSession(env, user, device, kind) {
   if (user.disabled) fail(403, "Questo account è disattivato: chiedi all'amministratore");
-  await ensureSessionCols(env);
   const token = randomHex(32);
   const t = now();
   await env.DB.prepare('INSERT INTO sessions(token_hash, user_id, device, created, last_seen, kind) VALUES(?,?,?,?,?,?)')
@@ -3076,13 +2773,6 @@ const DEVICE_LIMIT = 4;       // dispositivi per account nella rete (100 in tutt
 
 // Tabella dei dispositivi entrati con una chiave di questo servizio: a chi
 // appartengono e come si chiamano. Si crea da sola alla prima chiamata.
-let devicesTable = false;
-async function ensureDevices(env) {
-  if (devicesTable) return;
-  await env.DB.prepare('CREATE TABLE IF NOT EXISTS ts_devices(host TEXT PRIMARY KEY, user_id INTEGER NOT NULL, ' +
-    'label TEXT, kind TEXT, t REAL NOT NULL)').run();
-  devicesTable = true;
-}
 
 function cleanHost(raw) {
   const h = String(raw || '').toLowerCase();
@@ -3151,14 +2841,9 @@ async function tsDeleteDevice(ts, d) {
 // REAUTH_TTL. Le passkey non ci sono piu': /passkeys e /passkeys/verify restano solo
 // per i server di casa non ancora aggiornati.
 
-let passkeysGone = false;
 async function secRoutes(request, env, url, path, method) {
   if (path !== '/sec' && path !== '/reauth' && !path.startsWith('/passkeys')) return null;
   const u = await auth(request, env);
-  if (!passkeysGone) {        // le tabelle delle vecchie passkey: non servono piu'
-    await env.DB.batch(['passkeys', 'passkey_challenges', 'passkey_removals'].map((t) => env.DB.prepare('DROP TABLE IF EXISTS ' + t)));
-    passkeysGone = true;
-  }
   if ((path === '/sec' || path === '/passkeys') && method === 'GET') {
     const st = await reauthState(env, u);
     return json({ passkeys: [], verified_until: st.until, mail: !!(resetOn(env) && accountMail(u)), password: !u.no_password });
@@ -3169,10 +2854,8 @@ async function secRoutes(request, env, url, path, method) {
       if (u.no_password) fail(400, 'Questo account entra con Google: esci e rientra con Google');
       await checkPassword(env, u, cleanVerifier(b.verifier));
     } else if (b.code) {
-      await ensureTotp(env);
       if (!u.totp_on || !(await secondFactor(env, u, b.code))) fail(401, 'Codice sbagliato: riprova');
     } else fail(400, 'Scrivi la password o il codice');
-    await ensureSessionCols(env);
     const until = now() + REAUTH_TTL;
     await env.DB.prepare('UPDATE sessions SET reauth = ? WHERE token_hash = ?').bind(until, u.token_hash).run();
     return json({ ok: true, verified_until: until });
@@ -3197,7 +2880,6 @@ function maskMail(e) {
 
 // Questa sessione ha confermato da poco che e' lei (o e' appena entrata)?
 async function reauthState(env, u) {
-  await ensureSessionCols(env);
   const s = await env.DB.prepare('SELECT created, reauth FROM sessions WHERE token_hash = ?').bind(u.token_hash).first();
   const until = Math.max((s && s.reauth) || 0, s ? s.created + FRESH_LOGIN : 0);
   return { until: until > now() ? until : 0 };
@@ -3226,22 +2908,6 @@ const TOTP_TRIES = 5;
 const RECOVERY_CODES = 10;
 const TRUST_TTL = 30 * 86400;    // «Ricorda questo dispositivo»: niente codice per 30 giorni
 const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
-
-let totpCols = false;
-async function ensureTotp(env) {
-  if (totpCols) return;
-  await ensureGoogle(env);
-  const cols = (await env.DB.prepare('PRAGMA table_info(users)').all()).results.map((c) => c.name);
-  if (!cols.includes('totp_secret')) await env.DB.prepare('ALTER TABLE users ADD COLUMN totp_secret TEXT').run();
-  if (!cols.includes('totp_on')) await env.DB.prepare('ALTER TABLE users ADD COLUMN totp_on INTEGER NOT NULL DEFAULT 0').run();
-  if (!cols.includes('totp_step')) await env.DB.prepare('ALTER TABLE users ADD COLUMN totp_step INTEGER NOT NULL DEFAULT 0').run();
-  await env.DB.prepare('CREATE TABLE IF NOT EXISTS totp_recovery(user_id INTEGER NOT NULL, code_hash TEXT NOT NULL, PRIMARY KEY(user_id, code_hash))').run();
-  await env.DB.prepare('CREATE TABLE IF NOT EXISTS login_2fa(ticket_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, device TEXT, kind TEXT, ' +
-    'exp REAL NOT NULL, tries INTEGER NOT NULL DEFAULT 0)').run();
-  await env.DB.prepare('CREATE TABLE IF NOT EXISTS totp_trust(hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, label TEXT, ' +
-    'created REAL NOT NULL, exp REAL NOT NULL)').run();
-  totpCols = true;
-}
 
 function b32encode(bytes) {
   let bits = 0, val = 0, out = '';
@@ -3323,7 +2989,6 @@ async function secondFactor(env, u, raw) {
 // Dopo la password (o il link, o la password nuova): il gettone, o la richiesta del codice.
 // trust: il gettone di «Ricorda questo dispositivo» (se e' di questo account e vale ancora, niente codice)
 async function loginReply(env, user, device, kind, trust) {
-  await ensureTotp(env);
   const fresh = await env.DB.prepare('SELECT totp_on FROM users WHERE id = ?').bind(user.id).first();
   if (!fresh || !fresh.totp_on) return json({ token: await newSession(env, user, device, kind), user: userJson(user) });
   if (trust && /^[0-9a-f]{64}$/.test(String(trust))) {
@@ -3352,7 +3017,6 @@ async function totpNotice(env, u, origin, line) {
 
 async function totpRoutes(request, env, url, path, method) {
   if (!/^\/(2fa|login\/2fa)(\/|$)/.test(path)) return null;
-  await ensureTotp(env);
 
   // Il secondo passo dell'accesso
   if (path === '/login/2fa' && method === 'POST') {
@@ -3454,19 +3118,7 @@ async function totpRoutes(request, env, url, path, method) {
 
 const TV_TTL = 600;
 
-let tvTable = false;
-async function ensureTvLinks(env) {
-  if (tvTable) return;
-  await env.DB.prepare('CREATE TABLE IF NOT EXISTS tv_links(code TEXT PRIMARY KEY, poll_hash TEXT NOT NULL, ' +
-    'device TEXT, user_id INTEGER, exp REAL NOT NULL)').run();
-  // seen: il telefono ha aperto il QR o il codice (la TV lo dice)
-  const cols = (await env.DB.prepare('PRAGMA table_info(tv_links)').all()).results.map((c) => c.name);
-  if (!cols.includes('seen')) await env.DB.prepare('ALTER TABLE tv_links ADD COLUMN seen INTEGER').run();
-  tvTable = true;
-}
-
 async function tvLink(env, raw) {
-  await ensureTvLinks(env);
   const code = cleanCode(raw);
   const r = code.length === 8 ? await env.DB.prepare('SELECT * FROM tv_links WHERE code = ?').bind(code).first() : null;
   if (!r || r.exp < now()) fail(404, 'Codice sbagliato o scaduto: sulla TV ne compare uno nuovo');
@@ -3476,7 +3128,6 @@ async function tvLink(env, raw) {
 // Senza account: la TV chiede il codice e poi se e' stato confermato
 async function tvPublicRoutes(request, env, url, path, method) {
   if (path === '/tv/start' && method === 'POST') {
-    await ensureTvLinks(env);
     const b = await body(request);
     await env.DB.prepare('DELETE FROM tv_links WHERE exp < ?').bind(now()).run();
     const n = await env.DB.prepare('SELECT COUNT(*) n FROM tv_links').first('n');
@@ -3491,7 +3142,6 @@ async function tvPublicRoutes(request, env, url, path, method) {
   }
   // Confermato? Il gettone si consegna una volta sola
   if (path === '/tv/poll' && method === 'POST') {
-    await ensureTvLinks(env);
     const ph = await sha256(String((await body(request)).poll || ''));
     const r = await env.DB.prepare('SELECT * FROM tv_links WHERE poll_hash = ?').bind(ph).first();
     if (!r || r.exp < now()) fail(404, 'Codice scaduto');
@@ -3550,32 +3200,6 @@ const GOOGLE_TTL = 600;
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 const googleOn = (env) => !!(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET);
-
-let googleCols = false;
-async function ensureGoogle(env) {
-  if (googleCols) return;
-  const cols = (await env.DB.prepare('PRAGMA table_info(users)').all()).results.map((c) => c.name);
-  if (!cols.includes('google_sub')) await env.DB.prepare('ALTER TABLE users ADD COLUMN google_sub TEXT').run();
-  if (!cols.includes('google_email')) await env.DB.prepare('ALTER TABLE users ADD COLUMN google_email TEXT').run();
-  if (!cols.includes('no_password')) await env.DB.prepare('ALTER TABLE users ADD COLUMN no_password INTEGER NOT NULL DEFAULT 0').run();
-  if (!cols.includes('email')) await env.DB.prepare('ALTER TABLE users ADD COLUMN email TEXT').run();
-  if (!cols.includes('disabled')) await env.DB.prepare('ALTER TABLE users ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0').run();
-  await env.DB.prepare('CREATE UNIQUE INDEX IF NOT EXISTS users_google ON users(google_sub)').run();
-  await env.DB.prepare('CREATE TABLE IF NOT EXISTS google_flows(code TEXT PRIMARY KEY, poll_hash TEXT NOT NULL, ' +
-    'state TEXT, link_user INTEGER, device TEXT, kind TEXT, user_id INTEGER, email TEXT, error TEXT, exp REAL NOT NULL)').run();
-  // Proposta di collegamento: Google con la stessa email di un account non ancora collegato
-  const fcols = (await env.DB.prepare('PRAGMA table_info(google_flows)').all()).results.map((c) => c.name);
-  if (!fcols.includes('offer_user')) await env.DB.prepare('ALTER TABLE google_flows ADD COLUMN offer_user INTEGER').run();
-  if (!fcols.includes('offer_sub')) await env.DB.prepare('ALTER TABLE google_flows ADD COLUMN offer_sub TEXT').run();
-  if (!fcols.includes('offer_hash')) await env.DB.prepare('ALTER TABLE google_flows ADD COLUMN offer_hash TEXT').run();
-  // PKCE e nonce del giro con Google; hint: l'email gia' scritta; back: dove tornare
-  // dopo (stesso dispositivo); seen: la pagina del codice e' stata aperta; note:
-  // l'ultimo tentativo non riuscito (si puo' riprovare con un altro account Google)
-  for (const c of ['pkce TEXT', 'nonce TEXT', 'hint TEXT', 'back TEXT', 'seen INTEGER', 'note TEXT']) {
-    if (!fcols.includes(c.split(' ')[0])) await env.DB.prepare('ALTER TABLE google_flows ADD COLUMN ' + c).run();
-  }
-  googleCols = true;
-}
 
 function cleanEmail(raw) {
   const e = String(raw || '').trim().toLowerCase();
@@ -3667,15 +3291,6 @@ const RESET_GAP = 60;         // un'email al minuto al massimo per account
 
 const resetOn = (env) => !!env.BREVO_API_KEY;
 
-let resetTable = false;
-async function ensureReset(env) {
-  if (resetTable) return;
-  await ensureGoogle(env);
-  await env.DB.prepare('CREATE TABLE IF NOT EXISTS reset_codes(user_id INTEGER PRIMARY KEY, code_hash TEXT NOT NULL, ' +
-    'exp REAL NOT NULL, tries INTEGER NOT NULL DEFAULT 0, sent REAL NOT NULL)').run();
-  resetTable = true;
-}
-
 async function userForEmail(env, email) {
   return await env.DB.prepare('SELECT * FROM users WHERE email = ?').bind(email).first() ||
     await env.DB.prepare('SELECT * FROM users WHERE google_email = ?').bind(email).first();
@@ -3726,15 +3341,7 @@ function mailButton(href, label) {
 // che sostituisce la password provvisoria, cosi' la persona sceglie subito nome e password.
 const ACTIVATE_TTL = 14 * 86400;
 
-let activateTable = false;
-async function ensureActivate(env) {
-  if (activateTable) return;
-  await env.DB.prepare('CREATE TABLE IF NOT EXISTS activations(user_id INTEGER PRIMARY KEY, token_hash TEXT NOT NULL, exp REAL NOT NULL)').run();
-  activateTable = true;
-}
-
 async function newActivation(env, userId) {
-  await ensureActivate(env);
   const token = randomHex(24);
   await env.DB.prepare('INSERT OR REPLACE INTO activations(user_id, token_hash, exp) VALUES(?,?,?)')
     .bind(userId, await sha256(token), now() + ACTIVATE_TTL).run();
@@ -3745,15 +3352,7 @@ async function newActivation(env, userId) {
 // A un account ancora da attivare arriva invece il link di attivazione.
 const MAGIC_TTL = 900;
 
-let magicTable = false;
-async function ensureMagic(env) {
-  if (magicTable) return;
-  await env.DB.prepare('CREATE TABLE IF NOT EXISTS magic_links(user_id INTEGER PRIMARY KEY, token_hash TEXT NOT NULL, exp REAL NOT NULL, sent REAL NOT NULL)').run();
-  magicTable = true;
-}
-
 async function magicStart(env, email, origin) {
-  await ensureMagic(env);
   const user = await userForEmail(env, email);
   if (!user || user.disabled) return;
   const old = await env.DB.prepare('SELECT sent FROM magic_links WHERE user_id = ?').bind(user.id).first();
@@ -3784,7 +3383,6 @@ async function magicStart(env, email, origin) {
 }
 
 async function magicFinish(env, email, token) {
-  await ensureMagic(env);
   const bad = () => fail(400, 'Link scaduto o già usato: chiedine uno nuovo');
   const user = await userForEmail(env, email);
   if (!user) bad();
@@ -3796,7 +3394,6 @@ async function magicFinish(env, email, token) {
 }
 
 async function resetStart(env, email, origin) {
-  await ensureReset(env);
   const user = await userForEmail(env, email);
   if (!user) return;
   const old = await env.DB.prepare('SELECT sent FROM reset_codes WHERE user_id = ?').bind(user.id).first();
@@ -3857,7 +3454,6 @@ function tempPlain(raw) {
 }
 
 async function resetFinish(env, email, rawCode, verifier) {
-  await ensureReset(env);
   const code = String(rawCode || '').replace(/\D/g, '');
   const bad = () => fail(400, 'Codice sbagliato o scaduto: chiedine uno nuovo');
   const user = await userForEmail(env, email);
@@ -3901,7 +3497,6 @@ async function googleRoutes(request, env, url, path, method) {
     if (path.startsWith('/g')) return page('Google', '<h1>Non disponibile</h1><p>Su questo servizio account l\'accesso con Google non è attivo.</p>', 404);
     fail(404, 'Accesso con Google non configurato nel servizio account');
   }
-  await ensureGoogle(env);
   const origin = url.origin;
   const redirect = origin + '/google/callback';
 
@@ -4209,32 +3804,6 @@ const NOTICE_DEVICES = 10;      // telefoni e tablet per account
 const NOTICE_KINDS = ['titles', 'friends_titles', 'watchlist', 'releases', 'friends', 'update', 'samsung', 'health'];
 const ICON_PNG = 'iVBORw0KGgoAAAANSUhEUgAAALQAAAC0CAIAAACyr5FlAAADm0lEQVR42u3czYtVZQDH8fOcc+/cGbkOOeMomArZC7ZoY5ugNi2EpI2zKUHBhQsj99KmRIgW7QoqRi2oZUWrIKQX2qgbN7Y2WrgIxMbxpav33vM8T5s0Ria4KDN453y+f8F5zvPhx11cTth2Ym8hrVTpFQgOwSE4BIfgEByCQ3AIDsEhwSE4BIfgEByCQ3AIDsEhOCQ4BIfgEByCQ3AIDsEhOASHBIfgEByCQ3AIDsEhOASH4BAcEhyCQ3AIDsEhOASH4BAcgkOCQ3AIjhULIYQQ3DEcK8gY1MN+PWiVlWuGY5mMfj3YtXn707Pbr95erMqyNCFw/HuqEO4O+89u3vHD0U8Ovfj6Uu9Wvx6aEDju+yjvDPubpqZPv/nelwff39Kd+at3w4TA8Z+PnPMw1vMvvPrLsVMH9+wzIXAs+/FRlWVMcUt3ZuGNd78yIXA8UFVWOeeY0n4TAocJgcOEwGFC4DAhcJgQOEwIHCYEDhMChwn5nwlp5v9C4BhpQupYN3BC4BhpQqYnu4u9G62yatSEwDHShJx969N9z79y7e+lmGJzJgSOkSbkqZknvz784cfzxydbnet3bjZkQuAYaUJSzimnIy/N//z2qdd2v9yQCYFjtNcUQhnKmOKu2QZNCBwmBA4TAocJgcOEwGFC4DAhcJgQOEzIepkQOEwIHCYEjsd5Qq7eXhzUwzHyAcfaTcgXB05u3ThbxzguPuBY/e5ReG5u51S7k4s0Lg/ecnerV8455tQqq1v93gc/nvns3Detqppqd1LOcDS6mFJVlq1Q/Xr54jvff/Tbn5dnN0wXRTEuMuBY/cH46fOF89+GEOa6m+pYj9dB4FibwQhjJwOONRuMPI4ngsNgwGEw4DAYcBgMOAwGHAYDDoMBh8GAw2Cs18GAw2DAYTDgMBhwGAw4DAYcBgMOgwGHwYDDYMBhMNQ8HAYDDoMBh8GAw2DAsQqDUeQ6xYmqbTDgWFbKKRRhomobDDgekJEn253e8O7JswunL3xnMB6isO3E3nV4qhD6w8Ezczs3tDvn/rg0132iKELKyX1bjiLn3GlP/H7tSsxp68aZOkWDAccyHxOtdihCnaJrhmMFH9lgPEK+CSY4BIfgEByCQ3AIDsEhOASHBIfgEByCQ3AIDsEhOASH4JDgEByCQ3AIDsEhOASH4BAcEhyCQ3AIDsEhOASH4BAcgkNwSHAIDsEhOASH4BAcgkNwCA4JDsGhR+kfx6aAFawJ73gAAAAASUVORK5CYII=';
 
-let noticeTables = false;
-async function ensureNotices(env) {
-  if (noticeTables) return;
-  await env.DB.batch([
-    env.DB.prepare('CREATE TABLE IF NOT EXISTS notices(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, kind TEXT, ' +
-      'title TEXT, body TEXT, t REAL NOT NULL, from_user INTEGER)'),
-    env.DB.prepare('CREATE INDEX IF NOT EXISTS notices_user ON notices(user_id, id)'),
-    env.DB.prepare('CREATE TABLE IF NOT EXISTS notice_devices(token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, ' +
-      'label TEXT, kind TEXT, open_url TEXT, endpoint TEXT, p256dh TEXT, auth TEXT, created REAL NOT NULL, last_seen REAL)'),
-    env.DB.prepare('CREATE INDEX IF NOT EXISTS notice_devices_user ON notice_devices(user_id)'),
-    env.DB.prepare('CREATE TABLE IF NOT EXISTS notice_prefs(user_id INTEGER PRIMARY KEY, v TEXT)'),
-    // Le segnalazioni della campanella gia' aperte (aggiornamenti, doppioni...): uguali su ogni dispositivo
-    env.DB.prepare('CREATE TABLE IF NOT EXISTS notice_seen(user_id INTEGER PRIMARY KEY, v TEXT)'),
-    env.DB.prepare('CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT)')
-  ]);
-  // read: 1 = letto (dalla campanella, da Impostazioni → Notifiche o da BP Avvisi)
-  const cols = (await env.DB.prepare('PRAGMA table_info(notices)').all()).results.map((c) => c.name);
-  if (!cols.includes('read')) await env.DB.prepare('ALTER TABLE notices ADD COLUMN read INTEGER NOT NULL DEFAULT 0').run();
-  // fcm: il gettone di Firebase Cloud Messaging dell'app Android
-  const dcols = (await env.DB.prepare('PRAGMA table_info(notice_devices)').all()).results.map((c) => c.name);
-  if (!dcols.includes('fcm')) await env.DB.prepare('ALTER TABLE notice_devices ADD COLUMN fcm TEXT').run();
-  // link: dove porta l'avviso quando lo si tocca (vedi noticeLink)
-  if (!cols.includes('link')) await env.DB.prepare('ALTER TABLE notices ADD COLUMN link TEXT').run();
-  noticeTables = true;
-}
-
 // Le chiavi delle segnalazioni gia' viste (le ultime 300), per l'account
 async function noticeSeen(env, uid) {
   const v = await env.DB.prepare('SELECT v FROM notice_seen WHERE user_id = ?').bind(uid).first('v');
@@ -4461,19 +4030,7 @@ const SAMSUNG_DUID = /^[A-Za-z0-9]{10,64}$/;
 const SAMSUNG_WORKFLOW = 'app-samsung.yml';
 const SAMSUNG_IP_DAY = 5;          // TV nuove al giorno per indirizzo, senza account
 
-let samsungTable = false;
-async function ensureSamsung(env) {
-  if (samsungTable) return;
-  await env.DB.batch([
-    env.DB.prepare('CREATE TABLE IF NOT EXISTS samsung_tvs(duid TEXT PRIMARY KEY, user_id INTEGER, model TEXT, ' +
-      'name TEXT, t REAL NOT NULL)'),
-    env.DB.prepare('CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT)')
-  ]);
-  samsungTable = true;
-}
-
 async function samsungKv(env, k) {
-  await ensureSamsung(env);
   try { return JSON.parse((await kvGet(env, k)) || 'null'); } catch (e) { return null; }
 }
 
@@ -4484,7 +4041,6 @@ async function samsungToken(env) {
 }
 
 async function samsungTvs(env) {
-  await ensureSamsung(env);
   return (await env.DB.prepare('SELECT s.*, u.username FROM samsung_tvs s LEFT JOIN users u ON u.id = s.user_id ORDER BY s.t')
     .all()).results;
 }
@@ -4530,7 +4086,6 @@ async function samsungAddTv(request, env, user) {
   const b = await body(request);
   const duid = String(b.duid || '').trim();
   if (!SAMSUNG_DUID.test(duid)) fail(400, 'Codice della TV (DUID) non valido');
-  await ensureSamsung(env);
   const known = await env.DB.prepare('SELECT duid FROM samsung_tvs WHERE duid = ?').bind(duid).first();
   if (!known) {
     const n = await env.DB.prepare('SELECT COUNT(*) n FROM samsung_tvs').first('n');
@@ -4640,7 +4195,6 @@ async function samsungUserRoutes(request, env, path, method, user) {
   // Toglie una TV dal certificato (al prossimo giro con TV nuove)
   const dm = /^\/samsung\/tv\/([A-Za-z0-9]{10,64})$/.exec(path);
   if (dm && method === 'DELETE') {
-    await ensureSamsung(env);
     await env.DB.prepare('DELETE FROM samsung_tvs WHERE duid = ?').bind(dm[1]).run();
     return json({ ok: true });
   }
@@ -4662,7 +4216,6 @@ const cleanText = (raw, max) => String(raw || '').replace(/[\u0000-\u001f]+/g, '
 // Un avviso a un account: si salva e parte subito verso i suoi dispositivi iscritti
 // (Web Push per la PWA e BP Avvisi, FCM per l'app Android)
 async function notify(env, uid, kind, title, text, from, link) {
-  await ensureNotices(env);
   if (!(await noticePrefs(env, uid))[kind]) return 0;
   const t = now();
   link = noticeLink(link);
@@ -4699,7 +4252,6 @@ function noticeJson(r) {
 
 async function noticeDevice(env, token) {
   if (!/^[0-9a-f]{64}$/.test(token)) return null;
-  await ensureNotices(env);
   const d = await env.DB.prepare('SELECT d.*, u.disabled FROM notice_devices d JOIN users u ON u.id = d.user_id WHERE d.token_hash = ?')
     .bind(await sha256(token)).first();
   return d && !d.disabled ? d : null;
@@ -4874,7 +4426,6 @@ async function noticeDeviceCall(request, env, url, m, method) {
 // Le chiamate con l'account (dal server di casa)
 async function noticeAccountRoutes(request, env, url, path, method, user) {
   if (!path.startsWith('/notices')) return null;
-  await ensureNotices(env);
   // Un evento dal server di casa: a te, e (se lo dici) ai tuoi amici
   if (path === '/notices' && method === 'POST') {
     const b = await body(request);
@@ -5001,13 +4552,11 @@ async function route(request, env) {
     const version = String(b.version || '').replace(/^v/, '');
     if (!/^[0-9a-f]{40}$/.test(commit)) fail(400, 'Commit non valido');
     if (version && !/^[0-9][0-9A-Za-z.-]{0,30}$/.test(version)) fail(400, 'Versione non valida');
-    await ensureCreds(env);
     await env.DB.prepare("INSERT INTO kv(k, v) VALUES('release', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v")
       .bind(JSON.stringify({ commit, version, t: now() })).run();
     return json({ ok: true });
   }
   if (path === '/release' && method === 'GET') {
-    await ensureCreds(env);
     return json({ release: await latestRelease(env) });
   }
 
@@ -5046,7 +4595,6 @@ async function route(request, env) {
 
   // Entrare con l'email: prima il nome utente (vedi nameForEmail)
   if (path === '/resolve' && method === 'POST') {
-    await ensureGoogle(env);
     const b = await body(request);
     return json({ username: await nameForEmail(env, cleanEmail(b.email) || fail(400, 'Scrivi l\'email')) });
   }
@@ -5055,7 +4603,6 @@ async function route(request, env) {
   // provvisoria) da attivare, con needs_name se deve ancora scegliere il nome. Per
   // un'email sconosciuta risponde come per un account normale (nome finto).
   if (path === '/lookup' && method === 'POST') {
-    await ensureGoogle(env);
     const email = cleanEmail((await body(request)).email) || fail(400, 'Scrivi l\'email');
     const u = await userForEmail(env, email);
     if (u && u.must_change && !u.disabled) {
@@ -5067,12 +4614,10 @@ async function route(request, env) {
   // «Mandami un link»: entrare senza password (vedi magicStart)
   if (path === '/magic/start' && method === 'POST') {
     if (!resetOn(env)) fail(404, 'L\'accesso con il link non è attivo nel servizio account');
-    await ensureGoogle(env);
     await magicStart(env, cleanEmail((await body(request)).email) || fail(400, 'Scrivi l\'email'), url.origin);
     return json({ ok: true });
   }
   if (path === '/magic/finish' && method === 'POST') {
-    await ensureGoogle(env);
     const b = await body(request);
     const user = await magicFinish(env, cleanEmail(b.email) || fail(400, 'Scrivi l\'email'), b.token);
     return loginReply(env, user, b.device, b.kind, b.trust);
@@ -5080,8 +4625,6 @@ async function route(request, env) {
 
   // Attivazione dal link dell'invito: email + gettone, poi nome (se serve) e password
   if (path === '/activate' && method === 'POST') {
-    await ensureGoogle(env);
-    await ensureActivate(env);
     const b = await body(request);
     const bad = () => fail(400, 'Link di attivazione non valido o scaduto: entra con la password provvisoria dell\'email');
     const user = await userForEmail(env, cleanEmail(b.email) || fail(400, 'Scrivi l\'email'));
@@ -5144,7 +4687,6 @@ async function route(request, env) {
   // L'immagine di un server (pubblica: e' solo la copertina, l'indirizzo cambia a ogni modifica)
   const im = /^\/servers\/([0-9a-f]{8})\/image$/.exec(path);
   if (im && method === 'GET') {
-    await ensureLook(env);
     const r = await env.DB.prepare('SELECT image FROM server_look WHERE sid = ?').bind(im[1]).first();
     const m = r && r.image ? /^data:(image\/(?:jpeg|png|webp));base64,(.+)$/.exec(r.image) : null;
     if (!m) fail(404, 'Nessuna immagine');
@@ -5199,7 +4741,6 @@ async function route(request, env) {
       env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?').bind(user.id, user.token_hash)
     ]);
     // Password nuova: i dispositivi ricordati per la verifica in due passaggi chiedono di nuovo il codice
-    await ensureTotp(env);
     await env.DB.prepare('DELETE FROM totp_trust WHERE user_id = ?').bind(user.id).run();
     await userLog(env, user.id, 'password', username !== user.username ? 'Primo accesso: ha scelto il nome «' + username + '»' : 'Password cambiata');
     return json({ ok: true, user: userJson({ ...user, username, must_change: 0 }) });
@@ -5225,7 +4766,6 @@ async function route(request, env) {
   // L'email con cui l'account entra (vuota: la toglie; resta il nome utente)
   // «Mostra agli amici cosa stai guardando»: vale per l'account, su ogni server
   if (path === '/me/activity' && method === 'PUT') {
-    await ensureActivity(env);
     const on = !!(await body(request)).on;
     await env.DB.prepare('UPDATE users SET share_activity = ? WHERE id = ?').bind(on ? 1 : 0, user.id).run();
     if (!on) await env.DB.prepare('DELETE FROM activity WHERE user_id = ?').bind(user.id).run();
@@ -5233,7 +4773,6 @@ async function route(request, env) {
   }
 
   if (path === '/email' && method === 'PUT') {
-    await ensureGoogle(env);
     const email = cleanEmail((await body(request)).email);
     if (email) await emailFree(env, email, user.id);
     await env.DB.prepare('UPDATE users SET email = ? WHERE id = ?').bind(email || null, user.id).run();
@@ -5301,7 +4840,6 @@ async function route(request, env) {
   // indirizzo e l'impronta del suo certificato: gli altri li leggono da qui. Per entrare
   // dal server di un altro si chiede qui un biglietto: vale 5 minuti e una volta sola.
   if (path === '/friends' && method === 'GET') {
-    await ensureServerCols(env);
     const rows = await env.DB.prepare('SELECT id, username, created FROM users WHERE id <> ? AND disabled = 0 ' +
       'ORDER BY username COLLATE NOCASE LIMIT 500').bind(user.id).all();
     // I server condivisi da tutti in una query sola (una per account superava il
@@ -5323,7 +4861,6 @@ async function route(request, env) {
     // quelli che non condividono). lan = indirizzo nella rete di casa.
     const mine = await env.DB.prepare("SELECT sid, name, url, lan, pin, t FROM servers WHERE user_id = ? AND url <> ''").bind(user.id).all();
     // L'aspetto dei server (anche di quelli spenti o di questo PC: lo chiede il server di casa)
-    await ensureCreds(env);
     const own = await env.DB.prepare('SELECT sid FROM servers WHERE user_id = ? UNION SELECT sid FROM server_creds WHERE owner_id = ?')
       .bind(user.id, user.id).all();
     const looks = await looksFor(env, new URL(request.url).origin,
@@ -5360,7 +4897,6 @@ async function route(request, env) {
     // Senza nome non si potrebbe contare il dispositivo: il limite si salterebbe
     if (!host) fail(400, 'Manca il nome del dispositivo: aggiorna BunkerPlex');
     {
-      await ensureDevices(env);
       // Un nome che e' gia' di un altro account non si prende finche' quel dispositivo
       // e' nella rete (prima l'ultimo che chiedeva diventava il padrone, e poteva
       // togliere il PC di un amico, il cui nome bunkerplex-<sid> e' noto).
@@ -5404,14 +4940,12 @@ async function route(request, env) {
   }
   // I dispositivi dell'account nella rete di BunkerPlex, e «Togli»
   if (path === '/tailscale/devices' && method === 'GET') {
-    await ensureDevices(env);
     const mine = await userDevices(env, await tsAccess(env), user.id);
     if (!mine) fail(503, 'Al servizio account manca il permesso «Devices: Core» di Tailscale');
     return json({ limit: DEVICE_LIMIT, devices: mine });
   }
   const dm = /^\/tailscale\/devices\/([A-Za-z0-9]{1,40})$/.exec(path);
   if (dm && method === 'DELETE') {
-    await ensureDevices(env);
     const ts = await tsAccess(env);
     const mine = await userDevices(env, ts, user.id);
     if (!mine) fail(503, 'Al servizio account manca il permesso «Devices: Core» di Tailscale');
@@ -5422,7 +4956,6 @@ async function route(request, env) {
     return json({ ok: true });
   }
   if (path === '/servers' && method === 'PUT') {
-    await ensureServerCols(env);
     const b = await body(request);
     const sid = String(b.sid || '');
     const url = String(b.url || '');
@@ -5447,7 +4980,6 @@ async function route(request, env) {
   }
   const sm = /^\/servers\/([0-9a-f]{8})$/.exec(path);
   if (sm && method === 'DELETE') {
-    await ensureServerCols(env);
     if (await hasCredential(env, user.id, sm[1])) fail(409, 'Questo server si aggiorna da solo con la sua credenziale');
     await serverWriter(env, user, sm[1]);
     await env.DB.prepare('DELETE FROM servers WHERE user_id = ? AND sid = ?').bind(user.id, sm[1]).run();
@@ -5458,7 +4990,6 @@ async function route(request, env) {
     const to = Number(b.to);
     const ok = to === user.id || await areFriends(env, user.id, to);
     if (!ok) fail(403, 'Account non trovato');
-    await ensureServerCols(env);
     const server = await env.DB.prepare('SELECT 1 FROM servers WHERE user_id = ? AND sid = ? AND (friends = 1 OR user_id = ?)')
       .bind(to, String(b.sid || ''), user.id).first();
     if (!server) fail(404, 'Questo server non condivide più');
@@ -5486,7 +5017,6 @@ async function route(request, env) {
   if (path.startsWith('/admin/')) {
     if (!user.admin) fail(403, "Solo l'amministratore può gestire gli account");
 
-    await ensureGoogle(env);
     if (path === '/admin/users' && method === 'GET') {
       const rows = await env.DB.prepare(
         'SELECT u.id, u.username, u.admin, u.must_change, u.created, u.google_sub, u.google_email, u.email, u.disabled, ' +
@@ -5531,8 +5061,6 @@ async function route(request, env) {
 
     // Amministrazione: i numeri di tutta BunkerPlex, i server pubblicati e i dispositivi nella rete
     if (path === '/admin/overview' && method === 'GET') {
-      await ensureServerCols(env);
-      await ensureDevices(env);
       const one = (sql) => env.DB.prepare(sql).first('n');
       const [users, admins, disabled, temp, sessions, active, servers, devices] = await Promise.all([
         one('SELECT COUNT(*) n FROM users'), one('SELECT COUNT(*) n FROM users WHERE admin = 1'),
@@ -5604,7 +5132,6 @@ async function route(request, env) {
       }
       // Verifica in due passaggi spenta (ha perso il telefono e i codici di recupero)
       if (m[2] === '/totp' && method === 'DELETE') {
-        await ensureTotp(env);
         await env.DB.batch([
           env.DB.prepare('UPDATE users SET totp_on = 0, totp_secret = NULL, totp_step = 0 WHERE id = ?').bind(id),
           env.DB.prepare('DELETE FROM totp_recovery WHERE user_id = ?').bind(id),
@@ -5667,7 +5194,6 @@ async function route(request, env) {
       if (m[2] === '/password' && method === 'POST') {
         // Password provvisoria nuova: al prossimo accesso va cambiata; i server collegati escono
         const b = await body(request);
-        await ensureReset(env);
         const pw = await passwordFields(cleanVerifier(b.verifier));
         await env.DB.batch([
           env.DB.prepare('UPDATE users SET salt = ?, hash = ?, must_change = 1, fails = 0, locked_until = 0, no_password = 0 WHERE id = ?')
@@ -5709,53 +5235,44 @@ async function route(request, env) {
 
 // ------------------------------------------------------------ scheda e eliminazione account (Plancia)
 
-async function tableSet(env) {
-  const r = await env.DB.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all();
-  return new Set(r.results.map((x) => x.name));
-}
-
-// Tutto di un account in una risposta, per la Plancia. Si leggono solo le tabelle che
-// esistono (alcune nascono alla prima volta che serve la loro funzione): niente da creare.
+// Tutto di un account in una risposta, per la Plancia.
 async function adminUserDetail(env, u) {
-  await ensureUserLog(env);
-  let have = await tableSet(env);
-  if (have.has('requests') && !have.has('request_takers')) { await ensureRequests(env); have = await tableSet(env); }
   const id = u.id;
-  const rows = async (table, sql, ...args) => (have.has(table) ? (await env.DB.prepare(sql).bind(...args).all()).results : []);
-  const one = async (table, sql, ...args) => (have.has(table) ? await env.DB.prepare(sql).bind(...args).first() : null);
+  const rows = async (sql, ...args) => (await env.DB.prepare(sql).bind(...args).all()).results;
+  const one = async (sql, ...args) => await env.DB.prepare(sql).bind(...args).first();
   const parse = (t) => { try { return JSON.parse(t); } catch (e) { return null; } };
 
   const [log, sessions, profiles, owned, published, devices, pushDevs, castTvs, samsung, activity, totals, recent,
     stateN, pstateN, lists, reqOut, reqIn, notices, backups, prof, totp] = await Promise.all([
-    rows('user_log', 'SELECT id, t, ev, detail, ip, place FROM user_log WHERE user_id = ? ORDER BY id DESC LIMIT 300', id),
-    rows('sessions', 'SELECT rowid AS id, * FROM sessions WHERE user_id = ? ORDER BY last_seen DESC', id),
-    rows('profiles', 'SELECT id, name, main, created FROM profiles WHERE user_id = ? ORDER BY main DESC, id', id),
-    rows('server_creds', 'SELECT * FROM server_creds WHERE owner_id = ? ORDER BY last_seen DESC', id),
-    rows('servers', 'SELECT sid, name, url, lan, friends, t FROM servers WHERE user_id = ? ORDER BY t DESC', id),
-    rows('ts_devices', 'SELECT host, label, kind, t FROM ts_devices WHERE user_id = ? ORDER BY t DESC', id),
-    rows('notice_devices', 'SELECT label, kind, created, last_seen FROM notice_devices WHERE user_id = ? ORDER BY last_seen DESC', id),
-    rows('cast_tvs', 'SELECT name, t FROM cast_tvs WHERE user_id = ? ORDER BY t DESC', id),
-    rows('samsung_tvs', 'SELECT model, name, t FROM samsung_tvs WHERE user_id = ? ORDER BY t DESC', id),
-    rows('activity', 'SELECT a.sid, a.data, a.t, c.name FROM activity a LEFT JOIN server_creds c ON c.sid = a.sid WHERE a.user_id = ? ORDER BY a.t DESC', id),
-    one('watch_log', "SELECT COALESCE(SUM(secs), 0) secs, COUNT(DISTINCT CASE WHEN done = 1 AND kind = 'movie' THEN k END) movies, " +
+    rows('SELECT id, t, ev, detail, ip, place FROM user_log WHERE user_id = ? ORDER BY id DESC LIMIT 300', id),
+    rows('SELECT rowid AS id, * FROM sessions WHERE user_id = ? ORDER BY last_seen DESC', id),
+    rows('SELECT id, name, main, created FROM profiles WHERE user_id = ? ORDER BY main DESC, id', id),
+    rows('SELECT * FROM server_creds WHERE owner_id = ? ORDER BY last_seen DESC', id),
+    rows('SELECT sid, name, url, lan, friends, t FROM servers WHERE user_id = ? ORDER BY t DESC', id),
+    rows('SELECT host, label, kind, t FROM ts_devices WHERE user_id = ? ORDER BY t DESC', id),
+    rows('SELECT label, kind, created, last_seen FROM notice_devices WHERE user_id = ? ORDER BY last_seen DESC', id),
+    rows('SELECT name, t FROM cast_tvs WHERE user_id = ? ORDER BY t DESC', id),
+    rows('SELECT model, name, t FROM samsung_tvs WHERE user_id = ? ORDER BY t DESC', id),
+    rows('SELECT a.sid, a.data, a.t, c.name FROM activity a LEFT JOIN server_creds c ON c.sid = a.sid WHERE a.user_id = ? ORDER BY a.t DESC', id),
+    one("SELECT COALESCE(SUM(secs), 0) secs, COUNT(DISTINCT CASE WHEN done = 1 AND kind = 'movie' THEN k END) movies, " +
       "COUNT(DISTINCT CASE WHEN done = 1 AND kind = 'episode' THEN k END) episodes, MIN(day) first, MAX(day) last FROM watch_log WHERE user_id = ?", id),
-    rows('watch_log', 'SELECT day, hour, k, kind, title, show, season, episode, secs, done FROM watch_log WHERE user_id = ? ' +
+    rows('SELECT day, hour, k, kind, title, show, season, episode, secs, done FROM watch_log WHERE user_id = ? ' +
       'ORDER BY day DESC, hour DESC LIMIT 150', id),
-    one('state', 'SELECT COUNT(*) items, SUM(CASE WHEN w = 1 THEN 1 ELSE 0 END) seen, SUM(CASE WHEN fav > 0 THEN 1 ELSE 0 END) fav, ' +
+    one('SELECT COUNT(*) items, SUM(CASE WHEN w = 1 THEN 1 ELSE 0 END) seen, SUM(CASE WHEN fav > 0 THEN 1 ELSE 0 END) fav, ' +
       'SUM(CASE WHEN pos > 0 AND w = 0 THEN 1 ELSE 0 END) started FROM state WHERE user_id = ?', id),
-    one('pstate', 'SELECT COUNT(*) items FROM pstate WHERE user_id = ?', id),
-    rows('lists', 'SELECT l.id, l.name, l.pid, l.updated, (SELECT COUNT(*) FROM list_items i WHERE i.list_id = l.id) n FROM lists l ' +
+    one('SELECT COUNT(*) items FROM pstate WHERE user_id = ?', id),
+    rows('SELECT l.id, l.name, l.pid, l.updated, (SELECT COUNT(*) FROM list_items i WHERE i.list_id = l.id) n FROM lists l ' +
       'WHERE l.user_id = ? ORDER BY l.updated DESC', id),
-    rows('requests', 'SELECT r.id, r.k, r.state, r.created, r.t, u.username who, ti.title FROM requests r LEFT JOIN users u ON u.id = r.by_id ' +
+    rows('SELECT r.id, r.k, r.state, r.created, r.t, u.username who, ti.title FROM requests r LEFT JOIN users u ON u.id = r.by_id ' +
       'LEFT JOIN titles ti ON ti.k = r.k WHERE r.from_id = ? ORDER BY r.created DESC LIMIT 100', id),
-    rows('request_takers', 'SELECT r.id, r.k, r.state, r.created, r.t, u.username who, ti.title FROM request_takers x JOIN requests r ON r.id = x.rid ' +
+    rows('SELECT r.id, r.k, r.state, r.created, r.t, u.username who, ti.title FROM request_takers x JOIN requests r ON r.id = x.rid ' +
       'LEFT JOIN users u ON u.id = r.from_id LEFT JOIN titles ti ON ti.k = r.k WHERE x.user_id = ? ORDER BY r.created DESC LIMIT 100', id),
-    rows('notices', 'SELECT kind, title, body, t FROM notices WHERE user_id = ? ORDER BY id DESC LIMIT 60', id),
-    one('backups', 'SELECT COUNT(*) n, COALESCE(SUM(size), 0) size, MAX(t) last FROM backups WHERE owner_id = ?', id),
-    one('user_profiles', 'SELECT bio, av, (avatar IS NOT NULL) has_avatar FROM user_profiles WHERE user_id = ?', id),
-    one('totp_trust', 'SELECT COUNT(*) n FROM totp_trust WHERE user_id = ? AND exp > ?', id, now())
+    rows('SELECT kind, title, body, t FROM notices WHERE user_id = ? ORDER BY id DESC LIMIT 60', id),
+    one('SELECT COUNT(*) n, COALESCE(SUM(size), 0) size, MAX(t) last FROM backups WHERE owner_id = ?', id),
+    one('SELECT bio, av, (avatar IS NOT NULL) has_avatar FROM user_profiles WHERE user_id = ?', id),
+    one('SELECT COUNT(*) n FROM totp_trust WHERE user_id = ? AND exp > ?', id, now())
   ]);
-  const health = owned.length && have.has('server_health')
+  const health = owned.length
     ? (await env.DB.prepare('SELECT sid, up_since, disks, disk_low FROM server_health WHERE sid IN (' + owned.map(() => '?').join(',') + ')')
       .bind(...owned.map((c) => c.sid)).all()).results : [];
   const pubBySid = new Map(published.map((p) => [p.sid, p]));
@@ -5801,18 +5318,16 @@ async function adminUserDetail(env, u) {
 // restano dove sono). I dispositivi nella rete Tailscale di BunkerPlex escono.
 async function deleteUserEverywhere(env, u) {
   const id = u.id;
-  const have = await tableSet(env);
-  const sids = have.has('server_creds')
-    ? (await env.DB.prepare('SELECT sid FROM server_creds WHERE owner_id = ?').bind(id).all()).results.map((r) => r.sid) : [];
+  const sids = (await env.DB.prepare('SELECT sid FROM server_creds WHERE owner_id = ?').bind(id).all()).results.map((r) => r.sid);
   for (const sid of sids) await dropServerDns(env, sid).catch(() => null);
-  if (have.has('ts_devices') && env.TS_OAUTH_ID && env.TS_OAUTH_SECRET) {
+  if (env.TS_OAUTH_ID && env.TS_OAUTH_SECRET) {
     try {
       const ts = await tsAccess(env);
       for (const d of (await userDevices(env, ts, id)) || []) await tsDeleteDevice(ts, d).catch(() => null);
     } catch (e) { /* Tailscale non risponde: i dispositivi escono da soli quando restano spenti */ }
   }
   const st = [];
-  const del = (table, where, ...args) => { if (have.has(table)) st.push(env.DB.prepare('DELETE FROM ' + table + ' WHERE ' + where).bind(...args)); };
+  const del = (table, where, ...args) => { st.push(env.DB.prepare('DELETE FROM ' + table + ' WHERE ' + where).bind(...args)); };
   for (const sid of sids) {
     del('activity', 'sid = ?', sid);
     del('catalogs', 'sid = ?', sid);
@@ -5822,7 +5337,7 @@ async function deleteUserEverywhere(env, u) {
     del('server_releases', 'sid = ?', sid);
     del('claims', 'sid = ?', sid);
     del('servers', 'sid = ?', sid);
-    if (have.has('server_released')) st.push(env.DB.prepare('INSERT OR REPLACE INTO server_released(sid, at) VALUES(?, ?)').bind(sid, now()));
+    st.push(env.DB.prepare('INSERT OR REPLACE INTO server_released(sid, at) VALUES(?, ?)').bind(sid, now()));
   }
   del('server_creds', 'owner_id = ?', id);
   del('backup_parts', 'backup_id IN (SELECT id FROM backups WHERE owner_id = ?)', id);
@@ -5841,7 +5356,7 @@ async function deleteUserEverywhere(env, u) {
   del('tickets', 'from_user = ? OR to_user = ?', id, id);
   del('social_likes', 'user_id = ? OR owner_id = ?', id, id);
   del('social_comments', 'user_id = ? OR owner_id = ?', id, id);
-  if (have.has('notices')) st.push(env.DB.prepare('UPDATE notices SET from_user = NULL WHERE from_user = ?').bind(id));
+  st.push(env.DB.prepare('UPDATE notices SET from_user = NULL WHERE from_user = ?').bind(id));
   st.push(env.DB.prepare('DELETE FROM users WHERE id = ?').bind(id));
   await env.DB.batch(st);
   return { servers: sids.length };
@@ -5998,16 +5513,6 @@ const GB = 1e9;
 const diskLow = (d) => d.free < 10 * GB || d.free * 100 < d.total * 5;      // sotto 10 GB o il 5%
 const diskOk = (d) => d.free >= 15 * GB && d.free * 100 >= d.total * 8;     // sopra 15 GB e l'8%
 
-let healthTable = false;
-async function ensureHealth(env) {
-  if (healthTable) return;
-  // up_since: acceso di continuo da; down_sent: avviso «non risponde» mandato (0 = no);
-  // disks: l'ultimo resoconto dei dischi; disk_low: i dischi gia' segnalati quasi pieni
-  await env.DB.prepare('CREATE TABLE IF NOT EXISTS server_health(sid TEXT PRIMARY KEY, up_since REAL, ' +
-    'down_sent REAL NOT NULL DEFAULT 0, disks TEXT, disk_low TEXT)').run();
-  healthTable = true;
-}
-
 function cleanDisks(raw) {
   if (!Array.isArray(raw)) return null;
   return raw.slice(0, 12).map((d) => ({ name: cleanText(d && d.name, 40), free: Number(d && d.free), total: Number(d && d.total) }))
@@ -6026,7 +5531,6 @@ function spanText(s) {
 
 // A ogni presenza: da quando e' acceso, se torna dopo un avviso, i dischi
 async function serverHealth(env, srv, name, rawDisks) {
-  await ensureHealth(env);
   const t = now();
   const prev = srv.last_seen || 0;
   const h = await env.DB.prepare('SELECT up_since, down_sent, disk_low FROM server_health WHERE sid = ?').bind(srv.sid).first();
@@ -6061,8 +5565,6 @@ async function serverHealth(env, srv, name, rawDisks) {
 
 // Ogni 10 minuti: i server accesi di continuo che non si fanno piu' sentire
 async function checkServers(env) {
-  await ensureHealth(env);
-  await ensureCreds(env);
   const t = now();
   const rows = (await env.DB.prepare('SELECT c.sid, c.owner_id, c.name, c.last_seen FROM server_creds c ' +
     'JOIN server_health h ON h.sid = c.sid WHERE c.last_seen > ? AND c.last_seen < ? AND h.down_sent < c.last_seen ' +
@@ -6084,7 +5586,6 @@ async function checkServers(env) {
 async function announceApp(env) {
   const sa = fcmAccount(env);
   if (!sa) return { sent: false, reason: 'FCM non configurato' };
-  await ensureNotices(env);
   const at = Number(await kvGet(env, 'app_update_at')) || 0;
   if (now() - at < APP_PING_SECONDS) return { sent: false, reason: 'Riprova tra poco' };
   await kvSet(env, 'app_update_at', now());

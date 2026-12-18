@@ -1,5 +1,9 @@
--- Database degli account di BunkerPlex (Cloudflare D1).
--- Si esegue una volta dalla console di D1 (o con: wrangler d1 execute bunkerplex --remote --file schema.sql).
+-- Database del servizio account (Cloudflare D1): migrazione di partenza.
+-- E' lo schema del database vero al 18/12/2026 (letto da D1): ogni CREATE ha IF NOT EXISTS,
+-- quindi sul database di produzione non cambia niente.
+-- Le modifiche dopo: un file nuovo in questa cartella (0002_..., 0003_...), mai cambiare
+-- uno gia' applicato. Le applica il giro «Pubblica il Worker» (wrangler d1 migrations apply)
+-- prima di pubblicare; le prove del Worker le applicano tutte a un database vuoto.
 
 CREATE TABLE IF NOT EXISTS users(
   id INTEGER PRIMARY KEY,
@@ -386,3 +390,21 @@ CREATE INDEX IF NOT EXISTS requests_from ON requests(from_id, state);
 -- Chi ha preso in carico una richiesta («Me ne occupo»): uno o piu' utenti
 CREATE TABLE IF NOT EXISTS request_takers(rid INTEGER NOT NULL, user_id INTEGER NOT NULL, t REAL NOT NULL, PRIMARY KEY(rid, user_id));
 CREATE INDEX IF NOT EXISTS request_takers_user ON request_takers(user_id);
+
+-- Tabelle nate dopo nel codice del Worker (fino al 18/12 le creava lui alla prima chiamata)
+CREATE TABLE IF NOT EXISTS cast_cmds(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, tv TEXT NOT NULL, data TEXT NOT NULL, t REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS cast_tvs(user_id INTEGER NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, data TEXT NOT NULL, t REAL NOT NULL, PRIMARY KEY(user_id, id));
+CREATE TABLE IF NOT EXISTS parties(code TEXT PRIMARY KEY, owner INTEGER NOT NULL, sid TEXT NOT NULL, data TEXT NOT NULL, created REAL NOT NULL, t REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS party_invites(code TEXT NOT NULL, user_id INTEGER NOT NULL, t REAL NOT NULL, declined INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(code, user_id));
+CREATE INDEX IF NOT EXISTS party_invites_user ON party_invites(user_id);
+CREATE TABLE IF NOT EXISTS party_members(code TEXT NOT NULL, user_id INTEGER NOT NULL, name TEXT NOT NULL, state TEXT NOT NULL, pos REAL NOT NULL, joined REAL NOT NULL, seen REAL NOT NULL, PRIMARY KEY(code, user_id));
+CREATE TABLE IF NOT EXISTS presence(user_id INTEGER PRIMARY KEY, t REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS samsung_tvs(duid TEXT PRIMARY KEY, user_id INTEGER, model TEXT, name TEXT, t REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS social_comments(id INTEGER PRIMARY KEY AUTOINCREMENT, ev TEXT NOT NULL, user_id INTEGER NOT NULL, owner_id INTEGER NOT NULL, text TEXT NOT NULL, t REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS social_comments_ev ON social_comments(ev);
+CREATE TABLE IF NOT EXISTS social_likes(ev TEXT NOT NULL, user_id INTEGER NOT NULL, owner_id INTEGER NOT NULL, t REAL NOT NULL, PRIMARY KEY(ev, user_id));
+CREATE INDEX IF NOT EXISTS social_likes_owner ON social_likes(owner_id);
+CREATE TABLE IF NOT EXISTS user_log(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, t REAL NOT NULL, ev TEXT NOT NULL, detail TEXT, ip TEXT, place TEXT);
+CREATE INDEX IF NOT EXISTS user_log_user ON user_log(user_id, id);
+CREATE TABLE IF NOT EXISTS user_profiles(user_id INTEGER PRIMARY KEY, avatar TEXT, av REAL NOT NULL DEFAULT 0, bio TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS watch_alerts(user_id INTEGER NOT NULL, k TEXT NOT NULL, t REAL NOT NULL, PRIMARY KEY(user_id, k));
