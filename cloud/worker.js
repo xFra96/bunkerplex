@@ -88,6 +88,7 @@ function fail(status, detail) {
 }
 
 const now = () => Date.now() / 1000;
+const SUBS_DAY_MAX = 10;            // download Subdl con la chiave comune, per account al giorno
 
 // ---- Registro di ogni account (per la Plancia dell'amministratore)
 // Accessi riusciti e sbagliati, uscite, password cambiate e le azioni dell'amministratore
@@ -1428,6 +1429,22 @@ async function serverRoutes(request, env, path, method) {
     const k = (v) => (/^[A-Za-z0-9_-]{8,128}$/.test(String(v || '')) ? String(v) : '');
     return json({ key: /^[0-9a-f]{32}$/.test(String(env.TMDB_KEY || '')) ? String(env.TMDB_KEY) : '',
       subdl: k(env.SUBDL_KEY), opensubtitles: k(env.OPENSUBTITLES_KEY) });
+  }
+
+  // Un download con la chiave Subdl comune: al massimo SUBS_DAY_MAX al giorno per account
+  // (la chiave ne ha 50 al giorno in tutto). Lo chiede il server prima di scaricare.
+  if (path === '/server/subs-use' && method === 'POST') {
+    const uid = Number((await body(request)).user) || srv.owner.id;
+    const who = await env.DB.prepare('SELECT id FROM users WHERE id = ? AND disabled = 0').bind(uid).first();
+    if (!who) fail(404, 'Account non trovato');
+    const day = romeTime(now()).day;
+    const used = (await env.DB.prepare('SELECT n FROM subs_use WHERE user_id = ? AND day = ?').bind(uid, day).first('n')) || 0;
+    if (used >= SUBS_DAY_MAX) fail(429, 'Hai già scaricato ' + SUBS_DAY_MAX + ' sottotitoli oggi da Subdl: prova uno di OpenSubtitles o riprova domani');
+    await env.DB.batch([
+      env.DB.prepare('INSERT INTO subs_use(user_id, day, n) VALUES(?, ?, 1) ON CONFLICT(user_id, day) DO UPDATE SET n = n + 1').bind(uid, day),
+      env.DB.prepare('DELETE FROM subs_use WHERE day < ?').bind(romeTime(now() - 7 * 86400).day)
+    ]);
+    return json({ left: SUBS_DAY_MAX - used - 1 });
   }
 
   // Presenza e indirizzi, ogni pochi minuti. url = indirizzo da fuori casa (vuoto se

@@ -9553,6 +9553,26 @@ def subs_fetch_os(file_id):
     return raw, res.get("remaining")
 
 
+def subs_use_shared():
+    """Con la chiave Subdl comune (50 download al giorno per tutti) il servizio account
+    conta i download di ogni account: al massimo 10 al giorno, poi si usa OpenSubtitles.
+    Con una chiave propria (SUBDL_API_KEY) non si conta niente."""
+    if os.environ.get("SUBDL_API_KEY", "").strip():
+        return
+    cred = server_cred()
+    if not cred:
+        return
+    u = CURRENT.get()
+    uid = cloud_id_of(u["id"]) if u else None
+    try:
+        accounts.call("POST", "/server/subs-use", {"user": uid}, cred["secret"], 8)
+    except accounts.CloudError as ex:
+        if ex.status == 429:
+            raise SubsError(ex.detail)
+    except accounts.CloudOffline:
+        pass                           # servizio non raggiungibile: si scarica lo stesso
+
+
 def subs_fetch_subdl(ref, episode=None):
     """Testo del sottotitolo da Subdl: arriva in uno zip, si prende il .srt giusto."""
     try:
@@ -9635,6 +9655,7 @@ async def subs_online_get(item_id: int, request: Request):
                 episode = get_item(con, item_id)["episode"]
             finally:
                 con.close()
+            subs_use_shared()
             raw = subs_fetch_subdl(ref, episode)
             q = subdl_quota(force=True)
             remaining = q.get("remaining") if q else None

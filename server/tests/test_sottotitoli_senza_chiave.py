@@ -61,6 +61,32 @@ class ChiaviComuni(unittest.TestCase):
         c = app.os_conf()
         self.assertEqual((c["key"], c["user"]), ("OSkey12345", "anna"))
 
+    def test_tetto_al_giorno_con_la_chiave_comune(self):
+        cred = {"sid": "1234abcd", "secret": "s"}
+        chiamate = []
+
+        def servizio(method, path, body, token, timeout=0):
+            chiamate.append((path, body))
+            if len(chiamate) > 1:
+                raise app.accounts.CloudError(429, "Hai già scaricato 10 sottotitoli oggi da Subdl")
+            return {"left": 9}
+        with mock.patch.object(app, "server_cred", return_value=cred), \
+                mock.patch.object(app, "cloud_id_of", return_value=42), \
+                mock.patch.object(app.accounts, "call", servizio):
+            tok = app.CURRENT.set({"id": 1})
+            try:
+                app.subs_use_shared()
+                with self.assertRaises(app.SubsError) as e:
+                    app.subs_use_shared()
+            finally:
+                app.CURRENT.reset(tok)
+        self.assertEqual(chiamate[0], ("/server/subs-use", {"user": 42}))
+        self.assertIn("10 sottotitoli oggi", str(e.exception))
+        # Con una chiave Subdl propria non si conta
+        with mock.patch.dict(os.environ, {"SUBDL_API_KEY": "mia"}), mock.patch.object(app.accounts, "call") as c:
+            app.subs_use_shared()
+            c.assert_not_called()
+
     def test_subdl_cerca_e_scarica_la_puntata_giusta(self):
         app.config["subdl_shared"] = "abcDEF123456"
         risposta = {"status": True, "subtitles": [
