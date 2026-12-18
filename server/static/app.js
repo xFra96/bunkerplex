@@ -4743,8 +4743,8 @@ function castBtn(id) {
 var castState = { sessions: [], timer: 0, dragging: false, had: false, target: null, avail: false, here: null };
 // Ci si collega a mano (Francesco 09/12): la TV scelta vale finche' l'app resta aperta
 // (anche ricaricando la pagina), riaprendola si parte scollegati, anche a TV spenta.
-// Eccezione (Francesco 14/12, come il Chromecast): se una TV della stessa rete sta gia'
-// guardando qualcosa, ci si collega da soli a lei (castAuto) e il telefono fa da telecomando.
+// Se una TV della stessa rete sta gia' guardando qualcosa, una barretta propone di
+// collegarsi a lei con un tocco (castOffer, scelta del 18/12 al posto del collegamento da solo).
 try { localStorage.removeItem('bp_cast_target'); castState.target = JSON.parse(sessionStorage.getItem('bp_cast_target')) || null; } catch (e) { /* niente */ }
 
 // La TV a cui il telefono e' collegato (null: nessuna, i video partono qui). Una TV
@@ -4792,7 +4792,7 @@ function castAvail() {
   var live = [];
   var srv = castPlace() ? api('/cast/available').then(function (r) {
     castState.here = r.here !== false;
-    if (castState.here) live = (r.playing || []).map(function (x) { return { id: x.device, name: x.name, kind: x.kind, item: x.item }; });
+    if (castState.here) live = (r.playing || []).map(function (x) { return { id: x.device, name: x.name, kind: x.kind, item: x.item, title: x.title || '' }; });
     return castState.here ? !!r.any : null;
   }, function (e) {
     return !/404|non trovat/i.test(e.message || '') && castState.avail;   // server vecchio: niente icona
@@ -4808,12 +4808,12 @@ function castAvail() {
         // Solo le TV della stessa rete (il servizio lo capisce dall'indirizzo): una TV
         // dell'account in un'altra casa non si prende da sola
         if (tv.near && tv.source === 'player' && tv.item && (tv.state === 'playing' || tv.state === 'paused') &&
-            !live.some(function (x) { return x.id === 'app-' + tv.id; })) live.push({ id: 'acct:' + tv.id, name: tv.name, kind: 'acct', item: tv.item, tv: tv });
+            !live.some(function (x) { return x.id === 'app-' + tv.id; })) live.push({ id: 'acct:' + tv.id, name: tv.name, kind: 'acct', item: tv.item, title: tv.title || '', tv: tv });
       });
       return any || (r.tvs || []).length > 0;
     }, function () { return any; });
   }).then(function (any) {
-    castAuto(live);
+    castOffer(live);
     if (any === castState.avail && wasServer === castServer()) return;
     castState.avail = any;
     renderCastButton();
@@ -4832,9 +4832,10 @@ function acctNear() {
 }
 
 // Una TV della stessa rete sta gia' guardando qualcosa (avviato dalla TV o da un altro
-// telefono): come col Chromecast ci si collega da soli, l'icona diventa verde e c'e' la
-// barra col telecomando. Non si apre niente a tutto schermo. Chi si e' scollegato da quella
-// visione (castSkip) resta scollegato finche' sulla TV non parte un altro titolo.
+// telefono): in basso compare «<TV> sta trasmettendo <titolo> · Collega». Con un tocco ci
+// si collega (icona verde e barra col telecomando, niente a tutto schermo); con × la si
+// lascia stare. Chi chiude o si scollega da quella visione (castSkip) non la rivede
+// finche' sulla TV non parte un altro titolo.
 function castSkip(k) {
   try {
     if (k === undefined) return sessionStorage.getItem('bp_cast_skip') || '';
@@ -4842,17 +4843,39 @@ function castSkip(k) {
   } catch (e) { /* niente */ }
   return '';
 }
-function castAuto(live) {
-  if (castState.target || !auth || !auth.user || !canCast() || location.hash.indexOf('#/play/') === 0) return;
+var castNear = null;                 // la visione proposta nella barretta
+function castOffer(live) {
   var skip = castSkip();
-  var d = (live || []).filter(function (x) { return skip !== x.id + '|' + x.item; })[0];
-  if (!d) return;
-  if (d.kind === 'acct' ? !castAcct() : !castServer()) return;
+  var d = castState.target || !auth || !auth.user || !canCast() || location.hash.indexOf('#/play/') === 0 ? null
+    : (live || []).filter(function (x) { return skip !== x.id + '|' + x.item && (x.kind === 'acct' ? castAcct() : castServer()); })[0] || null;
+  castNear = d;
+  var bar = document.getElementById('castnear');
+  if (!d) { if (bar) bar.hidden = true; return; }
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.id = 'castnear';
+    bar.className = 'castnear';
+    bar.setAttribute('role', 'status');
+    document.body.appendChild(bar);
+    bar.addEventListener('click', function (e) {
+      var b = e.target.closest('button');
+      if (!b || !castNear) return;
+      if (b.getAttribute('data-near') === 'go') castJoin(castNear);
+      else castSkip(castNear.id + '|' + castNear.item);
+      bar.hidden = true;
+    });
+  }
+  bar.innerHTML = '<span class="cicon">' + IC.cast + '</span><span class="ntxt"><b>' + esc(d.name) + '</b> sta trasmettendo' +
+    (d.title ? ' <i>' + esc(d.title) + '</i>' : '') + '</span>' +
+    '<button class="btn primary f" data-near="go" data-key="near-go">Collega</button>' +
+    '<button class="nx f" data-near="no" data-key="near-no" aria-label="Non ora">×</button>';
+  bar.hidden = false;
+}
+function castJoin(d) {
   setCastTarget(d, true);
   if (d.kind === 'acct') {
     castState.sessions = [acctSession(d.tv)];
     castState.had = true;
-    toast('Collegato a ' + d.name + (castState.sessions[0].title ? ': ' + castState.sessions[0].title : ''));
     renderCastBar();
     castPoll();
     return;
@@ -4863,11 +4886,10 @@ function castAuto(live) {
     if (r.session) {
       castState.sessions = [r.session];
       castState.had = true;
-      toast('Collegato a ' + d.name + ': ' + r.session.title);
     }
     renderCastBar();
     castPoll();
-  }, function () { setCastTarget(null); });
+  }, function () { setCastTarget(null); toast('La TV non risponde'); });
 }
 
 function castMenu() {
@@ -4888,7 +4910,7 @@ function castMenu() {
 }
 
 // Si scollega solo il telefono: la TV continua a guardare, e non ci si ricollega da soli
-// a quella visione (castAuto) finche' non parte un altro titolo
+// a quella visione (castOffer) finche' non parte un altro titolo
 function castLeave() {
   var s = castSession();
   var name = castState.target ? castState.target.name : 'la TV';

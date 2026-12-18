@@ -713,6 +713,17 @@ html.tv .player .phint { display: inline; }
 
 #toast { position: fixed; left: 50%; bottom: 2.5rem; transform: translate(-50%, 2rem); z-index: 60; max-width: 90vw; padding: .8rem 1.4rem; border-radius: var(--r); background: var(--ink); color: var(--bg); font-weight: 700; opacity: 0; transition: opacity .16s, transform .16s; pointer-events: none; }
 #toast.show { opacity: 1; transform: translate(-50%, 0); }
+/* Una TV della stessa rete sta trasmettendo: «Collega» con un tocco (castOffer) */
+.castnear { position: fixed; left: 50%; bottom: 1.2rem; transform: translateX(-50%); z-index: 55; display: flex; align-items: center; gap: .7rem;
+  max-width: min(36rem, 94vw); padding: .55rem .6rem .55rem 1rem; border-radius: var(--r); background: var(--surface); box-shadow: 0 .6rem 2rem #0008; }
+.castnear[hidden] { display: none; }
+.castnear .cicon { display: flex; color: var(--accent, #3ddc84); }
+.castnear .cicon svg { width: 1.4rem; height: 1.4rem; }
+.castnear .ntxt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.castnear .ntxt i { font-style: normal; color: var(--ink2, inherit); }
+.castnear .btn { flex: none; }
+.castnear .nx { flex: none; width: 2.2rem; height: 2.2rem; border: 0; border-radius: 50%; background: transparent; color: inherit; font-size: 1.4rem; cursor: pointer; }
+body.casting .castnear { display: none; }
 
 /* ---------- Apertura ----------
    Circa 1,4 s piu' l'uscita: alone verde, il marchio entra con un rimbalzo e il
