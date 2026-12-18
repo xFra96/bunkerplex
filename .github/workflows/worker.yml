@@ -27,6 +27,17 @@ jobs:
           node-version: "22"
       - name: Prove del servizio
         run: node --test cloud/test_worker.mjs
+      # Lo schema del database com'e' adesso (solo lettura): serve a tenere allineate
+      # le migrazioni in cloud/ con il database vero
+      - name: Schema attuale del database
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        working-directory: cloud
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then exit 0; fi
+          npx --yes wrangler@4 d1 execute bunkerplex --remote --json \
+            --command "SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY tbl_name, type DESC, name" > schema-attuale.json || true
+          node -e 'const r=JSON.parse(require("fs").readFileSync("schema-attuale.json","utf8"));for(const x of r[0].results)console.log(x.sql+";")' || cat schema-attuale.json
       - name: Pubblica
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
