@@ -133,6 +133,9 @@ class PlayerActivity : AppCompatActivity() {
     private var origMode = false
     private var origOff = false
     private var origFor = -1
+    // Qualita' scelta a mano per questa visione: "" automatica, "orig" originale, "720" 720p
+    private var qPick = ""
+    private var qPickFor = -1
     private var origStalls = mutableListOf<Long>()
     private var esubsFor = -1
     private var settledAt = 0L         // ultimo avvio o salto: le attese subito dopo sono normali
@@ -1110,6 +1113,8 @@ class PlayerActivity : AppCompatActivity() {
         // Online, con l'elenco a piu' qualita' disponibile: si usa quello (vedi abrMode)
         val wantAbr = d.optBoolean("abr_on") && d.optString("abr").isNotEmpty() && !abrOff
         val id = d.optInt("id")
+        if (qPickFor != id) { qPickFor = id; qPick = "" }
+        if (qPick == "orig") { origFor = id; origMode = wantAbr && !useTranscode }
         if (wantAbr && !useTranscode && origFor != id) {
             origFor = id
             origMode = false
@@ -1197,6 +1202,10 @@ class PlayerActivity : AppCompatActivity() {
 
         val item = MediaItem.Builder().setUri(uri).setSubtitleConfigurations(subs)
             .apply { if (useAbr) setMimeType(MimeTypes.APPLICATION_M3U8) }.build()
+        // 720p scelto a mano: l'elenco a piu' qualita' non sale oltre
+        p.trackSelectionParameters = p.trackSelectionParameters.buildUpon().apply {
+            if (qPick == "720") setMaxVideoSize(1280, 720) else clearVideoSizeConstraints()
+        }.build()
         p.setMediaItem(item, if (transcoding) 0L else start)
         p.prepare()
         p.playWhenReady = true
@@ -1267,6 +1276,7 @@ class PlayerActivity : AppCompatActivity() {
                 origStalls.add(now)
                 if (origStalls.size >= 2) {
                     origStalls.clear()
+                    if (qPick == "orig") { qPick = ""; showOsd("L'originale si ferma troppo: torno alla qualità automatica", 4000) }
                     origOff = true
                     origMode = false
                     open(data, realPosition(), false)
@@ -2523,6 +2533,26 @@ class PlayerActivity : AppCompatActivity() {
         items.add("Velocità:  " + speedLabel(speed) to {
             pick("Velocità", speeds.map { speedLabel(it) }, speeds.indexOf(speed)) { i -> player?.setPlaybackSpeed(speeds[i]) }
         })
+
+        // Qualita': sempre automatica; fuori casa si puo' forzare per questa visione
+        val online = data.optBoolean("abr_on") && data.optString("abr").isNotEmpty() && data.optString("friend").isBlank()
+        if (online) {
+            val canOrig = data.optBoolean("orig_ok") && data.optInt("kbps") > 0 && serverAudio == 0
+            val picks = mutableListOf("" to "Automatica")
+            if (canOrig) picks.add("orig" to "Originale (serve una linea veloce)")
+            picks.add("720" to "720p (linea lenta)")
+            val label = when (qPick) { "orig" -> "Originale"; "720" -> "720p"; else -> "Automatica" }
+            items.add("Qualità:  $label" to {
+                pick("Qualità di questa visione", picks.map { it.second }, picks.indexOfFirst { it.first == qPick }.coerceAtLeast(0)) { i ->
+                    qPick = picks[i].first
+                    abrOff = false
+                    origOff = false
+                    origStalls.clear()
+                    if (qPick == "") origFor = -1
+                    open(data, realPosition(), false)
+                }
+            })
+        }
 
         val modeAt = resizeModes.indexOfFirst { it.first == playerView.resizeMode }.coerceAtLeast(0)
         items.add("Formato immagine:  " + resizeModes[modeAt].second.substringBefore(" (") to {

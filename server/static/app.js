@@ -9556,6 +9556,36 @@ function startPlayer(p) {
   function origOk() {
     return !!p.orig_ok && !!p.browser_direct && p.kbps > 0 && !p.friend && !st.origOff && !v.isAvplay;
   }
+  // L'originale si puo' scegliere a mano anche se la misura della linea non lo consiglia
+  function canOrig() {
+    return !!p.orig_ok && !!p.browser_direct && p.kbps > 0 && !p.friend && !v.isAvplay;
+  }
+  // Qualita' scelta a mano per questa visione: '' automatica, 'orig' originale, '720' 720p fisso
+  function setPick(k) {
+    var at = pos();
+    st.pick = k;
+    dropHls();
+    st.orig = false;
+    st.abr = false;
+    st.stalls = [];
+    st.ostalls = [];
+    if (k === 'orig') {
+      st.origOff = false;
+      st.height = 0;
+      st.orig = true;
+      st.transcoding = st.audio > 0;
+    } else if (k === '720') {
+      setHeight(720);
+    } else {
+      st.abrOff = false;
+      st.origOff = false;
+      if (abrOk()) st.abr = true;
+      else setHeight(pickRung(st.bw));
+    }
+    st.loaded = false;
+    showQuality();
+    load(at);
+  }
   // Se la qualita' adattiva non va: il percorso di sempre
   function abrFallback() {
     dropHls();
@@ -10126,6 +10156,7 @@ function startPlayer(p) {
       var t = Date.now();
       st.ostalls = (st.ostalls || []).filter(function (x) { return t - x < 60000; }).concat([t]);
       if (st.ostalls.length >= 2) {
+        if (st.pick === 'orig') { st.pick = ''; toast('L\'originale si ferma troppo: torno alla qualità automatica'); }
         st.orig = false;
         st.origOff = true;
         if (abrOk()) { st.abr = true; st.loaded = false; showQuality(); load(pos()); }
@@ -10133,7 +10164,7 @@ function startPlayer(p) {
       }
       return;
     }
-    if (st.abr || p.friend || v.paused || v.seeking || st.pending !== null) return;
+    if (st.abr || st.pick || p.friend || v.paused || v.seeking || st.pending !== null) return;
     var now = Date.now();
     if (now - st.lastLoad < 10000) return;                  // appena (ri)aperto: normale che aspetti
     st.stalls = st.stalls.filter(function (t) { return now - t < 40000; });
@@ -10287,6 +10318,16 @@ function startPlayer(p) {
       });
     }
     if (p.subs_online && !p.friend) add('Cerca sottotitoli su internet', undefined, findSubs);
+    // Qualita': sempre automatica; fuori casa si puo' forzare per questa visione (se la
+    // scelta automatica sbaglia). Non si ricorda: il video dopo riparte in automatico.
+    if (!p.friend && !hereLocal(p) && (abrOk() || canOrig() || st.abr || st.orig)) {
+      var picks = [{ value: '', label: 'Automatica' }];
+      if (canOrig() && !(st.audio > 0)) picks.push({ value: 'orig', label: 'Originale (serve una linea veloce)' });
+      picks.push({ value: '720', label: '720p (linea lenta)' });
+      add('Qualità', st.pick === 'orig' ? 'Originale' : st.pick === '720' ? '720p' : 'Automatica', function () {
+        choose('Qualità di questa visione', picks, st.pick || '', setPick);
+      });
+    }
     add('Formato immagine', named(FITS, prefs.fit || 'contain').split(' (')[0], function () {
       choose('Formato immagine', FITS.map(function (f) { return { value: f[0], label: f[1] }; }),
         prefs.fit || 'contain', function (f) { prefs.fit = f; savePlayerPrefs(prefs); applyLook(); });
