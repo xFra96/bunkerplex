@@ -13319,12 +13319,12 @@ def presence_url():
 
 
 def lan_url():
-    """L'indirizzo della porta 32501 nella rete di casa: gli altri tuoi PC lo provano
-    per primo (piu' veloce, e funziona anche senza Internet)."""
+    """L'indirizzo di questo server nella rete di casa (http://IP:32500): la PWA e le
+    app lo provano per primo (piu' veloce, e funziona anche senza Internet)."""
     ip = os.environ.get("BUNKERPLEX_LAN_IP", "").strip() or lan["ip"]
-    if not ip or not SHARE_PORT or not share_tls["on"] or not re.fullmatch(r"[\d.]{7,15}", ip):
+    if not ip or not re.fullmatch(r"[\d.]{7,15}", ip):
         return ""
-    return f"https://{ip}:{SHARE_PORT}"
+    return f"http://{ip}:32500"
 
 
 # ---- Credenziale del server e presenza -------------------------------------------
@@ -13441,7 +13441,7 @@ def heartbeat_body(uid):
     friends = bool(friends_shared(uid) and share_on())
     pin = share_tls["pin"] if share_tls["on"] else ""
     return {"name": pc_name(), "machine": machine_id(), "url": presence_url() if (friends or self_reach(uid)) else "",
-            "lan": lan_url() if pin else "", "pin": pin, "friends": friends, "version": VERSION,
+            "lan": lan_url(), "pin": pin, "friends": friends, "version": VERSION,
             # Il programma installato: cosi' dall'account si vede quando si e' aggiornato
             "release": updater.release(), "commit": updater.current_commit()[:12],
             "secure_port": SECURE_PORT if secure["on"] else 0,

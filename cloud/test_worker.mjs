@@ -91,7 +91,7 @@ test('un server prende la credenziale, manda la presenza e compare in GET /serve
   const cred = claim.body.credential;
 
   const hb = await t.call('POST', '/server/heartbeat',
-    { name: 'PC Anna', url: 'https://1.2.3.4:32501', lan: 'https://192.168.1.5:32501', pin: PIN, friends: true,
+    { name: 'PC Anna', url: 'https://1.2.3.4:32501', lan: 'http://192.168.1.5:32500', pin: PIN, friends: true,
       release: '3.42.1', commit: '50346bb53e58' }, cred);
   assert.equal(hb.status, 200);
   assert.equal(hb.body.owner.username, 'anna');
@@ -100,7 +100,7 @@ test('un server prende la credenziale, manda la presenza e compare in GET /serve
   assert.equal(mine.status, 200);
   assert.equal(mine.body.servers.length, 1);
   const s = mine.body.servers[0];
-  assert.deepEqual([s.sid, s.role, s.online, s.addresses.lan], [SID, 'owner', true, 'https://192.168.1.5:32501']);
+  assert.deepEqual([s.sid, s.role, s.online, s.addresses.lan], [SID, 'owner', true, 'http://192.168.1.5:32500']);
   assert.equal(s.build, '3.42.1 50346bb53e58');
   // Valori strani non passano
   await t.call('POST', '/server/heartbeat', { name: 'PC Anna', url: 'https://1.2.3.4:32501', lan: 'https://192.168.1.5:32501', pin: PIN, friends: true, release: '<x>', commit: 'zz' }, cred);
@@ -348,8 +348,10 @@ test('nome DNS del server nella rete di casa e indirizzo https in GET /servers',
     // Indirizzo di casa cambiato: nome nuovo, il vecchio sparisce
     await t.call('POST', '/server/heartbeat', { name: 'PC', lan: 'https://10.0.0.7:32501', pin: PIN, secure_port: 32443 }, cred);
     assert.deepEqual([...net.dns.values()].map((r) => r.name), ['10-0-0-7.1234abcd.bpx.test']);
-    // Un indirizzo pubblico al posto di quello di casa: nessun nome
-    await t.call('POST', '/server/heartbeat', { name: 'PC', lan: 'https://8.8.8.8:32501', pin: PIN }, cred);
+    // Un indirizzo pubblico al posto di quello di casa: rifiutato
+    assert.equal((await t.call('POST', '/server/heartbeat', { name: 'PC', lan: 'http://8.8.8.8:32500' }, cred)).status, 400);
+    // Senza indirizzo di casa: nessun nome
+    await t.call('POST', '/server/heartbeat', { name: 'PC', lan: '' }, cred);
     assert.equal(net.dns.size, 0);
     // Il server se ne va: via anche i nomi
     await t.call('POST', '/server/heartbeat', { name: 'PC', lan: 'https://192.168.1.5:32501', pin: PIN }, cred);

@@ -172,6 +172,16 @@ function cleanUrl(raw) {
   return u;
 }
 
+// L'indirizzo di casa di un server: http://IP:32500 (o https://IP:32501 dai server di prima),
+// solo con un IP della rete di casa
+function cleanLan(raw) {
+  const u = String(raw || '');
+  if (!u) return '';
+  const m = /^https?:\/\/([\d.]{7,15}):\d{2,5}$/.exec(u);
+  if (!m || !privateIPv4(m[1])) fail(400, 'Indirizzo di casa non valido');
+  return u;
+}
+
 // Chiave ES256 per firmare i gettoni d'accesso: creata la prima volta, poi sempre la stessa
 async function accessKeys(env) {
   let saved = await env.DB.prepare("SELECT v FROM kv WHERE k = 'access'").first('v');
@@ -1453,7 +1463,7 @@ async function serverRoutes(request, env, path, method) {
   if (path === '/server/heartbeat' && method === 'POST') {
     const b = await body(request);
     const url = cleanUrl(b.url);
-    const lan = cleanUrl(b.lan);
+    const lan = cleanLan(b.lan);
     const pub = cleanUrl(b.public);
     const pin = String(b.pin || '');
     if (pin && !/^[0-9a-f]{64}$/.test(pin)) fail(400, 'Impronta non valida');
