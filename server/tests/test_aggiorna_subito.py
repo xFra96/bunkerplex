@@ -1,5 +1,5 @@
-"""Aggiornamenti appena esce una release: avviso dal servizio account (updater.notify)
-invece del controllo a intervalli."""
+"""Aggiornamenti appena esce una release: il server chiede l'ultima release al servizio
+account (updater.poll_release -> notify) invece del controllo su GitHub a intervalli."""
 import threading
 import time
 import unittest
@@ -13,7 +13,7 @@ B = "b" * 40
 
 class AvvisoRelease(unittest.TestCase):
     def setUp(self):
-        updater._push.update(at=0.0, commit="", version="")
+        updater._push.update(at=0.0, commit="", version="", polled=time.time())
         updater._wake.clear()
         self.cur = mock.patch.object(updater, "current_commit", return_value=A)
         self.cur.start()
@@ -66,6 +66,18 @@ class AvvisoRelease(unittest.TestCase):
         t = time.time()
         updater._sleep(0.3, always=True)
         self.assertLess(time.time() - t, 3)
+
+    def test_chiede_da_solo_la_release_al_servizio(self):
+        # Indipendente dalla presenza: basta il servizio account raggiungibile
+        body = b'{"release": {"commit": "' + B.encode() + b'", "version": "3.43"}}'
+        with mock.patch.object(updater, "_cloud", return_value="https://servizio.test"), \
+                mock.patch.object(updater, "_fetch", return_value=body) as f:
+            updater.poll_release()
+        f.assert_called_once()
+        self.assertEqual(f.call_args[0][0], "https://servizio.test/release")
+        self.assertEqual(updater._push["commit"], B)
+        self.assertTrue(updater._wake.is_set())
+        self.assertTrue(updater.pushed())
 
 
 if __name__ == "__main__":

@@ -11677,9 +11677,6 @@ def heartbeat(body, cred):
         domain = ""
     new = domain != secure["domain"]
     secure.update(domain=domain, names=res.get("names") if isinstance(res.get("names"), dict) else {})
-    rel = res.get("release")
-    if isinstance(rel, dict):
-        updater.notify(str(rel.get("commit") or ""), str(rel.get("version") or ""))
     if new and domain:
         secure_wake.set()           # dominio nuovo: si chiede il certificato
 
