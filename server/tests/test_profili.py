@@ -94,7 +94,7 @@ class Profili(unittest.TestCase):
         con.execute("INSERT INTO user_items(user_id, item_id, watched, t, dirty) VALUES(?, 9001, 1, 5, 0)", (-lid,))
         con.commit()
         con.close()
-        with mock.patch.object(app, "sync_friends"), mock.patch.object(app, "sync_notices"):
+        with mock.patch.object(app, "sync_notices"):
             app.sync_user(self.uid, "t" * 64)
         leo = next(p for p in self.cloud.profiles if p["name"] == "Leo")
         self.assertEqual(self.cloud.state[str(leo["id"])][0]["k"], "m555")
@@ -172,11 +172,9 @@ class Profili(unittest.TestCase):
 
     def test_avvisi_anche_col_codice_e_dopo_un_aggiornamento(self):
         # Server collegato con il codice (proprietario senza password sul PC): gli avvisi partono lo stesso
-        with mock.patch.object(app, "sync_notices") as sn, mock.patch.object(app, "publish_presence"), \
-                mock.patch.object(app, "sync_friends") as sf:
+        with mock.patch.object(app, "sync_notices") as sn, mock.patch.object(app, "publish_presence"):
             app.sync_user(self.uid, "t" * 64, via_cred=True)
         sn.assert_called_once_with(self.uid, "t" * 64)
-        sf.assert_not_called()
         # Aggiornamento fatto (anche da solo): notifica al proprietario con la versione
         with mock.patch.object(app.updater, "release", return_value="3.42.4"), \
                 mock.patch.object(app, "server_owner", return_value=self.uid), \
@@ -234,7 +232,7 @@ class Collegamento(unittest.TestCase):
         con.commit()
         con.close()
         with mock.patch.object(app.accounts, "call", side_effect=cloud):
-            self.assertTrue(app.presence_v2(uid, "t" * 64))
+            self.assertTrue(app.publish_presence(uid, "t" * 64))
         self.assertTrue(app.claim_info()["need"])
 
     def test_impronta_della_macchina(self):

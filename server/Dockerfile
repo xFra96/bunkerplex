@@ -21,7 +21,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
 
 ENV DATA_DIR=/data HOST_ROOT=/host PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
-EXPOSE 32500 32501
+EXPOSE 32500
 # Il server parte dai file della cartella di BunkerPlex (montata in /programma):
 # cosi' un aggiornamento scaricato da GitHub vale al riavvio, senza ricostruire
 # l'immagine. Se il disco non e' collegato o quei file sono rovinati, parte la

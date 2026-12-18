@@ -48,7 +48,7 @@ class NonVisto(unittest.TestCase):
         self.p.stop()
 
     def home_ids(self):
-        h = app.home("here")
+        h = app.home()
         return [x["id"] for x in h["continue"]], [x["id"] for x in h["nextup"]]
 
     def test_film_esce_da_continua(self):
@@ -91,14 +91,6 @@ class NonVisto(unittest.TestCase):
                 self.assertNotIn(20, self.home_ids()[0])
         finally:
             app.CURRENT.reset(tok)
-
-    def test_titolo_di_un_amico(self):
-        app.friend_put_state(3, 55, None, 600, False, time.time())
-        app.friend_put_state(3, 55, None, 0, False, 0, forget=True)
-        con = app.db(raw=True)
-        r = con.execute("SELECT position, watched, last_played FROM friend_state WHERE friend=3 AND item=55").fetchone()
-        con.close()
-        self.assertEqual((r["position"], r["watched"], r["last_played"]), (0, 0, 0))
 
 
 if __name__ == "__main__":

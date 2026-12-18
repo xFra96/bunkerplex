@@ -116,23 +116,6 @@ function netKey(request) {
   return parts.length >= 4 && !ip.includes('::') ? parts.slice(0, 4).join(':') + '::/64' : ip;
 }
 
-// Le colonne aggiunte dopo alla tabella dei server (lan, friends): si aggiungono
-// da sole alla prima chiamata, cosi' il database non va ritoccato a mano.
-
-// Indirizzo e impronta di un server li scrive solo la sessione del PC che l'ha
-// registrato: un altro dispositivo dell'account (un telefono, un gettone rubato)
-// non puo' dirottare gli amici verso un indirizzo falso. Passa anche una sessione
-// nuova dello stesso PC (stesso nome di dispositivo, dopo un nuovo accesso) o quando
-// la sessione di prima non c'e' piu' (password cambiata, uscita).
-// Provvisorio: poi il server avra' una credenziale sua.
-async function serverWriter(env, user, sid) {
-  const cur = await env.DB.prepare('SELECT s.token_hash, ss.device FROM servers s ' +
-    'LEFT JOIN sessions ss ON ss.token_hash = s.token_hash WHERE s.user_id = ? AND s.sid = ?').bind(user.id, sid).first();
-  if (cur && cur.token_hash && cur.token_hash !== user.token_hash && cur.device != null && cur.device !== user.s_device) {
-    fail(403, 'Questo server lo aggiorna solo il PC su cui gira');
-  }
-}
-
 // ---- Server come risorsa: credenziale propria, presenza, gettoni d'accesso
 //
 // Ogni server BunkerPlex ha una credenziale sua (server_creds), legata al suo id
@@ -1457,16 +1440,12 @@ async function serverRoutes(request, env, path, method) {
     return json({ left: SUBS_DAY_MAX - used - 1 });
   }
 
-  // Presenza e indirizzi, ogni pochi minuti. url = indirizzo da fuori casa (vuoto se
-  // non c'e' o se il server non si fa raggiungere), lan = nella rete di casa,
-  // friends = lo vedono anche gli amici.
+  // Presenza e indirizzi, ogni pochi minuti. lan = nella rete di casa, public =
+  // indirizzo da fuori (Funnel), friends = lo vedono anche gli amici.
   if (path === '/server/heartbeat' && method === 'POST') {
     const b = await body(request);
-    const url = cleanUrl(b.url);
     const lan = cleanLan(b.lan);
     const pub = cleanUrl(b.public);
-    const pin = String(b.pin || '');
-    if (pin && !/^[0-9a-f]{64}$/.test(pin)) fail(400, 'Impronta non valida');
     const name = String(b.name || '').slice(0, 40);
     const securePort = Number.isInteger(b.secure_port) && b.secure_port > 0 && b.secure_port < 65536 ? b.secure_port : 0;
     const t = now();
@@ -1474,10 +1453,10 @@ async function serverRoutes(request, env, path, method) {
       env.DB.prepare('UPDATE server_creds SET last_seen = ?, name = ?, version = ?, secure_port = ?, machine = COALESCE(?, machine), ' +
         'build = ? WHERE sid = ?')
         .bind(t, name, String(b.version || '').slice(0, 40), securePort, cleanMachine(b.machine) || null, cleanBuild(b), srv.sid),
-      env.DB.prepare('INSERT INTO servers(user_id, sid, name, url, lan, public, friends, pin, t, ip, token_hash) VALUES(?,?,?,?,?,?,?,?,?,?,NULL) ' +
-        'ON CONFLICT(user_id, sid) DO UPDATE SET name = excluded.name, url = excluded.url, lan = excluded.lan, ' +
-        'public = excluded.public, friends = excluded.friends, pin = excluded.pin, t = excluded.t, ip = excluded.ip, token_hash = NULL')
-        .bind(srv.owner_id, srv.sid, name, url, lan, pub, b.friends === true ? 1 : 0, pin, t, netKey(request))
+      env.DB.prepare("INSERT INTO servers(user_id, sid, name, url, lan, public, friends, pin, t, ip, token_hash) VALUES(?,?,?,'',?,?,?,'',?,?,NULL) " +
+        "ON CONFLICT(user_id, sid) DO UPDATE SET name = excluded.name, url = '', lan = excluded.lan, " +
+        "public = excluded.public, friends = excluded.friends, pin = '', t = excluded.t, ip = excluded.ip, token_hash = NULL")
+        .bind(srv.owner_id, srv.sid, name, lan, pub, b.friends === true ? 1 : 0, t, netKey(request))
     ]);
     // Il nome nella rete di casa (per il certificato valido): dall'indirizzo lan
     // Salute: tornato acceso dopo un avviso, dischi quasi pieni (vedi checkServers)
@@ -2274,11 +2253,11 @@ async function userServerRoutes(request, env, path, method, user) {
     const here = netKey(request);
     const online = (seen) => (seen ? t - seen < ONLINE_SECONDS : null);   // null = non si sa (server di prima)
     const local = (s) => !!here && s.ip === here && online(s.last_seen) !== false;
-    const own = await env.DB.prepare('SELECT s.sid, s.name, s.url, s.lan, s.public, s.pin, s.friends, s.t, s.ip, c.last_seen, c.secure_port, c.machine, c.version, c.build, ' +
+    const own = await env.DB.prepare('SELECT s.sid, s.name, s.lan, s.public, s.friends, s.t, s.ip, c.last_seen, c.secure_port, c.machine, c.version, c.build, ' +
       '(SELECT d.name FROM server_dns d WHERE d.sid = s.sid LIMIT 1) AS dns FROM servers s ' +
       'LEFT JOIN server_creds c ON c.sid = s.sid AND c.owner_id = s.user_id WHERE s.user_id = ?').bind(user.id).all();
     const shared = await env.DB.prepare(
-      'SELECT s.user_id, u.username, s.sid, s.name, s.url, s.lan, s.public, s.pin, s.t, s.ip, c.last_seen, c.secure_port, ' +
+      'SELECT s.user_id, u.username, s.sid, s.name, s.lan, s.public, s.t, s.ip, c.last_seen, c.secure_port, ' +
       '(SELECT d.name FROM server_dns d WHERE d.sid = s.sid LIMIT 1) AS dns FROM servers s ' +
       'JOIN users u ON u.id = s.user_id LEFT JOIN server_creds c ON c.sid = s.sid AND c.owner_id = s.user_id ' +
       'WHERE s.friends = 1 AND u.disabled = 0 AND s.user_id <> ?').bind(user.id).all();
@@ -2287,8 +2266,8 @@ async function userServerRoutes(request, env, path, method, user) {
         sid: s.sid, name: s.name || 'PC', role: 'owner', owner: { id: user.id, username: user.username },
         online: online(s.last_seen), seen: s.last_seen || s.t, shared: !!s.friends, local: local(s),
         machine: s.machine || '', version: s.version || '', build: s.build || '',
-        addresses: { lan: s.lan || '', remote: s.url || '', public: s.public || '',
-          secure_lan: s.dns && s.secure_port ? 'https://' + s.dns + ':' + s.secure_port : '' }, pin: s.pin
+        addresses: { lan: s.lan || '', public: s.public || '',
+          secure_lan: s.dns && s.secure_port ? 'https://' + s.dns + ':' + s.secure_port : '' }
       })),
       ...shared.results.map((s) => ({
         sid: s.sid, name: s.name || 'PC', role: 'friend', owner: { id: s.user_id, username: s.username },
@@ -2296,8 +2275,8 @@ async function userServerRoutes(request, env, path, method, user) {
         // Gli amici si collegano direttamente: nome di casa con certificato (se sono li')
         // e indirizzo pubblico (Funnel) da fuori
         // L'indirizzo di casa solo a chi e' nella stessa rete (a casa dell'amico)
-        addresses: { lan: local(s) ? s.lan || '' : '', remote: s.url || '', public: s.public || '',
-          secure_lan: s.dns && s.secure_port ? 'https://' + s.dns + ':' + s.secure_port : '' }, pin: s.pin
+        addresses: { lan: local(s) ? s.lan || '' : '', public: s.public || '',
+          secure_lan: s.dns && s.secure_port ? 'https://' + s.dns + ':' + s.secure_port : '' }
       }))
     ];
     // Tutti gli altri account (amici di tutti): status sempre 'ok', per le app di prima
@@ -4587,11 +4566,6 @@ async function route(request, env) {
     return json({ release: await latestRelease(env) });
   }
 
-  // L'indirizzo pubblico di chi chiama (lo mostra BunkerPlex in Impostazioni)
-  if (path === '/ip' && method === 'GET') {
-    return json({ ip: request.headers.get('CF-Connecting-IP') || '' });
-  }
-
   if (path.startsWith('/aggiornamenti/') && method === 'GET') {
     return updates(request, env, url);
   }
@@ -4863,16 +4837,14 @@ async function route(request, env) {
 
   // ---- Amici: dal 15/12/2026 tutti gli account sono amici di tutti (li crea solo
   // l'amministratore). Qui la rubrica: ogni account con i server che condivide e cosa
-  // sta guardando (se lo mostra). Ogni server che condivide pubblica qui il suo
-  // indirizzo e l'impronta del suo certificato: gli altri li leggono da qui. Per entrare
-  // dal server di un altro si chiede qui un biglietto: vale 5 minuti e una volta sola.
+  // sta guardando (se lo mostra).
   if (path === '/friends' && method === 'GET') {
     const rows = await env.DB.prepare('SELECT id, username, created FROM users WHERE id <> ? AND disabled = 0 ' +
       'ORDER BY username COLLATE NOCASE LIMIT 500').bind(user.id).all();
     // I server condivisi da tutti in una query sola (una per account superava il
     // limite di query per richiesta di D1)
     const shared = await env.DB.prepare(
-      "SELECT s.user_id, s.sid, s.name, s.url, s.pin, s.t FROM servers s WHERE s.friends = 1 AND s.url <> '' AND s.user_id <> ?"
+      "SELECT s.user_id, s.sid, s.name, s.t FROM servers s WHERE s.friends = 1 AND s.user_id <> ?"
     ).bind(user.id).all();
     const byUser = new Map();
     for (const s of shared.results) {
@@ -4884,9 +4856,6 @@ async function route(request, env) {
     const watching = await watchingNow(env, user.id);
     const prof = await publicProfiles(env, new URL(request.url).origin, null);
     for (const f of out) { f.now = watching.get(f.id) || []; f.avatar = (prof.get(f.id) || {}).avatar || ''; }
-    // I propri server accesi: da ogni PC dell'account si arriva agli altri (anche
-    // quelli che non condividono). lan = indirizzo nella rete di casa.
-    const mine = await env.DB.prepare("SELECT sid, name, url, lan, pin, t FROM servers WHERE user_id = ? AND url <> ''").bind(user.id).all();
     // L'aspetto dei server (anche di quelli spenti o di questo PC: lo chiede il server di casa)
     const own = await env.DB.prepare('SELECT sid FROM servers WHERE user_id = ? UNION SELECT sid FROM server_creds WHERE owner_id = ?')
       .bind(user.id, user.id).all();
@@ -4894,10 +4863,9 @@ async function route(request, env) {
       [...shared.results.map((s) => s.sid), ...own.results.map((s) => s.sid)]);
     const empty = { icon: '', image: '' };
     for (const f of out) for (const s of f.servers) s.look = looks.get(s.sid) || empty;
-    for (const s of mine.results) s.look = looks.get(s.sid) || empty;
     const ownLooks = {};
     for (const r of own.results) if (looks.has(r.sid)) ownLooks[r.sid] = looks.get(r.sid);
-    return json({ friends: out, me: user.id, mine: mine.results, looks: ownLooks });
+    return json({ friends: out, me: user.id, looks: ownLooks });
   }
   // Le richieste d'amicizia non esistono più: le app di prima ricevono un messaggio chiaro
   if ((path === '/friends' && method === 'POST') || /^\/friends\/\d+(\/accept)?$/.test(path)) {
@@ -4981,63 +4949,6 @@ async function route(request, env) {
     await tsDeleteDevice(ts, d);
     await env.DB.prepare('DELETE FROM ts_devices WHERE host = ?').bind(d.host).run();
     return json({ ok: true });
-  }
-  if (path === '/servers' && method === 'PUT') {
-    const b = await body(request);
-    const sid = String(b.sid || '');
-    const url = String(b.url || '');
-    const lan = String(b.lan || '');
-    if (!/^[0-9a-f]{8}$/.test(sid) || !/^https:\/\/[^\s/]{3,200}$/.test(url) || !/^[0-9a-f]{64}$/.test(String(b.pin || '')) ||
-        (lan && !/^https:\/\/[^\s/]{3,200}$/.test(lan))) {
-      fail(400, 'Richiesta non valida');
-    }
-    if (await hasCredential(env, user.id, sid)) fail(409, 'Questo server si aggiorna da solo con la sua credenziale');
-    // Presenza dei server di prima (senza credenziale): solo per un server che l'account ha
-    // gia'. Un server nuovo entra nell'account solo quando lo si collega entrando su di lui
-    // con l'account (codice di collegamento): niente server aggiunti a mano da un client.
-    if (!await env.DB.prepare('SELECT 1 FROM servers WHERE user_id = ? AND sid = ?').bind(user.id, sid).first()) {
-      fail(428, 'Per aggiungere un server al tuo account entra su di lui con il tuo account e collegalo');
-    }
-    await serverWriter(env, user, sid);
-    await env.DB.prepare('INSERT INTO servers(user_id, sid, name, url, lan, friends, pin, t, token_hash) VALUES(?,?,?,?,?,?,?,?,?) ' +
-      'ON CONFLICT(user_id, sid) DO UPDATE SET name = excluded.name, url = excluded.url, lan = excluded.lan, ' +
-      'friends = excluded.friends, pin = excluded.pin, t = excluded.t, token_hash = excluded.token_hash')
-      .bind(user.id, sid, String(b.name || '').slice(0, 40), url, lan, b.friends === false ? 0 : 1, b.pin, now(), user.token_hash).run();
-    return json({ ok: true });
-  }
-  const sm = /^\/servers\/([0-9a-f]{8})$/.exec(path);
-  if (sm && method === 'DELETE') {
-    if (await hasCredential(env, user.id, sm[1])) fail(409, 'Questo server si aggiorna da solo con la sua credenziale');
-    await serverWriter(env, user, sm[1]);
-    await env.DB.prepare('DELETE FROM servers WHERE user_id = ? AND sid = ?').bind(user.id, sm[1]).run();
-    return json({ ok: true });
-  }
-  if (path === '/tickets' && method === 'POST') {
-    const b = await body(request);
-    const to = Number(b.to);
-    const ok = to === user.id || await areFriends(env, user.id, to);
-    if (!ok) fail(403, 'Account non trovato');
-    const server = await env.DB.prepare('SELECT 1 FROM servers WHERE user_id = ? AND sid = ? AND (friends = 1 OR user_id = ?)')
-      .bind(to, String(b.sid || ''), user.id).first();
-    if (!server) fail(404, 'Questo server non condivide più');
-    const ticket = randomHex(32);
-    await env.DB.batch([
-      env.DB.prepare('DELETE FROM tickets WHERE exp < ?').bind(now()),
-      env.DB.prepare('INSERT INTO tickets(hash, from_user, to_user, sid, exp) VALUES(?,?,?,?,?)')
-        .bind(await sha256(ticket), user.id, to, String(b.sid), now() + 300)
-    ]);
-    return json({ ticket });
-  }
-  if (path === '/tickets/check' && method === 'POST') {
-    const b = await body(request);
-    const th = await sha256(String(b.ticket || ''));
-    const t = await env.DB.prepare('SELECT * FROM tickets WHERE hash = ?').bind(th).first();
-    if (!t || t.exp < now() || t.to_user !== user.id || t.sid !== String(b.sid || '')) fail(403, 'Biglietto non valido');
-    await env.DB.prepare('DELETE FROM tickets WHERE hash = ?').bind(th).run();
-    const ok = t.from_user === user.id || await areFriends(env, t.from_user, user.id);
-    if (!ok) fail(403, 'Account non trovato');
-    const from = await env.DB.prepare('SELECT id, username FROM users WHERE id = ?').bind(t.from_user).first();
-    return json({ from });
   }
 
   // ---- Gestione account (solo amministratori)
@@ -5380,7 +5291,6 @@ async function deleteUserEverywhere(env, u) {
   del('request_takers', 'user_id = ? OR rid IN (SELECT id FROM requests WHERE from_id = ?)', id, id);
   del('requests', 'from_id = ? OR to_id = ?', id, id);
   del('friends', 'a = ? OR b = ?', id, id);
-  del('tickets', 'from_user = ? OR to_user = ?', id, id);
   del('social_likes', 'user_id = ? OR owner_id = ?', id, id);
   del('social_comments', 'user_id = ? OR owner_id = ?', id, id);
   st.push(env.DB.prepare('UPDATE notices SET from_user = NULL WHERE from_user = ?').bind(id));

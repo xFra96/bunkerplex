@@ -1,5 +1,5 @@
 """Il server e' sempre raggiungibile dal proprietario (in casa e fuori) e, se condivide,
-dagli amici: un solo interruttore. Avvio (da server/): python -m unittest tests.test_sempre_raggiungibile"""
+dagli altri utenti: un solo interruttore. Avvio (da server/): python -m unittest tests.test_sempre_raggiungibile"""
 import os
 import tempfile
 import unittest
@@ -28,20 +28,15 @@ class SempreRaggiungibile(unittest.TestCase):
         with self.linked([1]), mock.patch.dict(os.environ, {"BUNKERPLEX_PUBLIC": "0"}):
             self.assertFalse(app.public_wanted())
 
-    def test_i_tuoi_pc_sempre(self):
-        with mock.patch.object(app, "user_setting", return_value=False):
-            self.assertTrue(app.self_reach(1))
-        with self.linked([1]):
-            self.assertTrue(app.self_wanted())
+    def test_un_solo_interruttore_per_gli_altri_utenti(self):
+        with mock.patch.object(app, "friends_shared", return_value=True):
+            self.assertTrue(app.heartbeat_body(1)["friends"])
+        with mock.patch.object(app, "friends_shared", return_value=False):
+            self.assertFalse(app.heartbeat_body(1)["friends"])
 
-    def test_un_solo_interruttore_per_gli_amici(self):
-        with self.linked([1, 2]), mock.patch.object(app, "friends_shared", side_effect=lambda u: u == 2):
-            self.assertTrue(app.share_on())
-        with self.linked([1, 2]), mock.patch.object(app, "friends_shared", return_value=False):
-            self.assertFalse(app.share_on())
-        app.config["share"] = {"on": True}       # vecchi collegamenti con password
-        with self.linked([]):
-            self.assertTrue(app.share_on())
+    def test_indirizzo_di_casa_diretto(self):
+        with mock.patch.dict(app.lan, {"ip": "192.168.1.5"}), mock.patch.dict(os.environ, {"BUNKERPLEX_LAN_IP": ""}):
+            self.assertEqual(app.heartbeat_body(1)["lan"], "http://192.168.1.5:32500")
 
 
 if __name__ == "__main__":

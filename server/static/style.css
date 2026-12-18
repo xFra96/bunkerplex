@@ -88,7 +88,7 @@ body.playing #rail, body.playing #clock { display: none; }
   display: flex; align-items: center; justify-content: center; font-size: .8rem; font-weight: 700;
   background: var(--surface2); color: var(--ink);
 }
-.railitem span, .brand span, .raillabel span { opacity: 0; }
+.railitem span, .brand span { opacity: 0; }
 .railitem span { margin-left: .9rem; overflow: hidden; text-overflow: ellipsis; padding-right: .8rem; }
 #rail:hover span, #rail:focus-within span { opacity: 1; }
 /* La voce in cui ti trovi si riconosce anche a menu chiuso: fondo pieno,
@@ -101,7 +101,6 @@ body.playing #rail, body.playing #clock { display: none; }
 .railitem:focus svg { color: inherit; }
 .railitem:focus .avatar { background: var(--bg); color: var(--ink); }
 .railitem.add { color: var(--ink3); }
-.raillabel { height: 2rem; margin-top: .6rem; padding-left: .7rem; display: flex; align-items: center; color: var(--ink3); font-size: .85rem; font-weight: 600; white-space: nowrap; }
 #navlibs { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; }
 .spacer { flex: 1; min-height: .5rem; }
 /* TV: con le voci nuove (Cosa guardo?, Liste, Statistiche) il menu non ci sta piu'
@@ -119,7 +118,6 @@ html.tv .brand { flex: none; height: 2.4rem; margin-bottom: .5rem; }
 html.tv .railitem { height: 2.6rem; margin-bottom: .15rem; }
 html.tv .railitem svg, html.tv .railitem .avatar, html.tv .railitem .uface { width: 1.8rem; height: 1.8rem; }
 html.tv .railitem svg { padding: .25rem; }
-html.tv .raillabel { flex: none; height: 1.6rem; margin-top: .4rem; }
 
 #view { margin-left: var(--rail); min-height: 100vh; padding-bottom: 5rem; }
 body.playing #view { margin-left: 0; }
@@ -303,7 +301,6 @@ html.tv .art .more { display: none; }
   display: flex; align-items: center; justify-content: center; font-size: 1.3rem; font-weight: 800; letter-spacing: .02em;
   background: var(--accent); color: var(--accent-ink);
 }
-.libhead > .avatar.friend { border-radius: 50%; background: var(--surface2); color: var(--ink); }
 .libtitle { min-width: 0; flex: 1 1 auto; }
 .libhead h1 { margin-right: 0; line-height: 1.1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .libmeta { margin-top: .3rem; color: var(--ink2); font-weight: 500; }
@@ -482,11 +479,6 @@ body.scrolling #view { pointer-events: none; }
 .result.dir { padding: .8rem 1rem; font-size: 1.05rem; }
 .dirico { width: 2rem; flex: none; color: var(--ink2); font-size: 1.1rem; }
 .result.dir:focus .dirico { color: var(--bg); }
-/* Amici: le loro raccolte nel menu, e il segno di una richiesta da approvare */
-.railitem.friend .avatar { border-radius: 50%; }
-.railitem.friend.off { opacity: .55; }
-.railitem.alert svg { color: var(--accent, #7fd1c7); stroke: var(--accent, #7fd1c7); }
-.railitem.alert::after { content: ''; position: absolute; left: 2.1rem; top: .55rem; width: .6rem; height: .6rem; border-radius: 50%; background: #e5484d; }
 .setting { display: flex; align-items: center; width: 100%; text-align: left; padding: .8rem 1rem; margin-bottom: .5rem; border-radius: var(--r); background: var(--surface2); font-weight: 600; }
 .setting small { margin-left: auto; padding-left: 1rem; color: var(--ink2); font-size: 1rem; font-weight: 500; }
 .setting:hover { background: #22342a; }
@@ -809,7 +801,7 @@ body:not(.kb) .letter:focus { background: var(--surface2); color: inherit; }
   :root { --pad: 1.4rem; --rail: 0rem; --poster: 6.6rem; --stage: 46vh; }
   html, html.tv { font-size: 15px; }
   #rail, #rail:hover, #rail:focus-within { top: auto; left: 0; right: 0; bottom: 0; width: auto; height: 4.2rem; padding: .3rem .4rem; flex-direction: row; align-items: stretch; overflow-x: auto; background: var(--surface); border-width: 1px 0 0; border-radius: 1.4rem 1.4rem 0 0; }
-  .brand, .raillabel, .spacer { display: none; }
+  .brand, .spacer { display: none; }
   #navlibs { flex-direction: row; overflow: visible; flex: none; }
   .railitem { flex-direction: column; justify-content: center; height: auto; min-width: 4.4rem; margin: 0 .1rem 0 0; padding: 0 .4rem; }
   .railitem svg, .railitem .avatar { width: 1.7rem; height: 1.7rem; padding: .15rem; font-size: .7rem; }
@@ -1210,7 +1202,7 @@ html.tv #modal.corner { padding-right: calc(var(--pad) + 5.4rem); }
 .acttxt small { margin-top: .15rem; color: var(--ink2); overflow-wrap: anywhere; }
 .ndot { width: .55rem; height: .55rem; margin-top: .5rem; flex: none; border-radius: 50%; background: var(--warn); }
 .actempty { padding: .2rem 1.7rem .8rem; color: var(--ink2); }
-/* Amici accanto alla campanella: chi e' online, con le sue raccolte */
+/* Utenti accanto alla campanella: chi e' online */
 .actbtn[hidden] { display: none; }
 .frcount { position: absolute; top: -.3rem; right: -.3rem; min-width: 1.3rem; height: 1.3rem; padding: 0 .35rem;
   display: flex; align-items: center; justify-content: center; border-radius: 999px;
@@ -1265,19 +1257,8 @@ html.tv #modal.corner { padding-right: calc(var(--pad) + 5.4rem); }
 .shead.sgh small { flex-basis: 100%; color: var(--ink3); font-size: .82rem; font-weight: 500; letter-spacing: 0; text-transform: none; }
 .snote { margin: 0 0 1.2rem; color: var(--ink2); line-height: 1.5; }
 .panel h2 small { color: var(--ink3); font-size: .95rem; font-weight: 500; }
-.frwho { display: flex; align-items: center; gap: .55rem; margin: .5rem 1.7rem .2rem; font-weight: 600; }
-.frwho small { margin-left: auto; color: var(--ink2); font-weight: 400; font-size: .85rem; }
 .odot { width: .55rem; height: .55rem; flex: none; border-radius: 50%; background: var(--accent-text); }
 .odot.off { background: var(--ink2); opacity: .6; }
-.frnow.off .actrow { opacity: .7; }
-/* Cosa sta guardando l'amico, sopra le sue raccolte */
-.actrow.watching .acttxt small:first-child { margin: 0 0 .15rem; color: var(--accent-text); font-weight: 600; font-size: .8rem; }
-.actrow.watching .wplay { width: 2.2rem; height: 2.2rem; flex: none; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: var(--surface2); color: var(--accent-text); }
-.actrow.watching .wplay .ic { width: 1rem; height: 1rem; fill: currentColor; }
-div.actrow.watching:hover { background: none; }
-.actrow.watching:focus .acttxt small:first-child, .actrow.watching:focus .wplay { color: var(--bg); }
-body:not(.kb) .actrow.watching:focus .acttxt small:first-child, body:not(.kb) .actrow.watching:focus .wplay { color: var(--accent-text); }
-.frnow .actrow .avatar { width: 2.2rem; height: 2.2rem; flex: none; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-style: normal; font-weight: 700; font-size: .8rem; background: var(--bg); color: var(--ink); }
 
 /* Barra di avanzamento (lettura dei titoli): la vera percentuale, o in movimento se non si sa */
 .actbar { display: block; height: .3rem; margin-top: .55rem; border-radius: 999px; background: #ffffff1f; overflow: hidden; }
@@ -1553,8 +1534,6 @@ html.tv .srow > .sval { max-width: none; }
   }
   html:not(.tv) .brand { justify-content: center; height: 2.6rem; margin-bottom: .6rem; padding: 0; }
   html:not(.tv) .brand span { display: none; }
-  html:not(.tv) .raillabel { height: .6rem; margin: .3rem .6rem .5rem; border-top: 1px solid var(--surface2); }
-  html:not(.tv) .raillabel span { display: none; }
   html:not(.tv) #navlibs { flex: none; overflow: visible; }
   html:not(.tv) .railitem { flex-direction: column; justify-content: center; height: auto; min-height: 3.7rem; margin-bottom: .2rem; padding: .35rem .1rem; }
   html:not(.tv) .railitem svg, html:not(.tv) .railitem .avatar, html:not(.tv) .railitem .uface { width: 1.8rem; height: 1.8rem; }
@@ -1728,14 +1707,6 @@ html.tv .authgear { top: 3.6rem; right: calc(var(--pad) - .4rem); }   /* sulla T
 .srv:focus .srvtxt small { color: var(--bg); opacity: .75; }
 .srvdot { position: absolute; top: .65rem; right: .65rem; width: .7rem; height: .7rem; border-radius: 50%; background: var(--ink3); box-shadow: 0 0 0 .2rem #0006; }
 .srvdot.live { background: var(--ok); box-shadow: 0 0 0 .25rem #7fd1c740; }
-.srv.add { background: transparent; border: 2px dashed var(--surface2); }
-.srv.add .srvart { background: transparent; }
-.srv.add .srvart > svg { stroke: var(--accent-text); }
-.srv.add:focus { background: var(--ink); border-color: var(--ink); }
-.srv.add:focus .srvart > svg { stroke: var(--bg); }
-.srvadd { grid-column: 1 / -1; display: flex; gap: .6rem; align-items: center; }
-.srvadd .field { margin: 0 !important; flex: 1; min-width: 0; }
-.srvadd .btn { margin: 0; border-radius: .6rem; }
 .srvart.img { background-size: cover; background-position: center; }
 .srvart.img::after { content: ""; position: absolute; inset: 0; background: linear-gradient(to top, #0007, transparent 45%); }
 .srvart.img > * { z-index: 1; }
@@ -1774,10 +1745,6 @@ html.tv .authgear { top: 3.6rem; right: calc(var(--pad) - .4rem); }   /* sulla T
 }
 html.tv .authcard.grid { max-width: 92rem; }
 html.tv .srvgrid { grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr)); gap: 1.1rem; }
-.srvreq { display: flex; align-items: center; gap: .8rem; padding: .8rem 1rem; margin-bottom: .9rem; border-radius: .8rem; background: #2fe39a22; color: var(--ink2); }
-.srvreq span { flex: 1; }
-.srvreq b { color: var(--ink); }
-.srvreq .btn { margin: 0; }
 
 /* TV: QR da una parte, codice dall'altra */
 .tvlink { width: 100%; max-width: 62rem; margin: auto; display: flex; flex-direction: column; align-items: center; animation: authin .35s ease-out; }

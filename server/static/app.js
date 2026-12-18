@@ -152,9 +152,6 @@ var cache = { pendingPlay: null, searchQuery: '', homeScroll: 0, navLib: null };
 var scanWatch = true;
 var libs = [];                       // le raccolte: [{id, name, movies, shows, folders}]
 var libsLoadedAt = 0;
-var friends = [];                    // gli amici collegati: [{n, name, online, error, libraries}]
-var friendQuality = '720';           // come arrivano i video degli amici: 720, 1080, orig
-var shareRequests = 0;               // richieste di condivisione ancora da guardare
 var railSignature = '';
 var stageMap = null;                 // Home: scheda -> dati per l'anteprima grande
 var stageKey = '';
@@ -652,7 +649,7 @@ function hereReach() {
 // In locale (stesso PC o stessa rete del server): il player non mostra la velocita' della linea
 function hereLocal(p) {
   var r = hereReach();
-  return !(p && p.friend) && (r === 'pc' || r === 'lan');
+  return r === 'pc' || r === 'lan';
 }
 
 function reachTag(kind) {
@@ -726,7 +723,6 @@ function srvMount() {
         b.hidden = !ok;
         if (ok) shown++;
       });
-      sec.querySelectorAll('.srv.add, .srvadd').forEach(function (b) { b.hidden = !!q; });
       sec.hidden = !!q && !shown;
       if (shown) any = true;
     });
@@ -834,96 +830,6 @@ function rememberChecked() {
 
 function c2faPage() {
   return authShell(twoFaForm(cache.c2fa.user, 'c2fago', 'c2facancel') + (C.error ? '<p class="authnote">' + esc(C.error) + '</p>' : ''));
-}
-
-// Passo 2: quale server. Si chiede a ogni apertura (sessionStorage), per account.
-function serverKey() { return 'fpServer:' + (auth && auth.user ? auth.user.id : ''); }
-function currentServer() {
-  try { return sessionStorage.getItem(serverKey()); } catch (e) { return 'here'; }
-}
-function setServer(v) {
-  try { sessionStorage.setItem(serverKey(), v); } catch (e) { /* niente */ }
-}
-function needServer() {
-  if (CENTRAL) return false;
-  var u = auth && auth.user;
-  return !!(u && auth.cloud && !u.must_change && currentServer() === null);
-}
-// Per le API: '' = tutto (prima della scelta), 'here', 'f<n>'
-function serverSrc() { return currentServer() || ''; }
-
-async function serversPage() {
-  var u = auth.user;
-  var data = cache.srvData;
-  if (!data || Date.now() - data.at > 20000) {
-    data = { at: Date.now(), friends: [], mine: [] };
-    if (u.linked && !u.guest) {
-      try {
-        var r = await Promise.race([api('/account-friends'), new Promise(function (ok, ko) { setTimeout(function () { ko(new Error('lento')); }, 5000); })]);
-        data.friends = r.friends || [];
-        data.mine = r.mine || [];
-        data.hereLook = r.here_look || null;
-      } catch (e) { data.error = true; }
-    }
-    cache.srvData = data;
-  }
-  var cur = currentServer();
-  var kinds = [];
-  function card(arg, ico, name, sub, on, first, find, look, reach, tip) {
-    var off = on === false;
-    if (!off && reach) kinds.push(reach);
-    return srvCard({ act: off ? 'srvoff' : 'srvpick', arg: arg, key: 'srv-' + arg, name: name, sub: sub, icon: ico, tip: tip,
-      off: off, on: cur === arg, first: first, find: find, look: look, reach: off ? '' : reach });
-  }
-  // Questo server: come ci arriva il dispositivo. Gli altri si raggiungono passando da lui
-  // (la sua strada: rete di casa o Tailscale); gli amici sempre via Internet.
-  // Nella sezione dei tuoi server basta da dove si raggiunge
-  function how(r, other) { return REACH[r] ? REACH[r].card : other; }
-  var here = hereReach();
-  var mine = [card('here', SRV_ICON, auth.pc || 'Questo server',
-    u.guest ? 'di ' + esc(auth.owner) + ' · sei suo ospite' : how(here, 'Il tuo server'), true, true, '', data.hereLook, here,
-    u.guest ? 'Server di ' + auth.owner + ': sei suo ospite' : '')];
-  data.mine.forEach(function (m) {
-    if (!m.n) return;
-    // Ci si arriva passando da questo server: e' locale solo se lo sono tutti e due i tratti
-    var r = !m.route ? '' : m.route === 'lan' && REACH[here] && here !== 'net' ? 'lan' : 'net';
-    mine.push(card('f' + m.n, SRV_ICON, m.name || 'Il tuo altro PC', m.online === false ? 'Spento o non raggiungibile' : how(r, 'Il tuo PC'),
-      m.online === false ? false : true, false, '', m.look, r));
-  });
-  var friends = [];
-  var waiting = [];
-  data.friends.forEach(function (f) {
-    if (f.status === 'received') { waiting.push(f); return; }
-    if (f.status !== 'ok') return;
-    var servers = (f.servers || []).filter(function (s) { return s.n; });
-    if (!servers.length) {
-      friends.push(card('none', FRIEND_ICON, f.username, 'Nessun server acceso', false, false, '', null, '', 'Per ora nessun suo server condiviso è acceso'));
-      return;
-    }
-    servers.forEach(function (s) {
-      friends.push(card('f' + s.n, FRIEND_ICON, servers.length > 1 && s.name ? s.name : f.username,
-        (servers.length > 1 ? 'di ' + esc(f.username) : (s.name ? esc(s.name) : 'Utente')) + (s.online === false ? ' · non raggiungibile' : s.online ? ' · via Internet' : ''),
-        s.online === false ? false : true, false, f.username + ' ' + (s.name || ''), s.look, s.online ? 'net' : ''));
-    });
-  });
-  var add = '';
-  // Sulla TV non si scrive: gli amici si aggiungono dal telefono o dal PC
-  if (u.linked && !u.guest && !TVLOGIN) {
-    add = cache.srvAdd
-      ? '<div class="srvadd"><input class="field f" id="afname" data-key="afname" data-autofocus maxlength="32" autocapitalize="none" spellcheck="false" data-enter="srvaddsend" placeholder="Nome dell\'account">' +
-        '<button class="btn primary f" data-act="srvaddsend" data-key="srvaddsend">Invia</button></div>'
-      : '<button class="srv add f" data-act="srvadd" data-key="srvadd"><span class="srvart">' + PLUS_ICON + '</span><span class="srvtxt"><b>Aggiungi un utente</b><small>Con il nome del suo account</small></span></button>';
-  }
-  var req = waiting.map(function (f) {
-    return '<div class="srvreq"><span><b>' + esc(f.username) + '</b> chiede l\'accesso</span>' +
-      '<button class="btn f" data-act="srvdecline" data-arg="' + f.id + '" data-key="srvdec-' + f.id + '">Rifiuta</button>' +
-      '<button class="btn primary f" data-act="srvaccept" data-arg="' + f.id + '" data-key="srvacc-' + f.id + '">Accetta</button></div>';
-  }).join('');
-  return { html: authShell('<h1>Cosa guardi oggi?</h1><p class="authsub">Scegli il server' + (u.guest ? '' : ': il tuo e quelli degli altri utenti') + '</p>' +
-    reachLegend(kinds) + req + srvGrid([{ title: u.guest ? 'Server' : 'I tuoi server', cards: mine },
-      { title: 'Altri utenti', cards: friends, extra: add }], mine.length + friends.length) +
-    (data.error ? '<p class="authnote">Altri server non raggiungibili ora: riprova tra poco.</p>' : '') +
-    '<button class="authlink f" data-act="logout" data-key="srvlogout">Esci da ' + esc(u.name) + '</button>', 'grid'), mount: srvMount };
 }
 
 // Sul telefono (o sul PC): la pagina che apre il QR o il codice della TV
@@ -1458,7 +1364,6 @@ async function cOpen(s) {
   await cMediaKey(true);
   auth = null;
   await loadAuth();
-  setServer('here');
   C.role = s.role;
   castState.here = null;   // le TV di questo server: lo richiede subito (vedi castAvail)
   setTimeout(castAvail, 0);
@@ -3526,23 +3431,8 @@ function buildQuery(o) {
 
 // ---------------------------------------------------------------- raccolte
 
-// «di Marco» per un amico, «su Fra Server» per un altro tuo PC
-function fromWho(name, mine) {
-  return (mine ? 'su ' : 'di ') + esc(name);
-}
-
 function libById(id) {
   for (var i = 0; i < libs.length; i++) if (String(libs[i].id) === String(id)) return libs[i];
-  // Le raccolte degli amici: si sfogliano come le proprie, ma non si modificano
-  for (var a = 0; a < friends.length; a++) {
-    var fl = friends[a].libraries;
-    for (var b = 0; b < fl.length; b++) {
-      if (String(fl[b].id) === String(id)) {
-        return { id: fl[b].id, name: fl[b].name, movies: fl[b].movies, shows: fl[b].shows, folders: [],
-          friend: friends[a].name, friend_self: !!friends[a].self, offline: friends[a].online === false };
-      }
-    }
-  }
   return null;
 }
 
@@ -3558,35 +3448,17 @@ function avatar(name) {
 // Ricarica le raccolte e ridisegna la barra laterale (una voce per raccolta)
 async function loadLibs(force) {
   if (!force && libsLoadedAt && Date.now() - libsLoadedAt < 15000) return;
-  // Gli amici non devono mai fermare il menu: se la richiesta fallisce si va avanti senza
-  var res = await Promise.all([api('/libraries'), api('/friends').catch(function () { return {}; })]);
-  libs = res[0];
-  friends = res[1].friends || [];
-  friendQuality = res[1].quality || '720';
+  libs = await api('/libraries');
   libsLoadedAt = Date.now();
-  // Il server scelto all'apertura: solo le sue raccolte nel menu
-  var src = serverSrc(), only = /^f\d+$/.test(src) ? +src.slice(1) : 0;
-  var shownLibs = only ? [] : libs, shownFriends = src === 'here' ? [] : only ? friends.filter(function (fr) { return fr.n === only; }) : friends;
-  // Il server scelto non sta tra le raccolte: ha il suo pulsante in alto, accanto agli amici
-  // Una raccolta che sta tutta su un altro tuo PC acceso compare sotto quel PC
-  var html = shownLibs.filter(function (l) { return !l.remote; }).map(function (l) {
+  var html = libs.map(function (l) {
     return '<a class="f railitem" href="#/lib/' + l.id + '" data-key="nav-lib-' + l.id + '">' +
       avatar(l.name) + '<span>' + esc(l.name) + '</span></a>';
-  }).join('') + shownFriends.map(function (fr) {
-    if (!fr.libraries.length) return '';
-    var off = fr.online === false;
-    return '<div class="raillabel"><span>' + (fr.self ? 'Tuo PC · ' : '') + esc(fr.name) + (off ? ' · non raggiungibile' : '') + '</span></div>' +
-      fr.libraries.map(function (l) {
-        return '<a class="f railitem friend' + (off ? ' off' : '') + '" href="#/lib/' + l.id + '" data-key="nav-lib-' + l.id + '">' +
-          avatar(l.name) + '<span>' + esc(l.name) + '</span></a>';
-      }).join('');
   }).join('');
   if (html !== railSignature) {
     railSignature = html;
     document.getElementById('navlibs').innerHTML = html;
   }
-  // Server e amici in alto a destra: si mostrano appena arrivano gli amici, senza
-  // aspettare il giro delle notifiche (che parte dopo e prima arrivava fino a 20 s dopo)
+  // Server e utenti in alto a destra: subito, senza aspettare il giro delle notifiche
   renderActivity();
 }
 
@@ -3714,7 +3586,6 @@ function wideCard(x, prefix) {
   var title = isEp ? (x.show_title || x.title) : x.title;
   var sub = isEp ? 'S' + x.season + ' · E' + x.episode + ' · ' + esc(x.title) : (x.year || '');
   if (x.position && x.duration && !x.watched) sub += ' · mancano ' + fmtDur(x.duration - x.position);
-  if (x.friend) sub += ' · ' + fromWho(x.friend, x.friend_self);
   var img = isEp ? x.thumb : (small(x.backdrop, 780) || x.thumb);
   return '<button class="card wide f' + (x.offline ? ' off' : '') + '" data-act="play" data-arg="' + x.id + '" data-key="' + prefix + '-' + x.kind + x.id + '">' +
     '<div class="art" style="--h:' + hue(title) + '">' +
@@ -3784,15 +3655,9 @@ function cover(x) {
 // ---------------------------------------------------------------- Home
 
 async function home() {
-  var src = serverSrc();
-  var d = await cached('/home' + (src ? '?src=' + src : ''));
+  var d = await cached('/home');
   var recent = [];
   d.libraries.forEach(function (l) { recent = recent.concat(l.items); });
-  if (d.friend && !d.continue.length && !recent.length) {
-    return '<div class="page"><div class="empty center"><h2>Niente da vedere qui, per ora</h2>' +
-      '<p>Questo server non condivide titoli o non risponde in questo momento.</p>' +
-      '<div class="actions"><a class="btn primary f" href="#/server" data-key="to-server">Cambia server</a></div></div></div>';
-  }
   if (!d.continue.length && !d.nextup.length && !recent.length && auth.user && auth.user.guest) {
     return '<div class="page"><div class="empty center"><h2>' + esc(auth.owner) + ' non condivide ancora titoli</h2>' +
       '<p>Quando accende la condivisione, i suoi film e le sue serie compaiono qui.</p></div></div>';
@@ -3811,13 +3676,13 @@ async function home() {
     section('Prossimi episodi', d.nextup.map(function (x) { return wideCard(reg(x, 'next', 'Prossimo episodio'), 'next'); })) +
     section('Da vedere', mine.map(function (x) { return posterCard(reg(x, 'mine', 'Da vedere'), 'mine', true); })),
     // Consigli «Perché hai visto…»: subito se gia' pronti, se no arrivano dopo (vedi loadRecs)
-    '<div id="recsbox">' + (d.friend ? '' : recsReady() ? recsHtml(cache.recs, reg) : '') + '</div>',
+    '<div id="recsbox">' + (recsReady() ? recsHtml(cache.recs, reg) : '') + '</div>',
     // Le visioni degli altri utenti (dal servizio account): arrivano dopo, come i consigli
     socialOn() ? '<div id="sologbox">' + (sologReady() ? sologHtml(cache.solog) : '') + '</div>' : '',
     d.libraries.map(function (l) {
       // Le raccolte degli amici: stessa fila, con il nome dell'amico bene in vista
-      var note = l.friend ? fromWho(l.friend, l.friend_self) + (l.offline ? ' · non raggiungibile ora' : '') : 'aggiunti di recente';
-      var kicker = l.friend ? l.name + (l.friend_self ? ' · su ' : ' · di ') + l.friend : l.name;
+      var note = 'aggiunti di recente';
+      var kicker = l.name;
       return section(esc(l.name), l.items.map(function (x) { return posterCard(reg(x, 'lib' + l.id, kicker), 'lib' + l.id, true); }), note);
     }),
     section('Collezioni', (d.collections || []).map(function (x) { return sagaCard(reg(x, 'saga', 'Collezione'), 'saga'); }), 'i film della stessa serie, in ordine'),
@@ -3872,7 +3737,7 @@ async function home() {
       }
       if (!kb && cache.homeScroll) box.scrollTop = cache.homeScroll;
       box.addEventListener('scroll', function () { cache.homeScroll = box.scrollTop; }, { passive: true });
-      if (!d.friend && !recsReady()) loadRecs(map);
+      if (!recsReady()) loadRecs(map);
       if (socialOn() && !sologReady()) loadSolog(map);
       loadMyProfile();
     }
@@ -4323,7 +4188,7 @@ function librarySort(list, sort) {
 // Intestazione della raccolta aperta: lo stesso quadratino del menu, il nome
 // e sotto un riassunto (di chi è, quanti titoli, quanti ancora da vedere)
 function libHeader(lib, parts, hint) {
-  return '<div class="toolbar libhead"><i class="avatar' + (lib.friend ? ' friend' : '') + '" aria-hidden="true">' +
+  return '<div class="toolbar libhead"><i class="avatar" aria-hidden="true">' +
     esc(initials(lib.name)) + '</i><div class="libtitle"><h1>' + esc(lib.name) + '</h1>' +
     (parts.length ? '<p class="libmeta">' + parts.join('<i class="sep">·</i>') + '</p>' : '') +
     (hint ? '<p class="hint">' + HINT + '</p>' : '') + '</div></div>';
@@ -4338,14 +4203,6 @@ async function libraryPage(id) {
   var q = parseQuery(location.hash);
   var all = await cached('/libraries/' + lib.id + '/items');
   var owner = [];
-  if (lib.friend) {
-    owner.push(fromWho(lib.friend, lib.friend_self));
-    if (lib.offline) owner.push('<span class="warn">' + dot(false) + ' non raggiungibile: vedi l\'ultimo elenco salvato</span>');
-  }
-  if (!all.length && lib.friend) {
-    return '<div class="page">' + libHeader(lib, owner) + '<div class="empty">' +
-      '<p>Questa raccolta ' + fromWho(lib.friend, lib.friend_self) + ' è vuota, oppure il suo elenco non è ancora arrivato.</p></div></div>';
-  }
   if (!all.length) {
     return '<div class="page">' + libHeader(lib, owner.concat(lib.folders.length ? [] : ['nessuna cartella'])) + '<div class="empty">' +
       (lib.folders.length
@@ -4382,7 +4239,7 @@ async function libraryPage(id) {
   // Due file ben distinte: sopra le azioni (pulsanti con icona), sotto i filtri (capsule)
   var tools = (list.length > 1 ? '<button class="btn tool f" data-act="lucky" data-key="lib-lucky">' + IC.shuffle + 'Titolo a caso</button>' : '') +
     (byTitle && list.length > 30 ? '<button class="btn tool f" data-act="letters" data-key="lib-letters">' + IC.az + 'Vai alla lettera</button>' : '') +
-    (lib.friend ? '' : '<button class="btn tool f" data-act="refreshmenu" data-arg="' + lib.id + '" data-key="lib-refresh">' + IC.refresh + 'Aggiorna</button>');
+    '<button class="btn tool f" data-act="refreshmenu" data-arg="' + lib.id + '" data-key="lib-refresh">' + IC.refresh + 'Aggiorna</button>';
   // I filtri attivi vengono per primi, subito dopo «Azzera filtri»: sul telefono la fila
   // scorre di lato e cosi' quello che si e' scelto resta sempre in vista
   var pills = FILTERS.filter(function (f) { return !f.has || f.has(all, mixed) || picked(q, f.key).length; }).map(function (f) {
@@ -4672,29 +4529,28 @@ async function item(id) {
       (x.tagline ? '<div class="tagline">' + esc(x.tagline) + '</div>' : '') +
       metaLine([
         isEp ? '<b class="lead">' + esc(x.show_title || '') + ' · Stagione ' + x.season + ' · Episodio ' + x.episode + '</b>' : '',
-        x.friend ? '<b class="lead">' + (x.friend_self ? 'Su ' : 'Di ') + esc(x.friend) + '</b>' : '',
         x.year, fmtDur(x.duration), stars(x), imdbLink(x),
         x.quality ? '<span class="tag">' + x.quality + '</span>' : '',
         x.watched ? '<span class="okdot">' + IC.check + ' Visto</span>' : '',
         resume ? 'mancano ' + fmtDur(x.duration - x.position) : ''
       ]) +
       (isEp ? '' : frcMeter(x)) +
-      '<p class="overview full">' + esc(x.overview || (x.matched || isEp || x.friend ? '' : 'Nessuna scheda trovata per questo file: prova «Correggi scheda».')) + '</p>' +
+      '<p class="overview full">' + esc(x.overview || (x.matched || isEp ? '' : 'Nessuna scheda trovata per questo file: prova «Correggi scheda».')) + '</p>' +
       offlineNote(x) +
       '<div class="actions">' +
         '<button class="btn primary f" data-act="play" data-arg="' + x.id + '" data-key="play">' + IC.play +
           (resume ? 'Riprendi da ' + fmtTime(x.position) : 'Riproduci') + '</button>' +
         (resume ? '<button class="btn f" data-act="playstart" data-arg="' + x.id + '" data-key="restart">Dall\'inizio</button>' : '') +
-        (x.friend || x.offline ? '' : castBtn(x.id)) +
+        (x.offline ? '' : castBtn(x.id)) +
         partyBtn(x) +
-        (isEp || x.friend ? '' : favButton(x)) +
+        (isEp ? '' : favButton(x)) +
         '<button class="btn f" data-act="watched" data-arg="' + x.id + ':' + (x.watched ? 0 : 1) + '" data-key="watched">' +
           (x.watched ? 'Segna come da vedere' : 'Segna come visto') + '</button>' +
         (resume ? '<button class="btn f" data-act="unseen" data-arg="' + x.id + '" data-key="unseen">' + IC.undo + 'Segna come non visto</button>' : '') +
         (isEp
           ? '<a class="btn f" href="#/show/' + x.show_id + '" data-key="toshow">Vai alla serie</a>'
-          : (x.friend ? '' : '<a class="btn f" href="#/match/movie/' + x.id + '" data-key="match">Correggi scheda</a>' +
-            (x.matched ? '<a class="btn f" href="#/posters/movie/' + x.id + '" data-key="posters">Cambia locandina</a>' : ''))) +
+          : '<a class="btn f" href="#/match/movie/' + x.id + '" data-key="match">Correggi scheda</a>' +
+            (x.matched ? '<a class="btn f" href="#/posters/movie/' + x.id + '" data-key="posters">Cambia locandina</a>' : '')) +
       '</div>' +
       (!isEp && (x.genres.length || x.director || x.actors.length || x.collection) ? '<div class="credits">' +
         (x.collection ? '<div><b>Collezione</b><a class="chip f" href="#/saga/' + x.collection.id + '" data-key="chip-saga">' +
@@ -5809,7 +5665,7 @@ function partySave() {
 }
 function partyOk() { return CENTRAL && !!C.token && !!C.user && !!C.sid; }
 function partyBtn(x) {
-  return partyOk() && x && !x.friend && !x.offline
+  return partyOk() && x && !x.offline
     ? '<button class="btn f" data-act="together" data-arg="' + x.id + '" data-key="together">' + ICON_FRIENDS + 'Guarda insieme</button>' : '';
 }
 function partyEnd(msg) {
@@ -5983,7 +5839,6 @@ async function show(id) {
   return '<header class="hero short">' + heroBg(s) + '<div class="in">' + cover(s) + '<div class="txt">' +
       '<h1>' + esc(s.title) + '</h1>' +
       metaLine([
-        s.friend ? '<b class="lead">' + (s.friend_self ? 'Su ' : 'Di ') + esc(s.friend) + '</b>' : '',
         s.year, s.seasons_count + (s.seasons_count === 1 ? ' stagione' : ' stagioni'),
         s.episodes + ' episodi', stars(s), imdbLink(s),
         s.unwatched ? s.unwatched + ' da vedere' : '<span class="okdot">' + IC.check + ' Vista</span>'
@@ -5993,17 +5848,17 @@ async function show(id) {
       '<div class="actions">' +
         (up ? '<button class="btn primary f" data-act="play" data-arg="' + up.id + '" data-key="play">' + IC.play +
           (up.position > 20 ? 'Riprendi' : 'Riproduci') + ' S' + up.season + ' · E' + up.episode + '</button>' : '') +
-        (up && !s.friend && !up.offline ? castBtn(up.id) : '') +
-        (up && !s.friend ? partyBtn(up) : '') +
+        (up && !up.offline ? castBtn(up.id) : '') +
+        (up ? partyBtn(up) : '') +
         (up && up.position > 20 && !up.watched ? '<button class="btn f" data-act="unseen" data-arg="' + up.id + '" data-key="unseen">' +
           IC.undo + 'Segna S' + up.season + ' · E' + up.episode + ' come non visto</button>' : '') +
         (shuffleEps(s).length > 1 ? '<button class="btn f" data-act="randomep" data-arg="' + s.id + '" data-key="randomep">' + IC.shuffle +
           'Episodio a caso</button>' : '') +
-        (s.friend ? '' : favButton(s)) +
+        favButton(s) +
         '<button class="btn f" data-act="showwatched" data-arg="' + s.id + ':' + (s.watched ? 0 : 1) + '" data-key="allseen">' +
           (s.watched ? 'Segna tutta come da vedere' : 'Segna tutta come vista') + '</button>' +
-        (s.friend ? '' : '<a class="btn f" href="#/match/show/' + s.id + '" data-key="match">Correggi scheda</a>' +
-          (s.matched ? '<a class="btn f" href="#/posters/show/' + s.id + '" data-key="posters">Cambia locandina</a>' : '')) +
+        '<a class="btn f" href="#/match/show/' + s.id + '" data-key="match">Correggi scheda</a>' +
+          (s.matched ? '<a class="btn f" href="#/posters/show/' + s.id + '" data-key="posters">Cambia locandina</a>' : '') +
       '</div>' +
       (s.genres.length || s.director || s.actors.length ? '<div class="credits">' +
         (s.genres.length ? '<div><b>Genere</b>' + chips(s.genres, base, 'genre') + '</div>' : '') +
@@ -6946,18 +6801,7 @@ function settingsRows(i, u, sh) {
     desc: films + ' film · ' + series + ' serie · ' + i.episodes + ' episodi',
     value: i.scanning ? 'Lettura…' : (i.tmdb ? 'Attive' : 'Non attive'),
     state: i.scanning ? '' : (i.tmdb ? '' : 'warn') });
-  if (sh) {
-    var pending = sh.accounts.filter(function (a) { return !a.approved; }).length;
-    shareRequests = pending;
-    markRequests();
-    var asks = pending + (i.friend_requests || 0);
-    var online = friends.filter(function (f) { return f.online !== false; }).length;
-    rows.push({ area: 'friends', label: 'Condivisione', desc: 'Condivisione delle tue raccolte',
-      value: asks ? (asks === 1 ? '1 richiesta' : asks + ' richieste')
-        : friends.length ? online + ' di ' + friends.length + ' online'
-        : (sh.on ? 'Attiva' : ''),
-      state: asks ? 'warn' : '' });
-  }
+  if (sh) rows.push({ area: 'friends', label: 'Condivisione', desc: 'Condivisione delle tue raccolte', value: sh.sharing ? 'Attiva' : '', state: '' });
   rows.push({ area: 'pcs', label: 'Rete e indirizzi', desc: 'Come si raggiunge questo server, in casa e fuori',
     value: i.devices_full ? 'Troppi dispositivi' : '', state: i.devices_full ? 'warn' : '' });
   if (i.updated) rows.push({ area: 'news', href: '#/news', label: 'Novità', desc: 'Cosa porta l\'ultimo aggiornamento', value: '', state: '' });
@@ -7273,20 +7117,6 @@ function lanPanel(n) {
     '</dl></div>';
 }
 
-function networkPanel(n) {
-  if (!n) return '';
-  return '<div class="panel" id="addresses"><h2>Indirizzi per fuori casa ' + reachTag('net') + '</h2><dl class="kv">' +
-    '<dt>Per gli altri utenti<small>da fuori casa, solo la porta ' + n.friends_port + '</small></dt><dd class="num">' +
-      (n.tailnet ? esc(n.tailnet) + '<small>Tailscale integrato</small>'
-        : n.friends_open ? esc(n.public) + '<small>porta aperta sul router</small>'
-        : '<span class="nodot">nessun accesso da fuori</span><small>si accende in Condivisione</small>') + '</dd>' +
-    '<dt>Per i tuoi dispositivi fuori casa<small>dal browser, con Tailscale acceso sul dispositivo</small></dt><dd class="num">' +
-      (n.tailscale ? esc(n.tailscale) + '<small>porta ' + n.port + '</small>'
-        : '<span class="nodot">Tailscale non installato sul computer</span><small>l\'app non ne ha bisogno</small>') + '</dd>' +
-    '</dl><p class="kvnote">Non aprire mai la ' + n.port + ' sul router: è solo per la rete di casa e per i tuoi dispositivi su Tailscale. ' +
-    'L\'app BunkerPlex fuori casa non ne ha bisogno: raggiunge gli altri server e i tuoi PC da sola.</p></div>';
-}
-
 // I gruppi della Panoramica, come nelle impostazioni dei telefoni: poche righe per
 // gruppo, ognuna con piastrella colorata, nome, una riga di spiegazione e lo stato.
 // Gruppi che non si mescolano (vedi settingsAreas): l'account (con amici e
@@ -7492,23 +7322,19 @@ async function settingsArea(area) {
   // La condivisione di questo server: se gli amici lo vedono, con che nome, da fuori casa,
   // e come si entra senza Internet. Valgono per il server, non per l'account.
   if (area === 'sharing') {
-    var af2 = await api('/account-friends').catch(function () { return null; });
     return settingsShell('sharing', 'Condivisione e accesso',
       'Chi vede le raccolte di <b>' + esc(srvLabel()) + '</b> e come ci si arriva. Lo vedono tutti gli utenti se condividi.',
-      serverSharePanel(af2, res[3]) + await publicPanel() + serverAccessPanel(auth.user));
+      serverSharePanel(res[3]) + await publicPanel() + serverAccessPanel(auth.user));
   }
 
   // I tuoi PC e dispositivi: gli altri PC dell'account, i posti, fuori casa, gli indirizzi
   if (area === 'pcs') {
-    var three = await Promise.all([
-      auth.cloud ? api('/account-friends').catch(function () { return null; }) : null,
-      auth.cloud ? api('/devices').catch(function () { return null; }) : null,
-      api('/network').catch(function () { return null; })]);
+    var dv = auth.cloud ? await api('/devices').catch(function () { return null; }) : null;
     // Gli altri tuoi server si aprono dall'app («Cosa guardi oggi?»), non da qui. I posti
     // nella rete servono solo al server per l'indirizzo pubblico: si vedono se sono finiti.
     return settingsShell('pcs', 'Rete e indirizzi',
       'Come si raggiunge questo server, in casa e fuori.',
-      (three[1] && three[1].waiting ? devicesPanel(three[1]) : '') + awayPanel() + networkPanel(three[2]));
+      (dv && dv.waiting ? devicesPanel(dv) : '') + awayPanel());
   }
 
   // Aggiornamenti del server aperto (BunkerPlex sul PC). L'app Android di questo
@@ -7680,7 +7506,7 @@ function connectionPanel(i) {
   var k = hereReach();
   var base = CENTRAL ? C.base : location.origin;
   var change = APP && !CENTRAL ? '<button class="btn f" data-act="resetserver" data-key="resetserver">Cambia server</button>'
-    : CENTRAL || (auth && auth.cloud) ? '<a class="btn f" href="#/server" data-key="dev-server">Cambia server</a>' : '';
+    : CENTRAL ? '<a class="btn f" href="#/server" data-key="dev-server">Cambia server</a>' : '';
   return '<div class="panel"><h2>Collegamento</h2>' +
     '<dl class="kv"><dt>Server</dt><dd><b>' + esc(srvLabel()) + '</b><small class="num">' + esc(String(base).replace(/^https?:\/\//, '')) + '</small></dd>' +
     (REACH[k] ? '<dt>Come ci arrivi</dt><dd>' + reachTag(k) + ' ' + esc(REACH[k].how) + '</dd>' : '') + '</dl>' +
@@ -8621,10 +8447,6 @@ async function adminArea() {
         (x.owner || x.id === auth.user.id ? '' : '<div class="pacts"><button class="btn danger f" data-act="admluser" data-arg="' + x.id + '" data-key="aluser-' + x.id + '">Togli da questo server</button></div>') +
         '</div>';
     }).join('');
-    var gRows = srv.guests.map(function (x) {
-      return '<div class="acct"><div class="ptext"><b>' + esc(x.name) + '</b>' + (x.approved ? '<span class="pill">Accettato</span>' : '<span class="pill warn">Da accettare</span>') +
-        '<small>' + (x.last_seen ? 'Ultima visita ' + ago(x.last_seen) : 'Mai entrato') + '</small></div></div>';
-    }).join('');
     body = '<div class="panel asec"><h2>' + esc(srv.name) + '</h2><dl class="kv">' +
         '<dt>Versione</dt><dd class="num">' + esc(srv.release || '—') + '</dd>' +
         '<dt>Aggiornamento automatico</dt><dd>' + astate(srv.auto_update, 'Attivo', 'Spento') + '</dd>' +
@@ -8642,8 +8464,7 @@ async function adminArea() {
           '<a class="btn f" href="#/settings/friends" data-key="adm-fr">Utenti e privacy</a>' +
           '<a class="btn f" href="#/settings/pcs" data-key="adm-pcs">PC e rete</a>' +
           '<button class="btn f" data-act="scan" data-key="adm-scan">Cerca file nuovi</button></div></div>' +
-      asection('Account entrati qui', 'Chi togli da qui non perde l\'account: può rientrare. Le sue raccolte passano al proprietario.', uRows, 'Nessuno.') +
-      (gRows ? asection('Utenti che entrano da fuori', '', gRows) : '');
+      asection('Account entrati qui', 'Chi togli da qui non perde l\'account: può rientrare. Le sue raccolte passano al proprietario.', uRows, 'Nessuno.');
   }
 
   return settingsShell('admin', 'Amministrazione', 'Gestisci tutta BunkerPlex. Sei <b>amministratore</b>.', tabs + body);
@@ -8831,8 +8652,6 @@ async function adminUserPage(id) {
   return settingsShell('admin', title, 'Scheda dell\'utente · tutto quello che serve per gestirlo.', body);
 }
 
-// La qualita' che chi condivide il server concede agli altri utenti
-var QUALITIES = [['720', '720p (consigliata: leggera per la tua linea)'], ['1080', '1080p'], ['orig', 'Originale (serve una linea molto veloce)']];
 
 // I dispositivi dell'account nella rete di BunkerPlex: PC e app fuori casa, al massimo 4.
 // Togliere libera subito il posto; se questo PC aspetta un posto, si sceglie chi esce.
@@ -8887,18 +8706,14 @@ function openDevicesPopup() {
 // La condivisione di questo server con gli amici dell'account (gruppo «Server»): un
 // interruttore, il nome che vedono e lo stato del collegamento. Dal 15/12/2026 gli
 // amici sono tutti gli account: condividere vuol dire farlo vedere a tutti.
-function serverSharePanel(af, sh) {
-  if (!af || !af.linked) return '';
-  if (af.supported === false) {
-    return '<div class="panel"><h2>Condividi con gli altri utenti</h2><p><span class="nodot">●</span> Il servizio account va aggiornato.</p></div>';
-  }
-  var state = af.sharing
-    ? (af.published ? 'Tutti gli account BunkerPlex vedono le raccolte di questo server' : 'Gli altri utenti non ti raggiungono ancora')
+function serverSharePanel(sh) {
+  if (!sh) return '';
+  var state = sh.sharing ? 'Tutti gli account BunkerPlex vedono le raccolte di questo server'
     : 'Nessun altro vede le raccolte di questo server (tu vedi quelle degli altri). Se condividi, le vedono tutti gli account, in casa e fuori';
   return '<div class="panel"><h2>Condividi con gli altri utenti</h2>' +
-    swRow('Condividi le raccolte di questo server con tutti gli altri utenti', !!af.sharing, 'data-act="afshare" data-arg="' + (af.sharing ? 0 : 1) + '" data-key="afshare"', state) +
+    swRow('Condividi le raccolte di questo server con tutti gli altri utenti', !!sh.sharing, 'data-act="afshare" data-arg="' + (sh.sharing ? 0 : 1) + '" data-key="afshare"', state) +
     '<label class="flabel" for="pcname">Nome del server (lo vedono gli altri utenti in «Cosa guardi oggi?»)</label>' +
-    '<div class="inline"><input class="field f" id="pcname" data-key="pcname" data-enter="pcname" autocomplete="off" maxlength="30" value="' + esc(af.pc || '') + '">' +
+    '<div class="inline"><input class="field f" id="pcname" data-key="pcname" data-enter="pcname" autocomplete="off" maxlength="30" value="' + esc(sh.pc || '') + '">' +
     '<button class="btn f" data-act="pcname" data-key="pcname-save">Salva</button></div>' +
     '<p class="kvnote">Gli altri utenti entrano come ospiti: vedono solo le tue raccolte e possono soltanto guardare. Vale solo per questo server: con più server scegli tu quali condividere.</p></div>' +
     guestQualityPanel(sh);
@@ -8926,12 +8741,6 @@ function serverAccessPanel(u) {
     'Solo quando questo server non raggiunge Internet, solo dalla rete di casa: si guarda e basta, le impostazioni non si cambiano') : '';
   if (!relogin && !offline) return '';
   return '<div class="panel"><h2>Accesso a questo server</h2>' + relogin + offline + '</div>';
-}
-
-// Un segno sulla voce Impostazioni quando c'e' una richiesta da guardare
-function markRequests() {
-  var el = rail.querySelector('[data-key=nav-settings]');
-  if (el) el.classList.toggle('alert', shareRequests > 0);
 }
 
 // Regolazioni che valgono solo per il dispositivo da cui si guarda
@@ -9052,14 +8861,14 @@ async function play(id, fromStart, at, viaParty) {
     // Anche col servizio account (Trasmetti dai telefoni dello stesso account, ovunque)
     if (acctTvOk()) { p.cast_cloud = new URL('/cast/tv', location.href).href; p.cast_auth = 'Bearer ' + C.token; p.cast_sid = C.sid; }
   }
-  p.can_cast = canCast() && !p.friend;      // «Trasmetti» nel player del telefono
+  p.can_cast = canCast();      // «Trasmetti» nel player del telefono
   // Guardare insieme: il player nativo parla da se' con la sala
   if (party && String(p.id) === String(party.item)) {
     p.party = { url: new URL('/party/' + party.code, location.href).href, auth: 'Bearer ' + C.token, me: party.me, ver: party.ver };
     p.can_cast = false;
   }
   // Online: qualita' adattiva nel player nativo (elenco HLS a piu' qualita', vedi abrOk)
-  p.abr_on = !!p.abr && !p.friend && hereReach() === 'net';
+  p.abr_on = !!p.abr && hereReach() === 'net';
   // In locale (stesso PC o stessa rete del server) la velocita' della linea non si mostra
   p.local = hereLocal(p);
   if (APP) {
@@ -9259,7 +9068,6 @@ function avplayOn() {
 
 // Il file originale va al lettore della TV? (DTS e TrueHD le Samsung recenti non li leggono)
 function avplayDirect(p) {
-  if (p.friend || /\/api\/friend\//.test(p.url || '')) return false;
   var vc = p.vcodec || '', ac = p.acodec;
   if (vc && !/^(h264|hevc|mpeg4|mpeg2video|vp9|av1|vc1|msmpeg4v3|mjpeg)$/.test(vc)) return false;
   return !(ac && /^(dts|truehd|mlp)$/.test(ac));
@@ -9552,7 +9360,7 @@ function startPlayer(p) {
   if (memo.sub) {
     var ms = memoSub(p.subs, memo.sub);
     if (ms >= 0) st.sub = ms;
-    else if (p.subs_online && !p.friend) {
+    else if (p.subs_online) {
       setTimeout(function () {
         if (player === st) toast('Sottotitoli in ' + (memo.sub.name || memo.sub.lang) + ' non presenti: li trovi su internet dal menu');
       }, 2500);
@@ -9571,17 +9379,17 @@ function startPlayer(p) {
   // Chrome su Android, lettore delle TV Samsung) gli si da' l'elenco con piu' qualita' e
   // sceglie lui, pezzo per pezzo, quella che la connessione regge: niente pause.
   function abrOk() {
-    return !!p.abr && !p.friend && hereReach() === 'net' && !st.abrOff &&
+    return !!p.abr && hereReach() === 'net' && !st.abrOff &&
       (nativeHls() || hlsJsOk());
   }
   function nativeHls() { return v.isAvplay || HLS || !!v.canPlayType('application/vnd.apple.mpegurl'); }
   // Online, con un file che il browser legge e una linea che lo regge: l'originale, senza conversione
   function origOk() {
-    return !!p.orig_ok && !!p.browser_direct && p.kbps > 0 && !p.friend && !st.origOff && !v.isAvplay;
+    return !!p.orig_ok && !!p.browser_direct && p.kbps > 0 && !st.origOff && !v.isAvplay;
   }
   // L'originale si puo' scegliere a mano anche se la misura della linea non lo consiglia
   function canOrig() {
-    return !!p.orig_ok && !!p.browser_direct && p.kbps > 0 && !p.friend && !v.isAvplay;
+    return !!p.orig_ok && !!p.browser_direct && p.kbps > 0 && !v.isAvplay;
   }
   // Qualita' scelta a mano per questa visione: '' automatica, 'orig' originale, '720' 720p fisso
   function setPick(k) {
@@ -10187,7 +9995,7 @@ function startPlayer(p) {
       }
       return;
     }
-    if (st.abr || st.pick || p.friend || v.paused || v.seeking || st.pending !== null) return;
+    if (st.abr || st.pick || v.paused || v.seeking || st.pending !== null) return;
     var now = Date.now();
     if (now - st.lastLoad < 10000) return;                  // appena (ri)aperto: normale che aspetti
     st.stalls = st.stalls.filter(function (t) { return now - t < 40000; });
@@ -10220,8 +10028,7 @@ function startPlayer(p) {
       (v.videoWidth ? v.videoWidth + '×' + v.videoHeight + ' · ' : '') + (p.vcodec || '').toUpperCase(),
       a ? 'Audio: ' + a.label : '',
       (function () { var t = qualityText(); return 'Qualità automatica' + [t.res, t.hdr ? 'HDR' : '', t.bw].filter(Boolean).map(function (x) { return ' · ' + x; }).join(''); })(),
-      st.abr ? 'Convertito sul PC, la qualità segue la connessione' : !st.transcoding ? 'Riproduzione diretta del file' + (p.friend ? (p.friend_self ? ' da ' : ' dal PC di ') + p.friend : '') :
-        p.friend && p.friend_quality !== 'orig' ? 'Convertito a ' + p.friend_quality + 'p ' + (p.friend_self ? 'da ' : 'dal PC di ') + p.friend :
+      st.abr ? 'Convertito sul PC, la qualità segue la connessione' : !st.transcoding ? 'Riproduzione diretta del file' :
         (st.vcopy || (p.vcodec === 'h264' && p.bits === 8) ? 'Conversione leggera (video originale)' : 'Conversione completa sul PC')
     ].filter(Boolean);
     openPicker(p.title + (p.subtitle ? ' — ' + p.subtitle : '') + ' · ' + lines.join(' · '), [{ value: 'ok', label: 'Chiudi' }], 'ok', wake);
@@ -10329,7 +10136,7 @@ function startPlayer(p) {
           return { value: i, label: s.label };
         }));
         // Quelli da internet sono sbagliati, o ne servono altri: si cercano da qui
-        if (p.subs_online && !p.friend) list.push({ value: -2, label: p.subs.some(function (s) { return s.online; }) ? 'Cambia o cerca altri su internet…' : 'Cerca su internet…' });
+        if (p.subs_online) list.push({ value: -2, label: p.subs.some(function (s) { return s.online; }) ? 'Cambia o cerca altri su internet…' : 'Cerca su internet…' });
         choose('Sottotitoli', list, st.sub, function (i) {
           if (i === -2) { findSubs(); return; }
           st.sub = i; showSubs(); noteSub();
@@ -10340,10 +10147,10 @@ function startPlayer(p) {
           prefs.subsize || '', function (s) { prefs.subsize = s; savePlayerPrefs(prefs); applyLook(); });
       });
     }
-    if (p.subs_online && !p.friend) add('Cerca sottotitoli su internet', undefined, findSubs);
+    if (p.subs_online) add('Cerca sottotitoli su internet', undefined, findSubs);
     // Qualita': sempre automatica; fuori casa si puo' forzare per questa visione (se la
     // scelta automatica sbaglia). Non si ricorda: il video dopo riparte in automatico.
-    if (!p.friend && !hereLocal(p) && (abrOk() || canOrig() || st.abr || st.orig)) {
+    if (!hereLocal(p) && (abrOk() || canOrig() || st.abr || st.orig)) {
       var picks = [{ value: '', label: 'Automatica' }];
       if (canOrig() && !(st.audio > 0)) picks.push({ value: 'orig', label: 'Originale (serve una linea veloce)' });
       picks.push({ value: '720', label: '720p (linea lenta)' });
@@ -10702,7 +10509,7 @@ function startPlayer(p) {
   setToggle(false);
   drawMarks();
   // Sottotitoli del file che il PC sta ancora preparando: compaiono appena pronti
-  if (p.esubs_pending && !p.friend) (function waitEsubs(n) {
+  if (p.esubs_pending) (function waitEsubs(n) {
     setTimeout(function () {
       if (player !== st) return;
       api('/esubs/' + p.id).then(function (r) {
@@ -10733,7 +10540,7 @@ function startPlayer(p) {
     st.abr = true;
     st.transcoding = false;
     load(p.start || 0);
-  } else if (!p.friend) {
+  } else {
     // Auto: prima una misura veloce della banda, poi parte (al massimo 2,5 secondi di attesa)
     setNote(LOADING);
     measureBw().then(function (bw) {
@@ -10742,18 +10549,16 @@ function startPlayer(p) {
       setHeight(pickRung(bw));
       load(p.start || 0);
     });
-  } else {
-    load(p.start || 0);
   }
   showQuality();
   // Con l'elenco HLS letto dal lettore del dispositivo (Safari, TV) la velocita' non si
   // vede: una misura leggera poco dopo la partenza, solo per il riquadro della qualita'
-  if (!p.friend) setTimeout(function () {
+  setTimeout(function () {
     if (player !== st || st.bw || st.hls || hereLocal(p)) return;
     measureBw().then(function (bw) { if (player === st && bw) { st.bw = bw; showQuality(); } });
   }, 6000);
   wake();
-  if (p.marks_pending && !p.friend) fetchMarks(1);
+  if (p.marks_pending) fetchMarks(1);
   // Le lingue disponibili: servono solo al menu, quindi si chiedono senza far aspettare il video
   api('/tracks/' + p.id).then(function (t) {
     if (player !== st) return;
@@ -10969,12 +10774,12 @@ function openCardMenu(key) {
     post(isShow ? '/shows/' + x.id + '/watched' : '/watched/' + x.id, { watched: !x.watched }).then(render, fail);
   });
   if (resume) add('Segna come non visto (togli da Continua a guardare)', function () { actions.unseen(String(x.id)); });
-  if (!isEp && !x.friend) {
+  if (!isEp) {
     listMetaOf(x);
     add(x.fav ? 'Togli da «Da vedere»' : 'Aggiungi a «Da vedere»', function () { setFav(x.kind, x.id, !x.fav); });
     if (listsOn() && listMetaOf(x)) add('Aggiungi a una lista…', function () { listsPicker(x.kind, x.id); });
   }
-  if (!isEp && !x.friend) {       // la scheda di un titolo di un amico la cura lui
+  if (!isEp) {
     add('Correggi scheda (titolo sbagliato)', function () {
       location.hash = '#/match/' + (isShow ? 'show' : 'movie') + '/' + x.id;
     });
@@ -11624,41 +11429,6 @@ var actions = {
     location.replace('#/home');
     render();
   },
-  srvpick: function (v) {
-    setServer(v);
-    dropCached();
-    libsLoadedAt = 0;
-    railSignature = '';
-    cache.srvAdd = false;
-    location.replace('#/home');
-    render();
-  },
-  srvoff: function () { toast('Questo server ora non è raggiungibile: dev\'essere acceso'); },
-  srvadd: function () { cache.srvAdd = true; render(); },
-  srvaddsend: function () {
-    var name = fieldValue('afname').trim();
-    if (!name) { toast('Scrivi il nome dell\'account'); return; }
-    post('/account-friends', { username: name }).then(function (r) {
-      toast(r.status === 'ok' ? 'Ora vedi i server di ' + r.username : 'Richiesta mandata a ' + r.username + ': quando accetta, i suoi server compaiono qui');
-      cache.srvAdd = false;
-      cache.srvData = null;
-      render();
-    }, function (e) { toast(e.message); });
-  },
-  srvdecline: function (id) {
-    send('DELETE', '/account-friends/' + id).then(function () {
-      cache.srvData = null;
-      render();
-    }, function (e) { toast(e.message); });
-  },
-  srvaccept: function (id) {
-    post('/account-friends/' + id + '/accept').then(function () {
-      toast('Fatto: i suoi server compaiono tra poco');
-      cache.srvData = null;
-      libsLoadedAt = 0;
-      render();
-    }, function (e) { toast(e.message); });
-  },
   setup: function () {
     var name = fieldValue('lname').trim(), pass = fieldValue('lpass');
     if (!name || !pass) { toast('Scrivi nome utente e password'); return; }
@@ -11758,30 +11528,6 @@ var actions = {
       render();
     }, function (e) { toast(e.message); });
   },
-  // --- amici dell'account
-  afadd: function () {
-    var name = fieldValue('afname').trim();
-    if (!name) { toast('Scrivi il nome dell\'account'); return; }
-    post('/account-friends', { username: name }).then(function (r) {
-      toast(r.status === 'ok' ? 'Ora vedi i server di ' + r.username : 'Richiesta mandata a ' + r.username + ': aspetta che accetti');
-      render();
-    }, function (e) { toast(e.message); });
-  },
-  afaccept: function (id) {
-    post('/account-friends/' + id + '/accept').then(function () {
-      toast('Fatto: le sue raccolte compaiono tra poco');
-      libsLoadedAt = 0;
-      render();
-    }, function (e) { toast(e.message); });
-  },
-  afremove: function (arg) {
-    var parts = arg.split(':'), id = parts[0], name = parts.slice(1).join(':');
-    var go = function () {
-      send('DELETE', '/account-friends/' + id).then(function () { libsLoadedAt = 0; render(); }, function (e) { toast(e.message); });
-    };
-    if (name === 'no') { go(); return; }
-    confirmBox('Togliere ' + name + ' dal tuo elenco? Non vedrete più le raccolte l\'uno dell\'altro.', 'Sì, togli', go);
-  },
   noticeon: function (arg) {
     if (arg === 'push') {                    // PWA: notifiche push del browser
       pushOn().catch(function (e) { toast(e.message); render(); });
@@ -11875,15 +11621,11 @@ var actions = {
   noticedel: function (arg) {
     noticeApi('DELETE', '/notices/devices/' + arg).then(function () { toast('Dispositivo tolto'); render(); }, function (e) { toast(e.message); });
   },
-  afactivity: function (arg) {
-    post('/account-friends/activity', { on: arg === '1' }).then(function () { render(); }, function (e) { toast(e.message); });
-  },
   guestq: function (arg) {
     post('/sharing', { guest_quality: arg }).then(function () { toast('Qualità per gli altri utenti salvata'); render(); }, function (e) { toast(e.message); });
   },
   afshare: function (arg) {
-    toast(arg === '1' ? 'Apro la porta per gli altri utenti…' : 'Spengo la condivisione…');
-    post('/account-friends/share', { on: arg === '1' }).then(function () { render(); }, function (e) { toast(e.message); });
+    post('/sharing', { on: arg === '1' }).then(function () { render(); }, function (e) { toast(e.message); });
   },
   pwlater: function () {
     try { sessionStorage.setItem('fpPwLater', '1'); } catch (e) { /* niente */ }
@@ -12370,32 +12112,6 @@ var actions = {
   },
   resetserver: function () { if (APP) tvApp.resetServer(); },
 
-  // --- amici
-  friendadd: function (arg) {
-    function val(id) { var el = document.getElementById(id); return el ? el.value.trim() : ''; }
-    var body = { name: val('fname'), url: val('furl'), my_url: val('fmy'), user: val('fuser'),
-      password: (document.getElementById('fpass') || {}).value || '', register: arg === '1' };
-    if (!body.url || !body.user || !body.password) { toast('Scrivi indirizzo, nome e password'); return; }
-    toast('Contatto il server…');
-    post('/friends', body).then(function (r) {
-      toast(r.approved ? 'Collegato: le sue raccolte arrivano tra poco' : 'Richiesta inviata: ora deve accettarla lui');
-      libsLoadedAt = 0;
-      setTimeout(render, 2500);
-    }, function (e) { toast(e.message); });
-  },
-  frienddel: function (n) {
-    confirmBox('Togliere questo utente? Non vedrai più le sue raccolte e lui non vedrà più le tue.', 'Sì, toglilo', function () {
-      api('/friends/' + n, { method: 'DELETE' }).then(function () {
-        return libsChanged('Utente tolto').then(render);
-      }).catch(function (e) { toast(e.message); });
-    });
-  },
-  friendretry: function (n) {
-    toast('Riprovo il collegamento…');
-    post('/friends/' + n + '/refresh').then(function () {
-      setTimeout(function () { libsLoadedAt = 0; render(); }, 3000);
-    }, function (e) { toast(e.message); });
-  },
   devdel: function (id) {
     confirmBox('Togli questo dispositivo dalla rete di BunkerPlex? Per rientrare dovrà avere un posto libero.', 'Togli', function () {
       send('DELETE', '/devices/' + id).then(function () { toast('Dispositivo tolto'); render(); }, function (e) { toast(e.message); });
@@ -12406,44 +12122,11 @@ var actions = {
     post('/devices/replace', { id: id }).then(function () { toast('Fatto: questo PC è nella rete di BunkerPlex'); render(); },
       function (e) { toast(e.message); });
   },
-  friendquality: function () {
-    openPicker('Qualità dei video degli altri utenti', QUALITIES.map(function (q) { return { value: q[0], label: q[1] }; }), friendQuality, function (q) {
-      post('/friends/quality', { quality: q }).then(function () { libsLoadedAt = 0; render(); }, function (e) { toast(e.message); });
-    });
-  },
   publicretry: function () {
     post('/public', {}).then(function () {
       toast('Riprovo ad accendere l\'indirizzo da fuori casa…');
       setTimeout(render, 4000);
     }, function (e) { toast(e.message); });
-  },
-  sharetoggle: function (arg) {
-    post('/sharing', { on: arg === '1' }).then(function () {
-      toast(arg === '1' ? 'Condivisione attiva: chiedo al router di aprire la porta…' : 'Condivisione spenta');
-      render();
-      if (arg === '1') setTimeout(render, 4000);     // il tempo di parlare con il router
-    }, function (e) { toast(e.message); });
-  },
-  shareport: function (arg) {
-    post('/sharing', { auto_port: arg === '1' }).then(function () {
-      toast(arg === '1' ? 'Chiedo al router di aprire la porta…' : 'Porta richiusa sul router');
-      setTimeout(render, arg === '1' ? 4000 : 1500);
-    }, function (e) { toast(e.message); });
-  },
-  accapprove: function (arg) {
-    var parts = arg.split(':');
-    post('/sharing/accounts/' + parts[0], { approved: parts[1] === '1' }).then(function (r) {
-      toast(parts[1] !== '1' ? 'Sospeso: non può più entrare' : (r.linked ? 'Accettato: ora vi vedete a vicenda' : 'Accettato'));
-      libsLoadedAt = 0;
-      setTimeout(render, r.linked ? 2500 : 0);
-    }, function (e) { toast(e.message); });
-  },
-  accdel: function (id) {
-    confirmBox('Togliere questo utente? Non potrà più vedere le tue raccolte, e le sue spariscono da qui.', 'Sì, toglilo', function () {
-      api('/sharing/accounts/' + id, { method: 'DELETE' }).then(function () {
-        return libsChanged('Fatto').then(render);
-      }).catch(function (e) { toast(e.message); });
-    });
   },
   checkupdate: function () { checkUpdate(true); },
   cappupdate: function () { startUpdate(); },
@@ -12627,7 +12310,7 @@ var actions = {
     if (!i) return;
     var listId = String(key).split('-')[0].slice(1) || 'watch';
     openPicker('«' + i.title + '» non è su questo server', [
-      { value: 'srv', label: 'Scegli un altro server' },
+      CENTRAL ? { value: 'srv', label: 'Scegli un altro server' } : null,
       reqOn() ? { value: 'ask', label: 'Chiedilo a tutti' } : null,
       { value: 'rm', label: 'Togli dalla lista' },
       { value: 'no', label: 'Chiudi' }
@@ -13857,8 +13540,6 @@ async function gate() {
   // aggiornamento e «Cedi il server». Si guarda e si configura dall'app (PWA dell'account).
   if (serverPageOnly() && location.hash === '#/installa-tv' && serverOwnerHere()) { lockScreen(true); return serverTvPage(); }
   if (serverPageOnly() && location.hash !== '#/scegli') { lockScreen(true); return serverHomePage(); }
-  // Quale server: a ogni apertura (e da «Cambia server»)
-  if (needServer() || (location.hash === '#/server' && auth.cloud)) { lockScreen(true); return serversPage(); }
   // «Gestisci profili» e «Chi guarda?» dei profili dell'account: dopo il login, mai al posto
   // della password (nella PWA centrale li mostra cGate, con i profili del servizio)
   var cp = CENTRAL && C.profiles;
@@ -13918,7 +13599,7 @@ function hasWatchers() { return profList().length > 1; }
 function canManageProfiles() {
   if (CENTRAL && C.profiles) return true;
   var u = auth && auth.user;
-  return !!(u && !u.guest && !u.friend);
+  return !!(u && !u.guest);
 }
 
 // Servita dal server: con piu' profili (o uno solo con il PIN) si chiede finche' la
@@ -13953,8 +13634,8 @@ function whoPage() {
       '<span>' + esc(p.name) + '</span></button>';
   }).join('');
   var need = CENTRAL && C.profiles ? cNeedWho() : needWatcher();
-  // Nella PWA centrale il server si sceglie dopo il profilo; servita dal server, prima
-  var server = CENTRAL ? !need : !!(auth && auth.cloud);
+  // Nella PWA centrale il server si sceglie dopo il profilo
+  var server = CENTRAL && !need;
   return authShell('<h1>Chi guarda?</h1><p class="authsub">Ognuno ha i suoi visti, la sua ripresa e la sua lista</p>' +
     '<div class="profiles whopick">' + cards + '</div>' +
     '<div class="authrow">' +
@@ -14354,7 +14035,6 @@ function claimDone(x) {
   if (!x.entered) { setTimeout(render, 0); return; }
   toast('Fatto: «' + (x.name || '') + '» è nel tuo account');
   loadAuth().then(function () {
-    try { sessionStorage.setItem(serverKey(), 'here'); } catch (e) { /* niente */ }
     location.hash = '#/scegli';
     render();
   }, function () { render(); });
@@ -14662,20 +14342,6 @@ setInterval(function () {
   }).catch(function () {});
 }, 3000);
 
-// Amici: ogni minuto si guarda se e' arrivata una richiesta di condivisione e
-// se le raccolte di un amico sono comparse (o lui si e' spento). Tutto in locale.
-function watchFriends() {
-  if (player) return;
-  api('/info').then(function (i) {
-    var n = i.share_requests || 0;
-    if (n > shareRequests) toast(n === 1 ? 'Qualcuno chiede di condividere le raccolte: apri Impostazioni' : n + ' richieste di condivisione: apri Impostazioni');
-    shareRequests = n;
-    markRequests();
-    if (friends.length) loadLibs(true).then(function () { markRail(location.hash); }).catch(function () {});
-  }).catch(function () {});
-}
-setTimeout(watchFriends, 4000);
-setInterval(watchFriends, 60000);
 
 // Ogni mezzo minuto: e' andata via (o tornata) la rete? Si aggiorna il segnale «Offline»
 // e, se e' cambiato qualcosa (account collegato, password da ridare...), la pagina
@@ -14799,14 +14465,6 @@ function activityState() {
     notes.push({ key: 'devfull', href: '#/settings/pcs', title: 'Troppi dispositivi nell\'account',
       text: 'Questo PC non raggiunge gli altri server e i tuoi PC: togli un dispositivo in Impostazioni → PC e dispositivi' });
   }
-  if (i.friend_requests) {
-    notes.push({ key: 'freq' + i.friend_requests, href: '#/settings/friends', text: 'Accetta o rifiuta in Impostazioni → Utenti e privacy',
-      title: i.friend_requests === 1 ? 'Una richiesta di accesso' : i.friend_requests + ' richieste di accesso' });
-  }
-  if (i.share_requests) {
-    notes.push({ key: 'share' + i.share_requests, href: '#/settings/friends', text: 'Accetta o rifiuta in Impostazioni → Utenti e privacy',
-      title: i.share_requests === 1 ? 'Qualcuno chiede di condividere le raccolte' : i.share_requests + ' richieste di condivisione' });
-  }
   libs.forEach(function (l) {
     (l.folders || []).forEach(function (f) {
       if (f.online) return;
@@ -14862,7 +14520,7 @@ function noticeTarget(n) {
     return /guardare insieme/.test(t) ? '' : /Richieste|cerca «|si occupa|non serve più|è arrivato/.test(t) ? '#/richieste' : '#/utenti';
   }
   if (n.kind === 'update') return /aggiornato/.test(n.title || '') ? '#/news' : '#/settings/updates';
-  return { watchlist: '#/lista/watch', samsung: '#/settings/device', health: '#/server', titles: '#/home',
+  return { watchlist: '#/lista/watch', samsung: '#/settings/device', health: CENTRAL ? '#/server' : '#/home', titles: '#/home',
     friends_titles: '#/home', releases: '#/home' }[n.kind] || '';
 }
 
@@ -15051,42 +14709,15 @@ async function allNoticesPage() {
 
 function activityOpen() { return !modal.hidden && modal.classList.contains('corner'); }
 
-// ---- Amici, accanto alla campanella: chi e' acceso adesso, e le sue raccolte a un clic.
-// Ci sono anche i tuoi altri PC e gli amici spenti (con le raccolte, ma senza video).
-var accountFriends = [];             // gli amici dell'account (anche quelli che non condividono)
-var friendsWatching = {};            // posto dell'amico -> [cosa sta guardando adesso]
+// ---- Utenti, accanto alla campanella: chi e' online adesso e cosa guarda (dal servizio account)
 var friendsWatchingAt = 0;
 
 function loadFriendsWatching() {
   friendsWatchingAt = Date.now();
-  if (cFriendsSheet()) {
-    return cloud('GET', '/friends').then(function (r) {
-      cache.cfn = r.friends || [];
-      renderActivity();
-    }, function () {});
-  }
-  return api('/friends/now').then(function (r) {
-    friendsWatching = (r && r.now) || {};
+  return cloud('GET', '/friends').then(function (r) {
+    cache.cfn = r.friends || [];
     renderActivity();
   }, function () {});
-}
-
-// «Sta guardando Breaking Bad · S1 · E2» (o «ha in pausa ...»), con il titolo da aprire se e' nelle sue raccolte
-function watchingRows(fr) {
-  return (friendsWatching[fr.n] || []).map(function (w, i) {
-    var isEp = w.kind === 'episode';
-    var name = isEp && w.show ? w.show : w.title;
-    var sub = isEp ? (w.season != null ? 'S' + w.season + ' · E' + w.episode + (w.title ? ' · ' + w.title : '') : w.title)
-      : (w.year || '');
-    var left = w.duration > 0 ? Math.max(0, Math.round((w.duration - w.position) / 60)) : 0;
-    var note = (w.paused ? 'In pausa' : 'Sta guardando') + (left ? ' · mancano ' + left + ' min' : '');
-    var body = '<span class="wplay" aria-hidden="true">' + (w.paused ? IC.pause : IC.play) + '</span>' +
-      '<span class="acttxt"><small>' + esc(note) + '</small><b>' + esc(name) + '</b>' + (sub ? '<small>' + esc(String(sub)) + '</small>' : '') + '</span>';
-    var href = w.show_id ? '#/show/' + w.show_id : w.id ? '#/item/' + w.id : '';
-    return href
-      ? '<button class="actrow watching f" data-act="actgo" data-arg="' + href + '" data-key="frw-' + fr.n + '-' + i + '">' + body + CHEVRON + '</button>'
-      : '<div class="actrow watching">' + body + '</div>';
-  }).join('');
 }
 
 // Con l'account (PWA centrale) gli amici sono quelli dell'account e i loro server si
@@ -15151,58 +14782,21 @@ function cFriendsNowRows() {
     '<button class="btn f" data-act="soctabgo" data-arg="feed" data-key="frnow-feed">Attività</button></div></div>';
 }
 
-function friendsNowRows() {
-  if (cFriendsSheet()) return cFriendsNowRows();
-  var on = friends.filter(function (f) { return f.online !== false; });
-  var off = friends.filter(function (f) { return f.online === false; });
-  // Amici dell'account senza un PC collegato qui: ci sono, ma non condividono
-  var names = friends.map(function (f) { return String(f.name).toLowerCase(); });
-  var quiet = accountFriends.filter(function (f) {
-    return f.status === 'ok' && names.indexOf(String(f.username).toLowerCase()) < 0;
-  });
-  off = off.concat(quiet.map(function (f) { return { n: 'a' + f.id, name: f.username, libraries: [], quiet: true }; }));
-  function rows(list, offline) {
-    return list.map(function (fr) {
-      var who = (fr.self ? 'Tuo PC · ' : '') + fr.name;
-      var libsHtml = fr.libraries.map(function (l) {
-        var n = [l.movies ? l.movies + ' film' : '', l.shows ? l.shows + ' serie' : '']
-          .filter(Boolean).join(' · ');
-        return '<button class="actrow f" data-act="actgo" data-arg="#/lib/' + l.id + '" data-key="frnow-' + fr.n + '-' + l.id + '">' +
-          avatar(l.name) + '<span class="acttxt"><b>' + esc(l.name) + '</b><small>' + esc(n || 'raccolta') + '</small></span>' + CHEVRON + '</button>';
-      }).join('');
-      var now = offline ? '' : watchingRows(fr);
-      return '<div class="frnow' + (offline ? ' off' : '') + '"><p class="frwho"><span class="odot' + (offline ? ' off' : '') + '" aria-hidden="true"></span>' +
-        esc(who) + '<small>' + (fr.quiet ? 'non condivide' : offline ? 'spento o non raggiungibile' : 'online') + '</small></p>' +
-        now + (libsHtml || (fr.quiet ? '' : '<p class="actempty">Nessuna raccolta condivisa.</p>')) + '</div>';
-    }).join('');
-  }
-  return '<div class="sheet actsheet" role="dialog" aria-label="Utenti"><h3>Utenti</h3><div class="actbody">' +
-    (on.length ? '<div class="actgroup"><h4>Online</h4>' + rows(on, false) + '</div>' : '') +
-    (off.length ? '<div class="actgroup"><h4>Offline</h4>' + rows(off, true) + '</div>' : '') +
-    (on.length || off.length ? '' : '<p class="actempty">Nessun altro utente, per ora.</p>') +
-    '<div class="actgroup"><button class="actrow f" data-act="actgo" data-arg="#/settings/friends" data-key="frnow-add">' +
-    '<span class="acttxt"><b>Utenti</b><small>Attività e profili</small></span>' + CHEVRON + '</button></div></div></div>';
-}
-
 // Il server su cui stai guardando: un pulsante a se', accanto agli amici, che porta alla scelta
 var ICON_SERVER = '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>';
 
 function serverName() {
-  var src = serverSrc(), only = /^f\d+$/.test(src) ? +src.slice(1) : 0;
-  if (!only) return auth.pc || 'Questo server';
-  for (var i = 0; i < friends.length; i++) if (friends[i].n === only) return friends[i].name;
-  return 'Server';
+  return auth.pc || 'Questo server';
 }
 
 function renderServerButton(btn) {
   if (!btn) return;
-  var show = !!(auth && auth.cloud && auth.user);
+  var show = !!(CENTRAL && auth && auth.user);
   btn.hidden = !show;
   if (!show) return;
   var name = serverName();
-  // Locale / online: come arriva questo dispositivo al server aperto (non a quello di un
-  // amico sfogliato da qui, che passa comunque da questo server)
-  var k = /^f\d+$/.test(serverSrc()) ? '' : hereReach();
+  // Locale / online: come arriva questo dispositivo al server aperto
+  var k = hereReach();
   var html = ICON_SERVER + '<span class="srvname">' + esc(name) + '</span>' + reachTag(k);
   if (btn.getAttribute('data-sig') !== html) {
     btn.innerHTML = html;
@@ -15216,9 +14810,8 @@ function renderServerButton(btn) {
 function renderFriendsButton(btn) {
   if (!btn) return;
   // Con l'account: quanti altri utenti sono online adesso (vedi pollOnline)
-  var on = cFriendsSheet() ? (C.online || []).length
-    : friends.filter(function (f) { return f.online !== false; }).length;
-  var show = cFriendsSheet() || friends.length > 0 || !!(auth && auth.cloud);
+  var on = cFriendsSheet() ? (C.online || []).length : 0;
+  var show = cFriendsSheet();
   btn.hidden = !show;
   // Passandoci sopra si allarga e dice chi c'e': le foto e i nomi di chi è online
   var who = cFriendsSheet() ? onlinePeople() : [];
@@ -15282,15 +14875,10 @@ function openFriendsNow() {
   closeModal(true);
   modalState = { options: [], onPick: function () {}, returnFocus: document.activeElement };
   modal.classList.add('corner', 'friendsnow');
-  modal.innerHTML = friendsNowRows();
+  modal.innerHTML = cFriendsNowRows();
   modal.hidden = false;
   var first = modal.querySelector('.f');
   if (first) first.focus();
-  // Lo stato degli amici, fresco; e quelli dell'account che non condividono
-  if (cFriendsSheet()) { loadFriendsWatching(); return; }
-  Promise.all([loadLibs(true), auth && auth.cloud ? api('/account-friends').then(function (af) {
-    accountFriends = (af && af.friends) || [];
-  }, function () {}) : null]).then(renderActivity, function () {});
   loadFriendsWatching();
 }
 
@@ -15366,7 +14954,7 @@ function renderActivity() {
   }
   if (activityOpen()) {
     var key = document.activeElement && modal.contains(document.activeElement) ? document.activeElement.getAttribute('data-key') : '';
-    var fresh = modal.classList.contains('friendsnow') ? friendsNowRows() : activityRows(st);
+    var fresh = modal.classList.contains('friendsnow') ? cFriendsNowRows() : activityRows(st);
     if (modal.getAttribute('data-sig') !== fresh) {
       modal.innerHTML = fresh;
       modal.setAttribute('data-sig', fresh);

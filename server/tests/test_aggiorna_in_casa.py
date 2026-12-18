@@ -28,8 +28,7 @@ class SoloInCasa(unittest.TestCase):
         self.prova(richiesta("192.168.1.20"))     # stessa rete
 
     def test_da_fuori_no(self):
-        for req in (richiesta("8.8.8.8"), richiesta("127.0.0.1", app.PUBLIC_PORT),
-                    richiesta("192.168.1.20", app.SHARE_PORT)):
+        for req in (richiesta("8.8.8.8"), richiesta("127.0.0.1", app.PUBLIC_PORT)):
             with self.assertRaises(HTTPException):
                 self.prova(req)
 

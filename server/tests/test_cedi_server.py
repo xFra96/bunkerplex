@@ -49,7 +49,7 @@ class Cedi(unittest.TestCase):
                 mock.patch.object(app, "cloud_id_of", return_value=7), \
                 mock.patch.object(app, "heartbeat_body", return_value={}), \
                 mock.patch.object(app, "heartbeat", side_effect=err):
-            self.assertTrue(app.presence_v2(1, None))
+            self.assertTrue(app.publish_presence(1, None))
         self.assertIsNone(app.server_cred())
         self.assertEqual(self.utenti(), 0)
         self.assertTrue(app.claim_info()["need"])

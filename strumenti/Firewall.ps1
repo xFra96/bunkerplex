@@ -4,7 +4,6 @@
 # Apre in entrata:
 #   - 32500 (TV, telefoni e PC di casa), solo dalla rete locale e da Tailscale
 #     (100.64.0.0/10: i tuoi dispositivi, per esempio il telefono fuori casa);
-#   - 32501 (amici e tuoi altri PC), che risponde solo a /api/share/;
 #   - 32443 (https con certificato valido, per la PWA), come la 32500: solo dalla
 #     rete locale e da Tailscale.
 # Se in passato alla domanda di Windows su Docker si e' risposto "Annulla",
@@ -22,7 +21,6 @@ $ErrorActionPreference = 'Continue'
 
 $rules = @(
     @{ Name = 'BunkerPlex-32500'; Display = 'BunkerPlex (TV, telefoni e PC di casa)'; Port = 32500; Remote = @('LocalSubnet', '100.64.0.0/255.192.0.0') },
-    @{ Name = 'BunkerPlex-32501'; Display = 'BunkerPlex (amici e tuoi altri PC)';     Port = 32501; Remote = 'Any' },
     @{ Name = 'BunkerPlex-32443'; Display = 'BunkerPlex (https per la PWA di casa)';  Port = 32443; Remote = @('LocalSubnet', '100.64.0.0/255.192.0.0') }
 )
 
@@ -42,6 +40,8 @@ function Test-Rules {
         $have = @(($x | Get-NetFirewallAddressFilter -ErrorAction SilentlyContinue).RemoteAddress)
         if ($r.Port -eq 32500 -and -not ($have -match '^100.64.0.0/')) { return $false }
     }
+    # La 32501 (vecchio canale amici, tolto): la sua regola aperta a tutti va via
+    if (Get-NetFirewallRule -Name 'BunkerPlex-32501' -ErrorAction SilentlyContinue) { return $false }
     return -not @(Get-DockerBlocks)
 }
 
@@ -51,6 +51,7 @@ if ($Check) {
 }
 
 $ok = $true
+Remove-NetFirewallRule -Name 'BunkerPlex-32501' -ErrorAction SilentlyContinue
 foreach ($r in $rules) {
     Remove-NetFirewallRule -Name $r.Name -ErrorAction SilentlyContinue
     try {
