@@ -9,7 +9,7 @@ from unittest import mock
 
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
 import app  # noqa: E402
-from test_access import CRED, OWNER, SID, Chiave, prepara  # noqa: E402
+from test_access import OWNER, SID, Chiave, prepara  # noqa: E402
 
 
 class CloudFinto:
