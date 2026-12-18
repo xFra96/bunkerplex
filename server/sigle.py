@@ -46,6 +46,10 @@ RECAP_CLIP = int(2 / POINT)     # spezzone piu' corto che conta (2 s)
 RECAP_JOIN = 8                  # spezzoni a meno di 8 s l'uno dall'altro: stesso riassunto
 RECAP_MIN, RECAP_MAX = 15, 300  # durata del riassunto
 RECAP_START = 45                # inizia entro 45 s dall'inizio (o dalla fine della sigla)
+RECAP_LOOSE = 60                # spezzoni radi: fino a 60 s l'uno dall'altro...
+RECAP_SPREAD = 30               # ...ma presi da punti lontani almeno 30 s negli episodi prima
+SUB_GAP = 25                    # battute ripetute a meno di 25 s: stesso riassunto
+SUB_HEAD = 600                  # i sottotitoli dell'episodio si leggono fino a qui
 MIN_EPISODE = 8 * 60            # episodi piu' corti: niente ricerca nell'audio
 
 INTRO_NAMES = re.compile(
@@ -54,6 +58,10 @@ INTRO_NAMES = re.compile(
 RECAP_NAMES = re.compile(
     r"^\s*(recap|previously(\s+on.*)?|riassunto|nelle\s+puntate\s+precedenti|"
     r"nell['’]?\s*episodio\s+precedente|zuvor|anteriormente|precedemment|resume)\s*$", re.I)
+# «Nelle puntate precedenti» detto (e scritto nei sottotitoli) all'inizio del riassunto
+RECAP_SAY = re.compile(
+    r"^(nelle|negli|nella|nell)\s+(puntat\w*|episod\w*)\s+precedent\w*|^(precedentemente|in\s+precedenza|"
+    r"previously|anteriormente|precedemment|zuvor|last\s+time|finora)\b|^nell\s+episodio\s+precedente")
 CREDITS_NAMES = re.compile(
     r"^\s*(ed(\s*\d+)?|ending(\s*\d+)?|end(ing)?\s+(credits|titles|song|theme)|credits|outro|"
     r"titoli\s+di\s+coda|sigla\s+(finale|di\s+chiusura)|closing(\s+credits)?|generique(\s+fin)?)\s*$", re.I)
@@ -337,6 +345,140 @@ def _runs(a, b, shift_hits):
     return out
 
 
+# ---- Riassunto dai sottotitoli ------------------------------------------------
+# Il modo piu' sicuro: le battute del riassunto sono le stesse (parola per parola)
+# di quelle degli episodi prima, e spesso c'e' scritto «Nelle puntate precedenti».
+# Serve una traccia di sottotitoli di testo (non a immagine) nella stessa lingua.
+
+SUB_TEXT = {"subrip", "ass", "ssa", "mov_text", "webvtt", "text"}
+
+
+def sub_tracks(path):
+    """Le tracce di sottotitoli di testo del file, le migliori prima: [(indice, lingua)].
+    Prima la lingua del primo audio, mai i «forzati» (solo poche righe)."""
+    try:
+        res = subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-of", "json", str(path)],
+                             capture_output=True, text=True, timeout=60)
+        streams = json.loads(res.stdout or "{}").get("streams") or []
+    except Exception:
+        return []
+    audio = next((x for x in streams if x.get("codec_type") == "audio"), {})
+    alang = str((audio.get("tags") or {}).get("language") or "").lower()
+    out = []
+    for x in streams:
+        if x.get("codec_type") != "subtitle" or x.get("codec_name") not in SUB_TEXT:
+            continue
+        tags = x.get("tags") or {}
+        title = str(tags.get("title") or "").lower()
+        if (x.get("disposition") or {}).get("forced") or re.search(r"forc|forz", title):
+            continue
+        lang = str(tags.get("language") or "und").lower()
+        sdh = bool(re.search(r"sdh|\bhi\b|\bcc\b", title))
+        out.append(((lang != alang, sdh, x.get("index", 0)), x.get("index", 0), lang))
+    return [(i, lang) for _, i, lang in sorted(out)]
+
+
+def sub_norm(text):
+    """Una battuta senza formattazione, maiuscole e punteggiatura."""
+    text = re.sub(r"<[^>]+>|\{[^}]*\}|\[[^\]]*\]|\([^)]*\)|\\N", " ", text.lower())
+    return " ".join(re.findall(r"\w+", text))
+
+
+def read_subs(path, index, length=None, nice=True, stop=None):
+    """Le battute di una traccia: [(inizio, fine, testo normalizzato)]."""
+    cmd = ["ffmpeg", "-hide_banner", "-nostdin", "-v", "error"]
+    if length:
+        cmd += ["-t", f"{length:.1f}"]
+    cmd += ["-i", str(path), "-map", f"0:{index}", "-f", "srt", "-"]
+    if nice and hasattr(os, "nice"):
+        cmd = ["nice", "-n", "15"] + cmd
+        if shutil.which("ionice"):
+            cmd = ["ionice", "-c", "3"] + cmd
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        waited, out = 0.0, b""
+        while True:
+            try:
+                out, _ = proc.communicate(timeout=2)
+                break
+            except subprocess.TimeoutExpired:
+                waited += 2
+                if waited > 300 or (stop and stop()):
+                    proc.kill()
+                    proc.communicate()
+                    return None
+    except Exception:
+        return []
+    cues = []
+    for blk in re.split(r"\r?\n\s*\r?\n", out.decode("utf-8", "replace")):
+        m = re.search(r"(\d+):(\d+):(\d+)[,.](\d+)\s*-->\s*(\d+):(\d+):(\d+)[,.](\d+)", blk)
+        if not m:
+            continue
+        g = [int(v) for v in m.groups()]
+        start = g[0] * 3600 + g[1] * 60 + g[2] + g[3] / 1000
+        end = g[4] * 3600 + g[5] * 60 + g[6] + g[7] / 1000
+        text = sub_norm(blk[m.end():])
+        if text:
+            cues.append((round(start, 2), round(end, 2), text))
+    return cues
+
+
+def subs_cached(folder, key, path, index, length=None, nice=True, stop=None):
+    f = Path(folder) / f"{key}.json.gz"
+    try:
+        return [tuple(c) for c in json.loads(gzip.decompress(f.read_bytes()))]
+    except (OSError, EOFError, ValueError, gzip.BadGzipFile):
+        pass
+    cues = read_subs(path, index, length, nice, stop)
+    if cues is not None:
+        try:
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_bytes(gzip.compress(json.dumps(cues).encode()))
+        except OSError:
+            pass
+    return cues
+
+
+def find_recap_subs(cues, prev_lines, after=0.0):
+    """Riassunto dalle battute dell'episodio (cues) e dall'insieme delle battute degli
+    episodi prima (prev_lines). (inizio, fine) in secondi, oppure None."""
+    seen = Counter(t for _, _, t in cues)
+    def repeated(t):
+        # Battute vere (non «Sì.», «Andiamo!»), che nell'episodio non tornano di continuo
+        return len(t) >= 12 and len(t.split()) >= 3 and seen[t] <= 2 and t in prev_lines
+    begin = None
+    for k, (s, e, t) in enumerate(cues):
+        if s > SUB_HEAD:
+            break
+        said = bool(RECAP_SAY.match(t))
+        if not said and not repeated(t):
+            continue
+        if not (s <= RECAP_START or (after and after - 5 <= s <= after + RECAP_START)):
+            continue
+        begin = k
+        break
+    if begin is None:
+        return None
+    start = cues[begin][0]
+    said = bool(RECAP_SAY.match(cues[begin][2]))
+    last, hits, places = None, 0, set()
+    for s, e, t in cues[begin + (1 if said else 0):]:
+        if last is not None and s > last + SUB_GAP:
+            break
+        if repeated(t):
+            last, hits = e, hits + 1
+            places.add(t)
+        elif last is None and s > start + SUB_GAP:
+            break
+    if last is None or len(places) < (2 if said else 3) or last - start > RECAP_MAX:
+        return None
+    if start <= 8:
+        start = 0.0
+    elif after and -2 <= start - after <= 8:
+        start = after
+    return start, last + 1.0
+
+
 def find_recap(a, others, skip=(), after=0.0):
     """Riassunto all'inizio dell'episodio 'a' (impronta dei suoi primi minuti).
     others: [(impronta di tutto un episodio precedente, tratti da ignorare in quello)].
@@ -345,7 +487,7 @@ def find_recap(a, others, skip=(), after=0.0):
     if len(a) < 20:
         return None
     clips = []
-    for b, b_skip in others:
+    for ep, (b, b_skip) in enumerate(others):
         if len(b) < 20:
             continue
         where = {}
@@ -362,21 +504,30 @@ def find_recap(a, others, skip=(), after=0.0):
             bs, be = (s + shift) * POINT, (e + shift) * POINT
             if any(min(be, y) - max(bs, x) > 1 for x, y in b_skip):
                 continue
-            clips.append((s * POINT, e * POINT, (shift * POINT) // 2))
+            clips.append((s * POINT, e * POINT, (shift * POINT) // 2, ep, bs))
     # (un secondo di margine: i punti dell'impronta non cadono proprio sul bordo)
     clips = [c for c in clips if not any(min(c[1], y) - max(c[0], x) > 1 for x, y in skip)
              and c[1] - c[0] <= 60]
     if not clips:
         return None
-    clips.sort()
+    # (all'inizio di ogni episodio c'e' spesso lo stesso logo: non conta)
+    clips = sorted(c for c in clips if c[4] > 5)
+    found = _recap_groups(clips, RECAP_JOIN, after, strict=True)
+    # Spezzoni radi (il riassunto e' montato, con musica e voce sopra: solo qualche
+    # pezzo si riconosce) ma presi da punti lontani degli episodi prima
+    return found or _recap_groups(clips, RECAP_LOOSE, after, strict=False)
+
+
+def _recap_groups(clips, join, after, strict):
     groups, cur = [], None
-    for s, e, sh in clips:
-        if cur and s <= cur["e"] + RECAP_JOIN:
+    for s, e, sh, ep, bs in clips:
+        if cur and s <= cur["e"] + join:
             cur["e"] = max(cur["e"], e)
             cur["got"].append((s, e))
             cur["shifts"].add(sh)
+            cur["clips"].append((s, e, ep, bs))
         else:
-            cur = {"s": s, "e": e, "got": [(s, e)], "shifts": {sh}}
+            cur = {"s": s, "e": e, "got": [(s, e)], "shifts": {sh}, "clips": [(s, e, ep, bs)]}
             groups.append(cur)
     for g in groups:
         span = g["e"] - g["s"]
@@ -388,12 +539,22 @@ def find_recap(a, others, skip=(), after=0.0):
             if e > s:
                 covered += e - s
                 end = e
-        # Piu' spezzoni presi da punti diversi: un riassunto, non una canzone ripetuta
-        if RECAP_MIN <= span <= RECAP_MAX and covered >= span * 0.45 and len(g["shifts"]) >= 3:
+        # Piu' spezzoni separati, ognuno da un punto lontano dagli altri negli episodi
+        # prima: un riassunto montato, non una canzone o un rumore che torna
+        picked, end = [], -1.0
+        for s, e, ep, bs in sorted(g["clips"]):
+            if s >= end - 0.5 and all(ep != q or abs(bs - b2) >= RECAP_SPREAD for q, b2 in picked):
+                picked.append((ep, bs))
+                end = e
+        ok = len(picked) >= 3 and len(g["shifts"]) >= 3 and covered >= span * (0.45 if strict else 0.12)
+        if RECAP_MIN <= span <= RECAP_MAX and ok:
             start = g["s"]
-            if start <= 8:               # «Nelle puntate precedenti...» detto all'inizio
+            # «Nelle puntate precedenti...» detto all'inizio (con pochi spezzoni riconosciuti
+            # il primo puo' arrivare piu' tardi)
+            if start <= (8 if strict else 20):
                 start = 0.0
-            elif after and start - after <= 8:
+            elif after and -2 <= start - after <= 8:
                 start = after
-            return start, g["e"]
+            if g["e"] > start:
+                return start, g["e"]
     return None

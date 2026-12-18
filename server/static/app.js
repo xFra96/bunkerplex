@@ -9814,7 +9814,7 @@ function startPlayer(p) {
         p.recap_start = m.recap_start || 0; p.recap_end = m.recap_end || 0;
         drawMarks();
         checkMarks();
-        if (m.marks_pending && n < 30) fetchMarks(n + 1);
+        if ((m.marks_pending || m.recap_pending) && n < 30) fetchMarks(n + 1);
       }, function () { if (n < 6) fetchMarks(n + 1); });
     }, n > 6 ? 60000 : 10000);     // i titoli di un film si trovano con calma: poi una volta al minuto
   }
@@ -10566,7 +10566,7 @@ function startPlayer(p) {
     measureBw().then(function (bw) { if (player === st && bw) { st.bw = bw; showQuality(); } });
   }, 6000);
   wake();
-  if (p.marks_pending) fetchMarks(1);
+  if (p.marks_pending || p.recap_pending) fetchMarks(1);
   // Le lingue disponibili: servono solo al menu, quindi si chiedono senza far aspettare il video
   api('/tracks/' + p.id).then(function (t) {
     if (player !== st) return;

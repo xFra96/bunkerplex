@@ -1104,7 +1104,7 @@ class PlayerActivity : AppCompatActivity() {
             cardDismissed = false
             marksTries = 0
             hideCard()
-            if (d.optBoolean("marks_pending")) fetchMarks(d.optInt("id"))
+            if (d.optBoolean("marks_pending") || d.optBoolean("recap_pending")) fetchMarks(d.optInt("id"))
         }
         data = d
         readMarks(d)
@@ -1931,6 +1931,8 @@ class PlayerActivity : AppCompatActivity() {
                         if (m != null && !m.optBoolean("marks_pending")) {
                             for (k in listOf("intro_start", "intro_end", "credits", "recap_start", "recap_end")) data.put(k, m.optDouble(k, 0.0))
                             readMarks(data)
+                            // Il riassunto si cerca dopo le sigle: si richiede finche' non c'e'
+                            if (m.optBoolean("recap_pending")) fetchMarks(id)
                         } else {
                             fetchMarks(id)
                         }
