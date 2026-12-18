@@ -88,7 +88,7 @@ body.playing #rail, body.playing #clock { display: none; }
   display: flex; align-items: center; justify-content: center; font-size: .8rem; font-weight: 700;
   background: var(--surface2); color: var(--ink);
 }
-.railitem span, .brand span { opacity: 0; }
+.railitem span, .brand span, .raillabel span { opacity: 0; }
 .railitem span { margin-left: .9rem; overflow: hidden; text-overflow: ellipsis; padding-right: .8rem; }
 #rail:hover span, #rail:focus-within span { opacity: 1; }
 /* La voce in cui ti trovi si riconosce anche a menu chiuso: fondo pieno,
@@ -101,6 +101,7 @@ body.playing #rail, body.playing #clock { display: none; }
 .railitem:focus svg { color: inherit; }
 .railitem:focus .avatar { background: var(--bg); color: var(--ink); }
 .railitem.add { color: var(--ink3); }
+.raillabel { height: 2rem; margin-top: .6rem; padding-left: .7rem; display: flex; align-items: center; color: var(--ink3); font-size: .85rem; font-weight: 600; white-space: nowrap; }
 #navlibs { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; }
 .spacer { flex: 1; min-height: .5rem; }
 /* TV: con le voci nuove (Cosa guardo?, Liste, Statistiche) il menu non ci sta piu'
@@ -118,6 +119,7 @@ html.tv .brand { flex: none; height: 2.4rem; margin-bottom: .5rem; }
 html.tv .railitem { height: 2.6rem; margin-bottom: .15rem; }
 html.tv .railitem svg, html.tv .railitem .avatar, html.tv .railitem .uface { width: 1.8rem; height: 1.8rem; }
 html.tv .railitem svg { padding: .25rem; }
+html.tv .raillabel { flex: none; height: 1.6rem; margin-top: .4rem; }
 
 #view { margin-left: var(--rail); min-height: 100vh; padding-bottom: 5rem; }
 body.playing #view { margin-left: 0; }
@@ -801,7 +803,7 @@ body:not(.kb) .letter:focus { background: var(--surface2); color: inherit; }
   :root { --pad: 1.4rem; --rail: 0rem; --poster: 6.6rem; --stage: 46vh; }
   html, html.tv { font-size: 15px; }
   #rail, #rail:hover, #rail:focus-within { top: auto; left: 0; right: 0; bottom: 0; width: auto; height: 4.2rem; padding: .3rem .4rem; flex-direction: row; align-items: stretch; overflow-x: auto; background: var(--surface); border-width: 1px 0 0; border-radius: 1.4rem 1.4rem 0 0; }
-  .brand, .spacer { display: none; }
+  .brand, .raillabel, .spacer { display: none; }
   #navlibs { flex-direction: row; overflow: visible; flex: none; }
   .railitem { flex-direction: column; justify-content: center; height: auto; min-width: 4.4rem; margin: 0 .1rem 0 0; padding: 0 .4rem; }
   .railitem svg, .railitem .avatar { width: 1.7rem; height: 1.7rem; padding: .15rem; font-size: .7rem; }
@@ -1534,6 +1536,8 @@ html.tv .srow > .sval { max-width: none; }
   }
   html:not(.tv) .brand { justify-content: center; height: 2.6rem; margin-bottom: .6rem; padding: 0; }
   html:not(.tv) .brand span { display: none; }
+  html:not(.tv) .raillabel { height: .6rem; margin: .3rem .6rem .5rem; border-top: 1px solid var(--surface2); }
+  html:not(.tv) .raillabel span { display: none; }
   html:not(.tv) #navlibs { flex: none; overflow: visible; }
   html:not(.tv) .railitem { flex-direction: column; justify-content: center; height: auto; min-height: 3.7rem; margin-bottom: .2rem; padding: .35rem .1rem; }
   html:not(.tv) .railitem svg, html:not(.tv) .railitem .avatar, html:not(.tv) .railitem .uface { width: 1.8rem; height: 1.8rem; }
