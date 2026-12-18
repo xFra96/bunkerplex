@@ -1238,6 +1238,16 @@ test('collegamento dal QR del PC: il browser del PC riceve il suo segno; chiave 
   assert.equal(shared.subdl, 'abcDEF123456');
   assert.equal(shared.opensubtitles, '');
   assert.equal((await t.call('GET', '/server/tmdb', undefined, anna)).status, 401);
+  // Subdl comune: 10 download al giorno per account, poi 429; un altro account ha i suoi
+  for (let i = 0; i < 10; i++) {
+    assert.equal((await t.call('POST', '/server/subs-use', { user: t.bob }, done.credential)).body.left, 9 - i);
+  }
+  const over = await t.call('POST', '/server/subs-use', { user: t.bob }, done.credential);
+  assert.equal(over.status, 429);
+  assert.match(over.body.detail, /10 sottotitoli oggi/);
+  assert.equal((await t.call('POST', '/server/subs-use', {}, done.credential)).body.left, 9);   // senza utente: il proprietario
+  assert.equal((await t.call('POST', '/server/subs-use', { user: 999 }, done.credential)).status, 404);
+  assert.equal((await t.call('POST', '/server/subs-use', { user: t.bob }, anna)).status, 401);
 });
 
 test('cedere un server: email al proprietario, conferma dal link, il server riceve 410 e si riadotta', async () => {
