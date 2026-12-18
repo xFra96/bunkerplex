@@ -6246,6 +6246,9 @@ def sync_user(uid, token, via_cred=False):
     """via_cred: il proprietario non ha dato la password su questo PC (e' entrato dalla
     PWA o dalla TV): si sincronizza con la credenziale del server impostazioni, visti,
     profili e avvisi (nuovi titoli, aggiornamenti); gli amici aspettano che entri con la password."""
+    # Prima di tutto la presenza (acceso, indirizzi): un errore piu' avanti non deve
+    # far risultare spento il server
+    publish_presence(uid, token)
     refresh_role(uid, token)
     push_settings(uid, token)
     pull_settings(uid, token)
@@ -6264,7 +6267,6 @@ def sync_user(uid, token, via_cred=False):
         push_state(-lid, token, cpid)
         pull_state(-lid, token, cpid)
         apply_cloud_state(-lid)
-    publish_presence(uid, token)      # acceso, indirizzi, condivisione: a ogni giro
     sync_notices(uid, token)          # avvisi per telefoni e tablet: partono quelli in coda, arrivano gli ultimi
     con = db(raw=True)
     try:
