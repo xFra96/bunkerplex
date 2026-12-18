@@ -698,6 +698,15 @@ function srvCard(c) {
 }
 
 // sections: [{title, cards: [html], extra: html}]; total = numero di card (per la ricerca)
+// Le azioni sotto le card dei server: riquadri con icona, uguali su telefono, PC e TV
+var TVSET_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="6" width="19" height="13" rx="2"/><path d="m8 2.5 4 3.5 4-3.5"/></svg>';
+var FACE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5c1.8 1.8 5.2 1.8 7 0"/><path d="M9 9.5h.01M15 9.5h.01"/></svg>';
+function srvActs(list) {
+  return '<nav class="srvacts">' + list.filter(Boolean).map(function (a) {
+    return '<a class="srvact f" href="' + a.href + '" data-key="' + a.key + '">' + a.icon + '<span>' + esc(a.label) + '</span></a>';
+  }).join('') + '</nav>';
+}
+
 function srvGrid(sections, total) {
   var find = total >= SRV_FIND_FROM
     ? '<input class="field srvfind f" id="srvfind" data-key="srvfind" type="search" autocomplete="off" spellcheck="false" placeholder="Cerca un server o un utente">'
@@ -1670,13 +1679,14 @@ async function cServersPage() {
     srvGrid(ownNone ? [friendsSec] : mineSecs.concat([friendsSec]),
       mine.length + theirs.length + same.reduce(function (n, g) { return n + g.cards.length; }, 0)) +
     share +
-    '<div class="srvfoot"><button class="authlink f" data-act="crefresh" data-key="crefresh">Aggiorna l\'elenco</button>' +
-    '<a class="authlink f" href="#/utenti" data-key="cutenti">Utenti</a>' +
-    (TVLOGIN ? '' : '<a class="authlink f" href="#/tv" data-key="ctvlink">Collega una TV</a>') +
-    (TVLOGIN ? '' : '<a class="authlink f" href="#/nuovo-server" data-key="cnewsrv">Aggiungi il tuo server</a>') +
-    (C.profiles && C.profiles.length > 1 ? '<a class="authlink f" href="#/chi" data-key="cwho">Cambia profilo</a>' : '') +
-    (TVLOGIN ? '' : '<a class="authlink f" href="#/sicurezza" data-key="csec">Sicurezza dell\'accesso</a>') +
-    '<button class="authlink f" data-act="logout" data-key="clogout">Esci da ' + esc(C.user ? C.user.username : '') + '</button></div>', 'grid'), mount: srvMount };
+    srvActs([
+      TVLOGIN ? null : { href: '#/nuovo-server', key: 'cnewsrv', icon: PLUS_ICON, label: 'Aggiungi il tuo server' },
+      TVLOGIN ? null : { href: '#/tv', key: 'ctvlink', icon: TVSET_ICON, label: 'Collega una TV' },
+      { href: '#/utenti', key: 'cutenti', icon: FRIEND_ICON, label: 'Utenti' },
+      C.profiles && C.profiles.length > 1 ? { href: '#/chi', key: 'cwho', icon: FACE_ICON, label: 'Cambia profilo' } : null,
+      TVLOGIN ? null : { href: '#/sicurezza', key: 'csec', icon: LOCK_ICON, label: 'Sicurezza dell\'accesso' }
+    ]) +
+    '<div class="srvfoot"><button class="authlink f" data-act="logout" data-key="clogout">Esci da ' + esc(C.user ? C.user.username : '') + '</button></div>', 'grid'), mount: srvMount };
 }
 
 // Mentre si guarda l'elenco dei server: ogni 30 secondi si richiede al servizio, cosi'
