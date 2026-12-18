@@ -1688,34 +1688,32 @@ async function cServersPage() {
   var same = Object.keys(groups).map(function (m) {
     return { title: 'Stessa macchina', cards: groups[m] };
   });
-  // Un profilo bambini non aggiunge, non personalizza e non toglie server
-  var kids = kidsNow();
   // Niente piu' amicizie da chiedere: tutti sono amici di tutti, qui ci sono i server che
   // gli altri condividono. Chi sono gli altri e cosa guardano sta in «Utenti» (#/utenti).
   var ownNone = !mine.length && !same.length;
   var welcome = !ownNone || theirs.length ? ''
     : '<p class="authnote">Con BunkerPlex guardi i film e le serie che gli altri utenti condividono. ' +
       'Quando qualcuno accende un server condiviso, compare qui da solo.</p>';
-  var share = ownNone && !TVLOGIN && !kids
+  var share = ownNone && !TVLOGIN
     ? '<p class="authnote">Vuoi condividere i tuoi film? <a class="f" href="#/nuovo-server" data-key="cnewsrv2">Aggiungi il tuo server</a>: tre passi, fa quasi tutto da solo.</p>' : '';
   var friendsSec = { title: 'Altri utenti', cards: cache.cEdit ? [] : theirs, extra: '' };
   var mineSecs = [{ title: 'I tuoi server', cards: mine,
-    tool: !kids && (mine.length || same.length) ? '<button class="srvtool f" data-act="cedit" data-key="cedit">' + (cache.cEdit ? 'Fatto' : 'Personalizza') + '</button>' : '' }].concat(same);
+    tool: (mine.length || same.length) ? '<button class="srvtool f" data-act="cedit" data-key="cedit">' + (cache.cEdit ? 'Fatto' : 'Personalizza') + '</button>' : '' }].concat(same);
   cPollServers();
   // Il tuo server e' acceso ma non si arriva in locale perche' Chrome non ha ancora
   // il permesso per la rete locale: si spiega come darlo (sullo stesso PC o in casa)
   var lnaNote = '';
   // Solo se il servizio dice che sei nella stessa rete del server (fuori casa niente avviso)
   var notLocal = list.some(function (s) { return s.role === 'owner' && s.online !== false && s.netLocal && !cReach(s).match(/pc|lan/); });
-  if (notLocal && !kids && cache.lna === 'prompt') {
+  if (notLocal && cache.lna === 'prompt') {
     lnaNote = '<p class="authnote">Sei in casa o sul PC del server? <button class="authlink inline f" data-act="clna" data-key="clna">Collegati in locale</button>: più veloce, e va anche senza Internet. Chrome ti chiede il permesso per la rete locale: tocca «Consenti».</p>';
-  } else if (notLocal && !kids && cache.lna === 'denied') {
+  } else if (notLocal && cache.lna === 'denied') {
     lnaNote = '<p class="authnote">Per collegarti in locale quando sei in casa (più veloce, e va anche senza Internet) permetti a BunkerPlex la <b>rete locale</b>: tocca l\'icona a sinistra dell\'indirizzo, poi <b>Impostazioni sito</b> e metti <b>Consenti</b> su «Accesso alla rete locale» (e su «App su questo dispositivo»). Poi <button class="authlink inline f" data-act="crefresh" data-key="clnare">aggiorna l\'elenco</button>.</p>';
   }
   // In locale con un server: il suo indirizzo di casa apre la pagina del server
   // (di chi e', aggiornamento, cedi il server)
   var canOpen = !APP || typeof tvApp.openUrl === 'function';
-  var pages = !canOpen || kids || cache.cEdit ? [] : list.filter(function (s) {
+  var pages = !canOpen || cache.cEdit ? [] : list.filter(function (s) {
     return s.online !== false && /^(pc|lan)$/.test(cReach(s)) && cServerPageUrl(s);
   });
   var pageLinks = pages.length ? '<div class="srvfoot srvpages">' + pages.map(function (s) {
@@ -1731,7 +1729,7 @@ async function cServersPage() {
     '<div class="srvfoot"><button class="authlink f" data-act="crefresh" data-key="crefresh">Aggiorna l\'elenco</button>' +
     '<a class="authlink f" href="#/utenti" data-key="cutenti">Utenti</a>' +
     (TVLOGIN ? '' : '<a class="authlink f" href="#/tv" data-key="ctvlink">Collega una TV</a>') +
-    (TVLOGIN || kids ? '' : '<a class="authlink f" href="#/nuovo-server" data-key="cnewsrv">Aggiungi il tuo server</a>') +
+    (TVLOGIN ? '' : '<a class="authlink f" href="#/nuovo-server" data-key="cnewsrv">Aggiungi il tuo server</a>') +
     (C.profiles && C.profiles.length > 1 ? '<a class="authlink f" href="#/chi" data-key="cwho">Cambia profilo</a>' : '') +
     (TVLOGIN ? '' : '<a class="authlink f" href="#/sicurezza" data-key="csec">Sicurezza dell\'accesso</a>') +
     '<button class="authlink f" data-act="logout" data-key="clogout">Esci da ' + esc(C.user ? C.user.username : '') + '</button></div>', 'grid'), mount: srvMount };
@@ -2122,7 +2120,6 @@ async function cGate() {
   await cProfiles(false);
   if (C.profiles) {
     if (location.hash === '#/profili' || location.hash === '#/chi') {
-      if (kidsNow() && location.hash === '#/profili') { location.replace('#/chi'); return '<div class="page"></div>'; }
       lockScreen(true);
       return location.hash === '#/profili' ? profilesManagePage() : whoPage();
     }
@@ -2376,7 +2373,7 @@ function cOffSheet(idx) {
       return '<b>' + esc(t.name || 'PC') + '</b> (' + (t.online === false ? 'spento' : 'acceso') + ')';
     }).join(', ') + '. Se l\'hai reinstallato, questo è quello di prima: puoi toglierlo.</p>' : '') +
     '<div class="actions"><button class="btn f" data-act="cpick" data-arg="' + esc(idx) + '" data-key="off-try">Prova a collegarti</button>' +
-      (kidsNow() ? '' : '<button class="btn danger f" data-act="cforget" data-arg="' + esc(s.sid) + '" data-key="off-forget">Togli dall\'elenco</button>') +
+      '<button class="btn danger f" data-act="cforget" data-arg="' + esc(s.sid) + '" data-key="off-forget">Togli dall\'elenco</button>' +
       '<button class="btn f" data-act="closemodal" data-key="off-close">Chiudi</button></div></div>';
   modal.hidden = false;
   var first = modal.querySelector('.f');
@@ -6577,8 +6574,6 @@ function syncState() {
 // La voce dell'account nel menu laterale: il volto e il nome di chi sta guardando
 function markMe() {
   document.body.classList.toggle('guest', !!(auth && auth.user && auth.user.guest));
-  // Profilo bambini: niente impostazioni ne' raccolte nuove nel menu
-  document.body.classList.toggle('kids', kidsNow());
   // Le statistiche stanno nell'account: solo con il servizio account
   var ns = document.getElementById('navstats');
   if (ns) ns.hidden = !(CENTRAL && C.token);
@@ -6596,7 +6591,7 @@ function markMe() {
   var name = watcherName();
   var p = curProfile();
   // Con piu' profili il volto porta a «Chi guarda?», come su Netflix
-  var href = hasWatchers() || kidsNow() ? '#/chi' : '#/settings/account';
+  var href = hasWatchers() ? '#/chi' : '#/settings/account';
   if (el.getAttribute('href') !== href) el.setAttribute('href', href);
   var html = (p ? pface(p) : face(name, '', myAvatar())) + '<span>' + esc(name) + '</span>';
   if (el.getAttribute('data-sig') !== html) {
@@ -8593,7 +8588,7 @@ async function adminArea() {
         '<div class="joined"><input class="field f" id="pcname" data-key="pcname" maxlength="30" value="' + esc(srv.name) + '">' +
           '<button class="btn f" data-act="admpcname" data-key="admpcname">Salva</button></div>' +
         // Icona o immagine con cui lo vedete tu e i tuoi amici nella scelta del server
-        (CENTRAL && C.sid && C.role === 'owner' && !kidsNow()
+        (CENTRAL && C.sid && C.role === 'owner'
           ? '<p class="flabel" style="margin-top:1rem">Aspetto nella scelta del server</p>' +
             '<div class="actions"><button class="btn f" data-act="cmylook" data-key="adm-look">Icona o immagine</button></div>' : '') +
         '<div class="actions"><a class="btn f" href="#/settings/updates" data-key="adm-upd2">Aggiornamenti</a>' +
@@ -8877,7 +8872,7 @@ function guestQualityPanel(sh) {
 // Come il server riconosce il tuo account (gruppo «Server»): il collegamento del server
 // all'account e l'ingresso di chi e' in casa quando manca Internet.
 function serverAccessPanel(u) {
-  if (!u || u.guest || kidsNow()) return '';
+  if (!u || u.guest) return '';
   var relogin = u.online || u.home ? '' : '<p><span class="nodot">●</span> Il server non riesce più a parlare con il tuo account ' +
     '(password cambiata su un altro dispositivo). Funziona lo stesso; per riprendere la sincronizzazione scrivi la password.</p>' +
     (TVLOGIN ? '<div class="actions"><a class="btn primary f" href="#/tvlogin" data-key="tvrelogin">Entra dal telefono</a></div>' : accountForm(u.name, true));
@@ -11115,10 +11110,10 @@ function serverHomePage() {
     return authShell('<h1>' + esc(auth.pc || 'Server') + '</h1><p class="authsub">Un momento…</p>');
   }
   var i = d.i, u = d.u;
-  var owner = !!(u && u.can_update !== false && auth.user && !auth.user.guest && !kidsNow());
+  var owner = !!(u && u.can_update !== false && auth.user && !auth.user.guest);
   var ver = serverVer(i) || '';
   var banner = '';
-  var install = !!(u && (owner || u.can_install) && !kidsNow());
+  var install = !!(u && (owner || u.can_install));
   if (install && u.enabled && u.available && !u.phase) {
     banner = '<div class="srvbanner"><b>È disponibile una nuova versione' + updateWhat(u) + '</b>' +
       (u.auto ? '<span>Si installa da sola appena nessuno guarda un video. Puoi anche farlo adesso.</span>' : '') +
@@ -11150,7 +11145,7 @@ function serverHomePage() {
 // Dalla pagina del server (in casa, solo il proprietario): installare e aggiornare l'app
 // sulle TV della rete di casa, Android TV (adb) e Samsung (sdb), come da «App per TV e telefono»
 function serverOwnerHere() {
-  return !!(auth && auth.user && !auth.user.guest && !kidsNow());
+  return !!(auth && auth.user && !auth.user.guest);
 }
 
 async function serverTvPage() {
@@ -11167,7 +11162,7 @@ async function serverTvPage() {
 // con il link di conferma; dopo la conferma il server esce dall'account e sul PC torna
 // la schermata di adozione, per il prossimo padrone.
 function releasePanel() {
-  if (!CENTRAL || C.role !== 'owner' || !C.sid || kidsNow()) return '';
+  if (!CENTRAL || C.role !== 'owner' || !C.sid) return '';
   var sent = cache.relSent && cache.relSent.sid === C.sid ? cache.relSent : null;
   return '<div class="panel"><h2>Cedi il server</h2>' +
     '<p>Vuoi dare questo server a un\'altra persona, o cambiarne il titolare? Lo togli dal tuo account e chi è davanti al PC lo adotta con il suo. ' +
@@ -11612,17 +11607,16 @@ var actions = {
   pedit: function (id) {
     var p = profById(+id);
     if (!p) return;
-    cache.pEdit = { id: p.id, name: p.name, avatar: p.avatar || '', color: p.color || '', kids: !!p.kids, pin: !!p.pin, main: !!p.main, pinOp: '' };
+    cache.pEdit = { id: p.id, name: p.name, avatar: p.avatar || '', color: p.color || '', pin: !!p.pin, main: !!p.main, pinOp: '' };
     render();
   },
   pnew: function () {
     if (profList().length >= MAX_PROFILES) { toast('Al massimo ' + MAX_PROFILES + ' profili per account'); return; }
-    cache.pEdit = { id: null, name: '', avatar: '', color: '', kids: false, pin: false, main: false, pinOp: '' };
+    cache.pEdit = { id: null, name: '', avatar: '', color: '', pin: false, main: false, pinOp: '' };
     render();
   },
   pavatar: function (k) { pEditKeep(); cache.pEdit.avatar = k || ''; render(); },
   pcolor: function (c) { pEditKeep(); cache.pEdit.color = c || ''; render(); },
-  pkids: function () { pEditKeep(); cache.pEdit.kids = !cache.pEdit.kids; render(); },
   ppin: function (op) { pEditKeep(); cache.pEdit.pinOp = cache.pEdit.pinOp === op ? '' : op; render(); },
   pcancel: function () { cache.pEdit = null; render(); },
   psave: function () { profileSave(); },
@@ -12180,13 +12174,7 @@ var actions = {
         function (e) { toast(e.message); });
     });
   },
-  libkids: function (arg) {
-    var parts = arg.split(':');
-    send('PATCH', '/libraries/' + parts[0], { kids: parts[1] === '1' }).then(function () {
-      toast(parts[1] === '1' ? 'Ora la vedono anche i profili bambini' : 'I profili bambini non la vedono più');
-      return loadLibs(true).then(render);
-    }).catch(function (e) { toast(e.message); });
-  },
+
   libshare: function (arg) {
     var parts = arg.split(':');
     send('PATCH', '/libraries/' + parts[0], { shared: parts[1] === '1' }).then(function () {
@@ -13790,19 +13778,13 @@ async function gate() {
   var cp = CENTRAL && C.profiles;
   if (!cp && location.hash === '#/profili' && canManageProfiles()) { lockScreen(true); return profilesManagePage(); }
   if (!cp && (needWatcher() || (location.hash === '#/chi' && profList().length))) { lockScreen(true); return whoPage(); }
-  // Profilo bambini: niente impostazioni e niente pagine che cambiano le raccolte (il server dice comunque no)
-  if (kidsNow() && /^#\/(settings|newlib|rename|browse|match|posters|password|tv$|doppioni|accounts|profili)/.test(location.hash)) {
-    location.replace('#/home');
-    return '<div class="page"></div>';
-  }
   lockScreen(false);
   return null;
 }
 
 // ---------------------------------------------------------------- Profili dell'account
 // Come Netflix: un account ha fino a 6 profili (il principale, id 0, e fino a 5 aggiunti),
-// ognuno con visti, ripresa e liste suoi, avatar, colore, PIN facoltativo e
-// «bambini» (solo le raccolte per bambini, niente impostazioni). Con l'account i profili
+// ognuno con visti, ripresa e liste suoi, avatar, colore e PIN facoltativo. Con l'account i profili
 // stanno nel servizio account e sono gli stessi su ogni server, TV e telefono (stessi id).
 // Si sceglie in «Chi guarda?», sempre dopo essere entrati con l'account: nella PWA
 // centrale con i profili del servizio (POST /profiles/:id/open da' un biglietto che si
@@ -13844,16 +13826,10 @@ function profById(id) {
 
 function curProfile() { return profById(profCur()); }
 
-// Sta guardando un profilo bambini?
-function kidsNow() {
-  return false;           // niente profili bambini (Francesco 09/12)
-}
-
 function hasWatchers() { return profList().length > 1; }
 
-// Aggiungere, cambiare, togliere profili: mai da un profilo bambini ne' da ospite
+// Aggiungere, cambiare, togliere profili: mai da ospite
 function canManageProfiles() {
-  if (kidsNow()) return false;
   if (CENTRAL && C.profiles) return true;
   var u = auth && auth.user;
   return !!(u && !u.guest && !u.friend);
@@ -13984,7 +13960,7 @@ function profilesManagePage() {
     '<div class="authrow"><a class="authlink f" href="' + (hasWatchers() ? '#/chi' : '#/home') + '" data-key="pman-done">Fatto</a></div>', 'grid');
 }
 
-// Un profilo da creare (id null) o da cambiare: nome, avatar, colore, bambini, PIN
+// Un profilo da creare (id null) o da cambiare: nome, avatar, colore, PIN
 function profileEditPage(ed) {
   // Il PIN si controlla nel servizio account: senza account non c'e'
   var linked = (CENTRAL && C.profiles) || (auth && auth.user && auth.user.linked);
@@ -14041,7 +14017,6 @@ async function profileSave() {
   var name = String(ed.name || '').trim();
   if (!name) { toast('Scrivi il nome del profilo'); return; }
   var body = { name: name, avatar: ed.avatar || '', color: ed.color || '' };
-  if (!ed.main) body.kids = false;
   if (ed.pinOp === 'set') {
     if (!/^\d{4}$/.test(ed.pin1 || '')) { toast('Il PIN è di 4 cifre'); return; }
     if (ed.pin1 !== ed.pin2) { toast('I due PIN non sono uguali'); return; }
@@ -14101,7 +14076,7 @@ function watchersPanel(u) {
   }).join('');
   var linked = (CENTRAL && C.profiles) || u.linked;
   return '<div class="panel"><h2>Profili</h2>' +
-    '<p>Chi usa il tuo account può avere il suo profilo, con visti, ripresa e liste suoi, un PIN e, per i più piccoli, solo le raccolte per bambini. ' +
+    '<p>Chi usa il tuo account può avere il suo profilo, con visti, ripresa e liste suoi, e un PIN se vuole. ' +
     (linked ? 'I profili sono dell\'account: valgono su ogni server, TV e telefono.' : 'Senza account restano su questo PC.') + '</p>' +
     '<div class="pminis">' + faces + '</div>' +
     '<div class="actions"><a class="btn primary f" href="#/profili" data-key="pmanage">Gestisci profili</a>' +
@@ -14125,12 +14100,12 @@ function claimOpen() {
 
 function claimCanLink() {
   var u = auth && auth.user;
-  return !!(u && u.linked && !u.guest && !kidsNow());
+  return !!(u && u.linked && !u.guest);
 }
 
 // Il riquadro: nella pagina di accesso e (panel) in Impostazioni → Account
 function claimBox(panel) {
-  if (!claimOpen() || kidsNow()) return '';
+  if (!claimOpen()) return '';
   var c = auth.claim, body;
   if (claimCanLink()) {
     var st = cache.claimPrev;

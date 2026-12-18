@@ -141,7 +141,6 @@ CREATE TABLE IF NOT EXISTS profiles(
   name TEXT,
   avatar TEXT,
   color TEXT,
-  kids INTEGER NOT NULL DEFAULT 0,   -- solo raccolte per bambini, niente impostazioni
   pin_hash TEXT,                     -- PIN di 4 cifre (impronta)
   pin_fails INTEGER NOT NULL DEFAULT 0,
   pin_locked REAL NOT NULL DEFAULT 0,

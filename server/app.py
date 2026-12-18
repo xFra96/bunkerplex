@@ -284,8 +284,6 @@ def get_libraries():
         out = [dict(lib, mine=False) for lib in out if lib["id"] in ids]
     elif u is not None:
         out = [lib for lib in out if lib.get("owner") == u["id"] or lib.get("shared")]
-        if u.get("kids"):
-            out = [lib for lib in out if lib.get("kids")]
         for lib in out:
             lib["mine"] = lib.get("owner") == u["id"]
     return out
@@ -648,9 +646,9 @@ def init_db():
                           ("items", "poster_pick TEXT"), ("shows", "poster_pick TEXT"),
                           # Profili nel servizio account (vedi sync_profiles): cloud_pid = id del
                           # profilo nell'account, state_rev = contatore dei suoi visti; avatar, colore,
-                          # kids (solo raccolte per bambini), pin (1 = chiede il PIN)
+                          # pin (1 = chiede il PIN)
                           ("profiles", "cloud_pid INT"), ("profiles", "avatar TEXT"), ("profiles", "color TEXT"),
-                          ("profiles", "kids INT DEFAULT 0"), ("profiles", "pin INT DEFAULT 0"),
+                          ("profiles", "pin INT DEFAULT 0"),
                           ("profiles", "state_rev INT DEFAULT 0"),
                           # Il profilo principale dell'account (id 0): nome, avatar, colore, PIN
                           ("users", "p_name TEXT"), ("users", "p_avatar TEXT"), ("users", "p_color TEXT"),
@@ -3517,7 +3515,7 @@ def session_user(token):
         con = db(raw=True)
         try:
             r = con.execute("SELECT s.user_id, s.last_seen, s.profile, COALESCE(s.home, 0) AS home, "
-                            "p.id AS pid, p.name AS pname, p.cloud_pid, COALESCE(p.kids, 0) AS kids, u.p_name, "
+                            "p.id AS pid, p.name AS pname, p.cloud_pid, u.p_name, "
                             "u.id, u.name, u.admin, u.must_change, u.cloud_id, COALESCE(u.guest, 0) AS guest "
                             "FROM user_sessions s JOIN users u ON u.id=s.user_id "
                             "LEFT JOIN profiles p ON p.id=s.profile AND p.user_id=u.id WHERE s.token=? "
@@ -3548,14 +3546,11 @@ def session_user(token):
         return None
     linked = r["cloud_id"] is not None
     guest = bool(r["guest"])
-    # Niente profili bambini (Francesco 09/12: non e' un'app per famiglie): i profili
-    # segnati cosi' prima sono profili normali
-    kids = False
     libs = guest_libs() if guest else visible_libs(r["id"])
     # sid: di chi sono visti, ripresa e lista (l'account, o -id del profilo scelto)
-    return {"id": r["id"], "name": r["name"], "admin": linked and bool(r["admin"]) and not guest and not kids,
+    return {"id": r["id"], "name": r["name"], "admin": linked and bool(r["admin"]) and not guest,
             "linked": linked, "guest": guest, "must_change": linked and bool(r["must_change"]),
-            "libs": libs, "session": token, "kids": kids,
+            "libs": libs, "session": token,
             "sid": -r["pid"] if r["pid"] else r["id"],
             "profile": profile_public_id(linked, r["pid"], r["cloud_pid"]) if r["pid"] else (0 if r["profile"] is not None else None),
             "pname": r["pname"] or r["p_name"] or r["name"], "home": bool(r["home"])}
@@ -4017,7 +4012,7 @@ def lib_export(uid):
             folders = [{"path": p, "display": display_path(p)} for p in lib["folders"]]
             folders += [m for m in lib.get("missing") or [] if m not in folders]
             out.append({"id": lib["sync_id"], "name": lib["name"], "shared": bool(lib.get("shared")),
-                        "kids": bool(lib.get("kids")), "folders": folders})
+                        "folders": folders})
             if not lib.get("synced"):
                 lib["synced"] = True
                 changed = True
@@ -4095,9 +4090,6 @@ def reconcile_libraries(uid):
                 changed = True
             if bool(lib.get("shared")) != bool(c.get("shared")):
                 lib["shared"] = bool(c.get("shared"))
-                changed = True
-            if bool(lib.get("kids")) != bool(c.get("kids")):
-                lib["kids"] = bool(c.get("kids"))
                 changed = True
             taken = {p for other in libs if other is not lib for p in other["folders"]}
             folders, missing = [], []
@@ -4316,10 +4308,8 @@ def auth_state():
                         last_sync=me["last_sync"] or 0,
                         pending=pending_changes(con, me["id"]) if linked else 0,
                         # «Chi guarda?» dopo il login: i profili dell'account e quello scelto qui
-                        watchers=profiles_of(con, me), watcher=u.get("profile"), kids=bool(u.get("kids")),
+                        watchers=profiles_of(con, me), watcher=u.get("profile"),
                         profiles_cloud=linked, home=bool(u.get("home")))
-            if user["kids"]:
-                user["manager"] = False
     finally:
         con.close()
     return {"on": True, "cloud": cloud_on, "user": user, "offline": offline, "profiles": profiles,
@@ -4347,7 +4337,7 @@ def auth_state():
 # per entrare senza password. Con il PIN serve il PIN (o il biglietto del servizio).
 
 MAX_PROFILES = 5                 # oltre al principale
-PROFILE_FIELDS = ("name", "avatar", "color", "kids", "pin")
+PROFILE_FIELDS = ("name", "avatar", "color", "pin")
 
 
 def profile_name(raw):
@@ -4372,10 +4362,10 @@ def profiles_of(con, me):
     full = con.execute("SELECT * FROM users WHERE id=?", (me["id"],)).fetchone()
     main = {"id": 0, "name": (full["p_name"] if full else None) or me["name"], "main": True,
             "avatar": (full["p_avatar"] if full else None) or "", "color": (full["p_color"] if full else None) or "",
-            "kids": False, "pin": bool(full and full["p_pin"])}
+            "pin": bool(full and full["p_pin"])}
     return [main] + [
         {"id": profile_public_id(linked, r["id"], r["cloud_pid"]), "name": r["name"], "main": False,
-         "avatar": r["avatar"] or "", "color": r["color"] or "", "kids": bool(r["kids"]), "pin": bool(r["pin"]),
+         "avatar": r["avatar"] or "", "color": r["color"] or "", "pin": bool(r["pin"]),
          "synced": bool(r["cloud_pid"]) or not linked}
         for r in con.execute("SELECT * FROM profiles WHERE user_id=? ORDER BY created, id", (me["id"],))]
 
@@ -4401,11 +4391,11 @@ def drop_profile_state(con, pid):
 
 def profile_owner(manage=False):
     """L'account che chiede (gia' entrato con la password su questo dispositivo).
-    manage: per aggiungere, cambiare, togliere (mai da un profilo bambini)."""
+    manage: per aggiungere, cambiare, togliere (mai da ospite)."""
     u = CURRENT.get()
     if u is None or u.get("friend") or not u.get("session"):
         raise HTTPException(401, "Entra con il tuo account per continuare")
-    if manage and (u.get("kids") or u.get("guest")):
+    if manage and u.get("guest"):
         raise HTTPException(403, "Da questo profilo i profili non si cambiano")
     return u
 
@@ -4465,7 +4455,7 @@ def sync_profiles(uid, token, via_cred=False):
             if not match and not via_cred and len(extra) < MAX_PROFILES:
                 try:
                     made = accounts.call("POST", "/profiles", {"name": r["name"], "avatar": r["avatar"] or "",
-                                                               "color": r["color"] or "", "kids": bool(r["kids"])}, token)
+                                                               "color": r["color"] or ""}, token)
                     match = made.get("profile")
                     if match:
                         extra.append(match)
@@ -4478,13 +4468,13 @@ def sync_profiles(uid, token, via_cred=False):
                 linked.add(match["id"])
         for p in extra:
             vals = (str(p.get("name") or "Profilo")[:24], str(p.get("avatar") or ""), str(p.get("color") or ""),
-                    int(bool(p.get("kids"))), int(bool(p.get("pin"))))
+                    int(bool(p.get("pin"))))
             if p["id"] in linked:
-                con.execute("UPDATE profiles SET name=?, avatar=?, color=?, kids=?, pin=? WHERE user_id=? AND cloud_pid=?",
+                con.execute("UPDATE profiles SET name=?, avatar=?, color=?, pin=? WHERE user_id=? AND cloud_pid=?",
                             (*vals, uid, p["id"]))
             else:
-                con.execute("INSERT INTO profiles(user_id, name, avatar, color, kids, pin, cloud_pid, created) "
-                            "VALUES(?,?,?,?,?,?,?,?)", (uid, *vals, p["id"], time.time()))
+                con.execute("INSERT INTO profiles(user_id, name, avatar, color, pin, cloud_pid, created) "
+                            "VALUES(?,?,?,?,?,?,?)", (uid, *vals, p["id"], time.time()))
         ids = {p["id"] for p in extra}
         for r in con.execute("SELECT id, cloud_pid FROM profiles WHERE user_id=? AND cloud_pid IS NOT NULL",
                              (uid,)).fetchall():
@@ -4522,8 +4512,6 @@ def profile_body(body, local=False):
     for k in ("avatar", "color"):
         if k in body:
             out[k] = str(body.get(k) or "")[:40]
-    if "kids" in body:
-        out["kids"] = bool(body.get("kids"))
     if "pin" in body:
         if local:
             raise HTTPException(400, "Il PIN si mette con l'account")
@@ -4571,9 +4559,8 @@ async def profiles_add(request: Request):
         if con.execute("SELECT COUNT(*) FROM profiles WHERE user_id=?", (u["id"],)).fetchone()[0] >= MAX_PROFILES:
             raise HTTPException(400, f"Al massimo {MAX_PROFILES + 1} profili per account")
         profile_name_free(con, u["id"], data["name"])
-        con.execute("INSERT INTO profiles(user_id, name, avatar, color, kids, created) VALUES(?,?,?,?,?,?)",
-                    (u["id"], data["name"], data.get("avatar", ""), data.get("color", ""), int(data.get("kids", False)),
-                     time.time()))
+        con.execute("INSERT INTO profiles(user_id, name, avatar, color, created) VALUES(?,?,?,?,?)",
+                    (u["id"], data["name"], data.get("avatar", ""), data.get("color", ""), time.time()))
         con.commit()
         return profiles_reply(con, u, u.get("profile"))
     finally:
@@ -4601,9 +4588,8 @@ async def profile_change(pid, body):
             if "name" in data:
                 profile_name_free(con, u["id"], data["name"], r["id"])
             con.execute("UPDATE profiles SET name=COALESCE(?, name), avatar=COALESCE(?, avatar), "
-                        "color=COALESCE(?, color), kids=COALESCE(?, kids) WHERE id=?",
-                        (data.get("name"), data.get("avatar"), data.get("color"),
-                         None if "kids" not in data else int(data["kids"]), r["id"]))
+                        "color=COALESCE(?, color) WHERE id=?",
+                        (data.get("name"), data.get("avatar"), data.get("color"), r["id"]))
         con.commit()
         user_cache.clear()
         return profiles_reply(con, u, u.get("profile"))
@@ -5551,7 +5537,7 @@ def manager_only():
     u = CURRENT.get()
     if u is not None and u.get("home"):
         raise HTTPException(403, "Senza Internet, entrati da casa, si guarda soltanto: le impostazioni si cambiano quando torna la rete")
-    if u is None or u.get("friend") or u.get("guest") or u.get("kids") or not can_manage(u["id"], u.get("admin")):
+    if u is None or u.get("friend") or u.get("guest") or not can_manage(u["id"], u.get("admin")):
         raise HTTPException(403, "Solo un amministratore o il proprietario di questo server può cambiarlo")
     return u
 
@@ -6662,7 +6648,7 @@ def sees_updates(u=None):
     u = CURRENT.get() if u is None else u
     if u is None:
         return server_owner() is None
-    if u.get("friend") or u.get("guest") or u.get("kids"):
+    if u.get("friend") or u.get("guest"):
         return False
     return can_update(u.get("id"))
 
@@ -6686,7 +6672,7 @@ def update_owner_only(request):
     """Solo il proprietario, e solo dalla rete di casa (Francesco 09/12: anche
     l'aggiornamento manuale, niente piu' eccezione per gli amici)."""
     u = CURRENT.get()
-    if u is None or u.get("friend") or u.get("guest") or u.get("kids") or not can_update(u["id"]):
+    if u is None or u.get("friend") or u.get("guest") or not can_update(u["id"]):
         raise HTTPException(403, "Solo il proprietario di questo server può aggiornarlo")
     if not home_client(request):
         raise HTTPException(403, "Il server si aggiorna dalle sue impostazioni aperte in casa, "
@@ -6818,7 +6804,7 @@ def backup_loop():
 def backup_owner_only(request, home=True):
     """Backup e ripristino: solo il proprietario, e il ripristino solo da casa."""
     u = CURRENT.get()
-    if u is None or u.get("friend") or u.get("guest") or u.get("kids") or not can_update(u["id"]):
+    if u is None or u.get("friend") or u.get("guest") or not can_update(u["id"]):
         raise HTTPException(403, "Solo il proprietario di questo server può gestire i backup")
     if home and not home_client(request):
         raise HTTPException(403, "Il backup si ripristina dalle impostazioni aperte in casa, "
@@ -7182,7 +7168,7 @@ def suggest_folders(budget=8.0, max_dirs=40000):
 @app.get("/api/setup/suggest")
 async def setup_suggest():
     u = CURRENT.get()
-    if u is None or u.get("kids") or u.get("guest") or u.get("friend"):
+    if u is None or u.get("guest") or u.get("friend"):
         raise HTTPException(403, "Le raccolte le sceglie chi gestisce il server")
     return await asyncio.to_thread(suggest_folders)
 
@@ -7215,7 +7201,7 @@ def libraries_list():
             # tutta su un altro tuo PC, che la fa vedere da lì: nel menu c'è già sotto quel PC
             "remote": bool(lib.get("sync_id")) and lib["sync_id"] in elsewhere
                       and not any(state(p).get("online") for p in lib["folders"]),
-            "mine": lib.get("mine", True), "shared": bool(lib.get("shared")), "kids": bool(lib.get("kids")),
+            "mine": lib.get("mine", True), "shared": bool(lib.get("shared")),
             "movies": movies.get(lib["id"], 0), "shows": shows.get(lib["id"], 0),
             "folders": [dict(state(p), count=sum(1 for x in paths if x.startswith(p + "/")))
                         for p in lib["folders"]],
@@ -7282,7 +7268,7 @@ async def libraries_create(request: Request):
 async def libraries_rename(lib_id: int, request: Request):
     body = await read_json(request)
     u = CURRENT.get()
-    if u is not None and (u.get("kids") or u.get("guest") or u.get("friend")):
+    if u is not None and (u.get("guest") or u.get("friend")):
         raise HTTPException(403, "Da questo profilo le raccolte non si cambiano")
     get_libraries()
     with config_lock:
@@ -7291,9 +7277,6 @@ async def libraries_rename(lib_id: int, request: Request):
             lib["name"] = _clean_name(body.get("name"))
         if "shared" in body:      # visibile anche agli altri account di questo PC
             lib["shared"] = bool(body.get("shared"))
-        if "kids" in body:        # per bambini: la vedono anche i profili bambini
-            lib["kids"] = bool(body.get("kids"))
-            user_cache.clear()
         save_config()
     lib_changed()
     return {"ok": True}
@@ -13611,7 +13594,7 @@ def claim_info():
 def claim_user_token():
     """Il gettone dell'account di chi chiede (entrato con la password su questo PC)."""
     u = CURRENT.get()
-    if u is None or u.get("friend") or u.get("guest") or u.get("kids") or not u.get("linked"):
+    if u is None or u.get("friend") or u.get("guest") or not u.get("linked"):
         raise HTTPException(401, "Entra con il tuo account per collegare il server")
     con = db(raw=True)
     try:
@@ -13666,7 +13649,7 @@ async def release_request(request: Request):
     proprietario il link di conferma. Dopo la conferma il server esce dall'account
     (alla presenza successiva il servizio risponde 410, vedi release_local)."""
     u = CURRENT.get()
-    if u is None or u.get("friend") or u.get("guest") or u.get("kids") or u["id"] != server_owner():
+    if u is None or u.get("friend") or u.get("guest") or u["id"] != server_owner():
         raise HTTPException(403, "Solo il proprietario può cedere il server")
     if not server_cred():
         raise HTTPException(409, "Questo server non è collegato a un account")
