@@ -5550,11 +5550,6 @@ async def accounts_totp_off(cloud_id: int):
     return await cloud("DELETE", f"/admin/users/{cloud_id}/totp", token=admin_token())
 
 
-@app.delete("/api/admin/comments/{cid}")
-async def admin_comment_drop(cid: int):
-    return await cloud("DELETE", f"/admin/comments/{cid}", token=admin_token())
-
-
 # ---- Amministrazione -----------------------------------------------------------
 # Due ruoli per tutta BunkerPlex (li tiene il servizio account):
 # - base: guarda, gestisce le sue raccolte, la sua lista, i suoi amici;

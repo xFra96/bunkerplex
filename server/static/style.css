@@ -2383,7 +2383,7 @@ html.tv .settings .stitle { font-size: 2.2rem; }
 
 .snav .stile.t-lilac, .stile.t-lilac { border-radius: 50%; }
 
-/* Amici (dicembre 2026): attività degli altri con i «mi piace», persone, profilo con livello e titoli */
+/* Amici (dicembre 2026): attività degli altri, persone, profilo con livello e titoli */
 .social .sohint { margin: .6rem var(--pad); color: var(--ink2); max-width: 60rem; }
 .social .section { margin-top: 1.6rem; }
 .sonowlist, .sofeed { display: flex; flex-direction: column; gap: .7rem; margin: .6rem var(--pad) 0; max-width: 60rem; }
@@ -2407,10 +2407,6 @@ button.soart:focus { outline: 3px solid var(--ink); outline-offset: 2px; }
 .sowho:hover b, .sowho:focus b { text-decoration: underline; }
 .sowho:focus { outline: none; }
 .soacts { margin-top: .6rem; }
-.solike { padding: .35rem .8rem; border-radius: 99px; background: var(--surface2); color: var(--ink); font-weight: 600; }
-.solike.on { background: var(--lilac); color: #140b22; }
-.solike:focus { background: var(--ink); color: var(--bg); outline: none; }
-.solikes { color: var(--lilac); font-weight: 600; }
 .solevel { display: inline-block; padding: .15rem .6rem; border-radius: 99px; background: var(--sun); color: #201600; font-weight: 700; font-size: .85rem; white-space: nowrap; }
 .sosub { display: block; color: var(--ink2); font-weight: 400; font-size: .85rem; margin-top: .15rem; }
 a.stperson { color: inherit; text-decoration: none; }
@@ -2431,7 +2427,7 @@ a.stperson:focus small, a.stperson:focus .sosub { color: var(--bg); }
 .wstats .panel h2 small { color: var(--ink3); font-weight: 400; font-size: .9rem; margin-left: .5rem; }
 .sobar { display: flex; gap: .6rem; padding: 1.4rem var(--pad) 0; }
 
-/* ---------- Foto del profilo, commenti, visioni degli utenti in Home (15/12/2026) ---------- */
+/* ---------- Foto del profilo, visioni degli utenti in Home (15/12/2026) ---------- */
 .uface { position: relative; overflow: hidden; }
 .uface.pic { color: transparent; }
 .uface img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: 50%; }
@@ -2469,9 +2465,8 @@ small.sobio { display: block; font-size: .85rem; margin: .15rem 0 0; }
 .card.solog .art { position: relative; }
 .solog .soloface { position: absolute; left: .55rem; bottom: .55rem; border-radius: 50%; box-shadow: 0 0 0 3px var(--bg), 0 4px 14px rgba(0, 0, 0, .5); }
 .solog .soloface .uface { display: flex; }
-.solog .sololive, .solog .sololikes { position: absolute; top: .55rem; padding: .15rem .55rem; border-radius: 99px; font-size: .78rem; font-weight: 700; }
+.solog .sololive { position: absolute; top: .55rem; padding: .15rem .55rem; border-radius: 99px; font-size: .78rem; font-weight: 700; }
 .solog .sololive { left: .55rem; background: var(--accent); color: var(--accent-ink); }
-.solog .sololikes { right: .55rem; background: rgba(0, 0, 0, .6); color: #fff; }
 .solog .cap small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .solog .art .ph { bottom: auto; top: 2.4rem; }
 

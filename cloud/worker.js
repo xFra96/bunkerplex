@@ -724,26 +724,18 @@ async function meProfileRoutes(request, env, path, method, user) {
 }
 
 // ---- Social (15/12/2026): tutti gli account sono amici di tutti. Si vede cosa hanno
-// finito di guardare gli altri (dalle statistiche, watch_log done = 1), si mette «mi
-// piace» a una visione e si apre il profilo di un account. Chi spegne share_activity
+// finito di guardare gli altri (dalle statistiche, watch_log done = 1) e si apre il
+// profilo di un account (mi piace e commenti tolti il 18/12: le vecchie tabelle restano). Chi spegne share_activity
 // («Mostra agli altri cosa guardi») sparisce da attività e profilo: restano nome e server.
 // Un «evento» e' una visione finita di un giorno: un film, o gli episodi di una serie
 // visti quel giorno. Il suo id: <account>:<giorno>:<titolo> (m<tmdb>, e<tmdb serie>, t...).
 const SOCIAL_DAYS = 30;           // l'attivita' degli ultimi 30 giorni
 const SOCIAL_MAX = 60;            // eventi per pagina
-const SOCIAL_COMMENTS_SHOWN = 20; // commenti mostrati per visione
-const COMMENT_MAX = 300;          // caratteri di un commento
 const socialTables = new WeakSet();
 async function ensureSocial(env) {
   if (socialTables.has(env.DB)) return;
   await ensureStats(env);
   await ensureActivity(env);
-  await env.DB.prepare('CREATE TABLE IF NOT EXISTS social_likes(ev TEXT NOT NULL, user_id INTEGER NOT NULL, owner_id INTEGER NOT NULL, ' +
-    't REAL NOT NULL, PRIMARY KEY(ev, user_id))').run();
-  await env.DB.prepare('CREATE INDEX IF NOT EXISTS social_likes_owner ON social_likes(owner_id)').run();
-  await env.DB.prepare('CREATE TABLE IF NOT EXISTS social_comments(id INTEGER PRIMARY KEY AUTOINCREMENT, ev TEXT NOT NULL, ' +
-    'user_id INTEGER NOT NULL, owner_id INTEGER NOT NULL, text TEXT NOT NULL, t REAL NOT NULL)').run();
-  await env.DB.prepare('CREATE INDEX IF NOT EXISTS social_comments_ev ON social_comments(ev)').run();
   await ensureUserProfiles(env);
   socialTables.add(env.DB);
 }
@@ -811,27 +803,6 @@ async function socialEvents(env, me, who, days, limit) {
     e.poster = m && m.poster ? 'https://image.tmdb.org/t/p/w342' + m.poster : null;
     e.year = (m && m.year) || null;
   }
-  // Mi piace: quanti, chi (i primi nomi) e se c'e' anche il tuo
-  if (list.length) {
-    const ids = list.map((e) => e.id);
-    const likes = (await env.DB.prepare('SELECT l.ev, l.user_id, u.username FROM social_likes l JOIN users u ON u.id = l.user_id ' +
-      'WHERE l.ev IN (' + ids.map(() => '?').join(',') + ') ORDER BY l.t').bind(...ids).all()).results;
-    for (const e of list) {
-      const mine = likes.filter((l) => l.ev === e.id);
-      e.likes = mine.length;
-      e.liked = mine.some((l) => l.user_id === me);
-      e.likers = mine.slice(-3).map((l) => l.username);
-    }
-    // Commenti: tutti (pochi per visione), dal piu' vecchio
-    const cms = (await env.DB.prepare('SELECT c.id, c.ev, c.user_id, c.text, c.t, u.username FROM social_comments c ' +
-      'JOIN users u ON u.id = c.user_id WHERE u.disabled = 0 AND c.ev IN (' + ids.map(() => '?').join(',') + ') ORDER BY c.t')
-      .bind(...ids).all()).results;
-    for (const e of list) {
-      e.comments = cms.filter((c) => c.ev === e.id).slice(-SOCIAL_COMMENTS_SHOWN).map((c) => ({ id: c.id, text: c.text, t: c.t,
-        user: { id: c.user_id, username: c.username, me: c.user_id === me } }));
-      e.ncomments = cms.filter((c) => c.ev === e.id).length;
-    }
-  }
   return list;
 }
 
@@ -842,7 +813,6 @@ function socialDecorate(prof, items) {
   for (const it of items) {
     if (!it) continue;
     put(it.user);
-    for (const c of it.comments || []) put(c.user);
   }
   return items;
 }
@@ -908,8 +878,7 @@ function socialBadges(c) {
     ['show20', 'Collezionista di serie', 'Episodi di 20 serie diverse', c.shows >= 20],
     ['binge', 'Abbuffata', '6 episodi della stessa serie in un giorno', c.binge >= 6],
     ['night', 'Nottambulo', '5 visioni finite tra mezzanotte e le 5', c.night >= 5],
-    ['share', 'Generoso', 'Condivide un server con tutti', c.servers >= 1],
-    ['likes25', 'Popolare', '25 mi piace ricevuti', c.likes >= 25]
+    ['share', 'Generoso', 'Condivide un server con tutti', c.servers >= 1]
   ];
   return b.map(([id, name, desc, got]) => ({ id, name, desc, got: !!got }));
 }
@@ -991,82 +960,22 @@ async function socialRoutes(request, env, url, path, method, user) {
     const out = { user: { id: u.id, username: u.username, me, since: u.created, hidden: !me && u.share_activity === 0,
       avatar: p.avatar || '', bio: p.bio || '' }, servers };
     if (out.user.hidden) return json(out);
-    const likes = await env.DB.prepare('SELECT COUNT(*) n FROM social_likes WHERE owner_id = ?').bind(id).first('n');
     const seen = await socialSeen(env, id);
     // Per i titoli: la giornata con piu' episodi della stessa serie, le visioni di notte
     const binge = await env.DB.prepare("SELECT COUNT(DISTINCT k) n FROM watch_log WHERE user_id = ? AND done = 1 AND kind = 'episode' " +
       "GROUP BY day, substr(k, 1, instr(k || ':', ':') - 1) ORDER BY n DESC LIMIT 1").bind(id).first('n');
     const night = await env.DB.prepare('SELECT COUNT(*) n FROM (SELECT DISTINCT day, k FROM watch_log WHERE user_id = ? AND done = 1 AND hour < 5)')
       .bind(id).first('n');
-    const counts = { ...seen.counts, likes: likes || 0 };
+    const counts = { ...seen.counts };
     return json({ ...out, now: (await watchingNow(env, user.id)).get(id) || [],
       counts, level: socialLevel(counts.movies, counts.episodes),
       badges: socialBadges({ ...counts, binge: binge || 0, night: night || 0, servers: servers.length }),
       movies: seen.movies, shows: seen.shows, common: me ? null : await socialCommon(env, user.id, id),
       events: socialDecorate(prof, await socialEvents(env, user.id, id, 90, 30)) });
   }
-  // Commenti a una visione (anche alle tue); li cancella chi li ha scritti o chi ha visto
-  if (path === '/social/comments' && method === 'POST') {
-    const b = await body(request);
-    const m = /^(\d+):(\d{4}-\d\d-\d\d):([^:]{2,90})$/.exec(String(b.ev || ''));
-    const text = cleanText(b.text, COMMENT_MAX);
-    if (!m) fail(400, 'Visione non valida');
-    if (!text) fail(400, 'Scrivi qualcosa');
-    const owner = Number(m[1]);
-    const who = await env.DB.prepare('SELECT share_activity FROM users WHERE id = ? AND disabled = 0').bind(owner).first();
-    if (!who || (who.share_activity === 0 && owner !== user.id)) fail(404, 'Visione non trovata');
-    const found = (await socialEvents(env, user.id, owner, 365, 400)).find((e) => e.id === b.ev);
-    if (!found) fail(404, 'Visione non trovata');
-    const n = await env.DB.prepare('SELECT COUNT(*) n FROM social_comments WHERE ev = ? AND user_id = ? AND t > ?')
-      .bind(b.ev, user.id, now() - 60).first('n');
-    if (n >= 5) fail(429, 'Piano: aspetta un attimo');
-    const r = await env.DB.prepare('INSERT INTO social_comments(ev, user_id, owner_id, text, t) VALUES(?,?,?,?,?)')
-      .bind(b.ev, user.id, owner, text, now()).run();
-    // Avvisi: a chi ha visto e a chi aveva gia' commentato (non a chi scrive)
-    const others = (await env.DB.prepare('SELECT DISTINCT user_id FROM social_comments WHERE ev = ? AND user_id != ?')
-      .bind(b.ev, user.id).all()).results.map((x) => x.user_id);
-    const to = new Set([owner, ...others]);
-    to.delete(user.id);
-    for (const uid of to) {
-      await notifySafe(env, uid, 'friends', user.username + (uid === owner ? ' ha commentato' : ' ha risposto'),
-        '«' + found.title + '»: ' + text.slice(0, 120), user.id, socialLink(b.ev));
-    }
-    return json({ ok: true, id: r.meta.last_row_id });
-  }
-  const cm = /^\/social\/comments\/(\d+)$/.exec(path);
-  if (cm && method === 'DELETE') {
-    const c = await env.DB.prepare('SELECT user_id, owner_id FROM social_comments WHERE id = ?').bind(Number(cm[1])).first();
-    if (!c) return json({ ok: true });
-    if (c.user_id !== user.id && c.owner_id !== user.id) fail(403, 'Non è tuo');
-    await env.DB.prepare('DELETE FROM social_comments WHERE id = ?').bind(Number(cm[1])).run();
-    return json({ ok: true });
-  }
-  // Mi piace (o non piu') a una visione di un altro account
-  let lm = null;
-  if (path.startsWith('/social/likes/')) {
-    try { lm = /^(\d+):(\d{4}-\d\d-\d\d):([^:]{2,90})$/.exec(decodeURIComponent(path.slice(14))); } catch (e) { lm = null; }
-  }
-  if (lm && (method === 'POST' || method === 'DELETE')) {
-    const owner = Number(lm[1]);
-    const ev = owner + ':' + lm[2] + ':' + lm[3];
-    if (owner === user.id) fail(400, 'Questa visione è tua');
-    const who = await env.DB.prepare('SELECT username, share_activity FROM users WHERE id = ? AND disabled = 0').bind(owner).first();
-    if (!who || who.share_activity === 0) fail(404, 'Visione non trovata');
-    if (method === 'DELETE') {
-      await env.DB.prepare('DELETE FROM social_likes WHERE ev = ? AND user_id = ?').bind(ev, user.id).run();
-    } else {
-      const found = (await socialEvents(env, user.id, owner, 365, 400)).find((e) => e.id === ev);
-      if (!found) fail(404, 'Visione non trovata');
-      const r = await env.DB.prepare('INSERT OR IGNORE INTO social_likes(ev, user_id, owner_id, t) VALUES(?,?,?,?)')
-        .bind(ev, user.id, owner, now()).run();
-      if (r.meta.changes) {
-        await notifySafe(env, owner, 'friends', user.username + ' ha messo mi piace',
-          'A «' + found.title + '»' + (found.episodes.length ? ' (' + (found.episodes.length === 1 ? '1 episodio' : found.episodes.length + ' episodi') + ')' : '') +
-          ', che hai visto ' + (found.day === romeTime(now()).day ? 'oggi' : 'il ' + found.day.slice(8) + '/' + found.day.slice(5, 7)), user.id, socialLink(ev));
-      }
-    }
-    const n = await env.DB.prepare('SELECT COUNT(*) n FROM social_likes WHERE ev = ?').bind(ev).first('n');
-    return json({ ok: true, likes: n || 0, liked: method === 'POST' });
+  // Mi piace e commenti non ci sono piu' (18/12/2026)
+  if (path === '/social/comments' || path.startsWith('/social/comments/') || path.startsWith('/social/likes/')) {
+    fail(410, 'Mi piace e commenti non ci sono più');
   }
   return null;
 }
@@ -4747,11 +4656,6 @@ async function samsungUserRoutes(request, env, path, method, user) {
 //  'party/<code>'     l'invito a guardare insieme
 const NOTICE_LINK = /^(#\/[A-Za-z0-9\/?=&%._:~-]{0,160}|@[A-Za-z0-9_-]{4,64}\/(#\/[A-Za-z0-9\/?=&%._:~-]{0,160}|k\/[ms]\d{1,10})|k\/[ms]\d{1,10}|party\/[A-Za-z0-9]{3,20})$/;
 const noticeLink = (raw) => (typeof raw === 'string' && NOTICE_LINK.test(raw) ? raw : null);
-// La visione commentata o con un mi piace: nel profilo di chi l'ha vista, aperta sui commenti
-const socialLink = (ev) => {
-  const m = /^(\d+):/.exec(String(ev || ''));
-  return !m ? '#/utenti' : noticeLink('#/utente/' + m[1] + '?ev=' + encodeURIComponent(ev)) || '#/utente/' + m[1];
-};
 const titleLink = (sid, k) => (/^[ms]\d{1,10}$/.test(k || '') ? (sid ? '@' + sid + '/' : '') + 'k/' + k : null);
 
 const cleanText = (raw, max) => String(raw || '').replace(/[\u0000-\u001f]+/g, ' ').trim().slice(0, max);
@@ -4847,7 +4751,7 @@ function paint(active){
    :'<p class="err">Questo browser non riceve notifiche push.</p>'+open);return}
  if(active){show('<p class="ok">● Notifiche attive su questo dispositivo.</p><button class="btn" id="t">Manda una prova</button><button class="btn alt" id="x">Spegni</button>'+open);
   document.getElementById('t').onclick=test;document.getElementById('x').onclick=off;return}
- show('<p>Ricevi un avviso quando arrivano film ed episodi nuovi, da te o dagli altri utenti, per i mi piace e gli aggiornamenti.</p><button class="btn" id="a">Attiva le notifiche</button>'+open);
+ show('<p>Ricevi un avviso quando arrivano film ed episodi nuovi, da te o dagli altri utenti, e per gli aggiornamenti.</p><button class="btn" id="a">Attiva le notifiche</button>'+open);
  document.getElementById('a').onclick=on}
 function when(t){return new Date(t*1000).toLocaleString('it-IT',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}
 api('/list').then(function(j){if(j.notices.some(function(n){return !n.read}))api('/read','POST',{all:true});ls.innerHTML=j.notices.length?j.notices.map(function(n){return '<a class="n'+(n.read?'':' new')+'" href="'+esc(go(n.link))+'"><b>'+esc(n.title)+'</b>'+esc(n.body)+'<br><small>'+when(n.t)+'</small></a>'}).join(''):'<p>Ancora nessun avviso.</p>';
@@ -5684,17 +5588,6 @@ async function route(request, env) {
       return json({ ok: true });
     }
 
-    // Un commento sotto una visione (moderazione)
-    const cm = /^\/admin\/comments\/(\d+)$/.exec(path);
-    if (cm && method === 'DELETE') {
-      await ensureSocial(env);
-      const c = await env.DB.prepare('SELECT user_id, text FROM social_comments WHERE id = ?').bind(Number(cm[1])).first();
-      if (!c) fail(404, 'Commento non trovato');
-      await env.DB.prepare('DELETE FROM social_comments WHERE id = ?').bind(Number(cm[1])).run();
-      await userLog(env, c.user_id, 'admin', 'Commento tolto da ' + user.username + ': «' + String(c.text).slice(0, 80) + '»');
-      return json({ ok: true });
-    }
-
     const m = /^\/admin\/users\/(\d+)(\/password|\/google|\/email|\/role|\/active|\/link|\/detail|\/logout-all|\/totp)?$/.exec(path);
     if (m) {
       const id = Number(m[1]);
@@ -5834,7 +5727,7 @@ async function adminUserDetail(env, u) {
   const parse = (t) => { try { return JSON.parse(t); } catch (e) { return null; } };
 
   const [log, sessions, profiles, owned, published, devices, pushDevs, castTvs, samsung, activity, totals, recent,
-    stateN, pstateN, lists, reqOut, reqIn, likesGiven, likesGot, comments, commentsGot, notices, backups, prof, totp] = await Promise.all([
+    stateN, pstateN, lists, reqOut, reqIn, notices, backups, prof, totp] = await Promise.all([
     rows('user_log', 'SELECT id, t, ev, detail, ip, place FROM user_log WHERE user_id = ? ORDER BY id DESC LIMIT 300', id),
     rows('sessions', 'SELECT rowid AS id, * FROM sessions WHERE user_id = ? ORDER BY last_seen DESC', id),
     rows('profiles', 'SELECT id, name, main, created FROM profiles WHERE user_id = ? ORDER BY main DESC, id', id),
@@ -5858,11 +5751,6 @@ async function adminUserDetail(env, u) {
       'LEFT JOIN titles ti ON ti.k = r.k WHERE r.from_id = ? ORDER BY r.created DESC LIMIT 100', id),
     rows('request_takers', 'SELECT r.id, r.k, r.state, r.created, r.t, u.username who, ti.title FROM request_takers x JOIN requests r ON r.id = x.rid ' +
       'LEFT JOIN users u ON u.id = r.from_id LEFT JOIN titles ti ON ti.k = r.k WHERE x.user_id = ? ORDER BY r.created DESC LIMIT 100', id),
-    one('social_likes', 'SELECT COUNT(*) n FROM social_likes WHERE user_id = ?', id),
-    one('social_likes', 'SELECT COUNT(*) n FROM social_likes WHERE owner_id = ? AND user_id <> ?', id, id),
-    rows('social_comments', 'SELECT c.id, c.ev, c.text, c.t, u.username owner FROM social_comments c LEFT JOIN users u ON u.id = c.owner_id ' +
-      'WHERE c.user_id = ? ORDER BY c.t DESC LIMIT 100', id),
-    one('social_comments', 'SELECT COUNT(*) n FROM social_comments WHERE owner_id = ? AND user_id <> ?', id, id),
     rows('notices', 'SELECT kind, title, body, t FROM notices WHERE user_id = ? ORDER BY id DESC LIMIT 60', id),
     one('backups', 'SELECT COUNT(*) n, COALESCE(SUM(size), 0) size, MAX(t) last FROM backups WHERE owner_id = ?', id),
     one('user_profiles', 'SELECT bio, av, (avatar IS NOT NULL) has_avatar FROM user_profiles WHERE user_id = ?', id),
@@ -5904,7 +5792,6 @@ async function adminUserDetail(env, u) {
       started: stateN ? stateN.started || 0 : 0, profile_items: pstateN ? pstateN.items : 0, lists
     },
     requests: { sent: reqOut, received: reqIn },
-    social: { likes_given: likesGiven ? likesGiven.n : 0, likes_received: likesGot ? likesGot.n : 0, comments, comments_received: commentsGot ? commentsGot.n : 0 },
     notices,
     backups: backups || { n: 0, size: 0, last: null }
   };
