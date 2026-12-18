@@ -476,12 +476,14 @@ def _check():
 
 # ---- Avviso di release ----------------------------------------------------------
 # Il giro su GitHub che pubblica la release lo annuncia al servizio account
-# (POST /release); il server lo legge nella risposta alla presenza (ogni 3 minuti)
-# e chiama notify(): se il commit e' nuovo, controlla e installa subito. Finche'
-# gli avvisi arrivano non c'e' nessun controllo a intervalli; se smettono (niente
-# account collegato, niente Internet) torna il controllo ogni CHECK_HOURS.
+# (POST /release); il server lo chiede da solo ogni POLL_EVERY (GET /release, una
+# lettura leggera, indipendente da presenza e account) e chiama notify(): se il
+# commit e' nuovo, controlla e installa subito. Finche' gli avvisi arrivano non c'e'
+# nessun controllo su GitHub a intervalli; se smettono (servizio irraggiungibile)
+# torna il controllo ogni CHECK_HOURS.
 PUSH_FRESH = 3600             # secondi: oltre, gli avvisi non arrivano piu'
-_push = {"at": 0.0, "commit": "", "version": ""}
+POLL_EVERY = 600              # ogni quanto si chiede l'ultima release al servizio
+_push = {"at": 0.0, "commit": "", "version": "", "polled": 0.0}
 _wake = threading.Event()
 
 
@@ -515,11 +517,29 @@ def pushed():
     return time.time() - _push["at"] < PUSH_FRESH
 
 
+def poll_release():
+    """Chiede al servizio account l'ultima release del server (vedi notify)."""
+    _push["polled"] = time.time()
+    base = _cloud()
+    if not base:
+        return
+    try:
+        rel = json.loads(_fetch(f"{base}/release", "application/json", "", timeout=15)).get("release")
+    except Exception:
+        return
+    if isinstance(rel, dict):
+        notify(str(rel.get("commit") or ""), str(rel.get("version") or ""))
+
+
 def _sleep(wait, always=False):
     """Aspetta un avviso di release, o 'wait' secondi. Con gli avvisi attivi il
     tempo conta solo se always (riprovare dopo un video in corso o un errore)."""
     end = time.time() + wait
     while not _wake.wait(min(60.0, max(1.0, end - time.time()))):
+        if time.time() - _push["polled"] >= POLL_EVERY:
+            poll_release()
+            if _wake.is_set():
+                break
         if time.time() >= end and (always or not pushed()):
             return
     _wake.clear()
