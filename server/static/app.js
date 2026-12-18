@@ -2101,7 +2101,7 @@ async function cGate() {
     return { html: '<div class="sobar"><a class="btn f" href="#/home" data-key="so-back">‹ Cosa guardi oggi?</a>' +
       (um[1] || reqs ? '<a class="btn f" href="#/utenti" data-key="so-all">Utenti</a>' : '') + '</div>' + sp.html, mount: sp.mount };
   }
-  if (!C.base) { lockScreen(true); return cServersPage(); }
+  if (!C.base) { castOff(); lockScreen(true); return cServersPage(); }
   return null;
 }
 
@@ -4711,7 +4711,7 @@ function castSkip(k) {
 var castNear = null;                 // la visione proposta nella barretta
 function castOffer(live) {
   var skip = castSkip();
-  var d = castState.target || !auth || !auth.user || !canCast() || location.hash.indexOf('#/play/') === 0 ? null
+  var d = castState.target || !auth || !auth.user || !canCast() || (CENTRAL && !C.base) || location.hash.indexOf('#/play/') === 0 ? null
     : (live || []).filter(function (x) { return skip !== x.id + '|' + x.item && (x.kind === 'acct' ? castAcct() : castServer()); })[0] || null;
   castNear = d;
   var bar = document.getElementById('castnear');
@@ -4776,10 +4776,10 @@ function castMenu() {
 
 // Si scollega solo il telefono: la TV continua a guardare, e non ci si ricollega da soli
 // a quella visione (castOffer) finche' non parte un altro titolo
-function castLeave() {
+function castLeave(quiet) {
   var s = castSession();
   var name = castState.target ? castState.target.name : 'la TV';
-  if (s) castSkip(s.device + '|' + s.item);
+  if (s && !quiet) castSkip(s.device + '|' + s.item);
   clearTimeout(castState.timer);
   if (castState.target && !castState.target.phone && !castState.target.acct) api('/cast/status' + castWho() + '&bye=1').catch(function () {});
   setCastTarget(null);
@@ -4788,8 +4788,19 @@ function castLeave() {
   castNotify();
   castMedia();
   renderCastBar();
+  if (quiet) return;
   if (location.hash === '#/cast') history.back();
   toast('Scollegato da ' + name + ': la TV continua');
+}
+
+// Si sceglie il server (Francesco 18/12): niente resta collegato a una TV, la barra sparisce.
+// La TV continua; rientrando nel server ci si puo' ricollegare (barretta «Collega»)
+function castOff() {
+  var bar = document.getElementById('castnear');
+  if (bar) bar.hidden = true;
+  castNear = null;
+  if (!castState.target && !castState.sessions.length) return;
+  castLeave(true);
 }
 
 // Si scollega: ferma la TV (se sta trasmettendo) e i video tornano a partire qui
