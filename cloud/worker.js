@@ -128,6 +128,7 @@ function netKey(request) {
 
 const SESSION_KINDS = ['server', 'pwa', 'tv', 'app', 'browser'];
 const SESSION_IDLE = 180 * 86400;   // una sessione non usata per 180 giorni scade
+const WAKE_SECONDS = 120;           // richiesta di accendere il Funnel: vale 2 minuti
 const ONLINE_SECONDS = 600;         // presenza: acceso se si e' fatto sentire negli ultimi 10 minuti
 const ACCESS_TTL = 12 * 3600;       // durata di un gettone d'accesso a un server
 const RECLAIM_IDLE = 600;           // ri-presa della credenziale da un'altra sessione: solo se il server tace da 10 minuti
@@ -1466,6 +1467,12 @@ async function serverRoutes(request, env, path, method) {
       domain: certOn(env) ? env.SERVER_DOMAIN : '', names, release: await latestRelease(env) });
   }
 
+  // Qualcuno vuole aprire questo server da fuori casa (POST /servers/:sid/wake)
+  if (path === '/server/wake' && method === 'GET') {
+    const r = await env.DB.prepare('SELECT wake FROM server_creds WHERE sid = ?').bind(srv.sid).first();
+    return json({ wake: !!r && now() - r.wake < WAKE_SECONDS });
+  }
+
   // Cosa sta guardando adesso un account su questo server: il proprietario o un suo
   // amico (ospite). now = [] quando smette.
   if (path === '/server/activity' && method === 'POST') {
@@ -2370,6 +2377,18 @@ async function userServerRoutes(request, env, path, method, user) {
     const claims = { iss: 'bunkerplex', sub: String(user.id), name: user.username, sid, own: ownerId, role,
       iat, exp: iat + ACCESS_TTL, jti: randomHex(8) };
     return json({ token: await signAccess(env, claims), exp: claims.exp, role });
+  }
+
+  // Aprire il server da fuori casa: il suo indirizzo pubblico (Funnel) si accende solo
+  // quando serve. Lo chiede chi lo sta aprendo (il proprietario, o un altro utente se
+  // condivide); il server lo legge da GET /server/wake entro pochi secondi.
+  const wm = /^\/servers\/([0-9a-f]{8})\/wake$/.exec(path);
+  if (wm && method === 'POST') {
+    const sid = wm[1];
+    const ok = await env.DB.prepare('SELECT 1 FROM servers WHERE sid = ? AND (user_id = ? OR friends = 1)').bind(sid, user.id).first();
+    if (!ok) fail(404, 'Server non trovato');
+    await env.DB.prepare('UPDATE server_creds SET wake = ? WHERE sid = ? AND wake < ?').bind(now(), sid, now() - WAKE_SECONDS / 4).run();
+    return json({ ok: true });
   }
 
   // Cedere un server: il proprietario lo chiede dall'app, conferma dal link nell'email

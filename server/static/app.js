@@ -1305,6 +1305,20 @@ document.addEventListener('visibilitychange', function () {
   if (!document.hidden && CENTRAL && C.session && C.mexp - Date.now() / 1000 <= 1800) cMediaKey(true).catch(function () {});
 });
 
+// Da fuori casa: l'indirizzo pubblico del server (Funnel) si accende solo quando serve.
+// Si chiede al servizio di svegliarlo e si riprova finche' risponde (al massimo un minuto).
+async function cWake(host, pub) {
+  cloud('POST', '/servers/' + host.sid + '/wake').catch(function () {});
+  var end = Date.now() + 60000, told = false;
+  for (;;) {
+    try { return await cProbe(pub, host.sid, 5000); } catch (e) {
+      if (Date.now() > end) throw e;
+    }
+    if (!told) { told = true; toast('Apro il server da fuori casa: qualche secondo…'); }
+    await new Promise(function (r) { setTimeout(r, 3000); });
+  }
+}
+
 // Collegamento al server scelto: indirizzo, sessione, chiave dei video.
 // Anche il server di un amico si apre direttamente: il servizio da' un gettone
 // «friend» e quel server fa entrare l'amico come ospite (le raccolte condivise).
@@ -1323,7 +1337,7 @@ async function cOpen(s) {
     if (!base) {
       var pub = lanUrl(host.addresses && host.addresses.public);
       if (!pub) throw new Error('nessun indirizzo');
-      base = await cProbe(pub, host.sid);
+      base = await cWake(host, pub);
     }
   } catch (e) {
     var ne = new Error('non raggiungibile');
