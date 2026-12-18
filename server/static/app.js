@@ -94,9 +94,45 @@ if (TIZEN_APP) {
 function appExit() {
   try { tizen.application.getCurrentApplication().exit(); } catch (e) { window.close(); }
 }
+// Che dispositivo e browser e': si legge UNA volta qui dall'userAgent e si usa UA.*
+// ovunque, cosi' lo stesso dispositivo e' riconosciuto allo stesso modo in ogni pagina.
+var UA = (function () {
+  var ua = navigator.userAgent || '';
+  var touchMac = /Macintosh/.test(ua) && navigator.maxTouchPoints > 1;     // iPad che si presenta come Mac
+  var ipad = /iPad/.test(ua) || touchMac;
+  var ios = ipad || /iPhone|iPod/.test(ua);
+  var android = /Android/i.test(ua);
+  var model = (/Android [\d.]+; ([^;)]+?)(?: Build\/|\))/.exec(ua) || [])[1] || '';
+  model = model.trim();
+  if (/^(wv|K)$/.test(model)) model = '';                                   // Android 10+ nasconde il modello
+  var tvAndroid = android && /Android ?TV|Google ?TV|BRAVIA|\bAFT[A-Z]|\bMiTV|MIBOX|SHIELD Android TV|Chromecast|\bTV Build\b|SmartTV|SMART-TV/i.test(ua);
+  var tvOther = /Tizen|Web0S|webOS|NetCast|HbbTV|VIDAA|Roku|PlayStation|Xbox|CrKey|SmartTV|SMART-TV/i.test(ua);
+  var smartTv = /Tizen|Web0S|webOS|NetCast|HbbTV|VIDAA|SmartTV|SMART-TV/i.test(ua);
+  var browser = /Edg\//.test(ua) ? 'Edge' : /Firefox\/|FxiOS/.test(ua) ? 'Firefox' : /Chrome\/|CriOS/.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : '';
+  return {
+    ios: ios,
+    apple: ipad ? 'iPad' : 'iPhone',              // solo se ios
+    iosOtherBrowser: /CriOS|FxiOS|EdgiOS|OPiOS/.test(ua),
+    android: android,
+    model: model,                                  // modello Android ('' se nascosto)
+    tvAndroid: tvAndroid,
+    tvOther: tvOther,                              // TV e console che non sono Android
+    smartTv: smartTv,                              // browser di una smart TV senza Android
+    tvBrand: /Tizen/i.test(ua) ? 'TV Samsung' : /Web0S|webOS|NetCast/i.test(ua) ? 'TV LG' : /VIDAA/i.test(ua) ? 'TV Hisense' : 'Smart TV',
+    tizenVer: parseFloat((/Tizen (\d+(?:\.\d+)?)/.exec(ua) || [])[1]) || 0,
+    // telefono o tablet (non TV, non computer)
+    handheld: !tvAndroid && !smartTv && (ios || android || /Mobi/i.test(ua)),
+    // computer (Windows, Mac, Linux, Chromebook): ne' telefono/tablet ne' TV o console
+    computer: !ios && !android && !tvOther && !/Mobi/i.test(ua),
+    safari: ios || (/Safari\//.test(ua) && !/Chrome|Chromium|CriOS|Android|Edg|OPR|Firefox/.test(ua)),
+    os: ipad ? 'iPad' : /iPhone/.test(ua) ? 'iPhone' : android ? 'Android' : /Macintosh/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows'
+      : /CrOS/.test(ua) ? 'Chromebook' : /Linux/.test(ua) ? 'Linux' : 'Dispositivo',
+    browser: browser
+  };
+})();
 // Il browser di una smart TV senza Android (Samsung con Tizen, LG con webOS, Hisense con
 // VIDAA...): niente app da installare, ma aspetto da TV e accesso dal telefono come nell'app
-var SMART_TV = !APP && (/Tizen|Web0S|webOS|NetCast|HbbTV|VIDAA|SmartTV|SMART-TV/i.test(navigator.userAgent) ||
+var SMART_TV = !APP && (UA.smartTv ||
   /[?&]app=tizen/.test(location.search) || TIZEN_APP);
 // Dentro l'app per le TV Samsung (tizen/): la pagina sta in una cornice dell'app, che le
 // passa i tasti arrivati a lei e si chiude quando qui si preme Indietro dalla Home
@@ -1245,7 +1281,7 @@ function cLocalCandidates(s) {
   var lan = /^https:\/\/([\d.]+):\d+$/.exec(a.lan || '');
   if (lan) out.push(lanUrl('http://' + lan[1] + ':32500'));
   // Il server su questo stesso PC: solo da un computer (su telefono e TV non c'e')
-  if (s.role === 'owner' && !APP && !MOBILE_UA) out.push('http://localhost:32500');
+  if (s.role === 'owner' && !APP && UA.computer) out.push('http://localhost:32500');
   return out;
 }
 
@@ -1253,7 +1289,6 @@ function cLocalCandidates(s) {
 // con la rete di casa o con questo PC («Accesso alla rete locale»). Senza quel permesso
 // il collegamento locale non parte e si passa da Internet.
 //   'granted' | 'prompt' (ancora da chiedere) | 'denied' | '' (browser senza permesso: va da se')
-var MOBILE_UA = /Android|iPhone|iPad|iPod|Mobile|Tizen|Web0S|SmartTV/i.test(navigator.userAgent || '');
 var lnaCache = { at: 0, v: '' };
 function lnaState() {
   if (APP || !CENTRAL || !navigator.permissions || !navigator.permissions.query) return Promise.resolve('');
@@ -1956,7 +1991,7 @@ function cClaimSet(v) {
 }
 
 async function cAddServerPage() {
-  var phone = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) && !TV;
+  var phone = !UA.computer && !TV;
   var site = location.host;
   var dl = phone
     ? '<p class="authsub">Fallo dal <b>PC dove tieni i video</b> (Windows o Mac): lì apri <b class="num">' + esc(site) + '/scarica</b>.</p>' +
@@ -2014,8 +2049,7 @@ async function cClaimPage(pending) {
 // chiede un codice al servizio (/tv/start) e lo si conferma dal telefono (#/tv/<codice>);
 // intanto la TV domanda se e' fatto (/tv/poll) e riceve il gettone dell'account.
 function smartTvName() {
-  var ua = navigator.userAgent;
-  return TV ? 'TV Android' : /Tizen/i.test(ua) ? 'TV Samsung' : /Web0S|webOS|NetCast/i.test(ua) ? 'TV LG' : /VIDAA/i.test(ua) ? 'TV Hisense' : 'Smart TV';
+  return TV ? 'TV Android' : UA.tvBrand;
 }
 
 // La riga di stato della TV: in attesa, codice aperto sul telefono ('ok'), rete assente ('net')
@@ -2464,11 +2498,7 @@ function cGooglePage(g) {
 
 // Il nome del dispositivo nell'elenco dell'account: il dispositivo e il browser, in breve
 function devLabel() {
-  var ua = navigator.userAgent || '';
-  var dev = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) ? 'iPad'
-    : /Android/.test(ua) ? 'Android' : /Macintosh/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows' : /CrOS/.test(ua) ? 'Chromebook' : /Linux/.test(ua) ? 'Linux' : 'Dispositivo';
-  var br = /Edg\//.test(ua) ? 'Edge' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : '';
-  return dev + (br ? ' · ' + br : '');
+  return UA.os + (UA.browser ? ' · ' + UA.browser : '');
 }
 
 function cAuthActions() {
@@ -2763,7 +2793,7 @@ function secHtml() {
       '<p>1. Apri un\'app di autenticazione (Google Authenticator, Microsoft Authenticator, 1Password…) e aggiungi BunkerPlex:</p>' +
       '<div class="secqr"><div class="qrtile" role="img" aria-label="Codice QR per l\'app di autenticazione">' + qrSvgRows(qrRows(st.setup.uri)) + '</div>' +
       '<div><p><small>Inquadra il QR, oppure scrivi questa chiave:</small></p><p class="seckey">' + esc(key) + '</p>' +
-      (PHONE_APP || /Android|iPhone|iPad/.test(navigator.userAgent) ? '<p><a class="btn f" href="' + esc(st.setup.uri) + '" data-key="secotp">Apri nell\'app di autenticazione</a></p>' : '') +
+      (PHONE_APP || UA.ios || UA.android ? '<p><a class="btn f" href="' + esc(st.setup.uri) + '" data-key="secotp">Apri nell\'app di autenticazione</a></p>' : '') +
       '</div></div>' +
       '<p>2. Scrivi il codice a 6 cifre che mostra l\'app:</p>' + err + code('secnew', 'tfaenable') +
       '<div class="actions"><button class="btn primary f" data-act="tfaenable" data-key="tfaenable">Attiva</button>' + cancel + '</div></div>';
@@ -5636,9 +5666,7 @@ var castId = (function () {
 
 function tvName() {
   if (!TV) return smartTvName();
-  var m = /Android [\d.]+; ([^;)]+)/.exec(navigator.userAgent);
-  var model = m ? m[1].replace(/\s*Build\/.*$/, '').trim() : '';
-  return 'TV' + (model && !/^(wv|K)$/.test(model) ? ' · ' + model : '');
+  return 'TV' + (UA.model ? ' · ' + UA.model : '');
 }
 
 // L'indirizzo della TV nella rete di casa (dall'app Android): il server la riconosce
@@ -7675,14 +7703,14 @@ function phoneTvPanel() {
 // pagina sicura (https, o un indirizzo http segnato a mano come sicuro in Chrome).
 var installEvt = null;
 var STANDALONE = (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
-var IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+var IOS = UA.ios;
 // Safari (e ogni browser su iPhone, che sotto e' Safari): la conversione arriva in HLS
-var HLS = !APP && (IOS || (/Safari\//.test(navigator.userAgent) && !/Chrome|Chromium|CriOS|Android|Edg|OPR|Firefox/.test(navigator.userAgent))) &&
+var HLS = !APP && UA.safari &&
   !!document.createElement('video').canPlayType('application/vnd.apple.mpegurl');
 // Smart TV (Samsung) nel browser: anche il suo lettore legge l'HLS. Si usa se l'MP4
 // convertito non parte entro 8 s o da' errore, e la TV lo ricorda (TV_HLS_KEY).
 // Nell'app Samsung i video li legge il lettore della TV (avVideo).
-var TIZEN_VER = parseFloat((/Tizen (\d+(?:\.\d+)?)/.exec(navigator.userAgent) || [])[1]) || 0;
+var TIZEN_VER = UA.tizenVer;
 var TV_HLS = SMART_TV && !HLS && (function () {
   try { return !!document.createElement('video').canPlayType('application/vnd.apple.mpegurl'); } catch (e) { return false; }
 })();
@@ -7768,8 +7796,6 @@ function installPanel() {
 // Android le pagine aperte da un QR o da un'email (TV da collegare, attivazione,
 // accesso, password): finite quelle, compare la pagina dell'app.
 var PUBLIC_HOST = /\.ts\.net$/i.test(location.hostname);
-var TV_ANDROID_UA = /Android ?TV|Google ?TV|BRAVIA|\bAFT[A-Z]|\bMiTV|MIBOX|SHIELD Android TV|Chromecast|\bTV Build\b|SmartTV|SMART-TV/i;
-var TV_OTHER_UA = /Tizen|Web0S|webOS|NetCast|HbbTV|VIDAA|Roku|PlayStation|Xbox|CrKey|SmartTV|SMART-TV/i;
 var GETAPP_DAYS = 30;
 var getApp = { started: false, info: null };
 var GA_TEXT = {
@@ -7797,12 +7823,11 @@ var GA_X = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6
 
 function getAppKind() {
   if (APP || !(PUBLIC_HOST || CENTRAL)) return '';
-  var ua = navigator.userAgent;
-  if (/Android/i.test(ua)) return TV_ANDROID_UA.test(ua) ? 'tv' : 'android';
+  if (UA.android) return UA.tvAndroid ? 'tv' : 'android';
   if (CENTRAL) return '';            // PWA centrale: iPhone e computer usano lei
-  if (STANDALONE || TVLOOK || TV_OTHER_UA.test(ua)) return '';
+  if (STANDALONE || TVLOOK || UA.tvOther) return '';
   if (IOS) return 'ios';
-  return /Mobi/i.test(ua) ? '' : 'pc';
+  return UA.computer ? 'pc' : '';
 }
 
 // Android e TV Android: dal browser niente BunkerPlex, solo l'app
@@ -7841,7 +7866,6 @@ function getAppState() {
 }
 
 function getAppSteps(kind) {
-  var ua = navigator.userAgent;
   if (kind === 'android') {
     return ['Tocca <b>Scarica l\'app</b>. Se Chrome chiede conferma, scegli <b>Scarica comunque</b>.',
       'Apri <b>BunkerPlex.apk</b> dalla notifica o da <b>Download</b>. Se Android lo blocca, tocca <b>Impostazioni</b>, ' +
@@ -7856,15 +7880,15 @@ function getAppSteps(kind) {
   }
   if (kind === 'ios') {
     var share = '<b>Condividi</b> ' + GA_TEXT.ios.ico;
-    return ['Tocca ' + share + (/CriOS|FxiOS|EdgiOS|OPiOS/.test(ua) ? ' nel menu del browser.'
+    return ['Tocca ' + share + (UA.iosOtherBrowser ? ' nel menu del browser.'
         : ' nella barra di Safari (se non lo vedi, è nel menu <b>⋯</b>).'),
       'Scegli <b>Aggiungi alla schermata Home</b> (scorri l\'elenco se non c\'è), poi <b>Aggiungi</b>.',
       'Apri <b>BunkerPlex</b> dalla schermata Home ed entra con il tuo account.'];
   }
   var first;
-  if (/Edg\//.test(ua)) first = 'Nel menu <b>⋯</b> di Edge scegli <b>App</b> → <b>Installa BunkerPlex</b>.';
-  else if (/Firefox\//.test(ua)) first = 'Firefox non installa le app: apri questo indirizzo in <b>Chrome</b> o <b>Edge</b> e scegli <b>Installa</b>.';
-  else if (/Safari\//.test(ua) && !/Chrome|Chromium|OPR/.test(ua)) first = 'Nel menu <b>File</b> di Safari scegli <b>Aggiungi al Dock</b>.';
+  if (UA.browser === 'Edge') first = 'Nel menu <b>⋯</b> di Edge scegli <b>App</b> → <b>Installa BunkerPlex</b>.';
+  else if (UA.browser === 'Firefox') first = 'Firefox non installa le app: apri questo indirizzo in <b>Chrome</b> o <b>Edge</b> e scegli <b>Installa</b>.';
+  else if (UA.safari) first = 'Nel menu <b>File</b> di Safari scegli <b>Aggiungi al Dock</b>.';
   else first = 'Premi l\'icona di installazione a destra nella barra degli indirizzi, o cerca <b>Installa BunkerPlex</b> nel menu <b>⋮</b> del browser.';
   return [first, 'Apri <b>BunkerPlex</b> come un programma ed entra con il tuo account.'];
 }
@@ -8065,7 +8089,7 @@ function pushSupported() {
 }
 function pushWhat() {
   if (!IOS) return 'dispositivo';
-  return /iPad/.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && !/iPhone/.test(navigator.userAgent)) ? 'iPad' : 'iPhone';
+  return UA.apple;
 }
 
 function noticePwaHtml() {
@@ -8300,11 +8324,9 @@ function noticesPanels(d, full) {
 
 // Il nome del dispositivo nell'elenco delle notifiche (deviceLabel e' quello di Amministrazione)
 function noticeLabel(kind) {
-  var ua = navigator.userAgent;
-  var m = /Android [\d.]+; ([^;)]+?)(?: Build|\))/.exec(ua);
-  if (kind === 'android') return m && m[1] !== 'K' ? m[1].trim() : 'Telefono Android';
-  if (kind === 'ios') return /iPad/.test(ua) || (navigator.maxTouchPoints > 1 && !/iPhone/.test(ua)) ? 'iPad' : 'iPhone';
-  return /Edg\//.test(ua) ? 'Edge' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : 'Browser';
+  if (kind === 'android') return UA.model || 'Telefono Android';
+  if (kind === 'ios') return UA.apple;
+  return UA.browser || 'Browser';
 }
 
 function accountArea(i) {

@@ -19,7 +19,9 @@ def video(path, hdr=False):
     srt = path + ".src.srt"
     with open(srt, "w") as f:
         f.write("1\n00:00:00,000 --> 00:00:01,000\nCiao\n")
-    color = ["-x265-params", "log-level=none", "-color_trc", "smpte2084", "-color_primaries", "bt2020", "-colorspace", "bt2020nc"] if hdr else []
+    # i colori anche dentro il flusso HEVC (x265-params): alcune versioni di ffmpeg non
+    # copiano -color_trc nel file e il test vedeva un video SDR
+    color = ["-x265-params", "log-level=none:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc", "-color_trc", "smpte2084", "-color_primaries", "bt2020", "-colorspace", "bt2020nc"] if hdr else []
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=64x36:d=1",
                     "-f", "lavfi", "-i", "anullsrc=r=8000:cl=mono", "-f", "lavfi", "-i", "anullsrc=r=8000:cl=mono",
                     "-i", srt, "-map", "0", "-map", "1", "-map", "2", "-map", "3", "-t", "1",
