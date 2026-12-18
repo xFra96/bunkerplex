@@ -1277,8 +1277,9 @@ function cLocalCandidates(s) {
   var out = [], a = s.addresses || {};
   if (a.secure_lan) out.push(lanUrl(a.secure_lan));
   // Indirizzo di casa in http: nelle app passa dall'app; Chrome lo permette con il
-  // permesso «Accesso alla rete locale» (un browser senza quel permesso lo blocca, e si va online)
-  var lan = /^https:\/\/([\d.]+):\d+$/.exec(a.lan || '');
+  // permesso «Accesso alla rete locale» (un browser senza quel permesso lo blocca, e si va online).
+  // I server di prima mandano https://IP:32501: se ne prende solo l'IP
+  var lan = /^https?:\/\/([\d.]+):\d+$/.exec(a.lan || '');
   if (lan) out.push(lanUrl('http://' + lan[1] + ':32500'));
   // Il server su questo stesso PC: solo da un computer (su telefono e TV non c'e')
   if (s.role === 'owner' && !APP && UA.computer) out.push('http://localhost:32500');
