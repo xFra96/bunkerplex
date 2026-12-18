@@ -1239,15 +1239,6 @@ function cLocalTry(s, wait) {
     .then(function (base) { s.local = true; s.localBase = base; s.reach = reachOf(base); return base; });
 }
 
-// La pagina del server (proprieta', aggiornamento, cedi): http://localhost:<porta> dal
-// PC del server, http://<IP di casa>:<porta> dagli altri dispositivi della rete di casa
-function cServerPageUrl(s) {
-  var b = s.localBase || '';
-  if (LAN_VIA_APP && b.indexOf(LAN_VIA_APP) === 0) b = 'http://' + b.slice(LAN_VIA_APP.length);
-  var m = /^http:\/\/([^\/]+)/.exec(b);
-  return m && /^(pc|lan)$/.test(reachOf(b)) ? 'http://' + m[1] + '/' : '';
-}
-
 // Quanto aspettare il locale: con il permesso gia' dato basta poco (o risponde subito
 // o non siamo in casa); da chiedere, il tempo di rispondere a Chrome, ma solo se il
 // servizio dice che siamo nella stessa rete (fuori casa niente domande inutili)
@@ -1674,22 +1665,11 @@ async function cServersPage() {
   } else if (notLocal && cache.lna === 'denied') {
     lnaNote = '<p class="authnote">Per collegarti in locale quando sei in casa (più veloce, e va anche senza Internet) permetti a BunkerPlex la <b>rete locale</b>: tocca l\'icona a sinistra dell\'indirizzo, poi <b>Impostazioni sito</b> e metti <b>Consenti</b> su «Accesso alla rete locale» (e su «App su questo dispositivo»). Poi <button class="authlink inline f" data-act="crefresh" data-key="clnare">aggiorna l\'elenco</button>.</p>';
   }
-  // In locale con un server: il suo indirizzo di casa apre la pagina del server
-  // (di chi e', aggiornamento, cedi il server)
-  var canOpen = !APP || typeof tvApp.openUrl === 'function';
-  var pages = !canOpen || cache.cEdit ? [] : list.filter(function (s) {
-    return s.online !== false && /^(pc|lan)$/.test(cReach(s)) && cServerPageUrl(s);
-  });
-  var pageLinks = pages.length ? '<div class="srvfoot srvpages">' + pages.map(function (s) {
-    var u = cServerPageUrl(s);
-    return '<button class="authlink f" data-act="csrvpage" data-arg="' + esc(u) + '" data-key="cpage-' + esc(s.sid) + '"' +
-      ' title="' + esc(u.replace(/\/$/, '')) + '">Pagina del server ' + esc(s.name || 'PC') + '</button>';
-  }).join('') + '</div>' : '';
   return { html: authShell('<h1>Cosa guardi oggi?</h1><p class="authsub">' + (ownNone ? 'I server degli altri utenti' : 'Scegli il server: i tuoi e quelli degli altri utenti') + '</p>' + reachLegend(kinds) +
     (C.error ? '<p class="authnote">' + esc(C.error) + '</p>' : '') + lnaNote + welcome +
     srvGrid(ownNone ? [friendsSec] : mineSecs.concat([friendsSec]),
       mine.length + theirs.length + same.reduce(function (n, g) { return n + g.cards.length; }, 0)) +
-    share + pageLinks +
+    share +
     '<div class="srvfoot"><button class="authlink f" data-act="crefresh" data-key="crefresh">Aggiorna l\'elenco</button>' +
     '<a class="authlink f" href="#/utenti" data-key="cutenti">Utenti</a>' +
     (TVLOGIN ? '' : '<a class="authlink f" href="#/tv" data-key="ctvlink">Collega una TV</a>') +
@@ -3184,11 +3164,6 @@ function cActions() {
         cSave();
         render();
       } catch (e) { toast(e.message); }
-    },
-    csrvpage: function (arg) {
-      if (!/^http:\/\/[^\/]+\/$/.test(arg || '')) return;
-      if (APP) openOutside(arg);
-      else window.open(arg, '_blank', 'noopener');
     },
     // Un consiglio che sta su un altro server (tuo o di un amico): lo si apre e si va alla scheda
     recopen: async function (arg) {
