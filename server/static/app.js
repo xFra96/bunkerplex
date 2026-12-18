@@ -8434,7 +8434,7 @@ function accMenu(id) {
 async function adminArea() {
   if (!adminHere()) { location.replace('#/settings'); return ''; }
   var tab = cache.adminTab || 'home';
-  var data, list = null, sess = null, err = '';
+  var data, list = null, sess = null;
   try {
     var calls = [api('/admin/overview')];
     if (tab === 'users') calls.push(api('/accounts'));
@@ -14106,7 +14106,7 @@ function claimCanLink() {
 // Il riquadro: nella pagina di accesso e (panel) in Impostazioni → Account
 function claimBox(panel) {
   if (!claimOpen()) return '';
-  var c = auth.claim, body;
+  var body;
   if (claimCanLink()) {
     var st = cache.claimPrev;
     if (!st) {

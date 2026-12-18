@@ -1,0 +1,30 @@
+# Avviato a mano sul branch di una pull request, prima di unirla in main: test del
+# server e del Worker e controlli statici (.github/scripts/controlli.sh). Ferma gli
+# errori che i test non vedono, come una funzione dichiarata due volte in app.js.
+
+name: Controlli
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  controlli:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+      - name: ffmpeg per i test dei video
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - name: Dipendenze
+        run: pip install -q -r server/requirements.txt pytest httpx pyflakes
+      - name: Controlli
+        run: .github/scripts/controlli.sh
