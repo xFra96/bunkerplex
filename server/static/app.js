@@ -977,12 +977,19 @@ var CENTRAL = !!document.querySelector('meta[name="bp-central"]');
 // irraggiungibile); pid: il profilo scelto in «Chi guarda?» su questo dispositivo
 var C = { token: '', user: null, sid: '', owner: 0, name: '', role: '', base: '', session: '', mkey: '', mexp: 0, list: null, friends: [], error: '',
   profiles: null, pid: null };
-var C_SAVED = ['token', 'user', 'sid', 'owner', 'name', 'role', 'pid'];
+var C_SAVED = ['token', 'user', 'pid'];
+// Il server aperto vale solo finche' l'app (o la scheda) resta aperta: a ogni nuova
+// apertura si parte dall'elenco dei server (Francesco 18/12)
+var C_OPEN = ['sid', 'owner', 'name', 'role'];
 
 function cSave() {
-  var o = {};
+  var o = {}, w = {};
   C_SAVED.forEach(function (k) { o[k] = C[k]; });
-  try { localStorage.setItem('bpCentral', JSON.stringify(o)); } catch (e) { /* niente */ }
+  C_OPEN.forEach(function (k) { w[k] = C[k]; });
+  try {
+    localStorage.setItem('bpCentral', JSON.stringify(o));
+    sessionStorage.setItem('bpCentralOpen', JSON.stringify(w));
+  } catch (e) { /* niente */ }
   cShareToken();
 }
 
@@ -999,6 +1006,8 @@ function cLoad() {
   try {
     var o = JSON.parse(localStorage.getItem('bpCentral')) || {};
     C_SAVED.forEach(function (k) { if (o[k] !== undefined) C[k] = o[k]; });
+    var w = JSON.parse(sessionStorage.getItem('bpCentralOpen')) || {};
+    C_OPEN.forEach(function (k) { if (w[k] !== undefined) C[k] = w[k]; });
   } catch (e) { /* niente */ }
 }
 if (CENTRAL) { cLoad(); cShareToken(); }
