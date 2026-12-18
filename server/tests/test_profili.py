@@ -94,7 +94,7 @@ class Profili(unittest.TestCase):
         con.execute("INSERT INTO user_items(user_id, item_id, watched, t, dirty) VALUES(?, 9001, 1, 5, 0)", (-lid,))
         con.commit()
         con.close()
-        with mock.patch.object(app, "sync_notices"):
+        with mock.patch.object(app, "sync_notices"), mock.patch.object(app, "publish_presence"):
             app.sync_user(self.uid, "t" * 64)
         leo = next(p for p in self.cloud.profiles if p["name"] == "Leo")
         self.assertEqual(self.cloud.state[str(leo["id"])][0]["k"], "m555")
@@ -175,6 +175,10 @@ class Profili(unittest.TestCase):
         with mock.patch.object(app, "sync_notices") as sn, mock.patch.object(app, "publish_presence"):
             app.sync_user(self.uid, "t" * 64, via_cred=True)
         sn.assert_called_once_with(self.uid, "t" * 64)
+        # La presenza (acceso, indirizzi) parte a ogni giro, anche col proprietario entrato con la password
+        with mock.patch.object(app, "sync_notices"), mock.patch.object(app, "publish_presence") as pp:
+            app.sync_user(self.uid, "t" * 64)
+        pp.assert_called_once_with(self.uid, "t" * 64)
         # Aggiornamento fatto (anche da solo): notifica al proprietario con la versione
         with mock.patch.object(app.updater, "release", return_value="3.42.4"), \
                 mock.patch.object(app, "server_owner", return_value=self.uid), \

@@ -6264,8 +6264,7 @@ def sync_user(uid, token, via_cred=False):
         push_state(-lid, token, cpid)
         pull_state(-lid, token, cpid)
         apply_cloud_state(-lid)
-    if via_cred:
-        publish_presence(uid, token)
+    publish_presence(uid, token)      # acceso, indirizzi, condivisione: a ogni giro
     sync_notices(uid, token)          # avvisi per telefoni e tablet: partono quelli in coda, arrivano gli ultimi
     con = db(raw=True)
     try:
