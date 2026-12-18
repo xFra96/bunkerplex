@@ -24,7 +24,6 @@ class SoloProprietario(unittest.TestCase):
     def test_altri(self):
         self.assertFalse(self.vede({"id": 2}))                    # altro account di casa
         self.assertFalse(self.vede({"id": 2, "admin": True}))     # anche se amministratore
-        self.assertFalse(self.vede({"id": 1, "kids": True}))      # profilo bimbi del padrone
         self.assertFalse(self.vede({"id": 5, "guest": True}))     # ospite
         self.assertFalse(self.vede({"id": 5, "friend": True}))    # amico
 

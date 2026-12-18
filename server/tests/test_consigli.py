@@ -78,7 +78,7 @@ class Consigli(unittest.TestCase):
         con.commit()
         con.close()
         app.tmdb.reset_mock()
-        user = {"id": 5, "sid": 5, "libs": [1], "kids": False}
+        user = {"id": 5, "sid": 5, "libs": [1]}
         tok = app.CURRENT.set(user)
         try:
             rows = app.recs()["rows"]

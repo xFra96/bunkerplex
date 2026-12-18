@@ -17,7 +17,7 @@ class CloudFinto:
 
     def __init__(self, k):
         self.k = k
-        self.profiles = [{"id": 0, "name": "anna", "main": True, "avatar": "", "color": "", "kids": False, "pin": False}]
+        self.profiles = [{"id": 0, "name": "anna", "main": True, "avatar": "", "color": "", "pin": False}]
         self.state = {}               # profilo -> righe ricevute
         self.calls = []
         self.claim = None
@@ -30,7 +30,7 @@ class CloudFinto:
             return {"profiles": self.profiles}
         if path == "/profiles" and method == "POST":
             p = {"id": 100 + len(self.profiles), "name": body["name"], "main": False, "avatar": body.get("avatar", ""),
-                 "color": body.get("color", ""), "kids": bool(body.get("kids")), "pin": False}
+                 "color": body.get("color", ""), "pin": False}
             self.profiles.append(p)
             return {"profile": p}
         if path.startswith("/profiles/") and path.endswith("/open"):
@@ -110,7 +110,7 @@ class Profili(unittest.TestCase):
         self.cloud.profiles.append({"id": 201, "name": "Bimbi", "main": False, "avatar": "fox", "color": "",
                                     "kids": True, "pin": False})
         self.cloud.profiles.append({"id": 202, "name": "Papà", "main": False, "avatar": "", "color": "",
-                                    "kids": False, "pin": True})
+                                    "pin": True})
         app.sync_profiles(self.uid, "t" * 64)
         session = ingresso(self.uid)
         u = app.session_user(session)
@@ -138,12 +138,12 @@ class Profili(unittest.TestCase):
             bad = self.k.token(typ="profile", pid=201, sid=None, role=None, exp=now + 60)
             with self.assertRaises(app.HTTPException):
                 scegli(id=202, ticket=bad)
-            # Segnato «bambini» nel servizio: dal 09/12 e' un profilo come gli altri
+            # Segnato «bambini» da un servizio di prima: e' un profilo come gli altri
             scegli(id=201)
         finally:
             app.CURRENT.reset(tok)
         kid = app.session_user(session)
-        self.assertFalse(kid["kids"])
+        self.assertNotIn("kids", kid)
         self.assertEqual(kid["profile"], 201)
         # Tolto dal servizio: sparisce anche qui
         self.cloud.profiles = [p for p in self.cloud.profiles if p["id"] != 201]
@@ -159,7 +159,7 @@ class Profili(unittest.TestCase):
 
     def test_gettone_con_il_profilo_scelto(self):
         self.cloud.profiles.append({"id": 301, "name": "Leo", "main": False, "avatar": "", "color": "",
-                                    "kids": False, "pin": True})
+                                    "pin": True})
         now = int(time.time())
         ticket = self.k.token(typ="profile", pid=301, sid=None, role=None, exp=now + 60)
 

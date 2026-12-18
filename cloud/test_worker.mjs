@@ -641,15 +641,15 @@ test('profili: principale + aggiunti, PIN, biglietto firmato, visti separati per
   const anna = await t.login('anna', 'pwa');
   let r = await t.call('GET', '/profiles', undefined, anna);
   assert.deepEqual(r.body.profiles.map((p) => [p.id, p.name, p.main]), [[0, 'anna', true]]);
-  r = await t.call('POST', '/profiles', { name: 'Leo', avatar: 'fox', color: '#2ecc71', kids: true }, anna);
+  r = await t.call('POST', '/profiles', { name: 'Leo', avatar: 'fox', color: '#2ecc71' }, anna);
   assert.equal(r.status, 200);
   const leo = r.body.profile;
-  assert.deepEqual([leo.name, leo.avatar, leo.kids, leo.pin], ['Leo', 'fox', true, false]);
+  assert.deepEqual([leo.name, leo.avatar, leo.pin, leo.kids], ['Leo', 'fox', false, undefined]);
   assert.equal((await t.call('POST', '/profiles', { name: 'leo' }, anna)).status, 409);
   assert.equal((await t.call('POST', '/profiles', { name: 'X', avatar: 'drago' }, anna)).status, 400);
   // Il principale si personalizza (anche il PIN)
   r = await t.call('PUT', '/profiles/0', { avatar: 'cat', pin: '1234' }, anna);
-  assert.deepEqual([r.body.profile.avatar, r.body.profile.pin, r.body.profile.kids], ['cat', true, false]);
+  assert.deepEqual([r.body.profile.avatar, r.body.profile.pin], ['cat', true]);
   assert.equal((await t.call('POST', '/profiles/0/open', {}, anna)).status, 412);
   assert.equal((await t.call('POST', '/profiles/0/open', { pin: '0000' }, anna)).status, 401);
   const open = await t.call('POST', '/profiles/0/open', { pin: '1234' }, anna);

@@ -1859,7 +1859,7 @@ async function ensureProfiles(env) {
   if (profileTables) return;
   await env.DB.batch([
     env.DB.prepare('CREATE TABLE IF NOT EXISTS profiles(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, ' +
-      'main INTEGER NOT NULL DEFAULT 0, name TEXT, avatar TEXT, color TEXT, kids INTEGER NOT NULL DEFAULT 0, ' +
+      'main INTEGER NOT NULL DEFAULT 0, name TEXT, avatar TEXT, color TEXT, ' +
       'pin_hash TEXT, pin_fails INTEGER NOT NULL DEFAULT 0, pin_locked REAL NOT NULL DEFAULT 0, created REAL NOT NULL)'),
     env.DB.prepare('CREATE INDEX IF NOT EXISTS profiles_user ON profiles(user_id)'),
     env.DB.prepare('CREATE TABLE IF NOT EXISTS pstate(user_id INTEGER NOT NULL, pid INTEGER NOT NULL, k TEXT NOT NULL, ' +
@@ -1873,7 +1873,7 @@ async function ensureProfiles(env) {
 function profileJson(user, r) {
   const main = !r || !!r.main;
   return { id: main ? 0 : r.id, name: (r && r.name) || user.username, avatar: (r && r.avatar) || '',
-    color: (r && r.color) || '', kids: !main && !!(r && r.kids), pin: !!(r && r.pin_hash), main };
+    color: (r && r.color) || '', pin: !!(r && r.pin_hash), main };
 }
 
 async function profileRows(env, user) {
@@ -1920,7 +1920,6 @@ async function profileFields(b, user, id) {
     if (!PROFILE_COLORS.includes(String(b.color || ''))) fail(400, 'Colore non valido');
     out.color = String(b.color || '');
   }
-  if (b.kids !== undefined && id !== 0) out.kids = b.kids ? 1 : 0;
   if (b.pin !== undefined) {
     const pin = String(b.pin == null ? '' : b.pin);
     if (pin && !/^\d{4}$/.test(pin)) fail(400, 'Il PIN è di 4 cifre');
@@ -1948,8 +1947,8 @@ async function profileRoutes(request, env, url, path, method, user) {
     if (rows.filter((r) => !r.main).length >= MAX_PROFILES) fail(400, `Al massimo ${MAX_PROFILES + 1} profili per account`);
     const f = await profileFields({ ...b, name: b.name === undefined ? '' : b.name, pin: undefined }, user, -1);
     await profileNameFree(env, user, f.name, -1);
-    const res = await env.DB.prepare('INSERT INTO profiles(user_id, main, name, avatar, color, kids, created) VALUES(?,0,?,?,?,?,?)')
-      .bind(user.id, f.name, f.avatar || '', f.color || '', f.kids || 0, now()).run();
+    const res = await env.DB.prepare('INSERT INTO profiles(user_id, main, name, avatar, color, created) VALUES(?,0,?,?,?,?)')
+      .bind(user.id, f.name, f.avatar || '', f.color || '', now()).run();
     const id = res.meta.last_row_id;
     // Il PIN dipende dall'id del profilo: si scrive dopo
     if (b.pin) {
@@ -1966,7 +1965,7 @@ async function profileRoutes(request, env, url, path, method, user) {
     const f = await profileFields(await body(request), user, id);
     if (f.name) await profileNameFree(env, user, f.name, id);
     if (id === 0 && !row) {
-      await env.DB.prepare('INSERT INTO profiles(user_id, main, name, avatar, color, kids, pin_hash, created) VALUES(?,1,?,?,?,0,?,?)')
+      await env.DB.prepare('INSERT INTO profiles(user_id, main, name, avatar, color, pin_hash, created) VALUES(?,1,?,?,?,?,?)')
         .bind(user.id, f.name || null, f.avatar || '', f.color || '', f.pin_hash || null, now()).run();
     } else if (Object.keys(f).length) {
       const cols = Object.keys(f);
