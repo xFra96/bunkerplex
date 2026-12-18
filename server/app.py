@@ -4996,23 +4996,6 @@ def auth_logout(request: Request):
     return resp
 
 
-@app.post("/api/auth/options")
-async def auth_options(request: Request):
-    u = CURRENT.get()
-    if u is None:
-        raise HTTPException(401, "Scegli chi guarda per continuare")
-    body = await read_json(request)
-    con = db(raw=True)
-    try:
-        if body.get("tv_quick"):
-            # Entrare senza password non c'e' piu': ogni dispositivo entra con la sua password
-            raise HTTPException(400, "Ogni dispositivo entra con la password dell'account")
-        con.commit()
-    finally:
-        con.close()
-    return {"ok": True}
-
-
 # ---- Senza Internet: chi e' in casa entra senza password -----------------------
 # Con il servizio account si entra sempre con l'account (dalla TV: dal telefono).
 # Senza Internet non si puo': allora un dispositivo della rete di casa entra senza
@@ -5624,11 +5607,6 @@ async def admin_server_drop(uid: int, sid: str):
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", sid):
         raise HTTPException(400, "Richiesta non valida")
     return await cloud("DELETE", f"/admin/servers/{uid}/{sid}", token=admin_token())
-
-
-@app.delete("/api/admin/friends/{a}/{b}")
-async def admin_friend_drop(a: int, b: int):
-    return await cloud("DELETE", f"/admin/friends/{a}/{b}", token=admin_token())
 
 
 def local_overview():
