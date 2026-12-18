@@ -1821,8 +1821,8 @@ async function cFriendsArea() {
     '<div class="panel"><h2>Cosa stai guardando</h2>' +
     swRow('Mostra agli altri cosa stai guardando', !shareOff,
       'data-act="cactivity" data-arg="' + (shareOff ? 1 : 0) + '" data-key="cactivity"',
-      shareOff ? 'Nessuno vede cosa guardi: niente attività, mi piace e profilo con le tue visioni'
-        : 'Gli altri utenti vedono cosa hai in riproduzione, le visioni finite (e ci mettono «mi piace»), il tuo livello e i film e le serie che hai visto') + '</div>');
+      shareOff ? 'Nessuno vede cosa guardi: niente attività e profilo con le tue visioni'
+        : 'Gli altri utenti vedono cosa hai in riproduzione, le visioni finite, il tuo livello e i film e le serie che hai visto') + '</div>');
 }
 
 // L'account con il servizio (PWA centrale): sempre la stessa pagina, sul tuo server, su
@@ -3899,7 +3899,6 @@ function sologCard(x, key, live) {
     '<div class="art" style="--h:' + hue(x.title || '') + '">' +
       (x.poster ? '<img loading="lazy" decoding="async" src="' + esc(x.poster) + '" alt="" onerror="this.style.display=\'none\'">' : '<span class="ph">' + esc(x.title || '') + '</span>') +
       (live ? '<span class="sololive">' + (x.paused ? 'In pausa' : 'Adesso') + '</span>' : '') +
-      (x.likes ? '<span class="sololikes">♥ ' + x.likes + '</span>' : '') +
       '<span class="soloface">' + face(u.username, 'mid', u.avatar) + '</span>' +
     '</div><div class="cap"><b>' + esc(u.username) + '</b><small>' + esc(x.title || '') + '</small><small>' + esc(sub) + '</small></div></' + tag + '>';
 }
@@ -8020,7 +8019,7 @@ document.addEventListener('click', function (e) {
 var NOTICE_KINDS = [['titles', 'Nuovi film ed episodi sui tuoi PC'], ['friends_titles', 'Novità sui server degli altri utenti'],
   ['watchlist', 'Titoli della tua lista «Da vedere» arrivati sui server degli altri'],
   ['releases', 'Nuovi episodi delle tue serie e nuovi film delle saghe usciti'],
-  ['friends', 'Utenti: mi piace, commenti, richieste di titoli, guardare insieme'], ['update', 'Aggiornamenti del server'],
+  ['friends', 'Utenti: richieste di titoli, guardare insieme'], ['update', 'Aggiornamenti del server'],
   ['health', 'Server spento o disco quasi pieno'],
   ['samsung', 'TV Samsung in attesa del certificato', 'admin']];
 
@@ -8028,7 +8027,7 @@ function noticeWhen(t) {
   return new Date(t * 1000).toLocaleString('it-IT', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 }
 
-var NOTICE_INTRO = '<p>Ricevi un avviso appena arrivano film ed episodi nuovi, da te o dagli altri utenti, per i «mi piace» e gli aggiornamenti. ' +
+var NOTICE_INTRO = '<p>Ricevi un avviso appena arrivano film ed episodi nuovi, da te o dagli altri utenti, e per gli aggiornamenti. ' +
   'Funziona anche fuori casa.</p>';
 
 function noticeHereHtml() {
@@ -8770,12 +8769,6 @@ async function adminUserPage(id) {
   var reqs = d.requests.sent.map(function (r) { return uline(r.title || r.k, [['Chiesta a tutti' + (r.who ? ' · inserita da ' + r.who : '')], [STATE[r.state] || r.state, r.state === 'open' ? 'warn' : '']], ustamp(r.created)); }).join('') +
     d.requests.received.map(function (r) { return uline(r.title || r.k, [['Presa in carico · chiesta da ' + (r.who || '—')], [STATE[r.state] || r.state, r.state === 'open' ? 'warn' : '']], ustamp(r.created)); }).join('');
 
-  var so = d.social;
-  var comm = so.comments.map(function (c) {
-    return uline('«' + c.text + '»', [['Sotto una visione di ' + (c.owner || '—')]], ustamp(c.t),
-      '<button class="btn danger f" data-act="ucomdel" data-arg="' + c.id + '" data-key="uc-' + c.id + '">Togli</button>');
-  }).join('');
-
   var nots = d.notices.map(function (n) { return uline(n.title || n.kind || 'Avviso', [[n.kind || 'avviso']], ustamp(n.t) + (n.body ? ' · ' + String(n.body).slice(0, 120) : '')); }).join('');
 
   var danger = '';
@@ -8783,7 +8776,7 @@ async function adminUserPage(id) {
     var ask = cache.udel === u.id;
     danger = '<div class="panel asec udanger"><h2>' + (u.invited ? 'Annulla l\'invito' : 'Elimina l\'account') + '</h2>' +
       (u.invited ? '<p class="anote">L\'invito non vale più e l\'email si può invitare di nuovo.</p>'
-        : '<p class="anote">Si cancella <b>tutto</b>, per sempre: accessi su ogni dispositivo, profili, visti e ripresa, liste, statistiche, mi piace e commenti, richieste, avvisi, foto e registro. ' +
+        : '<p class="anote">Si cancella <b>tutto</b>, per sempre: accessi su ogni dispositivo, profili, visti e ripresa, liste, statistiche, richieste, avvisi, foto e registro. ' +
           (d.servers.length ? 'I suoi <b>' + d.servers.length + ' server</b> vengono scollegati: tornano alla pagina di adozione e chi è davanti al PC li può adottare (i video restano lì). ' : '') +
           'Non si può annullare.</p>') +
       (ask && !u.invited ? '<label class="flabel" for="udelname">Per confermare scrivi <b>' + esc(u.username) + '</b></label>' +
@@ -8804,7 +8797,6 @@ async function adminUserPage(id) {
     asection('Visioni recenti', 'Ora per ora, dalle statistiche (le ultime 150 righe).', seen, 'Nessuna visione registrata.') +
     libHtml +
     asection('Richieste', '', reqs, 'Nessuna richiesta.') +
-    asection('Social', so.likes_given + ' mi piace dati · ' + so.likes_received + ' ricevuti · ' + so.comments_received + ' commenti ricevuti', comm, 'Nessun commento scritto.') +
     asection('Avvisi ricevuti', 'Gli ultimi 60.', nots, 'Nessun avviso.') +
     danger;
   return settingsShell('admin', title, 'Scheda dell\'utente · tutto quello che serve per gestirlo.', body);
@@ -12228,11 +12220,6 @@ var actions = {
         function (e) { toast(e.message); });
     });
   },
-  ucomdel: function (cid) {
-    confirmBox('Togliere questo commento?', 'Sì, togli', function () {
-      admCall('DELETE', '/admin/comments/' + cid, '/admin/comments/' + cid).then(function () { toast('Commento tolto'); render(); }, function (e) { toast(e.message); });
-    });
-  },
   libkids: function (arg) {
     var parts = arg.split(':');
     send('PATCH', '/libraries/' + parts[0], { kids: parts[1] === '1' }).then(function () {
@@ -13441,12 +13428,12 @@ var statsActions = {
 };
 
 // ---- Amici (15/12/2026): tutti gli account sono amici di tutti. «Attività» = cosa
-// stanno guardando adesso e cosa hanno finito di vedere (con i «mi piace»), «Persone» =
+// stanno guardando adesso e cosa hanno finito di vedere, «Persone» =
 // tutti gli account col loro livello; ogni nome porta al profilo (#/utente/<id>) con
 // livello, titoli, visti di recente, film e serie viste. Tutto dal servizio account.
 // Si entra in Utenti sempre su Persone; Attività solo se la si sceglie (resta scelta
 // finché si va e si torna da un profilo)
-var SOCIAL = { tab: 'people', open: {} };
+var SOCIAL = { tab: 'people' };
 window.addEventListener('hashchange', function () {
   if (!/^#\/(utenti|amici|utente\/\d+)(\?|$)/.test(location.hash)) SOCIAL.tab = 'people';
 });
@@ -13491,15 +13478,10 @@ function socialArt(e, key) {
 function socialEvent(e, i, solo) {
   var who = e.user;
   var what = e.kind === 'show' ? 'ha visto ' + ((e.episodes || []).length > 1 ? 'episodi di ' : 'un episodio di ') : 'ha visto ';
-  var likeTxt = e.likes ? e.likes + (e.likers && e.likers.length ? ' · ' + esc(e.likers.join(', ')) + (e.likes > e.likers.length ? ' e altri' : '') : '') : '';
-  var like = who.me ? (e.likes ? '<span class="solikes">♥ ' + likeTxt + '</span>' : '')
-    : '<button class="solike f' + (e.liked ? ' on' : '') + '" aria-pressed="' + (e.liked ? 'true' : 'false') + '" data-act="soclike" data-arg="' + esc(e.id) + '" data-key="sol-' + esc(e.id) + '">' +
-      (e.liked ? '♥' : '♡') + ' ' + (e.likes ? likeTxt : 'Mi piace') + '</button>';
   return '<div class="soev" data-ev="' + esc(e.id) + '">' + socialArt(e, 'soe' + i) + '<div class="sotxt">' +
     (solo ? '' : '<a class="sowho f" href="#/utente/' + who.id + '" data-key="sow-' + i + '">' + face(who.username, '', who.avatar) + '<b>' + esc(who.username) + (who.me ? ' (tu)' : '') + '</b></a>') +
     '<p>' + what + '<b>' + esc(e.title || '') + '</b>' + (e.year ? ' <small>(' + e.year + ')</small>' : '') + '</p>' +
-    '<small>' + [socialEps(e), socialWhen(e.day, e.hour)].filter(Boolean).join(' · ') + '</small>' +
-    '<div class="soacts">' + like + '</div></div></div>';
+    '<small>' + [socialEps(e), socialWhen(e.day, e.hour)].filter(Boolean).join(' · ') + '</small></div></div>';
 }
 
 // Il colore del grado (Spettatore, Appassionato, Cinefilo, Veterano, Maestro, Leggenda)
@@ -13576,10 +13558,9 @@ async function socialPage() {
 
 async function profilePage(id, evRaw) {
   if (!socialOn()) return '<div class="page"><div class="empty"><p>I profili si vedono con il tuo account BunkerPlex.</p></div></div>';
-  // Da un avviso (commento, mi piace): quella visione, aperta sui commenti
+  // Da un vecchio avviso: quella visione, in evidenza
   var ev = '';
   try { ev = evRaw ? decodeURIComponent(evRaw) : ''; } catch (e) { ev = ''; }
-  if (ev) SOCIAL.open[ev] = true;
   var html = await profileHtml(id);
   return { html: html, mount: function () {
     if (!ev) return;
@@ -13587,7 +13568,7 @@ async function profilePage(id, evRaw) {
     if (!el) return;
     el.classList.add('sofocus');
     el.scrollIntoView({ block: 'center' });
-    var f = el.querySelector('input.field') || el.querySelector('.f');
+    var f = el.querySelector('.f');
     if (f) f.focus({ preventScroll: true });
   } };
 }
@@ -13611,7 +13592,7 @@ async function profileHtml(id) {
   }
   var c = p.counts || {};
   var tiles = '<div class="sttiles">' + [[c.movies, c.movies === 1 ? 'film visto' : 'film visti'], [c.episodes, c.episodes === 1 ? 'episodio visto' : 'episodi visti'],
-    [c.shows, c.shows === 1 ? 'serie' : 'serie diverse'], [c.likes, c.likes === 1 ? 'mi piace ricevuto' : 'mi piace ricevuti']].map(function (x) {
+    [c.shows, c.shows === 1 ? 'serie' : 'serie diverse']].map(function (x) {
     return '<div class="sttile"><b>' + (x[0] || 0) + '</b><span>' + x[1] + '</span></div>';
   }).join('') + '</div>';
   var now = (p.now || []).map(function (w) { return '<p class="sonowone">' + socialNowLine(w) + '</p>'; }).join('');
@@ -13691,10 +13672,6 @@ var socialActions = {
   profsave: async function () {
     var el = document.getElementById('profbio');
     try { await meProfileSave({ bio: el ? el.value : '' }); closeModal(true); toast('Profilo salvato'); } catch (e) { toast(e.message); }
-  },
-  soclike: function (arg, el) {
-    var on = !(el && el.classList.contains('on'));
-    cloud(on ? 'POST' : 'DELETE', '/social/likes/' + encodeURIComponent(arg), {}).then(function () { render(); }, function (e) { toast(e.message); });
   },
   // Un titolo visto da un amico: qui se c'e', altrimenti sul primo server acceso che ce l'ha
   socopen: async function (key) {

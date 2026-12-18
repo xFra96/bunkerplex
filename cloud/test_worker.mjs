@@ -1734,7 +1734,7 @@ test('richieste: quelle vecchie a un amico diventano globali, l\'amico le ha in 
   assert.equal(raw.prepare('SELECT COUNT(*) n FROM requests WHERE to_id <> 0').get().n, 0);
 });
 
-test('social: tutti amici di tutti, attività, mi piace, profilo con livello e titoli', async () => {
+test('social: tutti amici di tutti, attività, profilo con livello e titoli', async () => {
   const t = await twoFriends();
   const carla = t.addUser('carla');
   const raw = t.env.DB.raw;
@@ -1742,7 +1742,7 @@ test('social: tutti amici di tutti, attività, mi piace, profilo con livello e t
   // Le tabelle si creano alla prima chiamata
   const anna = await t.login('anna', 'app');
   const bob = await t.login('bob', 'app');
-  const carlaT = await t.login('carla', 'app');
+  await t.login('carla', 'app');
   assert.equal((await t.call('GET', '/social/feed', undefined, anna)).status, 200);
   const log = raw.prepare('INSERT INTO watch_log(user_id, day, hour, k, kind, title, show, season, episode, secs, done) VALUES(?,?,?,?,?,?,?,?,?,?,?)');
   log.run(t.bob, today, 21, 't-dune:2021', 'movie', 'Dune', '', null, null, 5000, 1);
@@ -1755,24 +1755,15 @@ test('social: tutti amici di tutti, attività, mi piace, profilo con livello e t
   const feed = (await t.call('GET', '/social/feed', undefined, anna)).body;
   assert.equal(feed.events.length, 2);
   const lost = feed.events.find((e) => e.title === 'Lost');
-  assert.deepEqual([lost.kind, lost.tmdb, lost.episodes.length, lost.user.username, lost.likes], ['show', 4607, 6, 'bob', 0]);
+  assert.deepEqual([lost.kind, lost.tmdb, lost.episodes.length, lost.user.username, lost.likes], ['show', 4607, 6, 'bob', undefined]);
   const dune = feed.events.find((e) => e.title === 'Dune');
   assert.equal(dune.id, t.bob + ':' + today + ':tdune');
-  // mi piace (non alle proprie), avviso a bob, si toglie
-  const like = (who, id, m = 'POST') => t.call(m, '/social/likes/' + encodeURIComponent(id), {}, who);
-  assert.equal((await like(anna, lost.id)).body.likes, 1);
-  assert.equal((await like(carlaT, lost.id)).body.likes, 2);
-  assert.equal((await like(bob, lost.id)).status, 400);
-  assert.equal((await like(anna, t.bob + ':' + today + ':m999')).status, 404);
-  const n = raw.prepare("SELECT title, link FROM notices WHERE user_id = ? ORDER BY id DESC").get(t.bob);
-  assert.match(n.title, /carla ha messo mi piace/);
-  assert.equal(n.link, '#/utente/' + t.bob + '?ev=' + encodeURIComponent(lost.id), 'toccandolo si apre quella visione');
-  const again = (await t.call('GET', '/social/feed', undefined, anna)).body.events.find((e) => e.id === lost.id);
-  assert.deepEqual([again.likes, again.liked, again.likers], [2, true, ['anna', 'carla']]);
-  assert.equal((await like(carlaT, lost.id, 'DELETE')).body.likes, 1);
+  // mi piace e commenti non ci sono piu'
+  assert.equal((await t.call('POST', '/social/likes/' + encodeURIComponent(lost.id), {}, anna)).status, 410);
+  assert.equal((await t.call('POST', '/social/comments', { ev: lost.id, text: 'ciao' }, anna)).status, 410);
   // profilo: contatori, livello, titoli
   const p = (await t.call('GET', '/social/users/' + t.bob, undefined, anna)).body;
-  assert.deepEqual(p.counts, { movies: 3, episodes: 6, shows: 1, likes: 1 });
+  assert.deepEqual(p.counts, { movies: 3, episodes: 6, shows: 1 });
   assert.deepEqual([p.level.level, p.level.rank, p.level.xp], [1, 'Spettatore', 48]);
   const got = p.badges.filter((b) => b.got).map((b) => b.id);
   assert.deepEqual(got, ['film1', 'binge', 'night']);
@@ -1780,12 +1771,11 @@ test('social: tutti amici di tutti, attività, mi piace, profilo con livello e t
   // tutti gli account nella lista, col livello
   const people = (await t.call('GET', '/social/people', undefined, anna)).body.people;
   assert.deepEqual(people.map((x) => [x.username, x.level]), [['anna', 1], ['bob', 1], ['carla', 1]]);
-  // bob nasconde cosa guarda: sparisce da attivita' e profilo, niente mi piace
+  // bob nasconde cosa guarda: sparisce da attivita' e profilo
   await t.call('PUT', '/me/activity', { on: false }, bob);
   assert.equal((await t.call('GET', '/social/feed', undefined, anna)).body.events.length, 0);
   const hid = (await t.call('GET', '/social/users/' + t.bob, undefined, anna)).body;
   assert.deepEqual([hid.user.hidden, hid.events, hid.counts], [true, undefined, undefined]);
-  assert.equal((await like(anna, lost.id)).status, 404);
   // lui il suo profilo lo vede sempre
   assert.equal((await t.call('GET', '/social/users/' + t.bob, undefined, bob)).body.events.length, 2);
   assert.ok(carla);
@@ -1857,27 +1847,6 @@ test('profilo: foto e descrizione, commenti alle visioni, visti in comune', asyn
   assert.equal((await t.call('PUT', '/me/profile', { image: null }, anna)).body.avatar, '');
   assert.equal((await t.call('GET', '/avatars/' + t.anna + '.jpg')).status, 404);
   assert.equal((await t.call('GET', '/me/profile', undefined, anna)).body.bio, 'Amo i film horror');
-  // commenti: a una visione di bob, avviso a bob, anche bob risponde (avviso ad anna)
-  raw.prepare('INSERT INTO watch_log(user_id, day, hour, k, kind, title, show, season, episode, secs, done) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
-    .run(t.bob, today, 21, 'm10', 'movie', 'Alien', '', null, null, 5000, 1);
-  const ev = t.bob + ':' + today + ':m10';
-  assert.equal((await t.call('POST', '/social/comments', { ev, text: '   ' }, anna)).status, 400);
-  assert.equal((await t.call('POST', '/social/comments', { ev: t.bob + ':' + today + ':m11', text: 'ciao' }, anna)).status, 404);
-  const c1 = (await t.call('POST', '/social/comments', { ev, text: 'Capolavoro!' }, anna)).body;
-  assert.ok(c1.id);
-  assert.match(raw.prepare('SELECT title, body FROM notices WHERE user_id = ? ORDER BY id DESC').get(t.bob).title, /anna ha commentato/);
-  await t.call('POST', '/social/comments', { ev, text: 'Vero' }, bob);
-  assert.match(raw.prepare('SELECT title FROM notices WHERE user_id = ? ORDER BY id DESC').get(t.anna).title, /bob ha risposto/);
-  assert.equal(raw.prepare('SELECT link FROM notices WHERE user_id = ? ORDER BY id DESC').get(t.anna).link,
-    '#/utente/' + t.bob + '?ev=' + encodeURIComponent(ev));
-  const e = (await t.call('GET', '/social/feed', undefined, anna)).body.events.find((x) => x.id === ev);
-  assert.deepEqual(e.comments.map((c) => [c.user.username, c.text]), [['anna', 'Capolavoro!'], ['bob', 'Vero']]);
-  assert.equal(e.ncomments, 2);
-  // cancella: l'autore o chi ha visto; non un terzo
-  const carla = await (async () => { t.addUser('carla'); return t.login('carla', 'app'); })();
-  assert.equal((await t.call('DELETE', '/social/comments/' + c1.id, undefined, carla)).status, 403);
-  assert.equal((await t.call('DELETE', '/social/comments/' + c1.id, undefined, bob)).status, 200);
-  assert.equal((await t.call('GET', '/social/feed', undefined, anna)).body.events.find((x) => x.id === ev).ncomments, 1);
   // visti in comune
   const st = raw.prepare('INSERT INTO state(user_id, k, w, t, rev) VALUES(?,?,1,?,1)');
   st.run(t.anna, 'm10', 5); st.run(t.bob, 'm10', 6); st.run(t.anna, 'm12', 5);
@@ -1895,14 +1864,13 @@ test('plancia: scheda completa di un account, registro, esci ovunque ed eliminaz
   const bob = await t.login('bob', 'app', 'Pixel di Bob');
   // un tentativo sbagliato finisce nel registro
   assert.equal((await t.call('POST', '/login', { username: 'bob', verifier: 'b'.repeat(64) })).status, 401);
-  // i server di bob, le sue visioni e un commento
+  // i server di bob e le sue visioni
   await t.login('bob', 'server', 'PC di Bob');
   raw.prepare("INSERT INTO server_creds(sid, owner_id, secret_hash, name, created, last_seen) VALUES('5555abcd', ?, 'x', 'PC Bob', 0, 0)").run(t.bob);
   raw.prepare("INSERT INTO servers(user_id, sid, name, url, pin, t) VALUES(?, '5555abcd', 'PC Bob', 'https://b', '', 0)").run(t.bob);
   raw.prepare('INSERT INTO watch_log(user_id, day, hour, k, kind, title, secs, done) VALUES(?,?,?,?,?,?,?,?)')
     .run(t.bob, '2026-12-14', 21, 'm10', 'movie', 'Alien', 6000, 1);
   raw.prepare('INSERT INTO state(user_id, k, w, t, rev) VALUES(?,?,1,1,1)').run(t.bob, 'm10');
-  await t.call('POST', '/social/comments', { ev: t.bob + ':2026-12-14:m10', text: 'Bello' }, bob);
 
   // solo l'amministratore
   assert.equal((await t.call('GET', '/admin/users/' + t.anna + '/detail', undefined, bob)).status, 403);
@@ -1913,9 +1881,7 @@ test('plancia: scheda completa di un account, registro, esci ovunque ed eliminaz
   assert.ok(d.log.some((x) => x.ev === 'login_fail'));
   assert.deepEqual([d.watch.movies, d.watch.secs, d.library.seen], [1, 6000, 1]);
   assert.equal(d.servers[0].name, 'PC Bob');
-  assert.equal(d.social.comments[0].text, 'Bello');
-  // moderazione commento
-  assert.equal((await t.call('DELETE', '/admin/comments/' + d.social.comments[0].id, undefined, admin)).status, 200);
+  assert.equal(d.social, undefined);
 
   // esci ovunque
   assert.equal((await t.call('POST', '/admin/users/' + t.bob + '/logout-all', undefined, admin)).body.closed, 2);
