@@ -3399,7 +3399,7 @@ def startup():
 SESSION_COOKIE = "bp_session"
 SETUP_FILE = DATA / "cloud-setup.json"       # chiave per creare il primo amministratore
 # /api/cast/media/: il video che apre una TV con «Guarda su» (vale solo col biglietto, vedi cast.py)
-OPEN_PATHS = ("/api/auth/", "/api/share/", "/api/info", "/api/cast/media/", "/api/hls/", "/api/abr/")
+OPEN_PATHS = ("/api/auth/", "/api/info", "/api/cast/media/", "/api/hls/", "/api/abr/")
 user_cache = {}                  # impronta del gettone -> (dati dell'account, quando letti)
 settings_cache = {}              # (account, chiave) -> valore
 settings_lock = threading.Lock()
@@ -10117,7 +10117,7 @@ async def hls_clean_loop():
                 await asyncio.to_thread(hls_prune, s)
 
 
-async def hls_start(item_id, tok, start, vcopy, audio, make_src=None, height=0):
+async def hls_start(item_id, tok, start, vcopy, audio, height=0):
     global hls_janitor
     if hls_janitor is None:
         shutil.rmtree(HLS_DIR, ignore_errors=True)        # avanzi di prima dell'avvio
@@ -10128,9 +10128,8 @@ async def hls_start(item_id, tok, start, vcopy, audio, make_src=None, height=0):
             hls_stop(key)
     while len(hls_sessions) >= HLS_MAX:
         hls_stop(min(hls_sessions, key=lambda k: hls_sessions[k]["seen"]))
-    # Lo stesso flusso MP4 di sempre (anche dai PC degli amici), con audio AAC
-    src = await asyncio.to_thread(make_src) if make_src else \
-        await asyncio.to_thread(transcode, item_id, start, vcopy, audio, "aac", height)
+    # Lo stesso flusso MP4 di sempre, con audio AAC
+    src = await asyncio.to_thread(transcode, item_id, start, vcopy, audio, "aac", height)
     if not isinstance(src, StreamingResponse):
         raise HTTPException(502, "Il video non arriva")
     d = HLS_DIR / f"{item_id}-{tok}"
@@ -10178,9 +10177,7 @@ async def hls(item_id: int, tok: str, name: str, start: float = 0, vcopy: int = 
     return await hls_serve(item_id, tok, name, start, vcopy, audio, height=height)
 
 
-async def hls_serve(item_id, tok, name, start=0, vcopy=0, audio=0, make_src=None, shared=False, height=0):
-    """shared: la chiede un amico (o l'app iPhone fuori casa) da /api/share/hls:
-    chi e' lo dice gia' il gettone, controllato da share_guard."""
+async def hls_serve(item_id, tok, name, start=0, vcopy=0, audio=0, height=0):
     m = HLS_FILE.match(name)
     if not HLS_TOK.match(tok) or not m:
         raise HTTPException(404)
@@ -10191,9 +10188,9 @@ async def hls_serve(item_id, tok, name, start=0, vcopy=0, audio=0, make_src=None
             raise HTTPException(404, "Sessione finita")
         # Aprirne una vuole chi e' entrato; poi basta l'indirizzo, che e' casuale
         # (il player di Safari non sempre manda il cookie a ogni pezzo).
-        if not shared and CURRENT.get() is None:
+        if CURRENT.get() is None:
             raise HTTPException(401, "Scegli chi guarda per continuare")
-        s = await hls_start(item_id, tok, start, vcopy, audio, make_src, height if height in HEIGHTS_OK else 0)
+        s = await hls_start(item_id, tok, start, vcopy, audio, height if height in HEIGHTS_OK else 0)
     s["seen"] = time.monotonic()
     path = s["dir"] / name
     if name == "index.m3u8":
