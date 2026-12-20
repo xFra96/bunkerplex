@@ -1473,7 +1473,9 @@ async function serverRoutes(request, env, path, method) {
   if (path === '/server/wake' && method === 'GET') {
     const on = new URL(request.url).searchParams.get('on');
     if (on === '1' || on === '0') {
-      await env.DB.prepare('UPDATE server_creds SET funnel_seen = ?, funnel_on = ? WHERE sid = ?').bind(now(), on === '1' ? 1 : 0, srv.sid).run();
+      // Si scrive solo se cambia o sta per scadere: il server chiama ogni 15 secondi
+      await env.DB.prepare('UPDATE server_creds SET funnel_seen = ?, funnel_on = ? WHERE sid = ? AND (funnel_on IS NOT ? OR funnel_seen < ?)')
+        .bind(now(), on === '1' ? 1 : 0, srv.sid, on === '1' ? 1 : 0, now() - FUNNEL_FRESH / 2).run();
     }
     const r = await env.DB.prepare('SELECT wake FROM server_creds WHERE sid = ?').bind(srv.sid).first();
     return json({ wake: !!r && now() - r.wake < WAKE_SECONDS });
