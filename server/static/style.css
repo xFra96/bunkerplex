@@ -690,9 +690,23 @@ html.tv .player .phint { display: inline; }
 .pcb:focus { outline: none; box-shadow: 0 0 0 .22rem var(--accent); }
 .pcb:not(.go):focus { background: var(--ink); color: var(--bg); }
 
+/* Stile dei sottotitoli (Opzioni → Stile dei sottotitoli, SUB_STYLE in app.js).
+   Le stesse regole valgono per .avsub span, i sottotitoli disegnati dalla pagina
+   sulle TV Samsung col lettore della TV. Di partenza: bianchi su riquadro velato. */
+.player video::cue, .avsub span { color: #fff; background: rgba(0, 0, 0, .6); font-family: system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif; }
 .player.subs-s video::cue { font-size: 3.2vh; }
 .player.subs-l video::cue { font-size: 6.5vh; }
 .player.subs-xl video::cue { font-size: 8.5vh; }
+.player.subc-y video::cue, .player.subc-y .avsub span { color: #ffe14d; }
+.player.subc-c video::cue, .player.subc-c .avsub span { color: #8fe6ff; }
+.player.subc-g video::cue, .player.subc-g .avsub span { color: #a6f58c; }
+.player.subb-b video::cue, .player.subb-b .avsub span { background: #000; }
+.player.subb-o video::cue, .player.subb-o .avsub span { background: transparent;
+  text-shadow: -.07em -.07em 0 #000, .07em -.07em 0 #000, -.07em .07em 0 #000, .07em .07em 0 #000, 0 .07em 0 #000, 0 -.07em 0 #000, .07em 0 0 #000, -.07em 0 0 #000; }
+.player.subb-n video::cue, .player.subb-n .avsub span { background: transparent; text-shadow: 0 0 .35em #000, 0 .08em .12em #000, 0 0 .1em #000; }
+.player.subf-b video::cue, .player.subf-b .avsub span { font-weight: 700; }
+.player.subf-s video::cue, .player.subf-s .avsub span { font-family: Georgia, 'Times New Roman', serif; }
+.player.subf-m video::cue, .player.subf-m .avsub span { font-family: 'Courier New', Courier, monospace; }
 
 /* Col dito: niente etichette al passaggio, comandi principali al centro */
 @media (hover: none) and (pointer: coarse) {
@@ -2264,7 +2278,8 @@ body.casting #view { padding-bottom: 9.5rem; }
 html.avplay, html.avplay body, html.avplay #view, html.avplay .player, html.avplay .player video { background: transparent !important; }
 html.avplay .player video { visibility: hidden; }
 .avsub { position: absolute; left: 0; right: 0; bottom: 8vh; padding: 0 8vw; text-align: center; color: #fff; font-size: 4.8vh; line-height: 1.25;
-  text-shadow: 0 0 .35em #000, 0 .08em .12em #000, 0 0 .1em #000; pointer-events: none; }
+  pointer-events: none; }
+.avsub span { padding: 0 .25em; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
 .player.subs-s .avsub { font-size: 3.2vh; }
 .player.subs-l .avsub { font-size: 6.5vh; }
 .player.subs-xl .avsub { font-size: 8.5vh; }

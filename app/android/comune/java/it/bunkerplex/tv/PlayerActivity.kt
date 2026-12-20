@@ -75,6 +75,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import androidx.media3.ui.SubtitleView
 import org.json.JSONArray
@@ -1699,13 +1700,11 @@ class PlayerActivity : AppCompatActivity() {
         }
         // Solo con l'audio 5.1/7.1 (o se e' gia' acceso, per poterlo spegnere)
         if (multiCh || vociBuilt) add("Voci chiare: " + (if (vociBuilt) "Sì" else "No")) { toggleVoci() }
-        add("Velocità") { showSpeed() }
         val next = data.optInt("next", 0)
         val saga = data.optJSONObject("saga")
         if (next > 0) add("Prossimo episodio") { goNext(next, false) }
         else if (saga != null) add("Film successivo") { goNext(saga.optInt("id"), false) }
-        add("Ricomincia") { seekAbs(0, null) }
-        add("Altre opzioni") { showOptions() }
+        add("Opzioni") { showOptions() }
         if (touch) add("Esci") { finish() }
         rowAt = rowAt.coerceIn(0, rowActions.size - 1)
         paintFocus()
@@ -1960,13 +1959,6 @@ class PlayerActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun showSpeed() {
-        val p = player ?: return
-        hideControls()
-        val speed = p.playbackParameters.speed
-        pick("Velocità", speeds.map { speedLabel(it) }, speeds.indexOf(speed)) { i -> player?.setPlaybackSpeed(speeds[i]) }
-    }
-
     private fun sagaLabel(saga: JSONObject): String =
         "«${saga.optString("title")}»" + (if (saga.optInt("year") > 0) " (${saga.optInt("year")})" else "")
 
@@ -2104,6 +2096,10 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private val subSizes = listOf(0.7f to "Piccoli", 1f to "Normali", 1.35f to "Grandi", 1.75f to "Molto grandi")
+    // Stile dei sottotitoli: stesse scelte del player web (SUB_STYLE in app.js); "" = di partenza
+    private val subColors = listOf("" to "Bianco", "y" to "Giallo", "c" to "Azzurro", "g" to "Verde")
+    private val subBgs = listOf("" to "Riquadro velato", "b" to "Riquadro nero", "o" to "Nessuno, con contorno", "n" to "Nessuno, con ombra")
+    private val subFonts = listOf("" to "Moderno", "b" to "Moderno grassetto", "s" to "Classico", "m" to "Macchina da scrivere")
     private val resizeModes = listOf(
         AspectRatioFrameLayout.RESIZE_MODE_FIT to "Adatta (tutto il video)",
         AspectRatioFrameLayout.RESIZE_MODE_ZOOM to "Riempi lo schermo (ritaglia i bordi)",
@@ -2111,12 +2107,32 @@ class PlayerActivity : AppCompatActivity() {
     )
     private val speeds = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
 
-    /** Applica le preferenze salvate: dimensione dei sottotitoli e formato dell'immagine. */
+    /** Applica le preferenze salvate: stile dei sottotitoli e formato dell'immagine. */
     private fun applyLook() {
         val size = prefs.getFloat("p_subsize", 1f)
+        val color = when (prefs.getString("p_subcolor", "")) {
+            "y" -> 0xFFFFE14D.toInt(); "c" -> 0xFF8FE6FF.toInt(); "g" -> 0xFFA6F58C.toInt(); else -> Color.WHITE
+        }
+        val bg = prefs.getString("p_subbg", "")
+        val font = when (prefs.getString("p_subfont", "")) {
+            "b" -> Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            "s" -> Typeface.SERIF
+            "m" -> Typeface.MONOSPACE
+            else -> Typeface.SANS_SERIF
+        }
         playerView.subtitleView?.let {
             it.setApplyEmbeddedFontSizes(false)
             it.setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * size)
+            it.setStyle(
+                CaptionStyleCompat(
+                    color,
+                    when (bg) { "b" -> Color.BLACK; "o", "n" -> Color.TRANSPARENT; else -> 0x99000000.toInt() },
+                    Color.TRANSPARENT,
+                    when (bg) { "o" -> CaptionStyleCompat.EDGE_TYPE_OUTLINE; "n" -> CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW; else -> CaptionStyleCompat.EDGE_TYPE_NONE },
+                    Color.BLACK,
+                    font
+                )
+            )
         }
         playerView.resizeMode = prefs.getInt("p_resize", AspectRatioFrameLayout.RESIZE_MODE_FIT)
     }
@@ -2521,30 +2537,58 @@ class PlayerActivity : AppCompatActivity() {
                     selectTrack(C.TRACK_TYPE_TEXT, t)
                 }
             })
-            val size = prefs.getFloat("p_subsize", 1f)
-            val sizeAt = subSizes.indexOfFirst { it.first == size }.coerceAtLeast(0)
-            items.add("Dimensione dei sottotitoli:  " + subSizes[sizeAt].second to {
-                pick("Dimensione dei sottotitoli", subSizes.map { it.second }, sizeAt) { i ->
-                    prefs.edit().putFloat("p_subsize", subSizes[i].first).apply()
-                    applyLook()
-                }
-            })
-        }
-        if (data.optBoolean("subs_online") && data.optString("friend").isBlank()) {
+            items.add("Stile dei sottotitoli" to { showSubStyle() })
+        } else if (data.optBoolean("subs_online") && data.optString("friend").isBlank()) {
             items.add("Cerca sottotitoli su internet" to { findSubs() })
         }
     }
 
+    /** Dimensione, colore, sfondo e carattere dei sottotitoli: si vede subito e il menu si riapre. */
+    private fun showSubStyle() {
+        val size = prefs.getFloat("p_subsize", 1f)
+        val sizeAt = subSizes.indexOfFirst { it.first == size }.coerceAtLeast(0)
+        fun label(list: List<Pair<String, String>>, key: String) =
+            (list.firstOrNull { it.first == prefs.getString(key, "") } ?: list[0]).second
+        fun choose(title: String, list: List<Pair<String, String>>, key: String) {
+            val at = list.indexOfFirst { it.first == prefs.getString(key, "") }.coerceAtLeast(0)
+            pick(title, list.map { it.second }, at) { i ->
+                prefs.edit().putString(key, list[i].first).apply()
+                applyLook()
+                showSubStyle()
+            }
+        }
+        val items = mutableListOf<Pair<String, () -> Unit>>(
+            "Dimensione:  " + subSizes[sizeAt].second to {
+                pick("Dimensione dei sottotitoli", subSizes.map { it.second }, sizeAt) { i ->
+                    prefs.edit().putFloat("p_subsize", subSizes[i].first).apply()
+                    applyLook()
+                    showSubStyle()
+                }
+            },
+            "Colore:  " + label(subColors, "p_subcolor") to { choose("Colore dei sottotitoli", subColors, "p_subcolor") },
+            "Sfondo:  " + label(subBgs, "p_subbg") to { choose("Sfondo dei sottotitoli", subBgs, "p_subbg") },
+            "Carattere:  " + label(subFonts, "p_subfont") to { choose("Carattere dei sottotitoli", subFonts, "p_subfont") }
+        )
+        val changed = size != 1f || listOf("p_subcolor", "p_subbg", "p_subfont").any { !prefs.getString(it, "").isNullOrEmpty() }
+        if (changed) items.add("Come all'inizio" to {
+            prefs.edit().remove("p_subsize").remove("p_subcolor").remove("p_subbg").remove("p_subfont").apply()
+            applyLook()
+            showSubStyle()
+        })
+        AlertDialog.Builder(this).setTitle("Stile dei sottotitoli")
+            .setItems(items.map { it.first }.toTypedArray()) { _, i -> items[i].second() }
+            .show()
+    }
+
+    /**
+     * Opzioni: solo quello che serve durante la visione. Lingua e sottotitoli stanno in
+     * «Audio e sottotitoli», episodio/film dopo hanno il loro bottone nella fila; quello che
+     * si sceglie una volta sola sta in «Preferenze».
+     */
     private fun showOptions() {
         val p = player ?: return
         hideControls()
         val items = mutableListOf<Pair<String, () -> Unit>>()
-        audioSubItems(items)
-
-        val speed = p.playbackParameters.speed
-        items.add("Velocità:  " + speedLabel(speed) to {
-            pick("Velocità", speeds.map { speedLabel(it) }, speeds.indexOf(speed)) { i -> player?.setPlaybackSpeed(speeds[i]) }
-        })
 
         // Qualita': sempre automatica; fuori casa si puo' forzare per questa visione
         val online = data.optBoolean("abr_on") && data.optString("abr").isNotEmpty() && data.optString("friend").isBlank()
@@ -2574,23 +2618,10 @@ class PlayerActivity : AppCompatActivity() {
             }
         })
 
-        val keys = steps.keys.toList()
-        val stepAt = keys.indexOf(prefs.getString("p_step", "normal")).coerceAtLeast(0)
-        fun stepLabel(k: String) = "Indietro ${steps.getValue(k).first / 1000} s · avanti ${steps.getValue(k).second / 1000} s"
-        items.add("Durata dei salti:  −${stepBack() / 1000} s / +${stepForward() / 1000} s" to {
-            pick("Durata dei salti (tasti ◀ ▶)", keys.map { stepLabel(it) }, stepAt) { i ->
-                prefs.edit().putString("p_step", keys[i]).apply()
-            }
+        val speed = p.playbackParameters.speed
+        items.add("Velocità:  " + speedLabel(speed) to {
+            pick("Velocità", speeds.map { speedLabel(it) }, speeds.indexOf(speed)) { i -> player?.setPlaybackSpeed(speeds[i]) }
         })
-
-        val next = data.optInt("next", 0)
-        if (next > 0) {
-            val auto = prefs.getBoolean("p_autoplay", true)
-            items.add("Episodio successivo da solo:  " + (if (auto) "Sì" else "No") to {
-                prefs.edit().putBoolean("p_autoplay", !auto).apply()
-                showOsd(if (!auto) "A fine episodio parte il successivo" else "A fine episodio si torna alla scheda", 3000)
-            })
-        }
 
         val now = SystemClock.elapsedRealtime()
         val sleepLabel = when {
@@ -2618,23 +2649,6 @@ class PlayerActivity : AppCompatActivity() {
             }
         })
 
-        val savedCompat = prefs.getBoolean("p_audio_compat", false)
-        items.add("Audio compatibile:  " + (if (audioCompat) "Sì" else "No") to {
-            AlertDialog.Builder(this).setTitle("Audio compatibile")
-                .setMessage(
-                    "Attivalo se dopo una pausa o un salto il video resta fermo o l'audio sparisce: " +
-                        "l'audio viene decodificato dall'app invece che dalla TV o dall'impianto. " +
-                        "Funziona con tutte le TV, ma all'impianto audio arriva già decodificato."
-                )
-                .setPositiveButton(if (savedCompat) "Disattiva" else "Attiva") { _, _ ->
-                    prefs.edit().putBoolean("p_audio_compat", !savedCompat).apply()
-                    audioCompat = !savedCompat
-                    rebuildPlayer()
-                }
-                .setNegativeButton("Annulla", null)
-                .show()
-        })
-
         // Solo per i video Dolby Vision (o se l'hai gia' spento)
         val vf = p.videoFormat
         val isDv = vf != null && (vf.sampleMimeType == MimeTypes.VIDEO_DOLBY_VISION ||
@@ -2656,26 +2670,49 @@ class PlayerActivity : AppCompatActivity() {
         })
 
         items.add("Ricomincia dall'inizio" to { seekAbs(0, null) })
-        if (next > 0) {
-            items.add("Vai all'episodio successivo" to {
-                report(false)
-                finished = true
-                player?.pause()
-                playNext(next)
-            })
-        }
-        val saga = data.optJSONObject("saga")
-        if (next <= 0 && saga != null) {
-            items.add("Film successivo della collezione:  ${sagaLabel(saga)}" to {
-                report(false)
-                finished = true
-                player?.pause()
-                playNext(saga.optInt("id"))
-            })
-        }
+        items.add("Preferenze" to { showPlayerSettings() })
         items.add("Informazioni sul video" to { showInfo() })
 
         AlertDialog.Builder(this).setTitle("Opzioni")
+            .setItems(items.map { it.first }.toTypedArray()) { _, i -> items[i].second() }
+            .show()
+    }
+
+    /** Scelte fatte una volta, valgono per tutti i video su questo dispositivo. */
+    private fun showPlayerSettings() {
+        val items = mutableListOf<Pair<String, () -> Unit>>()
+        val keys = steps.keys.toList()
+        val stepAt = keys.indexOf(prefs.getString("p_step", "normal")).coerceAtLeast(0)
+        fun stepLabel(k: String) = "Indietro ${steps.getValue(k).first / 1000} s · avanti ${steps.getValue(k).second / 1000} s"
+        items.add("Durata dei salti:  −${stepBack() / 1000} s / +${stepForward() / 1000} s" to {
+            pick("Durata dei salti (tasti ◀ ▶)", keys.map { stepLabel(it) }, stepAt) { i ->
+                prefs.edit().putString("p_step", keys[i]).apply()
+            }
+        })
+
+        val auto = prefs.getBoolean("p_autoplay", true)
+        items.add("Episodio successivo da solo:  " + (if (auto) "Sì" else "No") to {
+            prefs.edit().putBoolean("p_autoplay", !auto).apply()
+            showOsd(if (!auto) "A fine episodio parte il successivo" else "A fine episodio si torna alla scheda", 3000)
+        })
+        val savedCompat = prefs.getBoolean("p_audio_compat", false)
+        items.add("Audio compatibile:  " + (if (audioCompat) "Sì" else "No") to {
+            AlertDialog.Builder(this).setTitle("Audio compatibile")
+                .setMessage(
+                    "Attivalo se dopo una pausa o un salto il video resta fermo o l'audio sparisce: " +
+                        "l'audio viene decodificato dall'app invece che dalla TV o dall'impianto. " +
+                        "Funziona con tutte le TV, ma all'impianto audio arriva già decodificato."
+                )
+                .setPositiveButton(if (savedCompat) "Disattiva" else "Attiva") { _, _ ->
+                    prefs.edit().putBoolean("p_audio_compat", !savedCompat).apply()
+                    audioCompat = !savedCompat
+                    rebuildPlayer()
+                }
+                .setNegativeButton("Annulla", null)
+                .show()
+        })
+
+        AlertDialog.Builder(this).setTitle("Preferenze")
             .setItems(items.map { it.first }.toTypedArray()) { _, i -> items[i].second() }
             .show()
     }

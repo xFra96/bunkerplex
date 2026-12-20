@@ -266,7 +266,7 @@ function sorted(o) {
   return JSON.stringify(Object.keys(o || {}).sort().map(function (k) { return [k, o[k]]; }));
 }
 
-var PREF_LABELS = { anim: 'animazioni', posters: 'locandine', subsize: 'sottotitoli', fit: 'formato', step: 'salti', autoplay: 'episodio successivo', oslang: 'lingua dei sottotitoli' };
+var PREF_LABELS = { anim: 'animazioni', posters: 'locandine', subsize: 'sottotitoli', subcolor: 'colore sottotitoli', subbg: 'sfondo sottotitoli', subfont: 'carattere sottotitoli', fit: 'formato', step: 'salti', autoplay: 'episodio successivo', oslang: 'lingua dei sottotitoli' };
 function prefsSummary(p) {
   var parts = [];
   [p.device || {}, p.player || {}].forEach(function (o) {
@@ -274,7 +274,7 @@ function prefsSummary(p) {
       var v = o[k];
       if (k === 'anim') v = labelOf(ANIMS, v);
       else if (k === 'posters') v = labelOf(POSTERS, v);
-      else if (k === 'subsize') v = labelOf(SUB_SIZES, v);
+      else if (SUB_STYLE[k]) v = labelOf(SUB_STYLE[k].list, v);
       else if (k === 'fit') v = labelOf(FITS, v).split(' (')[0];
       else if (typeof v === 'boolean') v = v ? 'sì' : 'no';
       parts.push((PREF_LABELS[k] || k) + ' ' + String(v).toLowerCase());
@@ -8977,6 +8977,15 @@ function memoAudio(audios, want) {
 
 var SEEK_STEPS = { short: [5, 10], normal: [10, 30], long: [30, 60] };
 var SUB_SIZES = [['s', 'Piccoli'], ['', 'Normali'], ['l', 'Grandi'], ['xl', 'Molto grandi']];
+// Stile dei sottotitoli, ricordato su questo dispositivo (e nell'account): ogni voce
+// diventa una classe del player (subs-, subc-, subb-, subf-) e lo stile sta in style.css.
+// Il primo valore vuoto e' quello di partenza.
+var SUB_STYLE = {
+  subsize: { name: 'Dimensione', cls: 'subs', list: SUB_SIZES },
+  subcolor: { name: 'Colore', cls: 'subc', list: [['', 'Bianco'], ['y', 'Giallo'], ['c', 'Azzurro'], ['g', 'Verde']] },
+  subbg: { name: 'Sfondo', cls: 'subb', list: [['', 'Riquadro velato'], ['b', 'Riquadro nero'], ['o', 'Nessuno, con contorno'], ['n', 'Nessuno, con ombra']] },
+  subfont: { name: 'Carattere', cls: 'subf', list: [['', 'Moderno'], ['b', 'Moderno grassetto'], ['s', 'Classico'], ['m', 'Macchina da scrivere']] }
+};
 var FITS = [['contain', 'Adatta (tutto il video)'], ['cover', 'Riempi lo schermo (ritaglia i bordi)'], ['fill', 'Allarga (deforma)']];
 var SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 
@@ -9046,7 +9055,7 @@ async function playRoute(id) {
           '<span class="phint">← → salta · ↓ comandi</span><span class="grow"></span>' +
           '<span class="pgrp">' +
           (p.next ? '<button class="pbtn wide" data-p="next" aria-label="Episodio successivo">' + IC.next + '<span>Successivo</span><kbd>N</kbd></button>' : '') +
-          (p.subs.length ? SUBS_BTN : '') +
+          (p.subs.length || p.subs_online ? SUBS_BTN : '') +
           '<button class="pbtn lb" data-p="menu" aria-label="Opzioni">' + PIC.opts + pLabel('Opzioni', 'O') + '</button>' +
           (canCast() ? '<button class="pbtn lb" data-p="cast" aria-label="Trasmetti su una TV">' + IC.cast + pLabel('Trasmetti', '') + '</button>' : '') +
           (AIRPLAY ? '<button class="pbtn lb" data-p="airplay" aria-label="Guarda su Apple TV" hidden>' + PIC.airplay + pLabel('Apple TV', '') + '</button>' : '') +
@@ -9142,6 +9151,7 @@ function avVideo(el, root) {
       if (c.a <= t && t < c.b) txt += (txt ? '<br>' : '') + c.x;
       else if (c.a > t) break;
     }
+    if (txt) txt = '<span>' + txt + '</span>';   // lo sfondo scelto segue le righe
     if (subBox.innerHTML !== txt) subBox.innerHTML = txt;
   }
   function open(url) {
@@ -9556,7 +9566,9 @@ function startPlayer(p) {
     });
     all('.pmid [data-tip]').forEach(function (b) { b.removeAttribute('data-tip'); });
     v.style.objectFit = prefs.fit || 'contain';
-    root.className = root.className.replace(/\s*subs-\w+/g, '') + (prefs.subsize ? ' subs-' + prefs.subsize : '');
+    root.className = root.className.replace(/\s*sub[scbf]-\w+/g, '') + Object.keys(SUB_STYLE).map(function (k) {
+      return prefs[k] ? ' ' + SUB_STYLE[k].cls + '-' + prefs[k] : '';
+    }).join('');
     v.volume = prefs.volume === undefined ? 1 : prefs.volume;
     v.muted = !!prefs.muted;
     vol.value = v.muted ? 0 : Math.round(v.volume * 100);
@@ -10135,16 +10147,49 @@ function startPlayer(p) {
     }, function (e) { toast(e.message); });
   }
 
+  // Sottotitoli: quali (o nessuno), cercarne su internet e come si vedono.
+  // Dal bottone «Sottotitoli» (tasto S) e dalle Opzioni.
+  function subsMenu() {
+    var list = [{ value: -1, label: 'Nessuno' }].concat(p.subs.map(function (s, i) {
+      return { value: i, label: s.label };
+    }));
+    // Quelli da internet sono sbagliati, o ne servono altri: si cercano da qui
+    if (p.subs_online) list.push({ value: -2, label: p.subs.some(function (s) { return s.online; }) ? 'Cambia o cerca altri su internet…' : 'Cerca su internet…' });
+    if (p.subs.length) list.push({ value: -3, label: 'Stile dei sottotitoli…' });
+    choose('Sottotitoli', list, st.sub, function (i) {
+      if (i === -2) { findSubs(); return; }
+      if (i === -3) { subStyle(); return; }
+      st.sub = i; showSubs(); noteSub();
+    });
+  }
+
+  // Dimensione, colore, sfondo e carattere: si vede subito e il menu resta aperto
+  function subStyle() {
+    var rows = Object.keys(SUB_STYLE).map(function (k) {
+      return { value: k, label: SUB_STYLE[k].name, count: labelOf(SUB_STYLE[k].list, prefs[k] || '') };
+    });
+    var changed = Object.keys(SUB_STYLE).some(function (k) { return prefs[k]; });
+    if (changed) rows.push({ value: 'reset', label: 'Come all\'inizio' });
+    if (st.sub < 0) toast('Accendi dei sottotitoli per vedere come cambiano');
+    choose('Stile dei sottotitoli', rows, null, function (k) {
+      if (k === 'reset') {
+        Object.keys(SUB_STYLE).forEach(function (x) { delete prefs[x]; });
+        savePlayerPrefs(prefs); applyLook(); subStyle();
+        return;
+      }
+      var o = SUB_STYLE[k];
+      choose(o.name + ' dei sottotitoli', o.list.map(function (x) { return { value: x[0], label: x[1] }; }), prefs[k] || '', function (val) {
+        if (val) prefs[k] = val; else delete prefs[k];
+        savePlayerPrefs(prefs); applyLook(); subStyle();
+      });
+    });
+  }
+
+  // Solo quello che serve durante la visione; cio' che si sceglie una volta sola sta in
+  // «Preferenze». Niente doppioni dei bottoni (Successivo, Finestra, il tempo sulla barra).
   function menu() {
     var o = [];
     function add(label, value, fn) { o.push({ value: String(o.length), label: label, count: value, fn: fn }); }
-    function named(list, key) {
-      for (var i = 0; i < list.length; i++) if (list[i][0] === key) return list[i][1];
-      return '';
-    }
-    add('Velocità', st.rate + '×', function () {
-      choose('Velocità', SPEEDS.map(function (s) { return { value: s, label: s === 1 ? 'Normale' : s + '×' }; }), st.rate, setRate);
-    });
     if (st.audios.length > 1) {
       add('Lingua audio', esc(st.audios[st.audio] ? st.audios[st.audio].label : ''), function () {
         choose('Lingua audio', st.audios.map(function (a) {
@@ -10156,24 +10201,8 @@ function startPlayer(p) {
         });
       });
     }
-    if (p.subs.length) {
-      add('Sottotitoli', st.sub >= 0 ? esc(p.subs[st.sub].label) : 'No', function () {
-        var list = [{ value: -1, label: 'Nessuno' }].concat(p.subs.map(function (s, i) {
-          return { value: i, label: s.label };
-        }));
-        // Quelli da internet sono sbagliati, o ne servono altri: si cercano da qui
-        if (p.subs_online) list.push({ value: -2, label: p.subs.some(function (s) { return s.online; }) ? 'Cambia o cerca altri su internet…' : 'Cerca su internet…' });
-        choose('Sottotitoli', list, st.sub, function (i) {
-          if (i === -2) { findSubs(); return; }
-          st.sub = i; showSubs(); noteSub();
-        });
-      });
-      add('Dimensione dei sottotitoli', named(SUB_SIZES, prefs.subsize || ''), function () {
-        choose('Dimensione dei sottotitoli', SUB_SIZES.map(function (s) { return { value: s[0], label: s[1] }; }),
-          prefs.subsize || '', function (s) { prefs.subsize = s; savePlayerPrefs(prefs); applyLook(); });
-      });
-    }
-    if (p.subs_online) add('Cerca sottotitoli su internet', undefined, findSubs);
+    if (p.subs.length || p.subs_online) add('Sottotitoli', st.sub >= 0 ? esc(p.subs[st.sub].label) : 'No', subsMenu);
+    if (p.subs.length) add('Stile dei sottotitoli', undefined, subStyle);
     // Qualita': sempre automatica; fuori casa si puo' forzare per questa visione (se la
     // scelta automatica sbaglia). Non si ricorda: il video dopo riparte in automatico.
     if (!hereLocal(p) && (abrOk() || canOrig() || st.abr || st.orig)) {
@@ -10184,23 +10213,13 @@ function startPlayer(p) {
         choose('Qualità di questa visione', picks, st.pick || '', setPick);
       });
     }
-    add('Formato immagine', named(FITS, prefs.fit || 'contain').split(' (')[0], function () {
+    add('Formato immagine', labelOf(FITS, prefs.fit || 'contain').split(' (')[0], function () {
       choose('Formato immagine', FITS.map(function (f) { return { value: f[0], label: f[1] }; }),
         prefs.fit || 'contain', function (f) { prefs.fit = f; savePlayerPrefs(prefs); applyLook(); });
     });
-    add('Durata dei salti', '−' + steps()[0] + ' s / +' + steps()[1] + ' s', function () {
-      choose('Durata dei salti (frecce ← →)', Object.keys(SEEK_STEPS).map(function (k) {
-        return { value: k, label: 'Indietro ' + SEEK_STEPS[k][0] + ' s · avanti ' + SEEK_STEPS[k][1] + ' s' };
-      }), prefs.step || 'normal', function (k) { prefs.step = k; savePlayerPrefs(prefs); applyLook(); });
+    add('Velocità', st.rate === 1 ? 'Normale' : st.rate + '×', function () {
+      choose('Velocità', SPEEDS.map(function (s) { return { value: s, label: s === 1 ? 'Normale' : s + '×' }; }), st.rate, setRate);
     });
-    if (p.next) {
-      add('Episodio successivo da solo', prefs.autoplay === false ? 'No' : 'Sì', function () {
-        prefs.autoplay = prefs.autoplay === false;
-        savePlayerPrefs(prefs);
-        if (card) card.classList.toggle('auto', prefs.autoplay && !st.sleepEnd);
-        toast(prefs.autoplay ? 'A fine episodio parte il successivo' : 'A fine episodio si torna alla scheda');
-      });
-    }
     var left = st.sleepAt ? Math.max(1, Math.round((st.sleepAt - Date.now()) / 60000)) + ' min' : (st.sleepEnd ? 'a fine video' : 'No');
     add('Spegnimento automatico', left, function () {
       choose('Metti in pausa da solo dopo…', [{ value: 0, label: 'Mai' }].concat([15, 30, 45, 60, 90].map(function (m) {
@@ -10212,13 +10231,34 @@ function startPlayer(p) {
         toast(m > 0 ? 'Pausa automatica tra ' + m + ' minuti' : (m ? 'Mi fermo alla fine di questo video' : 'Spegnimento automatico disattivato'));
       });
     });
-    add('Tempo a destra della barra', prefs.remain ? 'Quanto manca' : 'Durata', function () { action('remain'); });
     add('Ricomincia dall\'inizio', undefined, function () { seekTo(0); });
-    if (p.next) add('Vai all\'episodio successivo', undefined, goNext);
-    else if (p.saga) add('Film successivo della collezione', esc(p.saga.title), goNext);
-    if (document.pictureInPictureEnabled && v.requestPictureInPicture) add('Finestra sopra le altre (PiP)', undefined, togglePip);
+    // Il film dopo nella collezione non ha un bottone (l'episodio successivo si')
+    if (!p.next && p.saga) add('Film successivo della collezione', esc(p.saga.title), goNext);
+    // La finestra sopra le altre ha il bottone solo su PC: sul telefono sta qui
+    var pipBtn = root.querySelector('.ctl [data-p=pip]');
+    if (pipBtn && !pipBtn.offsetParent) add('Finestra sopra le altre', undefined, togglePip);
+    add('Preferenze', undefined, playerSettings);
     add('Informazioni sul video', undefined, info);
     openPicker('Opzioni', o, null, function (value) { o[+value].fn(); wake(); });
+  }
+
+  // Si scelgono una volta e valgono per tutti i video su questo dispositivo
+  function playerSettings() {
+    choose('Preferenze', [
+      { value: 'step', label: 'Durata dei salti', count: '−' + steps()[0] + ' s / +' + steps()[1] + ' s' },
+      { value: 'auto', label: 'Episodio successivo da solo', count: prefs.autoplay === false ? 'No' : 'Sì' }
+    ], null, function (k) {
+      if (k === 'step') {
+        choose('Durata dei salti (frecce ← →)', Object.keys(SEEK_STEPS).map(function (x) {
+          return { value: x, label: 'Indietro ' + SEEK_STEPS[x][0] + ' s · avanti ' + SEEK_STEPS[x][1] + ' s' };
+        }), prefs.step || 'normal', function (x) { prefs.step = x; savePlayerPrefs(prefs); applyLook(); });
+        return;
+      }
+      prefs.autoplay = prefs.autoplay === false;
+      savePlayerPrefs(prefs);
+      if (card) card.classList.toggle('auto', !!p.next && prefs.autoplay && !st.sleepEnd);
+      toast(prefs.autoplay ? 'A fine episodio parte il successivo' : 'A fine episodio si torna alla scheda');
+    });
   }
 
   function action(name) {
@@ -10257,11 +10297,8 @@ function startPlayer(p) {
       if (document.fullscreenElement) document.exitFullscreen();
       else if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen();
       else if (v.webkitEnterFullscreen) v.webkitEnterFullscreen();     // iPhone: solo il video, col player di sistema
-    } else if (name === 'subs' && p.subs.length) {
-      st.sub = st.sub + 1 >= p.subs.length ? -1 : st.sub + 1;
-      showSubs();
-      noteSub();
-      toast(st.sub >= 0 ? 'Sottotitoli: ' + p.subs[st.sub].label : 'Sottotitoli disattivati');
+    } else if (name === 'subs' && (p.subs.length || p.subs_online)) {
+      subsMenu();
     }
   }
 
