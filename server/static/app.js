@@ -1315,23 +1315,51 @@ document.addEventListener('visibilitychange', function () {
 });
 
 // Da fuori casa: l'indirizzo pubblico del server (Funnel) si accende solo quando serve.
-// Si chiede al servizio di svegliarlo e si riprova finche' risponde (al massimo un minuto).
+// Si chiede al servizio di svegliarlo e si aspetta che il server dica «acceso» PRIMA di
+// cercarne il nome: a Funnel spento il nome non esiste, e il telefono si ricorda
+// «inesistente» per minuti (un amico da iPhone ha aspettato 5 minuti, 20/12).
+// Un server di prima della 3.104.1 non lo dice (on: null): si prova subito come prima.
 async function cWake(host, pub) {
-  cloud('POST', '/servers/' + host.sid + '/wake').catch(function () {});
-  var end = Date.now() + 60000, told = false;
+  var wake = function () { return cloud('POST', '/servers/' + host.sid + '/wake').catch(function () { return {}; }); };
+  var sleep = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
+  var tell = function () { toast('Apro ' + (host.name || 'il server') + ' da fuori casa: qualche secondo…'); };
+  var w = await wake();
+  if (w.on === false) {
+    var until = Date.now() + 90000;
+    while (w.on === false) {
+      if (Date.now() > until) throw new Error('il server non accende l\'indirizzo da fuori casa');
+      tell();
+      await sleep(3000);
+      w = await wake();
+    }
+    await sleep(4000);       // il nome appena acceso fa il giro di Internet
+  }
+  var end = Date.now() + 60000;
   for (;;) {
     try { return await cProbe(pub, host.sid, 5000); } catch (e) {
       if (Date.now() > end) throw e;
     }
-    if (!told) { told = true; toast('Apro il server da fuori casa: qualche secondo…'); }
-    await new Promise(function (r) { setTimeout(r, 3000); });
+    tell();
+    await sleep(3000);
   }
+}
+
+// Un server alla volta: un secondo tocco mentre si apre non ricomincia da capo
+var cOpening = '';
+function cOpenBusy() {
+  if (cOpening) toast('Sto già aprendo ' + cOpening + '…');
+  return !!cOpening;
 }
 
 // Collegamento al server scelto: indirizzo, sessione, chiave dei video.
 // Anche il server di un amico si apre direttamente: il servizio da' un gettone
 // «friend» e quel server fa entrare l'amico come ospite (le raccolte condivise).
 async function cOpen(s) {
+  cOpening = s.name || 'PC';
+  try { return await cOpenNow(s); } finally { cOpening = ''; }
+}
+
+async function cOpenNow(s) {
   var host = s;
   var base = '';
   // Prima in locale (questo PC, rete di casa); Internet solo se il locale non risponde
@@ -3182,6 +3210,7 @@ function cActions() {
       var s = list.filter(function (x) { return x.sid === p[0] && String(x.owner.id) === p[1]; })[0];
       if (!s) { toast('Questo server non è più tra quelli che puoi aprire'); return; }
       if (s.online === false) { toast((s.name || 'Il server') + ' ora è spento'); return; }
+      if (cOpenBusy()) return;
       toast('Mi collego a ' + (s.name || 'PC') + '…');
       cDrop();
       try {
@@ -3203,6 +3232,7 @@ function cActions() {
     cpick: async function (arg) {
       var s = (C.list || [])[Number(arg)];
       if (!s) return;
+      if (cOpenBusy()) return;
       if (activityOpen()) closeModal(true);
       toast('Mi collego a ' + (s.name || 'PC') + '…');
       cDrop();
@@ -14608,6 +14638,7 @@ async function noticeServer(sid) {
     .sort(function (a, b) { return (a.role === 'owner' ? 0 : 1) - (b.role === 'owner' ? 0 : 1); })[0];
   if (!s) { toast('Questo server non è più tra quelli che puoi aprire'); return false; }
   if (s.online === false) { toast((s.name || 'Il server') + ' ora è spento'); return false; }
+  if (cOpenBusy()) return false;
   if (activityOpen()) closeModal(true);
   toast('Mi collego a ' + (s.name || 'PC') + '…');
   cDrop();
