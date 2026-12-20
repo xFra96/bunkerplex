@@ -283,14 +283,21 @@ class ConfrontoConAudio(unittest.TestCase):
         return "\n".join(out)
 
     def test_giusto_anche_un_po_fuori_tempo(self):
-        self.assertGreater(app.subs_audio_match(self.levels, self.srt(self.parla)), 0.9)
-        self.assertGreater(app.subs_audio_match(self.levels, self.srt(self.parla, 3.0)), 0.9)
+        score, shift = app.subs_audio_match(self.levels, self.srt(self.parla))
+        self.assertGreater(score, 0.9)
+        self.assertEqual(shift, 0)
+        # Sottotitolo 3 s in ritardo: va anticipato di 3 s
+        score, shift = app.subs_audio_match(self.levels, self.srt(self.parla, 3.0))
+        self.assertGreater(score, 0.9)
+        self.assertEqual(shift, -3.0)
+        rimesso = app.shift_vtt(self.srt(self.parla, 3.0), -shift)
+        self.assertEqual(app.subs_audio_match(self.levels, rimesso)[1], 0)
 
     def test_altra_puntata(self):
         import random
         rnd = random.Random(99)
         altro = [rnd.random() < 0.5 for _ in range(1200)]
-        self.assertLess(app.subs_audio_match(self.levels, self.srt(altro)), app.SUBS_MIN_MATCH)
+        self.assertLess(app.subs_audio_match(self.levels, self.srt(altro))[0], app.SUBS_MIN_MATCH)
 
     def test_senza_audio_non_si_dice(self):
         self.assertIsNone(app.subs_audio_match([], self.srt(self.parla)))

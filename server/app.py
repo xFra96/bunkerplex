@@ -9675,7 +9675,8 @@ def voice_levels(path, length=1200):
 def subs_audio_match(levels, text):
     """Quanto i momenti con un sottotitolo coincidono con quelli in cui si parla
     (correlazione, con uno spostamento fino a 20 s per sottotitoli un po' fuori tempo).
-    None se non si puo' dire (audio non letto, troppo poco testo)."""
+    Torna (somiglianza, secondi di cui ritardare il sottotitolo), o None se non si puo'
+    dire (audio non letto, troppo poco testo)."""
     n = len(levels)
     if n < 240:
         return None
@@ -9692,7 +9693,7 @@ def subs_audio_match(levels, text):
             on[i] = 1.0
     if cues < 30:
         return None
-    best = -1.0
+    best, shift = -1.0, 0.0
     for k in range(-int(20 / SUBS_STEP), int(20 / SUBS_STEP) + 1):
         xs = levels[max(0, k):n + min(0, k)]
         ys = on[max(0, -k):n - max(0, k)]
@@ -9701,9 +9702,9 @@ def subs_audio_match(levels, text):
         sxy = sum((x - mx) * (y - my) for x, y in zip(xs, ys))
         sxx = sum((x - mx) ** 2 for x in xs)
         syy = sum((y - my) ** 2 for y in ys)
-        if sxx and syy:
-            best = max(best, sxy / math.sqrt(sxx * syy))
-    return best
+        if sxx and syy and sxy / math.sqrt(sxx * syy) > best:
+            best, shift = sxy / math.sqrt(sxx * syy), k * SUBS_STEP
+    return best, shift
 
 
 def online_meta(item_id):
@@ -9777,12 +9778,20 @@ async def subs_online_get(item_id: int, request: Request):
             raise SubsError("Il file scaricato non sembra un sottotitolo")
         # I siti a volte mettono sotto una puntata il sottotitolo di un'altra:
         # si confronta coi momenti in cui si parla, e se non combacia non si tiene
-        score = subs_audio_match(voice_levels(path), text)
-        if score is not None and score < SUBS_MIN_MATCH:
-            with subs_refs_lock:
-                subs_rejected.setdefault(item_id, set()).add(file_id)
-            raise SubsError("Questo sottotitolo non combacia con l'audio (e' di un altro episodio "
-                            "o fuori tempo): scegline un altro")
+        check = subs_audio_match(voice_levels(path), text)
+        if check:
+            score, shift = check
+            print(f"Sottotitolo {file_id} «{release}» per {item_id}: somiglianza {score:.2f}, "
+                  f"spostamento {shift:+.1f} s", flush=True)
+            if score < SUBS_MIN_MATCH:
+                with subs_refs_lock:
+                    subs_rejected.setdefault(item_id, set()).add(file_id)
+                raise SubsError("Questo sottotitolo non combacia con l'audio: e' di un'altra versione "
+                                "dell'episodio (scene diverse) o e' fuori tempo. Scegline un altro")
+            if abs(shift) >= 1:              # un po' in anticipo o in ritardo: lo si rimette a tempo
+                text = shift_vtt(text, -shift)
+                if not text.lstrip().startswith("WEBVTT"):
+                    text = re.sub(r"(\d{2}:\d{2}:\d{2})\.(\d{3})", r"\1,\2", text)
         ext = ".vtt" if text.lstrip().startswith("WEBVTT") else ".srt"
         folder = SUBS_DIR / str(item_id)
         folder.mkdir(parents=True, exist_ok=True)
