@@ -215,32 +215,94 @@ if __name__ == "__main__":
 
 
 class NumeriDeiSottotitoli(unittest.TestCase):
-    """TMDB unisce lo speciale di Natale di The Office (3x10): i siti di sottotitoli no,
-    quindi «La trattativa» per TMDB e' 3x18, per loro 3x19."""
-    TVMAZE = [(3, 10, "2006-12-14"), (3, 11, "2006-12-14"), (3, 18, "2007-03-15"),
-              (3, 19, "2007-04-05"), (4, 1, "2007-09-27"), (4, 2, "2007-09-27"),
-              (4, 3, "2007-09-27")]
+    """TMDB (e Subdl) contano lo speciale di Natale di The Office (3x10) come una puntata,
+    altri siti come due: «La trattativa» e' 3x18 per i primi, 3x19 per gli altri."""
+    TVMAZE = [(3, 10, "2006-12-14", "A Benihana Christmas (1)"), (3, 11, "2006-12-14", "A Benihana Christmas (2)"),
+              (3, 18, "2007-02-22", "Cocktails"), (3, 19, "2007-04-05", "The Negotiation"),
+              (3, 20, "2007-04-12", "Safety Training"), (4, 1, "2007-09-27", "Fun Run"),
+              (4, 2, "2007-09-27", "Fun Run 2"), (4, 3, "2007-09-27", "Dunder Mifflin Infinity")]
     SHOW = {"imdb_id": "tt0386676"}
 
-    def numeri(self, season, episode, released):
+    def puntata(self, season, episode, released):
         r = {"season": season, "episode": episode, "released": released}
         with mock.patch.object(app, "tvmaze_episodes", return_value=self.TVMAZE):
-            return app.subs_numbers(r, self.SHOW)
+            return app.subs_episode(r, self.SHOW)
 
-    def test_sfasata_di_uno(self):
-        self.assertEqual(self.numeri(3, 18, "2007-04-05"), (3, 19))
+    def test_tutti_e_due_i_numeri_e_il_titolo(self):
+        nums, title, others = self.puntata(3, 18, "2007-04-05")
+        self.assertEqual(nums, [(3, 18), (3, 19)])
+        self.assertEqual(title, "The Negotiation")
+        self.assertIn("Cocktails", others)
+        self.assertIn("A Benihana Christmas", others)
 
     def test_gia_giusta(self):
-        self.assertEqual(self.numeri(3, 10, "2006-12-14"), (3, 10))
-        self.assertEqual(self.numeri(3, 18, "2007-03-15"), (3, 18))
+        self.assertEqual(self.puntata(3, 10, "2006-12-14")[:2], ([(3, 10)], "A Benihana Christmas"))
 
     def test_senza_data_o_troppe_lo_stesso_giorno(self):
-        self.assertEqual(self.numeri(3, 18, None), (3, 18))
-        self.assertEqual(self.numeri(4, 9, "2007-09-27"), (4, 9))
-        self.assertEqual(self.numeri(3, 18, "2001-01-01"), (3, 18))
-        self.assertEqual(app.subs_numbers({"season": 3, "episode": 18, "released": "2007-04-05"},
-                                          {"imdb_id": ""}), (3, 18))
+        self.assertEqual(self.puntata(3, 18, None), ([(3, 18)], "", []))
+        self.assertEqual(self.puntata(4, 9, "2007-09-27"), ([(4, 9)], "", []))
+        self.assertEqual(self.puntata(3, 18, "2001-01-01"), ([(3, 18)], "", []))
 
-    def test_pacchetto_subdl_con_numero_giusto(self):
-        app.subs_remember(app.SUBDL_BASE_ID + 1, "subdl", "/subtitle/1-2.zip", episode=19)
-        self.assertEqual(app.subs_refs[app.SUBDL_BASE_ID + 1]["episode"], 19)
+    def test_titolo_nella_release(self):
+        others = ["Cocktails", "Safety Training"]
+        chk = app.subs_title_check
+        self.assertTrue(chk("The Office (US).S03E19.The Negotiation.SDTV", "The Negotiation", others))
+        self.assertFalse(chk("The Office (US).S03E18.Cocktails.SDTV", "The Negotiation", others))
+        self.assertIsNone(chk("The.Office.s03e18.WEB-DL.sub.itasa", "The Negotiation", others))
+
+    def test_pacchetto_col_titolo(self):
+        z = zip_con({"The.Office.S03E18.Cocktails.srt": "1\n00:00:01,000 --> 00:00:02,000\nNo\n",
+                     "The.Office.S03E19.The.Negotiation.srt": SRT})
+        with mock.patch.object(app.urllib.request, "urlopen", return_value=Risposta(z)):
+            raw = app.subs_fetch_subdl({"url": "/subtitle/1-2.zip"}, 18, "The Negotiation")
+        self.assertEqual(raw.decode(), SRT)
+
+
+class ConfrontoConAudio(unittest.TestCase):
+    """Un sottotitolo di un'altra puntata non combacia coi momenti in cui si parla."""
+
+    def setUp(self):
+        import random
+        rnd = random.Random(7)
+        self.parla = [rnd.random() < 0.5 for _ in range(1200)]       # 10 minuti
+        self.levels = [-20.0 if p else -50.0 for p in self.parla]
+
+    def srt(self, on, shift=0.0):
+        out, i, n = [], 0, 1
+        while i < len(on):
+            if on[i]:
+                j = i
+                while j < len(on) and on[j]:
+                    j += 1
+                a, b = i * 0.5 + shift, j * 0.5 + shift
+                f = lambda t: f"00:{int(t // 60):02d}:{int(t % 60):02d},{int(t * 1000 % 1000):03d}"
+                out.append(f"{n}\n{f(a)} --> {f(b)}\nBla\n")
+                n += 1
+                i = j
+            i += 1
+        return "\n".join(out)
+
+    def test_giusto_anche_un_po_fuori_tempo(self):
+        self.assertGreater(app.subs_audio_match(self.levels, self.srt(self.parla)), 0.9)
+        self.assertGreater(app.subs_audio_match(self.levels, self.srt(self.parla, 3.0)), 0.9)
+
+    def test_altra_puntata(self):
+        import random
+        rnd = random.Random(99)
+        altro = [rnd.random() < 0.5 for _ in range(1200)]
+        self.assertLess(app.subs_audio_match(self.levels, self.srt(altro)), app.SUBS_MIN_MATCH)
+
+    def test_senza_audio_non_si_dice(self):
+        self.assertIsNone(app.subs_audio_match([], self.srt(self.parla)))
+
+
+@unittest.skipUnless(app.shutil.which("ffmpeg"), "serve ffmpeg")
+class VoceDalFile(unittest.TestCase):
+    def test_una_misura_ogni_mezzo_secondo(self):
+        # Audio a 48 kHz stereo: le finestre devono restare di mezzo secondo
+        with tempfile.TemporaryDirectory() as d:
+            f = os.path.join(d, "a.mka")
+            app.subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=f=1000:d=60:r=48000",
+                                "-ac", "2", f], check=True)
+            levels = app.voice_levels(f)
+        self.assertTrue(115 <= len(levels) <= 125, len(levels))

@@ -9072,6 +9072,7 @@ FORCED_RE = re.compile(r"forced|forzat|foreign.?parts", re.I)
 SUBDL_BASE_ID = 9_000_000_000_000
 subs_refs = {}                     # file_id -> {"src", "url", "forced", "at"} (anche OpenSubtitles)
 subs_refs_lock = threading.Lock()
+subs_rejected = {}                 # video -> file_id scartati perche' non combaciano con l'audio
 subs_shared_asked = [0.0]          # ultima volta che si sono chieste le chiavi comuni
 SUBS_NAMES = {"subdl": "Subdl", "opensubtitles": "OpenSubtitles"}
 quota_cache = {}                   # "subdl" / "os:<utente>" -> (quando, {remaining, limit, ...})
@@ -9219,20 +9220,21 @@ def os_search(r, show, want):
     return out
 
 
-def subs_remember(fid, src, url="", forced=False, episode=None):
+def subs_remember(fid, src, url="", forced=False, episode=None, title=""):
     with subs_refs_lock:
         if len(subs_refs) > 5000:            # si tengono solo le ricerche recenti
             for k in sorted(subs_refs, key=lambda k: subs_refs[k]["at"])[:2500]:
                 subs_refs.pop(k, None)
-        subs_refs[fid] = {"src": src, "url": url, "forced": forced, "episode": episode, "at": time.time()}
+        subs_refs[fid] = {"src": src, "url": url, "forced": forced, "episode": episode, "title": title,
+                         "at": time.time()}
 
 
 TVMAZE = "https://api.tvmaze.com"
-tvmaze_cache = {}                     # imdb della serie -> (quando, [(stagione, puntata, data)])
+tvmaze_cache = {}                     # imdb della serie -> (quando, [(stagione, puntata, data, titolo)])
 
 
 def tvmaze_episodes(imdb):
-    """Puntate della serie come le numera TVmaze (come i siti di sottotitoli), ricordate un giorno."""
+    """Puntate della serie su TVmaze (titoli inglesi e date), ricordate un giorno."""
     hit = tvmaze_cache.get(imdb)
     if hit and time.time() - hit[0] < 86400:
         return hit[1]
@@ -9242,7 +9244,7 @@ def tvmaze_episodes(imdb):
             with urllib.request.urlopen(req, timeout=10) as resp:
                 return json.load(resp)
         sid = get(f"{TVMAZE}/lookup/shows?imdb={urllib.parse.quote(imdb)}")["id"]
-        eps = [(e["season"], e["number"], e.get("airdate") or "")
+        eps = [(e["season"], e["number"], e.get("airdate") or "", e.get("name") or "")
                for e in get(f"{TVMAZE}/shows/{int(sid)}/episodes") if e.get("season") and e.get("number")]
     except Exception:
         return hit[1] if hit else []
@@ -9250,19 +9252,42 @@ def tvmaze_episodes(imdb):
     return eps
 
 
-def subs_numbers(r, show):
-    """Stagione e puntata come le contano i siti di sottotitoli. TMDB a volte unisce due
-    puntate in una (The Office 3x10, lo speciale di Natale): da li' in poi i numeri sono
-    sfasati di uno. La puntata uscita lo stesso giorno su TVmaze da' il numero giusto."""
+def subs_episode(r, show):
+    """Con quali numeri cercare la puntata e come si chiama. I siti di sottotitoli non
+    numerano tutti allo stesso modo: TMDB (e Subdl) contano lo speciale di Natale di
+    The Office (3x10) come una puntata, altri come due, e da li' in poi sono sfasati di
+    uno. Si cerca con tutti e due i numeri; il titolo inglese (da TVmaze, puntata uscita
+    lo stesso giorno) dice poi quali risultati sono davvero di questa puntata.
+    Torna ([(stagione, puntata), ...], titolo, titoli delle altre puntate)."""
     s, e = r["season"] or 0, r["episode"] or 0
     day = str((r["released"] if "released" in r.keys() else "") or "")[:10]
     if not day or not show or not show["imdb_id"]:
-        return s, e
-    same = sorted((a, b) for a, b, d in tvmaze_episodes(show["imdb_id"]) if d == day)
+        return [(s, e)], "", []
+    eps = tvmaze_episodes(show["imdb_id"])
+    same = sorted(x for x in eps if x[2] == day)
     # Piu' di due lo stesso giorno (stagione uscita tutta insieme): la data non basta
-    if not same or (s, e) in same or len(same) > 2:
-        return s, e
-    return same[0]
+    if not same or len(same) > 2:
+        return [(s, e)], "", []
+    mine = next((x for x in same if (x[0], x[1]) == (s, e)), same[0])
+    nums = [(s, e)] + ([(mine[0], mine[1])] if (mine[0], mine[1]) != (s, e) else [])
+    title = re.sub(r"\s*\(\d\)$", "", mine[3])          # «A Benihana Christmas (1)»
+    others = {re.sub(r"\s*\(\d\)$", "", x[3]) for x in eps if x[0] == mine[0] and x[1] != mine[1]}
+    others.discard(title)
+    return nums, title, sorted(others)
+
+
+def subs_title_check(release, title, others):
+    """True se il nome della release ha il titolo della puntata, False se ha quello di
+    un'altra, None se non lo dice."""
+    rel = subs_norm(release)
+    def has(t):
+        t = subs_norm(t)
+        return len(t) >= 5 and t in rel
+    if title and has(title):
+        return True
+    if any(has(t) for t in others):
+        return False
+    return None
 
 
 def subs_norm(name):
@@ -9336,7 +9361,9 @@ def subdl_search(r, show, want):
         release = (it.get("release_name") or (releases[0] if releases else "") or it.get("name") or "")
         fid = SUBDL_BASE_ID + (zlib.crc32(url.encode()) & 0xFFFFFFFF)
         forced = bool(FORCED_RE.search(" ".join([str(release), str(it.get("name") or "")] + releases)))
-        subs_remember(fid, "subdl", url, forced, r["episode"] if ep else None)
+        # Nei pacchetti la puntata si cerca col titolo, se no col numero della libreria
+        subs_remember(fid, "subdl", url, forced, r.get("pack_episode", r["episode"]) if ep else None,
+                      r.get("ep_title") or "")
         out.append({
             "file_id": fid, "lang": lang, "src": "subdl", "forced": forced,
             "pack": bool(ep and it.get("full_season")),
@@ -9437,9 +9464,9 @@ def subs_online_search(item_id: int, langs: str = ""):
         show = get_show(con, r["show_id"]) if r["show_id"] else None
     finally:
         con.close()
-    if r["kind"] == "episode":
-        r = dict(r)
-        r["season"], r["episode"] = subs_numbers(r, show)
+    r = dict(r)
+    nums, title, others = (subs_episode(r, show) if r["kind"] == "episode"
+                           else ([(r["season"], r["episode"])], "", []))
     want = [x for x in (langs or ",".join(OS_LANGS[:2])).lower().split(",") if x in OS_LANGS] or OS_LANGS[:2]
     # Chiave comune Subdl non ancora arrivata (si chiede ogni 6 ore): la si chiede adesso,
     # al massimo ogni 10 minuti, cosi' una chiave nuova vale subito
@@ -9458,20 +9485,32 @@ def subs_online_search(item_id: int, langs: str = ""):
     with concurrent.futures.ThreadPoolExecutor(len(jobs) + 1) as ex:
         # Ogni ricerca col contesto di chi chiede (CURRENT): l'account OpenSubtitles e' suo
         qf = ex.submit(contextvars.copy_context().run, subs_quota_all)
-        for j, fut in [(j, ex.submit(contextvars.copy_context().run, j, r, show, want)) for j in jobs]:
+        futs = [(j, ex.submit(contextvars.copy_context().run, j,
+                              dict(r, season=n[0], episode=n[1], pack_episode=r["episode"], ep_title=title),
+                              show, want))
+                for j in jobs for n in nums]
+        seen = set()
+        for j in jobs:
             src = "subdl" if j is subdl_search else "opensubtitles"
             st = {"src": src, "name": SUBS_NAMES[src], "ok": True, "error": "", "count": 0}
-            try:
-                found = fut.result()
-                st["count"] = len(found)
-                out += found
-            except SubsError as e:
-                st.update(ok=False, error=str(e))
-                errors.append(str(e))
-            except Exception as e:           # una fonte rotta non deve fermare l'altra
-                print("Sottotitoli da internet:", repr(e), flush=True)
-                st.update(ok=False, error="Ricerca non riuscita")
-                errors.append("Ricerca non riuscita")
+            for jj, fut in futs:
+                if jj is not j:
+                    continue
+                try:
+                    for x in fut.result():
+                        if x["file_id"] not in seen:     # stesso risultato con tutti e due i numeri
+                            seen.add(x["file_id"])
+                            st["count"] += 1
+                            out.append(x)
+                except SubsError as e:
+                    st.update(ok=False, error=str(e))
+                    errors.append(str(e))
+                except Exception as e:           # una fonte rotta non deve fermare l'altra
+                    print("Sottotitoli da internet:", repr(e), flush=True)
+                    st.update(ok=False, error="Ricerca non riuscita")
+                    errors.append("Ricerca non riuscita")
+            if st["count"]:
+                st.update(ok=True, error="")
             sources.append(st)
         try:
             quota = qf.result()
@@ -9488,6 +9527,13 @@ def subs_online_search(item_id: int, langs: str = ""):
             if st["src"] == "subdl":
                 st.update(ok=False, error="Subdl: download di oggi finiti per tutti")
                 errors.append(st["error"])
+    # Il titolo nel nome della release dice di che puntata e': via quelli di un'altra,
+    # e quelli scartati dal confronto con l'audio
+    with subs_refs_lock:
+        bad = subs_rejected.get(item_id, set())
+    for x in out:
+        x["title_ok"] = subs_title_check(x["release"], title, others) if title else None
+    out = [x for x in out if x["title_ok"] is not False and x["file_id"] not in bad]
     if not out and errors:
         return {"ok": False, "error": errors[0], "sources": sources}
     for x in out:
@@ -9499,7 +9545,7 @@ def subs_online_search(item_id: int, langs: str = ""):
     # Lingua scelta (italiano prima), i forzati (solo cartelli e parti in altra lingua)
     # dopo i completi, poi dai piu' scaricati ai meno (Subdl non dice quanti: in fondo)
     order = {l: i for i, l in enumerate(want)}
-    out.sort(key=lambda x: (order.get(x["lang"], 99), x["forced"],
+    out.sort(key=lambda x: (order.get(x["lang"], 99), x["forced"], not x["title_ok"],
                             -(x["downloads"] if x["downloads_known"] else -1),
                             not x["match"], x["machine"], x.get("pack", False)))
     out = out[:50]
@@ -9560,7 +9606,7 @@ def subs_use_shared():
         pass                           # servizio non raggiungibile: si scarica lo stesso
 
 
-def subs_fetch_subdl(ref, episode=None):
+def subs_fetch_subdl(ref, episode=None, title=""):
     """Testo del sottotitolo da Subdl: arriva in uno zip, si prende il .srt giusto."""
     try:
         # Senza chiave Subdl non da' piu' i file: si scarica con quella comune
@@ -9583,7 +9629,10 @@ def subs_fetch_subdl(ref, episode=None):
             names = [n for n in z.namelist() if n.lower().endswith((".srt", ".vtt")) and not n.endswith("/")]
             if not names:
                 raise SubsError("Nello zip non c'e' un sottotitolo che so leggere: scegline un altro")
-            if episode and len(names) > 1:
+            named = [n for n in names if len(subs_norm(title)) >= 5 and subs_norm(title) in subs_norm(Path(n).name)]
+            if len(names) > 1 and named:
+                names = named                # pacchetto di stagione: il file col titolo della puntata
+            elif episode and len(names) > 1:
                 # Pacchetto di stagione: il file della puntata (S01E02, 1x02, E02, Ep 2)
                 pat = re.compile(rf"(?:(?<=\d)e|(?<=\d)x|(?<![a-z])ep?\.?\s?)0*{int(episode)}(?!\d)", re.I)
                 names = [n for n in names if pat.search(Path(n).name)]
@@ -9593,6 +9642,68 @@ def subs_fetch_subdl(ref, episode=None):
             return z.read(names[0])[:5_000_000]
     except zipfile.BadZipFile:
         raise SubsError("Il file scaricato e' rovinato: riprova")
+
+
+SUBS_STEP = 0.5          # secondi per finestra nel confronto sottotitolo / audio
+SUBS_MIN_MATCH = 0.25    # sotto questa somiglianza il sottotitolo e' di un altro video
+
+
+def voice_levels(path, length=1200):
+    """Volume della voce (300-3400 Hz) ogni mezzo secondo, nei primi 20 minuti di audio."""
+    n = int(8000 * SUBS_STEP)
+    cmd = ["nice", "-n", "10", "ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-t", str(length),
+           "-i", str(path), "-map", "0:a:0", "-vn", "-sn", "-dn", "-ac", "1",
+           "-af", f"aresample=8000,highpass=f=300,lowpass=f=3400,asetnsamples=n={n}:p=0,astats=metadata=1:reset=1,"
+                  "ametadata=mode=print:key=lavfi.astats.Overall.RMS_level:file=-",
+           "-f", "null", "-"]
+    if not hasattr(os, "nice"):
+        cmd = cmd[3:]
+    try:
+        out = subprocess.run(cmd, capture_output=True, timeout=180).stdout.decode("utf-8", "replace")
+    except Exception:
+        return []
+    vals = []
+    for m in re.finditer(r"RMS_level=(\S+)", out):
+        try:
+            v = float(m.group(1))
+        except ValueError:
+            v = -90.0
+        vals.append(max(-60.0, v if math.isfinite(v) else -60.0))
+    return vals
+
+
+def subs_audio_match(levels, text):
+    """Quanto i momenti con un sottotitolo coincidono con quelli in cui si parla
+    (correlazione, con uno spostamento fino a 20 s per sottotitoli un po' fuori tempo).
+    None se non si puo' dire (audio non letto, troppo poco testo)."""
+    n = len(levels)
+    if n < 240:
+        return None
+    on = [0.0] * n
+    cues = 0
+    for a, b in re.findall(r"(\d+:\d{2}:\d{2}[.,]\d{3})\s*-->\s*(\d+:\d{2}:\d{2}[.,]\d{3})", text):
+        (h1, m1, s1, ms1), (h2, m2, s2, ms2) = TS.match(a).groups(), TS.match(b).groups()
+        t0 = int(h1) * 3600 + int(m1) * 60 + int(s1) + int(ms1) / 1000
+        t1 = int(h2) * 3600 + int(m2) * 60 + int(s2) + int(ms2) / 1000
+        if t0 >= n * SUBS_STEP:
+            continue
+        cues += 1
+        for i in range(int(t0 / SUBS_STEP), min(n, math.ceil(t1 / SUBS_STEP))):
+            on[i] = 1.0
+    if cues < 30:
+        return None
+    best = -1.0
+    for k in range(-int(20 / SUBS_STEP), int(20 / SUBS_STEP) + 1):
+        xs = levels[max(0, k):n + min(0, k)]
+        ys = on[max(0, -k):n - max(0, k)]
+        m = len(xs)
+        mx, my = sum(xs) / m, sum(ys) / m
+        sxy = sum((x - mx) * (y - my) for x, y in zip(xs, ys))
+        sxx = sum((x - mx) ** 2 for x in xs)
+        syy = sum((y - my) ** 2 for y in ys)
+        if sxx and syy:
+            best = max(best, sxy / math.sqrt(sxx * syy))
+    return best
 
 
 def online_meta(item_id):
@@ -9632,13 +9743,19 @@ async def subs_online_get(item_id: int, request: Request):
     # I forzati stanno accanto ai completi della stessa lingua (it.srt e it.forced.srt)
     slot = lang + (".forced" if ref and ref.get("forced") else "")
 
+    con = db()
+    try:
+        path = get_item(con, item_id)["path"]
+    finally:
+        con.close()
+
     def work():
         remaining = None
         if file_id >= SUBDL_BASE_ID:
             if not ref:
                 raise SubsError("Rifai la ricerca e scegli di nuovo il sottotitolo")
             subs_use_shared()
-            raw = subs_fetch_subdl(ref, ref.get("episode"))
+            raw = subs_fetch_subdl(ref, ref.get("episode"), ref.get("title"))
             q = subdl_quota(force=True)
             remaining = q.get("remaining") if q else None
         else:
@@ -9658,6 +9775,14 @@ async def subs_online_get(item_id: int, request: Request):
         text = text.replace("\r\n", "\n").replace("\r", "\n")
         if "-->" not in text:
             raise SubsError("Il file scaricato non sembra un sottotitolo")
+        # I siti a volte mettono sotto una puntata il sottotitolo di un'altra:
+        # si confronta coi momenti in cui si parla, e se non combacia non si tiene
+        score = subs_audio_match(voice_levels(path), text)
+        if score is not None and score < SUBS_MIN_MATCH:
+            with subs_refs_lock:
+                subs_rejected.setdefault(item_id, set()).add(file_id)
+            raise SubsError("Questo sottotitolo non combacia con l'audio (e' di un altro episodio "
+                            "o fuori tempo): scegline un altro")
         ext = ".vtt" if text.lstrip().startswith("WEBVTT") else ".srt"
         folder = SUBS_DIR / str(item_id)
         folder.mkdir(parents=True, exist_ok=True)
