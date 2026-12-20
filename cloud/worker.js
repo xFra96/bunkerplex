@@ -128,6 +128,7 @@ function netKey(request) {
 
 const SESSION_KINDS = ['server', 'pwa', 'tv', 'app', 'browser'];
 const SESSION_IDLE = 180 * 86400;   // una sessione non usata per 180 giorni scade
+const FUNNEL_FRESH = 60;           // stato del Funnel detto dal server: buono per un minuto
 const WAKE_SECONDS = 120;           // richiesta di accendere il Funnel: vale 2 minuti
 const ONLINE_SECONDS = 600;         // presenza: acceso se si e' fatto sentire negli ultimi 10 minuti
 const ACCESS_TTL = 12 * 3600;       // durata di un gettone d'accesso a un server
@@ -1468,7 +1469,12 @@ async function serverRoutes(request, env, path, method) {
   }
 
   // Qualcuno vuole aprire questo server da fuori casa (POST /servers/:sid/wake)
+  // Il server dice anche se il Funnel e' acceso adesso (?on=1|0, dalla 3.104.1)
   if (path === '/server/wake' && method === 'GET') {
+    const on = new URL(request.url).searchParams.get('on');
+    if (on === '1' || on === '0') {
+      await env.DB.prepare('UPDATE server_creds SET funnel_seen = ?, funnel_on = ? WHERE sid = ?').bind(now(), on === '1' ? 1 : 0, srv.sid).run();
+    }
     const r = await env.DB.prepare('SELECT wake FROM server_creds WHERE sid = ?').bind(srv.sid).first();
     return json({ wake: !!r && now() - r.wake < WAKE_SECONDS });
   }
@@ -2388,7 +2394,10 @@ async function userServerRoutes(request, env, path, method, user) {
     const ok = await env.DB.prepare('SELECT 1 FROM servers WHERE sid = ? AND (user_id = ? OR friends = 1)').bind(sid, user.id).first();
     if (!ok) fail(404, 'Server non trovato');
     await env.DB.prepare('UPDATE server_creds SET wake = ? WHERE sid = ? AND wake < ?').bind(now(), sid, now() - WAKE_SECONDS / 4).run();
-    return json({ ok: true });
+    // on: il Funnel e' acceso (true), ancora spento (false), o non si sa (null: server
+    // vecchio o che non si fa sentire da un po')
+    const f = await env.DB.prepare('SELECT funnel_seen, funnel_on FROM server_creds WHERE sid = ?').bind(sid).first();
+    return json({ ok: true, on: f && now() - f.funnel_seen < FUNNEL_FRESH ? !!f.funnel_on : null });
   }
 
   // Cedere un server: il proprietario lo chiede dall'app, conferma dal link nell'email

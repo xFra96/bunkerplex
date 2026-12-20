@@ -11184,6 +11184,7 @@ PUBLIC_PORT = int(os.environ.get("PUBLIC_PORT", "32502") or 0)
 public = {"on": False, "url": "", "error": "", "at": 0.0, "until": 0.0}
 PUBLIC_IDLE = 3600               # acceso fino a un'ora dopo l'ultima visita da fuori
 WAKE_EVERY = 15                  # ogni quanto si chiede al servizio se qualcuno lo vuole
+wake_tick = threading.Event()    # il Funnel si e' appena acceso o spento: lo si dice subito
 
 
 def public_allowed():
@@ -11207,13 +11208,16 @@ def public_need(seconds):
 
 def wake_loop():
     """Chiede al servizio account se qualcuno vuole aprire il server da fuori, e spegne
-    il Funnel quando non serve piu'."""
+    il Funnel quando non serve piu'. Ogni volta gli dice anche se il Funnel e' acceso:
+    chi apre da fuori aspetta quello prima di cercare il nome (vedi cWake nell'app)."""
     while True:
-        time.sleep(WAKE_EVERY)
+        wake_tick.wait(WAKE_EVERY)
+        wake_tick.clear()
         try:
             cred = server_cred()
             if cred and public_allowed() and tailnet_on():
-                if accounts.call("GET", "/server/wake", token=cred["secret"]).get("wake"):
+                on = "1" if public["on"] else "0"
+                if accounts.call("GET", "/server/wake?on=" + on, token=cred["secret"]).get("wake"):
                     public_need(10 * 60)
             if public["on"] and not public_wanted():
                 tailnet_wake.set()
@@ -11264,7 +11268,10 @@ def public_sync():
                 url = "https://" + name
         except (ValueError, OSError, subprocess.SubprocessError):
             pass
+    changed = active != public["on"]
     public.update(on=active, url=url, error="" if active or not want else public["error"], at=time.time())
+    if changed:
+        wake_tick.set()
 
 
 @app.get("/api/public")

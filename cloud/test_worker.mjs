@@ -146,8 +146,17 @@ test('Funnel a richiesta: chi apre il server da fuori lo sveglia', async () => {
   assert.equal((await t.call('GET', '/server/wake', undefined, cred)).body.wake, true);
   t.env.DB.raw.prepare('UPDATE server_creds SET wake = 0').run();
   await t.call('POST', '/server/heartbeat', { name: 'PC', friends: true }, cred);
-  assert.equal((await t.call('POST', `/servers/${SID}/wake`, {}, bob)).status, 200);
+  const w = await t.call('POST', `/servers/${SID}/wake`, {}, bob);
+  assert.equal(w.status, 200);
+  assert.equal(w.body.on, null);                     // il server non ha ancora detto niente
   assert.equal((await t.call('GET', '/server/wake', undefined, cred)).body.wake, true);
+  // Il server dice se il Funnel e' acceso: chi apre aspetta «acceso» prima di cercarne il nome
+  await t.call('GET', '/server/wake?on=0', undefined, cred);
+  assert.equal((await t.call('POST', `/servers/${SID}/wake`, {}, bob)).body.on, false);
+  await t.call('GET', '/server/wake?on=1', undefined, cred);
+  assert.equal((await t.call('POST', `/servers/${SID}/wake`, {}, bob)).body.on, true);
+  t.env.DB.raw.prepare('UPDATE server_creds SET funnel_seen = funnel_seen - 120').run();
+  assert.equal((await t.call('POST', `/servers/${SID}/wake`, {}, bob)).body.on, null);   // notizia vecchia
 });
 
 test('la credenziale non la porta via un telefono mentre il server e acceso', async () => {
