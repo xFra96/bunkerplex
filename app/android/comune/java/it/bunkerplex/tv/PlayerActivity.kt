@@ -2148,6 +2148,8 @@ class PlayerActivity : AppCompatActivity() {
                         res == null -> showOsd("Il server non risponde", 3000)
                         !res.optBoolean("ok") -> showOsd(res.optString("error", "Ricerca non riuscita"), 5000)
                         (list == null || list.length() == 0) && !had -> showOsd("Nessun sottotitolo trovato in questa lingua", 3000)
+                        // La prima volta li sceglie BunkerPlex: il migliore che combacia con l'audio
+                        !had -> getSubs(JSONObject().put("auto", true).put("lang", lang))
                         else -> {
                             val rows = (0 until (list?.length() ?: 0)).map { list!!.getJSONObject(it) }
                             val cur = rows.indexOfFirst { it.optBoolean("current") }
@@ -2172,7 +2174,8 @@ class PlayerActivity : AppCompatActivity() {
                                     (if (notes.isEmpty()) "" else "\n" + notes.joinToString(" · "))
                             }
                             // Quelli scaricati sono sbagliati: se ne sceglie un altro o si tolgono
-                            val all = labels + (if (had) listOf("Togli quelli scaricati da internet") else listOf())
+                            val all = listOf("Il migliore, scelto in automatico\nprova i più adatti e tiene il primo che combacia con l'audio") +
+                                labels + (if (had) listOf("Togli quelli scaricati da internet") else listOf())
                             // Sotto il titolo: da quali siti e quanti se ne possono ancora scaricare oggi
                             val srcs = res.optJSONArray("sources")
                             val head = (0 until (srcs?.length() ?: 0)).joinToString(" · ") { n ->
@@ -2188,8 +2191,9 @@ class PlayerActivity : AppCompatActivity() {
                             val top = if (head.isBlank()) 0 else 1
                             AlertDialog.Builder(this).setTitle(if (had) "Cambia i sottotitoli" else "Scegli i sottotitoli")
                                 .setItems((if (top == 1) listOf("Fonti\n$head") + all else all).toTypedArray()) { _, i2 ->
-                                    val k = i2 - top
+                                    val k = i2 - top - 1
                                     when {
+                                        k == -1 -> getSubs(JSONObject().put("auto", true).put("lang", lang))
                                         k < 0 -> {}
                                         k >= rows.size -> dropSubs(lang)
                                         k != cur -> getSubs(rows[k])
@@ -2232,12 +2236,15 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun getSubs(s: JSONObject) {
         val id = data.optInt("id")
-        val body = JSONObject().put("file_id", s.optLong("file_id")).put("lang", s.optString("lang"))
+        val auto = s.optBoolean("auto")
+        val body = if (auto) JSONObject().put("auto", true).put("lang", s.optString("lang"))
+        else JSONObject().put("file_id", s.optLong("file_id")).put("lang", s.optString("lang"))
             .put("release", s.optString("release"))
-        showOsd("Scarico i sottotitoli…", 20000)
+        showOsd(if (auto) "Cerco il sottotitolo migliore e lo confronto con l'audio…" else "Scarico i sottotitoli…",
+            if (auto) 120000 else 20000)
         thread {
             val res = try {
-                JSONObject(Net.post(api("/api/subs-online/$id"), body.toString(), 45000))
+                JSONObject(Net.post(api("/api/subs-online/$id"), body.toString(), if (auto) 150000 else 45000))
             } catch (_: Exception) {
                 null
             }
@@ -2259,7 +2266,8 @@ class PlayerActivity : AppCompatActivity() {
                         open(data, realPosition(), transcoding)
                         val left = if (res.isNull("remaining")) "" else
                             " · da ${res.optString("source").ifBlank { "internet" }} ancora ${res.optInt("remaining")} oggi"
-                        Toast.makeText(this, "Sottotitoli scaricati$left", Toast.LENGTH_LONG).show()
+                        Toast.makeText(this, (if (auto) "Messo il sottotitolo migliore (puoi cambiarlo da Cerca su internet)"
+                            else "Sottotitoli scaricati") + left, Toast.LENGTH_LONG).show()
                     }
                 }
             }

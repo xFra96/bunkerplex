@@ -10066,6 +10066,8 @@ function startPlayer(p) {
           if (!r.ok) { toast(r.error); return; }
           var had = (r.downloaded || []).indexOf(lang) >= 0;
           if (!r.results.length && !had) { toast('Nessun sottotitolo trovato in questa lingua'); return; }
+          // La prima volta li sceglie BunkerPlex: il migliore che combacia con l'audio
+          if (!had) { getSubs({ auto: true, lang: lang }); return; }
           var cur = -1;
           var rows = r.results.map(function (s, i) {
             if (s.current) cur = i;
@@ -10086,20 +10088,23 @@ function startPlayer(p) {
             return x.name + ': ' + (!x.ok ? x.error.replace(x.name + ': ', '') : x.count + ' trovati' +
               (typeof x.remaining === 'number' ? ', ancora ' + x.remaining + ' oggi' + (x.src === 'subdl' ? ' per tutti' : '') : ''));
           }).join(' · ');
+          rows.unshift({ value: -2, label: 'Il migliore, scelto in automatico', count: 'prova i più adatti e tiene il primo che combacia con l\'audio', stack: true });
           if (head) rows.unshift({ value: -3, label: 'Fonti', count: esc(head), stack: true, info: true });
           // Quelli scaricati sono sbagliati: si possono anche togliere del tutto
           if (had) rows.push({ value: -1, label: 'Togli quelli scaricati da internet', stack: true });
           choose(had ? 'Cambia i sottotitoli' : 'Scegli i sottotitoli', rows, cur >= 0 ? cur : null, function (i) {
             if (i === -3) return;
-            if (i === -1) dropSubs(lang); else if (i !== cur) getSubs(r.results[i]);
+            if (i === -2) getSubs({ auto: true, lang: lang });
+            else if (i === -1) dropSubs(lang); else if (i !== cur) getSubs(r.results[i]);
           });
         }, function (e) { toast(e.message); });
       });
   }
 
   function getSubs(s) {
-    toast('Scarico i sottotitoli…');
-    post('/subs-online/' + p.id, { file_id: s.file_id, lang: s.lang, release: s.release || '' }).then(function (r) {
+    toast(s.auto ? 'Cerco il sottotitolo migliore e lo confronto con l\'audio…' : 'Scarico i sottotitoli…');
+    post('/subs-online/' + p.id, s.auto ? { auto: true, lang: s.lang } :
+      { file_id: s.file_id, lang: s.lang, release: s.release || '' }).then(function (r) {
       if (player !== st) return;
       if (!r.ok) { toast(r.error); return; }
       p.subs = r.subs;
@@ -10110,7 +10115,8 @@ function startPlayer(p) {
         subsBtn = root.querySelector('.ctl [data-p=subs]');
       }
       tracks();
-      toast('Sottotitoli: ' + p.subs[st.sub].label +
+      toast((s.auto ? 'Messo il migliore (per cambiarlo: Sottotitoli → Cambia o cerca altri). ' : '') +
+        'Sottotitoli: ' + p.subs[st.sub].label +
         (typeof r.remaining === 'number' ? ' · da ' + (r.source || 'internet') + ' se ne possono scaricare ancora ' + r.remaining + ' oggi' : ''));
     }, function (e) { toast(e.message); });
   }

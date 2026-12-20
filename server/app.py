@@ -9723,10 +9723,101 @@ def online_meta(item_id):
     return out
 
 
+def subs_download(item_id, path, file_id, lang, release, levels=None):
+    """Scarica un sottotitolo, lo controlla con l'audio e lo mette tra quelli del video
+    (al posto di quello gia' scaricato nella stessa lingua). Torna (download rimasti, posto,
+    somiglianza con l'audio o None). levels: volume della voce, se gia' misurato."""
+    with subs_refs_lock:
+        ref = subs_refs.get(file_id)
+    # I forzati stanno accanto ai completi della stessa lingua (it.srt e it.forced.srt)
+    slot = lang + (".forced" if ref and ref.get("forced") else "")
+    remaining = None
+    if file_id >= SUBDL_BASE_ID:
+        if not ref:
+            raise SubsError("Rifai la ricerca e scegli di nuovo il sottotitolo")
+        subs_use_shared()
+        raw = subs_fetch_subdl(ref, ref.get("episode"), ref.get("title"))
+        q = subdl_quota(force=True)
+        remaining = q.get("remaining") if q else None
+    else:
+        raw, remaining = subs_fetch_os(file_id)
+        if isinstance(remaining, int):
+            conf = os_conf()
+            if conf["user"] and conf["password"]:
+                quota_set("os:" + conf["user"].lower(), remaining=remaining)
+            else:
+                with quota_lock:
+                    quota_cache["os:"] = (time.time(), {"remaining": remaining, "limit": 5, "account": False,
+                                                        "day": time.strftime("%Y-%m-%d", time.gmtime())})
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw.decode("cp1252", errors="replace")
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    if "-->" not in text:
+        raise SubsError("Il file scaricato non sembra un sottotitolo")
+    # I siti a volte mettono sotto una puntata il sottotitolo di un'altra:
+    # si confronta coi momenti in cui si parla, e se non combacia non si tiene
+    check = subs_audio_match(voice_levels(path) if levels is None else levels, text)
+    score = None
+    if check:
+        score, shift = check
+        print(f"Sottotitolo {file_id} «{release}» per {item_id}: somiglianza {score:.2f}, "
+              f"spostamento {shift:+.1f} s", flush=True)
+        if score < SUBS_MIN_MATCH:
+            with subs_refs_lock:
+                subs_rejected.setdefault(item_id, set()).add(file_id)
+            raise SubsError("Questo sottotitolo non combacia con l'audio: e' di un'altra versione "
+                            "dell'episodio (scene diverse) o e' fuori tempo. Scegline un altro")
+        if abs(shift) >= 1:              # un po' in anticipo o in ritardo: lo si rimette a tempo
+            text = shift_vtt(text, -shift)
+            if not text.lstrip().startswith("WEBVTT"):
+                text = re.sub(r"(\d{2}:\d{2}:\d{2})\.(\d{3})", r"\1,\2", text)
+    ext = ".vtt" if text.lstrip().startswith("WEBVTT") else ".srt"
+    folder = SUBS_DIR / str(item_id)
+    folder.mkdir(parents=True, exist_ok=True)
+    for old in subs_slot_files(folder, slot):
+        old.unlink()
+    tmp = folder / (slot + ext + ".tmp")
+    tmp.write_text(text, "utf-8")
+    os.replace(tmp, folder / (slot + ext))
+    (folder / (slot + ".json")).write_text(
+        json.dumps({"file_id": file_id, "release": release}), "utf-8")
+    return remaining, slot, score
+
+
+SUBS_AUTO_TRIES = 4      # download al massimo per trovare da soli quello giusto
+
+
+def subs_auto(item_id, path, lang):
+    """Il sottotitolo migliore in questa lingua, scelto da solo: dai risultati piu' adatti
+    (fatti per questo file, col titolo della puntata, i piu' scaricati) si scarica il primo
+    che combacia con l'audio. Torna (download rimasti, posto, file_id, fonte)."""
+    found = subs_online_search(item_id, lang)
+    if not found.get("ok"):
+        raise SubsError(found.get("error") or "Ricerca non riuscita")
+    pool = [x for x in found["results"] if x["lang"] == lang and not x["forced"] and not x["current"]]
+    if not pool:
+        raise SubsError("Nessun sottotitolo trovato in questa lingua")
+    pool.sort(key=lambda x: (not x["match"], not x["title_ok"]))   # l'ordine della ricerca resta sotto
+    levels = voice_levels(path)
+    last = None
+    for x in pool[:SUBS_AUTO_TRIES]:
+        try:
+            remaining, slot, _ = subs_download(item_id, path, x["file_id"], lang, x["release"], levels)
+            return remaining, slot, x["file_id"], x["source"]
+        except SubsError as ex:
+            last = ex
+            if "finiti" in str(ex) or "limite" in str(ex) or "troppe" in str(ex):
+                continue                 # quella fonte e' finita per oggi: si prova l'altra
+    raise SubsError("Non ho trovato un sottotitolo che combaci con questo video: "
+                    "scegline uno dall'elenco" if last is None or "combacia" in str(last) else str(last))
+
+
 @app.post("/api/subs-online/{item_id}")
 async def subs_online_get(item_id: int, request: Request):
-    """Scarica il sottotitolo scelto e lo mette tra quelli del video
-    (sostituisce quello gia' scaricato nella stessa lingua)."""
+    """Scarica il sottotitolo scelto (o, con auto, il migliore trovato da solo) e lo mette
+    tra quelli del video (sostituisce quello gia' scaricato nella stessa lingua)."""
     body = await read_json(request)
     try:
         file_id = int(body.get("file_id") or 0)
@@ -9736,76 +9827,20 @@ async def subs_online_get(item_id: int, request: Request):
     release = str(body.get("release") or "")[:120]
     if body.get("remove"):
         return await asyncio.to_thread(subs_online_remove, item_id, lang)
-    if file_id <= 0:
+    auto = bool(body.get("auto"))
+    if file_id <= 0 and not auto:
         return {"ok": False, "error": "Richiesta non valida"}
-
-    with subs_refs_lock:
-        ref = subs_refs.get(file_id)
-    # I forzati stanno accanto ai completi della stessa lingua (it.srt e it.forced.srt)
-    slot = lang + (".forced" if ref and ref.get("forced") else "")
-
     con = db()
     try:
         path = get_item(con, item_id)["path"]
     finally:
         con.close()
-
-    def work():
-        remaining = None
-        if file_id >= SUBDL_BASE_ID:
-            if not ref:
-                raise SubsError("Rifai la ricerca e scegli di nuovo il sottotitolo")
-            subs_use_shared()
-            raw = subs_fetch_subdl(ref, ref.get("episode"), ref.get("title"))
-            q = subdl_quota(force=True)
-            remaining = q.get("remaining") if q else None
-        else:
-            raw, remaining = subs_fetch_os(file_id)
-            if isinstance(remaining, int):
-                conf = os_conf()
-                if conf["user"] and conf["password"]:
-                    quota_set("os:" + conf["user"].lower(), remaining=remaining)
-                else:
-                    with quota_lock:
-                        quota_cache["os:"] = (time.time(), {"remaining": remaining, "limit": 5, "account": False,
-                                                            "day": time.strftime("%Y-%m-%d", time.gmtime())})
-        try:
-            text = raw.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            text = raw.decode("cp1252", errors="replace")
-        text = text.replace("\r\n", "\n").replace("\r", "\n")
-        if "-->" not in text:
-            raise SubsError("Il file scaricato non sembra un sottotitolo")
-        # I siti a volte mettono sotto una puntata il sottotitolo di un'altra:
-        # si confronta coi momenti in cui si parla, e se non combacia non si tiene
-        check = subs_audio_match(voice_levels(path), text)
-        if check:
-            score, shift = check
-            print(f"Sottotitolo {file_id} «{release}» per {item_id}: somiglianza {score:.2f}, "
-                  f"spostamento {shift:+.1f} s", flush=True)
-            if score < SUBS_MIN_MATCH:
-                with subs_refs_lock:
-                    subs_rejected.setdefault(item_id, set()).add(file_id)
-                raise SubsError("Questo sottotitolo non combacia con l'audio: e' di un'altra versione "
-                                "dell'episodio (scene diverse) o e' fuori tempo. Scegline un altro")
-            if abs(shift) >= 1:              # un po' in anticipo o in ritardo: lo si rimette a tempo
-                text = shift_vtt(text, -shift)
-                if not text.lstrip().startswith("WEBVTT"):
-                    text = re.sub(r"(\d{2}:\d{2}:\d{2})\.(\d{3})", r"\1,\2", text)
-        ext = ".vtt" if text.lstrip().startswith("WEBVTT") else ".srt"
-        folder = SUBS_DIR / str(item_id)
-        folder.mkdir(parents=True, exist_ok=True)
-        for old in subs_slot_files(folder, slot):
-            old.unlink()
-        tmp = folder / (slot + ext + ".tmp")
-        tmp.write_text(text, "utf-8")
-        os.replace(tmp, folder / (slot + ext))
-        (folder / (slot + ".json")).write_text(
-            json.dumps({"file_id": file_id, "release": release}), "utf-8")
-        return remaining
-
     try:
-        remaining = await asyncio.to_thread(work)
+        if auto:
+            remaining, slot, file_id, source = await asyncio.to_thread(subs_auto, item_id, path, lang)
+        else:
+            remaining, slot, _ = await asyncio.to_thread(subs_download, item_id, path, file_id, lang, release)
+            source = "Subdl" if file_id >= SUBDL_BASE_ID else "OpenSubtitles"
     except SubsError as ex:
         return {"ok": False, "error": str(ex)}
     except OSError:
@@ -9819,8 +9854,7 @@ async def subs_online_get(item_id: int, request: Request):
                   and s["forced"] == slot.endswith(".forced")),
                  len(info["subs"]) - 1)
     return {"ok": True, "subs": info["subs"], "index": index,
-            "remaining": remaining if isinstance(remaining, int) else None,
-            "source": "Subdl" if file_id >= SUBDL_BASE_ID else "OpenSubtitles"}
+            "remaining": remaining if isinstance(remaining, int) else None, "source": source}
 
 
 def subs_slot_files(folder, slot):

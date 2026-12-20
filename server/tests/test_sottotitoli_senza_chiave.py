@@ -313,3 +313,43 @@ class VoceDalFile(unittest.TestCase):
                                 "-ac", "2", f], check=True)
             levels = app.voice_levels(f)
         self.assertTrue(115 <= len(levels) <= 125, len(levels))
+
+
+class SceltaAutomatica(unittest.TestCase):
+    """Senza scegliere: si scarica il primo dei piu' adatti che combacia con l'audio."""
+    RIS = [{"file_id": 1, "lang": "it", "forced": False, "current": False, "match": False, "title_ok": None,
+            "release": "itasa s03e18", "source": "OpenSubtitles"},
+           {"file_id": 2, "lang": "it", "forced": False, "current": False, "match": False, "title_ok": True,
+            "release": "S03E18.The.Negotiation", "source": "Subdl"},
+           {"file_id": 3, "lang": "it", "forced": True, "current": False, "match": True, "title_ok": True,
+            "release": "forzati", "source": "Subdl"}]
+
+    def prova(self, scarta):
+        provati = []
+
+        def scarica(item_id, path, fid, lang, release, levels=None):
+            provati.append(fid)
+            if fid in scarta:
+                raise app.SubsError("Questo sottotitolo non combacia con l'audio")
+            return 7, lang, 0.4
+        with mock.patch.object(app, "subs_online_search", return_value={"ok": True, "results": list(self.RIS)}), \
+                mock.patch.object(app, "subs_download", side_effect=scarica), \
+                mock.patch.object(app, "voice_levels", return_value=[]):
+            try:
+                return app.subs_auto(5, "/x.mkv", "it"), provati
+            except app.SubsError as ex:
+                return str(ex), provati
+
+    def test_prima_quello_col_titolo(self):
+        res, provati = self.prova(set())
+        self.assertEqual(provati, [2])
+        self.assertEqual(res, (7, "it", 2, "Subdl"))
+
+    def test_se_non_combacia_il_successivo(self):
+        res, provati = self.prova({2})
+        self.assertEqual(provati, [2, 1])
+        self.assertEqual(res[2], 1)
+
+    def test_nessuno_combacia(self):
+        res, provati = self.prova({1, 2})
+        self.assertIn("scegline uno dall'elenco", res)
