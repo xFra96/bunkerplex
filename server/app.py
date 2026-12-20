@@ -8853,15 +8853,27 @@ def keyframe_before(path, t):
     return k
 
 
-def subs_offset(r, offset, vcopy):
-    """Da dove riparte davvero il video convertito che parte da 'offset'."""
-    if offset <= 0 or transcode_plan(r, bool(vcopy))[1]:
+def stream_limits(height, vcopy):
+    """Qualita' e copia del video come le applica davvero la conversione (tetto ospiti)."""
+    height = height if height in HEIGHTS_OK else 0
+    cap = guest_cap_height()
+    if cap:
+        return min(height or cap, cap), 0  # col tetto il video si rifa' sempre
+    return height, vcopy
+
+
+def subs_offset(r, offset, vcopy, height=0):
+    """Da dove riparte davvero il video convertito che parte da 'offset' (stessi
+    'vcopy' e 'height' chiesti per il video)."""
+    height, vcopy = stream_limits(height, vcopy)
+    plan = uplink_plan(r, height, bool(vcopy)) if height else transcode_plan(r, bool(vcopy))
+    if offset <= 0 or plan[1]:
         return offset                    # video ricodificato: parte dal punto esatto
     return keyframe_before(r["path"], offset)
 
 
 @app.get("/api/subs/{item_id}/{index}")
-def subs(item_id: int, index: int, offset: float = 0, vcopy: int = 0):
+def subs(item_id: int, index: int, offset: float = 0, vcopy: int = 0, height: int = 0):
     con = db()
     try:
         r = get_item(con, item_id)
@@ -8880,7 +8892,7 @@ def subs(item_id: int, index: int, offset: float = 0, vcopy: int = 0):
         text = srt_to_vtt(text)
     else:
         text = text.replace("\r\n", "\n")
-    offset = subs_offset(r, offset, vcopy)
+    offset = subs_offset(r, offset, vcopy, height)
     if offset > 0:
         text = shift_vtt(text, offset)
     # Quello da internet si puo' cambiare restando allo stesso indirizzo: niente copie vecchie
@@ -9071,7 +9083,7 @@ def esubs_list(item_id: int):
 
 
 @app.get("/api/esubs/{item_id}/{n}")
-def esubs_file(item_id: int, n: int, offset: float = 0, vcopy: int = 0):
+def esubs_file(item_id: int, n: int, offset: float = 0, vcopy: int = 0, height: int = 0):
     con = db()
     try:
         r = get_item(con, item_id)
@@ -9081,7 +9093,7 @@ def esubs_file(item_id: int, n: int, offset: float = 0, vcopy: int = 0):
     if not f:
         raise HTTPException(404, "Sottotitoli non ancora pronti")
     text = f.read_text(encoding="utf-8", errors="replace")
-    offset = subs_offset(r, offset, vcopy)
+    offset = subs_offset(r, offset, vcopy, height)
     if offset > 0:
         text = shift_vtt(text, offset)
     return Response(text, media_type="text/vtt; charset=utf-8", headers={"Cache-Control": "no-store"})
@@ -10215,11 +10227,7 @@ def transcode(item_id: int, start: float = 0, vcopy: int = 0, audio: int = 0, ao
     'height' HEIGHTS_OK: qualita' adattiva scelta dal player in base alla banda
     misurata: video rimpicciolito con tetto ai dati al secondo (0 = qualita' piena)."""
     aout = aout if aout in AOUTS else ""
-    height = height if height in HEIGHTS_OK else 0
-    cap = guest_cap_height()
-    if cap:
-        height = min(height or cap, cap)
-        vcopy = 0                      # col tetto il video si rifa' sempre
+    height, vcopy = stream_limits(height, vcopy)
     return run_transcode(item_id, start, vcopy, audio, height, aout)
 
 
@@ -10415,9 +10423,7 @@ async def hls_start(item_id, tok, start, vcopy, audio, height=0):
 @app.get("/api/hls/{item_id}/{tok}/{name}")
 async def hls(item_id: int, tok: str, name: str, start: float = 0, vcopy: int = 0, audio: int = 0,
               height: int = 0):
-    cap = guest_cap_height()
-    if cap:
-        height, vcopy = min(height if height in HEIGHTS_OK else cap, cap), 0
+    height, vcopy = stream_limits(height, vcopy)
     return await hls_serve(item_id, tok, name, start, vcopy, audio, height=height)
 
 

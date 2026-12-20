@@ -42,3 +42,23 @@ class VideoCopiato(unittest.TestCase):
         with unittest.mock.patch.object(app, "transcode_plan", return_value=([], False)), \
                 unittest.mock.patch.object(app, "keyframe_before", return_value=64.565):
             self.assertEqual(app.subs_offset(r, 66.7, 1), 64.565)
+
+
+class QualitaRidotta(unittest.TestCase):
+    """Con qualita' ridotta (height) il video si rifa' e parte dal punto esatto."""
+    R = {"vcodec": "h264", "pix": "yuv420p", "path": "/x.mkv", "width": 1920, "height": 1080}
+
+    def offset(self, height, cap=0):
+        with unittest.mock.patch.object(app, "keyframe_before", return_value=593.3), \
+                unittest.mock.patch.object(app, "guest_cap_height", return_value=cap), \
+                unittest.mock.patch.object(app, "uplink_plan", side_effect=lambda r, h, v: ([], h < 1080)):
+            return app.subs_offset(self.R, 600.0, 0, height)
+
+    def test_piena_dal_keyframe(self):
+        self.assertEqual(self.offset(0), 593.3)
+
+    def test_ridotta_dal_punto_esatto(self):
+        self.assertEqual(self.offset(720), 600.0)
+
+    def test_ospite_col_tetto(self):
+        self.assertEqual(self.offset(0, cap=720), 600.0)
