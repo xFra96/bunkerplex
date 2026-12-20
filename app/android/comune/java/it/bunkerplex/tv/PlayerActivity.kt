@@ -1188,7 +1188,9 @@ class PlayerActivity : AppCompatActivity() {
             for (i in 0 until list.length()) {
                 val s = list.getJSONObject(i)
                 var subUrl = abs(s.optString("url"))
-                if (transcoding) subUrl += "?offset=" + String.format(Locale.US, "%.1f", start / 1000.0)
+                // Video copiato: riparte dal keyframe prima del punto scelto, il server lo sa
+                if (transcoding) subUrl += "?offset=" + String.format(Locale.US, "%.1f", start / 1000.0) +
+                    (if (videoCopy) "&vcopy=1" else "")
                 subs.add(
                     MediaItem.SubtitleConfiguration.Builder(Uri.parse(subUrl))
                         .setMimeType(MimeTypes.TEXT_VTT)

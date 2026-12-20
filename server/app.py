@@ -8798,7 +8798,12 @@ def srt_to_vtt(text):
     return "WEBVTT\n\n" + text
 
 
-TS = re.compile(r"(\d+):(\d{2}):(\d{2})[.,](\d{3})")
+# Le ore sono facoltative: ffmpeg scrive i WebVTT sotto l'ora come 00:05.297
+TS = re.compile(r"(?<![\d:])(?:(\d+):)?(\d{2}):(\d{2})[.,](\d{3})")
+
+
+def ts_sec(h, m, s, ms):
+    return int(h or 0) * 3600 + int(m) * 60 + int(s) + int(ms) / 1000
 
 
 def shift_vtt(text, offset):
@@ -8814,8 +8819,7 @@ def shift_vtt(text, offset):
         if len(times) < 2:
             out.append(block)
             continue
-        a, b = (int(h) * 3600 + int(m) * 60 + int(s) + int(ms) / 1000 - offset
-                for h, m, s, ms in times[:2])
+        a, b = (ts_sec(*t) - offset for t in times[:2])
         if b <= 0:
             continue
         values = iter((fmt(max(0, a)), fmt(b)))
@@ -8823,8 +8827,41 @@ def shift_vtt(text, offset):
     return "\n\n".join(out)
 
 
+keyframe_cache = {}               # (file, secondo) -> keyframe da cui parte il video copiato
+
+
+def keyframe_before(path, t):
+    """Il keyframe da cui parte davvero il video copiato quando si salta a t:
+    ffmpeg (-noaccurate_seek) non puo' partire in mezzo, riparte dal keyframe prima
+    (anche qualche secondo prima). I sottotitoli vanno spostati da li', non da t."""
+    key = (str(path), round(t, 1))
+    if key in keyframe_cache:
+        return keyframe_cache[key]
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0", "-read_intervals",
+             f"{max(0.0, t - 20):.2f}%{t + 0.05:.2f}", "-show_entries", "packet=pts_time,flags",
+             "-of", "csv=p=0", str(path)], capture_output=True, timeout=20).stdout.decode()
+        keys = [float(a) for a, _, f in (ln.partition(",") for ln in out.split())
+                if "K" in f and a not in ("", "N/A") and float(a) <= t + 0.001]
+        k = max(keys) if keys else t
+    except Exception:
+        k = t
+    if len(keyframe_cache) > 2000:
+        keyframe_cache.clear()
+    keyframe_cache[key] = k
+    return k
+
+
+def subs_offset(r, offset, vcopy):
+    """Da dove riparte davvero il video convertito che parte da 'offset'."""
+    if offset <= 0 or transcode_plan(r, bool(vcopy))[1]:
+        return offset                    # video ricodificato: parte dal punto esatto
+    return keyframe_before(r["path"], offset)
+
+
 @app.get("/api/subs/{item_id}/{index}")
-def subs(item_id: int, index: int, offset: float = 0):
+def subs(item_id: int, index: int, offset: float = 0, vcopy: int = 0):
     con = db()
     try:
         r = get_item(con, item_id)
@@ -8843,6 +8880,7 @@ def subs(item_id: int, index: int, offset: float = 0):
         text = srt_to_vtt(text)
     else:
         text = text.replace("\r\n", "\n")
+    offset = subs_offset(r, offset, vcopy)
     if offset > 0:
         text = shift_vtt(text, offset)
     # Quello da internet si puo' cambiare restando allo stesso indirizzo: niente copie vecchie
@@ -9033,7 +9071,7 @@ def esubs_list(item_id: int):
 
 
 @app.get("/api/esubs/{item_id}/{n}")
-def esubs_file(item_id: int, n: int, offset: float = 0):
+def esubs_file(item_id: int, n: int, offset: float = 0, vcopy: int = 0):
     con = db()
     try:
         r = get_item(con, item_id)
@@ -9043,6 +9081,7 @@ def esubs_file(item_id: int, n: int, offset: float = 0):
     if not f:
         raise HTTPException(404, "Sottotitoli non ancora pronti")
     text = f.read_text(encoding="utf-8", errors="replace")
+    offset = subs_offset(r, offset, vcopy)
     if offset > 0:
         text = shift_vtt(text, offset)
     return Response(text, media_type="text/vtt; charset=utf-8", headers={"Cache-Control": "no-store"})
@@ -9682,10 +9721,11 @@ def subs_audio_match(levels, text):
         return None
     on = [0.0] * n
     cues = 0
-    for a, b in re.findall(r"(\d+:\d{2}:\d{2}[.,]\d{3})\s*-->\s*(\d+:\d{2}:\d{2}[.,]\d{3})", text):
-        (h1, m1, s1, ms1), (h2, m2, s2, ms2) = TS.match(a).groups(), TS.match(b).groups()
-        t0 = int(h1) * 3600 + int(m1) * 60 + int(s1) + int(ms1) / 1000
-        t1 = int(h2) * 3600 + int(m2) * 60 + int(s2) + int(ms2) / 1000
+    for line in text.split("\n"):
+        times = TS.findall(line) if "-->" in line else []
+        if len(times) < 2:
+            continue
+        t0, t1 = ts_sec(*times[0]), ts_sec(*times[1])
         if t0 >= n * SUBS_STEP:
             continue
         cues += 1
