@@ -9645,15 +9645,15 @@ def subs_fetch_subdl(ref, episode=None, title=""):
 
 
 SUBS_STEP = 0.5          # secondi per finestra nel confronto sottotitolo / audio
-SUBS_MIN_MATCH = 0.2     # sotto questa somiglianza il sottotitolo e' di un altro video
+SUBS_MIN_MATCH = 0.25    # sotto questa somiglianza il sottotitolo e' di un altro video
 
 
 def voice_levels(path, length=1200):
     """Volume della voce (300-3400 Hz) ogni mezzo secondo, nei primi 20 minuti di audio."""
     n = int(8000 * SUBS_STEP)
     cmd = ["nice", "-n", "10", "ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-t", str(length),
-           "-i", str(path), "-map", "0:a:0", "-vn", "-sn", "-dn", "-ac", "1", "-ar", "8000",
-           "-af", f"highpass=f=300,lowpass=f=3400,asetnsamples=n={n}:p=0,astats=metadata=1:reset=1,"
+           "-i", str(path), "-map", "0:a:0", "-vn", "-sn", "-dn", "-ac", "1",
+           "-af", f"aresample=8000,highpass=f=300,lowpass=f=3400,asetnsamples=n={n}:p=0,astats=metadata=1:reset=1,"
                   "ametadata=mode=print:key=lavfi.astats.Overall.RMS_level:file=-",
            "-f", "null", "-"]
     if not hasattr(os, "nice"):
@@ -9781,8 +9781,8 @@ async def subs_online_get(item_id: int, request: Request):
         if score is not None and score < SUBS_MIN_MATCH:
             with subs_refs_lock:
                 subs_rejected.setdefault(item_id, set()).add(file_id)
-            raise SubsError("Questo sottotitolo non e' di questo video (non combacia con l'audio): "
-                            "scegline un altro")
+            raise SubsError("Questo sottotitolo non combacia con l'audio (e' di un altro episodio "
+                            "o fuori tempo): scegline un altro")
         ext = ".vtt" if text.lstrip().startswith("WEBVTT") else ".srt"
         folder = SUBS_DIR / str(item_id)
         folder.mkdir(parents=True, exist_ok=True)

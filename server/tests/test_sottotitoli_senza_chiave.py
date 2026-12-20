@@ -294,3 +294,15 @@ class ConfrontoConAudio(unittest.TestCase):
 
     def test_senza_audio_non_si_dice(self):
         self.assertIsNone(app.subs_audio_match([], self.srt(self.parla)))
+
+
+@unittest.skipUnless(app.shutil.which("ffmpeg"), "serve ffmpeg")
+class VoceDalFile(unittest.TestCase):
+    def test_una_misura_ogni_mezzo_secondo(self):
+        # Audio a 48 kHz stereo: le finestre devono restare di mezzo secondo
+        with tempfile.TemporaryDirectory() as d:
+            f = os.path.join(d, "a.mka")
+            app.subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=f=1000:d=60:r=48000",
+                                "-ac", "2", f], check=True)
+            levels = app.voice_levels(f)
+        self.assertTrue(115 <= len(levels) <= 125, len(levels))
