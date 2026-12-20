@@ -212,3 +212,35 @@ class ChiaviComuni(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NumeriDeiSottotitoli(unittest.TestCase):
+    """TMDB unisce lo speciale di Natale di The Office (3x10): i siti di sottotitoli no,
+    quindi «La trattativa» per TMDB e' 3x18, per loro 3x19."""
+    TVMAZE = [(3, 10, "2006-12-14"), (3, 11, "2006-12-14"), (3, 18, "2007-03-15"),
+              (3, 19, "2007-04-05"), (4, 1, "2007-09-27"), (4, 2, "2007-09-27"),
+              (4, 3, "2007-09-27")]
+    SHOW = {"imdb_id": "tt0386676"}
+
+    def numeri(self, season, episode, released):
+        r = {"season": season, "episode": episode, "released": released}
+        with mock.patch.object(app, "tvmaze_episodes", return_value=self.TVMAZE):
+            return app.subs_numbers(r, self.SHOW)
+
+    def test_sfasata_di_uno(self):
+        self.assertEqual(self.numeri(3, 18, "2007-04-05"), (3, 19))
+
+    def test_gia_giusta(self):
+        self.assertEqual(self.numeri(3, 10, "2006-12-14"), (3, 10))
+        self.assertEqual(self.numeri(3, 18, "2007-03-15"), (3, 18))
+
+    def test_senza_data_o_troppe_lo_stesso_giorno(self):
+        self.assertEqual(self.numeri(3, 18, None), (3, 18))
+        self.assertEqual(self.numeri(4, 9, "2007-09-27"), (4, 9))
+        self.assertEqual(self.numeri(3, 18, "2001-01-01"), (3, 18))
+        self.assertEqual(app.subs_numbers({"season": 3, "episode": 18, "released": "2007-04-05"},
+                                          {"imdb_id": ""}), (3, 18))
+
+    def test_pacchetto_subdl_con_numero_giusto(self):
+        app.subs_remember(app.SUBDL_BASE_ID + 1, "subdl", "/subtitle/1-2.zip", episode=19)
+        self.assertEqual(app.subs_refs[app.SUBDL_BASE_ID + 1]["episode"], 19)

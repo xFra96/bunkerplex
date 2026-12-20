@@ -9219,12 +9219,50 @@ def os_search(r, show, want):
     return out
 
 
-def subs_remember(fid, src, url="", forced=False):
+def subs_remember(fid, src, url="", forced=False, episode=None):
     with subs_refs_lock:
         if len(subs_refs) > 5000:            # si tengono solo le ricerche recenti
             for k in sorted(subs_refs, key=lambda k: subs_refs[k]["at"])[:2500]:
                 subs_refs.pop(k, None)
-        subs_refs[fid] = {"src": src, "url": url, "forced": forced, "at": time.time()}
+        subs_refs[fid] = {"src": src, "url": url, "forced": forced, "episode": episode, "at": time.time()}
+
+
+TVMAZE = "https://api.tvmaze.com"
+tvmaze_cache = {}                     # imdb della serie -> (quando, [(stagione, puntata, data)])
+
+
+def tvmaze_episodes(imdb):
+    """Puntate della serie come le numera TVmaze (come i siti di sottotitoli), ricordate un giorno."""
+    hit = tvmaze_cache.get(imdb)
+    if hit and time.time() - hit[0] < 86400:
+        return hit[1]
+    try:
+        def get(url):
+            req = urllib.request.Request(url, headers={"User-Agent": OS_UA, "Accept": "application/json"})
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                return json.load(resp)
+        sid = get(f"{TVMAZE}/lookup/shows?imdb={urllib.parse.quote(imdb)}")["id"]
+        eps = [(e["season"], e["number"], e.get("airdate") or "")
+               for e in get(f"{TVMAZE}/shows/{int(sid)}/episodes") if e.get("season") and e.get("number")]
+    except Exception:
+        return hit[1] if hit else []
+    tvmaze_cache[imdb] = (time.time(), eps)
+    return eps
+
+
+def subs_numbers(r, show):
+    """Stagione e puntata come le contano i siti di sottotitoli. TMDB a volte unisce due
+    puntate in una (The Office 3x10, lo speciale di Natale): da li' in poi i numeri sono
+    sfasati di uno. La puntata uscita lo stesso giorno su TVmaze da' il numero giusto."""
+    s, e = r["season"] or 0, r["episode"] or 0
+    day = str((r["released"] if "released" in r.keys() else "") or "")[:10]
+    if not day or not show or not show["imdb_id"]:
+        return s, e
+    same = sorted((a, b) for a, b, d in tvmaze_episodes(show["imdb_id"]) if d == day)
+    # Piu' di due lo stesso giorno (stagione uscita tutta insieme): la data non basta
+    if not same or (s, e) in same or len(same) > 2:
+        return s, e
+    return same[0]
 
 
 def subs_norm(name):
@@ -9298,7 +9336,7 @@ def subdl_search(r, show, want):
         release = (it.get("release_name") or (releases[0] if releases else "") or it.get("name") or "")
         fid = SUBDL_BASE_ID + (zlib.crc32(url.encode()) & 0xFFFFFFFF)
         forced = bool(FORCED_RE.search(" ".join([str(release), str(it.get("name") or "")] + releases)))
-        subs_remember(fid, "subdl", url, forced)
+        subs_remember(fid, "subdl", url, forced, r["episode"] if ep else None)
         out.append({
             "file_id": fid, "lang": lang, "src": "subdl", "forced": forced,
             "pack": bool(ep and it.get("full_season")),
@@ -9399,6 +9437,9 @@ def subs_online_search(item_id: int, langs: str = ""):
         show = get_show(con, r["show_id"]) if r["show_id"] else None
     finally:
         con.close()
+    if r["kind"] == "episode":
+        r = dict(r)
+        r["season"], r["episode"] = subs_numbers(r, show)
     want = [x for x in (langs or ",".join(OS_LANGS[:2])).lower().split(",") if x in OS_LANGS] or OS_LANGS[:2]
     # Chiave comune Subdl non ancora arrivata (si chiede ogni 6 ore): la si chiede adesso,
     # al massimo ogni 10 minuti, cosi' una chiave nuova vale subito
@@ -9596,13 +9637,8 @@ async def subs_online_get(item_id: int, request: Request):
         if file_id >= SUBDL_BASE_ID:
             if not ref:
                 raise SubsError("Rifai la ricerca e scegli di nuovo il sottotitolo")
-            con = db()
-            try:
-                episode = get_item(con, item_id)["episode"]
-            finally:
-                con.close()
             subs_use_shared()
-            raw = subs_fetch_subdl(ref, episode)
+            raw = subs_fetch_subdl(ref, ref.get("episode"))
             q = subdl_quota(force=True)
             remaining = q.get("remaining") if q else None
         else:
