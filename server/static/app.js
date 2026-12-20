@@ -9588,7 +9588,7 @@ function startPlayer(p) {
   function showSubs() {
     if (v.isAvplay) {          // lettore della TV: i sottotitoli li disegna avVideo
       var sb = p.subs[st.sub];
-      v.subs(sb ? sb.url + (st.transcoding ? '?offset=' + st.offset.toFixed(1) + (st.vcopy ? '&vcopy=1' : '') : '') : '', apiOpt({ cache: 'no-store' }));
+      v.subs(sb ? sb.url + (st.transcoding ? '?offset=' + st.offset.toFixed(1) + (st.vcopy ? '&vcopy=1' : '') + (st.height ? '&height=' + st.height : '') : '') : '', apiOpt({ cache: 'no-store' }));
       for (var j = 0; j < v.textTracks.length; j++) v.textTracks[j].mode = 'disabled';
     } else
     for (var i = 0; i < v.textTracks.length; i++) v.textTracks[i].mode = i === st.sub ? 'showing' : 'disabled';
@@ -9603,7 +9603,7 @@ function startPlayer(p) {
       var t = document.createElement('track');
       t.kind = 'subtitles'; t.label = s.label; if (s.lang) t.srclang = s.lang;
       // Video copiato: riparte dal keyframe prima del punto scelto, il server lo sa
-      var src = s.url + (st.transcoding ? '?offset=' + st.offset.toFixed(1) + (st.vcopy ? '&vcopy=1' : '') : '');
+      var src = s.url + (st.transcoding ? '?offset=' + st.offset.toFixed(1) + (st.vcopy ? '&vcopy=1' : '') + (st.height ? '&height=' + st.height : '') : '');
       if (i === st.sub) t.default = true;
       v.appendChild(t);
       // App web: il server sta su un altro indirizzo e il browser rifiuta i sottotitoli
