@@ -9384,7 +9384,14 @@ function startPlayer(p) {
   var fsBtn = root.querySelector('[data-p=fs]');
   var airBtn = root.querySelector('[data-p=airplay]');
   if (airBtn) {
-    v.addEventListener('webkitplaybacktargetavailabilitychanged', function (e) { airBtn.hidden = e.availability !== 'available'; });
+    // Safari a volte dice «nessuna Apple TV» anche se c'e' (capitava sugli episodi delle serie):
+    // vista una volta negli ultimi 30 giorni, il bottone resta; se non c'e' Safari lo dice nella scelta
+    var airSeen = function () { try { return Date.now() - (+localStorage.getItem('bp_airplay') || 0) < 30 * 864e5; } catch (e) { return false; } };
+    airBtn.hidden = !airSeen();
+    v.addEventListener('webkitplaybacktargetavailabilitychanged', function (e) {
+      if (e.availability === 'available') { try { localStorage.setItem('bp_airplay', String(Date.now())); } catch (x) { /* niente */ } }
+      airBtn.hidden = e.availability !== 'available' && !airSeen();
+    });
     v.addEventListener('webkitcurrentplaybacktargetiswirelesschanged', function () {
       airBtn.classList.toggle('on', !!v.webkitCurrentPlaybackTargetIsWireless);
       if (v.webkitCurrentPlaybackTargetIsWireless) toast('Ora il video è sull\'Apple TV: comandi qui sul telefono');
