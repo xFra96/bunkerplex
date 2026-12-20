@@ -184,6 +184,10 @@ function ssNow(t) {
     cls = 'ok'; msg = 'Fatto: BunkerPlex è tra le App della TV e si è aperta. Collegala con il codice che mostra (BunkerPlex → Collega una TV).';
   } else if (t.scanned && !tvs.length) {
     cls = 'err'; msg = 'Nessuna TV Samsung trovata: telefono e TV devono essere sullo stesso Wi-Fi, con la TV accesa. Oppure scrivi l\'indirizzo della TV.';
+  } else if (tvs.some(function (x) { return x.dev && ssState(x, t) === 'old'; })) {
+    cls = 'ok'; msg = 'Sulla TV c\'è una BunkerPlex vecchia: premi <b>Aggiorna</b> qui sotto.';
+  } else if (tvs.length && tvs.every(function (x) { return ssState(x, t) === 'ok'; })) {
+    cls = 'ok'; msg = 'Sulla TV c\'è già l\'ultima BunkerPlex (' + esc(t.latest) + '): non serve fare niente.';
   } else if (tvs.some(function (x) { return x.dev; })) {
     cls = 'ok'; msg = 'TV pronta: premi <b>Installa</b> qui sotto.';
   } else if (tvs.length) {
@@ -194,14 +198,29 @@ function ssNow(t) {
   return '<div class="now ' + cls + '">' + msg + '</div>';
 }
 
+// Cosa c'e' sulla TV: 'none' (niente), 'old' (vecchia o di versione ignota), 'ok' (l'ultima)
+function ssState(tv, t) {
+  if (!tv.installed) return 'none';
+  if (!tv.ver || !t.latest) return 'old';
+  var a = tv.ver.split('.'), b = t.latest.split('.');
+  for (var i = 0; i < Math.max(a.length, b.length); i++) {
+    var x = +a[i] || 0, y = +b[i] || 0;
+    if (x !== y) return x < y ? 'old' : 'ok';
+  }
+  return 'ok';
+}
+
 function ssRow(tv, t) {
-  var st;
-  if (!tv.dev) st = '<span class="warn">Modalità sviluppatore spenta</span>';
+  var st, s = ssState(tv, t);
+  var app = s === 'none' ? '' : s === 'ok' ? 'BunkerPlex ' + tv.ver + ' (l\'ultima)'
+    : tv.ver ? 'BunkerPlex ' + tv.ver + (t.latest ? ', c\'è la ' + t.latest : '') : 'BunkerPlex già installata';
+  if (!tv.dev) st = '<span class="warn">Modalità sviluppatore spenta</span>' + (app ? ' · ' + esc(app) : '');
   else if (t.pc && tv.dev_ip && tv.dev_ip !== t.pc) st = '<span class="warn">IP del PC host: ' + esc(tv.dev_ip) + ' (deve essere ' + esc(t.pc) + ')</span>';
-  else st = tv.installed ? 'App installata' : 'Pronta';
+  else st = app ? esc(app) : 'Pronta';
   return '<div class="dev"><div><b>' + esc(tv.name || 'TV Samsung') + '</b><small>' + esc((tv.model ? tv.model + ' · ' : '') + tv.ip) + ' · ' + st +
       (tv.duid ? '<br>Codice TV (DUID): ' + esc(tv.duid) : '') + '</small></div>' +
-    (t.phase || !tv.dev ? '' : '<button class="' + (tv.installed ? '' : 'primary') + '" data-act="ssinstall" data-arg="' + esc(tv.ip) + '">' + (tv.installed ? 'Reinstalla' : 'Installa') + '</button>') + '</div>';
+    (t.phase || !tv.dev ? '' : '<button class="' + (s === 'ok' ? '' : 'primary') + '" data-act="ssinstall" data-arg="' + esc(tv.ip) + '">' +
+      (s === 'ok' ? 'Reinstalla' : s === 'old' ? 'Aggiorna' : 'Installa') + '</button>') + '</div>';
 }
 
 // Chi amministra BunkerPlex: il certificato Samsung delle TV e l'accesso a Samsung che

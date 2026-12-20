@@ -45,6 +45,7 @@ object SamsungInstaller {
     private const val APP_ID = "$PACKAGE.BunkerPlex"
     private const val WGT_URL = "https://github.com/xFra96/bunkerplex/releases/download/samsung-tv/BunkerPlex.wgt"
     private const val SIGNED_URL = "https://github.com/xFra96/bunkerplex/releases/download/samsung-tv/BunkerPlex-samsung-cert.wgt"
+    private const val LATEST_URL = "https://github.com/xFra96/bunkerplex/releases/download/samsung-tv/BunkerPlex-samsung.json"
     /** Quanto si aspetta il certificato Samsung con la pagina aperta */
     private const val WAIT_MS = 30 * 60_000L
     /** La porta dove Samsung rimanda l'accesso (come Tizen Studio: 4794-4813) */
@@ -60,8 +61,13 @@ object SamsungInstaller {
         var dev = false
         var devIp = ""
         var installed = false
+        /** La versione di BunkerPlex sulla TV, "" se non si sa */
+        var ver = ""
         var duid = ""
     }
+
+    /** L'ultima versione dell'app per Samsung (release samsung-tv), "" se non si sa */
+    @Volatile private var latest = ""
 
     private val tvs = LinkedHashMap<String, Tv>()
     private val log = ArrayList<JSONObject>()
@@ -95,8 +101,9 @@ object SamsungInstaller {
         .put("target", target).put("scanned", scanned).put("pc", phoneIp())
         .put("tvs", JSONArray(tvs.values.map {
             JSONObject().put("ip", it.ip).put("name", it.name).put("model", it.model).put("dev", it.dev)
-                .put("dev_ip", it.devIp).put("installed", it.installed).put("duid", it.duid)
+                .put("dev_ip", it.devIp).put("installed", it.installed).put("ver", it.ver).put("duid", it.duid)
         }))
+        .put("latest", latest)
         .put("account", account.isNotEmpty()).put("admin", admin ?: JSONObject.NULL)
         .put("wait_login", waitLogin).put("login_busy", loginBusy).put("login_msg", loginMsg)
         .put("log", JSONArray(log.takeLast(80)))
@@ -208,11 +215,21 @@ object SamsungInstaller {
             tvs.clear()
             for (tv in found.sortedBy { it.ip.substringAfterLast('.').toIntOrNull() ?: 0 }) {
                 tv.installed = before[tv.ip]?.installed ?: false
+                tv.ver = before[tv.ip]?.ver ?: ""
                 tv.duid = before[tv.ip]?.duid ?: ""
                 tvs[tv.ip] = tv
             }
         }
         scanned = true
+        // Cosa c'e' gia' sulla TV: se BunkerPlex e' installata e di che versione, per
+        // proporre «Aggiorna» o dire che e' gia' l'ultima
+        latest = latestVersion().ifEmpty { latest }
+        for (tv in found) {
+            check()
+            message = "Guardo se su ${tv.name.ifEmpty { tv.ip }} c'è già BunkerPlex…"
+            push(ctx)
+            probe(tv)
+        }
         if (found.isEmpty()) {
             say("Nessuna TV Samsung trovata", "err")
             step = "dev"
@@ -332,6 +349,7 @@ object SamsungInstaller {
                 throw IOException(msg)
             }
             tv.installed = true
+            tv.ver = latest
             say("App installata", "ok")
             try { sdb.shell("0 rmfile", 5000) } catch (_: Exception) {}
             try {
@@ -347,6 +365,58 @@ object SamsungInstaller {
             open = null
         }
     }
+
+    /** L'ultima versione pubblicata dell'app per Samsung, "" se GitHub non risponde. */
+    private fun latestVersion(): String = try {
+        JSONObject(Net.get(LATEST_URL, 6000, auth = false)).optString("version")
+    } catch (_: Exception) {
+        ""
+    }
+
+    /**
+     * BunkerPlex e' gia' sulla TV? E che versione? Prima l'API della TV (porta 8001,
+     * applications/<id>: 200 con "version" se c'e', 404 se no), poi, se la TV
+     * accetta il telefono, l'elenco app via sdb («0 vd_applist»).
+     */
+    private fun probe(tv: Tv) {
+        try {
+            val c = URL("http://${tv.ip}:$API_PORT/api/v2/applications/$APP_ID").openConnection() as HttpURLConnection
+            c.connectTimeout = 1500
+            c.readTimeout = 1500
+            try {
+                if (c.responseCode == 200) {
+                    val d = JSONObject(c.inputStream.bufferedReader().use { it.readText() })
+                    tv.installed = true
+                    d.optString("version").takeIf { VER.matches(it) }?.let { tv.ver = it }
+                }
+            } finally {
+                c.disconnect()
+            }
+        } catch (_: Exception) {
+        }
+        if (tv.ver.isNotEmpty() || !tv.dev) return
+        val sdb = Sdb.connect(tv.ip, SDB_PORT) ?: return
+        try {
+            val out = sdb.shell("0 vd_applist", 10_000) { it.contains(APP_ID) && it.length > it.indexOf(APP_ID) + 400 }.replace("\r", "")
+            val at = out.indexOf(APP_ID)
+            if (at < 0) {
+                if (out.length > 200) say("Su ${tv.ip} BunkerPlex non c'è ancora", "dbg")
+                return
+            }
+            tv.installed = true
+            // Il blocco dell'app: dalla riga vuota (o dal separatore) prima dell'id alla successiva
+            val start = out.lastIndexOf("\n\n", at).let { if (it < 0) maxOf(0, at - 600) else it }
+            val end = out.indexOf("\n\n", at).let { if (it < 0) minOf(out.length, at + 600) else it }
+            val block = out.substring(start, end)
+            Regex("version\\s*[=:]\\s*([0-9]+(?:\\.[0-9]+){1,3})", RegexOption.IGNORE_CASE).find(block)?.let { tv.ver = it.groupValues[1] }
+            say("Su ${tv.ip} c'è già BunkerPlex" + (if (tv.ver.isNotEmpty()) " ${tv.ver}" else ""), "dbg")
+        } catch (_: Exception) {
+        } finally {
+            sdb.close()
+        }
+    }
+
+    private val VER = Regex("[0-9]+(\\.[0-9]+){1,3}")
 
     /** Il DUID della TV («0 getduid»): a volte la prima risposta arriva vuota. */
     private fun duid(sdb: Sdb): String {
