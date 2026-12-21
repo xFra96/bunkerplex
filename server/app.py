@@ -4291,8 +4291,8 @@ async def complete_login(res, ver, device):
         try:                       # impostazioni e raccolte subito; visti in sottofondo
             await asyncio.to_thread(pull_settings, uid, res["token"])
             await asyncio.to_thread(sync_libraries, uid)
-        except Exception:
-            pass
+        except Exception as ex:
+            print("Impostazioni e raccolte non sincronizzate all'accesso:", repr(ex), flush=True)
         conflicts = await first_login_conflicts(uid, res["token"])
     mark_cloud(True)
     sync_soon()
@@ -4959,8 +4959,8 @@ async def auth_password(request: Request):
         try:
             await asyncio.to_thread(pull_settings, u["id"], row["token"])
             await asyncio.to_thread(sync_libraries, u["id"])
-        except Exception:
-            pass
+        except Exception as ex:
+            print("Impostazioni e raccolte non sincronizzate all'accesso:", repr(ex), flush=True)
         conflicts = await first_login_conflicts(u["id"], row["token"])
     sync_soon()
     return {"ok": True, "conflicts": conflicts}
@@ -10779,8 +10779,8 @@ async def auth_access(request: Request):
                     if tok:
                         try:
                             sync_profiles(u["id"], tok, via)
-                        except Exception:
-                            pass
+                        except Exception as ex:
+                            print("Profili non sincronizzati:", repr(ex), flush=True)
                 try:
                     me = {"id": u["id"], "linked": True}
                     select_profile(con, me, token, pid)
@@ -10830,8 +10830,8 @@ def access_key(kid):
                     x, y = (int.from_bytes(b64url(k[c]), "big") for c in ("x", "y"))
                     keys[str(k["kid"])] = ec.EllipticCurvePublicNumbers(x, y, ec.SECP256R1()).public_key()
             access_keys["keys"] = keys
-        except Exception:
-            pass
+        except Exception as ex:
+            print("Chiavi dei gettoni non lette dal servizio account:", repr(ex), flush=True)
     return access_keys["keys"].get(kid)
 
 
@@ -11581,8 +11581,8 @@ def drop_server_cred():
     if cred:
         try:
             accounts.call("DELETE", "/server", token=cred["secret"], timeout=6)
-        except Exception:
-            pass
+        except Exception as ex:
+            print("Server non tolto dal servizio account:", repr(ex), flush=True)
     set_server_cred(None)
 
 
