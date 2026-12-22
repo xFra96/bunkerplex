@@ -49,6 +49,7 @@ RECAP_START = 45                # inizia entro 45 s dall'inizio (o dalla fine de
 RECAP_LOOSE = 60                # spezzoni radi: fino a 60 s l'uno dall'altro...
 RECAP_SPREAD = 30               # ...ma presi da punti lontani almeno 30 s negli episodi prima
 SUB_GAP = 25                    # battute ripetute a meno di 25 s: stesso riassunto
+SUB_SAID_GAP = 60               # dopo la formula, la prima battuta ripetuta entro 60 s
 SUB_HEAD = 600                  # i sottotitoli dell'episodio si leggono fino a qui
 MIN_EPISODE = 8 * 60            # episodi piu' corti: niente ricerca nell'audio
 
@@ -357,11 +358,16 @@ def _runs(a, b, shift_hits):
 # Serve una traccia di sottotitoli di testo (non a immagine) nella stessa lingua.
 
 SUB_TEXT = {"subrip", "ass", "ssa", "mov_text", "webvtt", "text"}
+# A immagini (DVD, Blu-ray): si leggono con tesseract (vedi read_image_subs)
+SUB_IMAGE = {"dvd_subtitle", "hdmv_pgs_subtitle", "dvb_subtitle"}
+IMG_FPS = 2                      # fotogrammi al secondo guardati per vedere quando cambiano
+IMG_W = 960                      # larghezza massima a cui si leggono
 
 
 def sub_tracks(path):
-    """Le tracce di sottotitoli di testo del file, le migliori prima: [(indice, lingua)].
-    Prima la lingua del primo audio, mai i «forzati» (solo poche righe)."""
+    """Le tracce di sottotitoli del file, le migliori prima: [(indice, lingua)].
+    Prima quelle di testo, poi quelle a immagini (solo se c'e' tesseract per leggerle);
+    prima la lingua del primo audio, mai i «forzati» (solo poche righe)."""
     try:
         res = subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-of", "json", str(path)],
                              capture_output=True, text=True, timeout=60)
@@ -371,8 +377,10 @@ def sub_tracks(path):
     audio = next((x for x in streams if x.get("codec_type") == "audio"), {})
     alang = str((audio.get("tags") or {}).get("language") or "").lower()
     out = []
+    images = bool(shutil.which("tesseract"))
     for x in streams:
-        if x.get("codec_type") != "subtitle" or x.get("codec_name") not in SUB_TEXT:
+        codec = x.get("codec_name")
+        if x.get("codec_type") != "subtitle" or not (codec in SUB_TEXT or (images and codec in SUB_IMAGE)):
             continue
         tags = x.get("tags") or {}
         title = str(tags.get("title") or "").lower()
@@ -380,7 +388,7 @@ def sub_tracks(path):
             continue
         lang = str(tags.get("language") or "und").lower()
         sdh = bool(re.search(r"sdh|\bhi\b|\bcc\b", title))
-        out.append(((lang != alang, sdh, x.get("index", 0)), x.get("index", 0), lang))
+        out.append(((codec in SUB_IMAGE, lang != alang, sdh, x.get("index", 0)), x.get("index", 0), lang))
     return [(i, lang) for _, i, lang in sorted(out)]
 
 
@@ -390,8 +398,105 @@ def sub_norm(text):
     return " ".join(re.findall(r"\w+", text))
 
 
+def _stream(path, index):
+    try:
+        res = subprocess.run(["ffprobe", "-v", "error", "-select_streams", str(index), "-show_streams",
+                              "-of", "json", str(path)], capture_output=True, text=True, timeout=60)
+        return (json.loads(res.stdout or "{}").get("streams") or [{}])[0]
+    except Exception:
+        return {}
+
+
+def read_image_subs(path, index, info, length=None, nice=True, stop=None):
+    """Le battute di una traccia a immagini: le si disegna su un fondo nero (IMG_FPS
+    fotogrammi al secondo, in grigi), si guarda quando l'immagine cambia e tesseract
+    legge una volta sola ogni sottotitolo diverso. [(inizio, fine, testo)], None se
+    interrotto."""
+    import pgs
+    w, h = int(info.get("width") or 720), int(info.get("height") or 576)
+    if w > IMG_W:
+        w, h = IMG_W, int(h * IMG_W / w) // 2 * 2
+    w, h = max(64, w // 2 * 2), max(64, h)
+    lang = pgs.lang_for(str((info.get("tags") or {}).get("language") or ""), pgs.tess_langs())
+    if not lang:
+        return []
+    if not length:
+        try:
+            res = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of",
+                                  "default=nw=1:nk=1", str(path)], capture_output=True, text=True, timeout=60)
+            length = float(res.stdout.strip())
+        except Exception:
+            return []
+    # Il fondo nero dura quanto il tratto da leggere: i sottotitoli ci vengono disegnati sopra
+    cmd = ["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-t", f"{length:.1f}",
+           "-i", str(path), "-f", "lavfi", "-i", f"color=c=black:s={w}x{h}:r={IMG_FPS}:d={length:.1f}",
+           "-filter_complex", f"[0:{index}]scale={w}:{h}[s];[1:v][s]overlay=eof_action=pass,format=gray[o]",
+           "-map", "[o]", "-f", "rawvideo", "-pix_fmt", "gray", "-"]
+    if nice and hasattr(os, "nice"):
+        cmd = ["nice", "-n", "15"] + cmd
+        if shutil.which("ionice"):
+            cmd = ["ionice", "-c", "3"] + cmd
+    size = w * h
+    ink = bytes(1 if v >= 128 else 0 for v in range(256))
+    invert = bytes(255 - v for v in range(256))
+    shots, cur = [], None          # [inizio, fine, fotogramma] di ogni sottotitolo
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except Exception:
+        return []
+    try:
+        k = 0
+        while True:
+            f = proc.stdout.read(size)
+            if len(f) < size:
+                break
+            if k % (IMG_FPS * 30) == 0 and stop and stop():
+                proc.kill()
+                return None
+            t = k / IMG_FPS
+            k += 1
+            if max(f) < 128:                          # niente scritto
+                cur = None
+                continue
+            sig = f[::7].translate(ink)
+            if cur and cur[3] == sig:
+                cur[1] = t + 1 / IMG_FPS
+                continue
+            cur = [t, t + 1 / IMG_FPS, f, sig]
+            shots.append(cur)
+    finally:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        proc.wait()
+    items = []
+    for start, end, f, _ in shots:
+        rows = [f[r * w:(r + 1) * w] for r in range(h)]
+        lit = [r for r, row in enumerate(rows) if max(row) >= 128]
+        top, bottom = max(0, lit[0] - 4), min(h, lit[-1] + 5)
+        items.append((w, bottom - top, [row.translate(invert) for row in rows[top:bottom]]))
+    texts = []
+    for i in range(0, len(items), pgs.PAGE):
+        if stop and stop():
+            return None
+        try:
+            texts += pgs.ocr_page(items[i:i + pgs.PAGE], lang)
+        except Exception:
+            texts += [""] * len(items[i:i + pgs.PAGE])
+    cues = []
+    for (start, end, _, _), text in zip(shots, texts):
+        text = sub_norm(text.replace("\n", " "))
+        if text:
+            cues.append((round(start, 2), round(end, 2), text))
+    return cues
+
+
 def read_subs(path, index, length=None, nice=True, stop=None):
     """Le battute di una traccia: [(inizio, fine, testo normalizzato)]."""
+    info = _stream(path, index)
+    if info.get("codec_name") in SUB_IMAGE:
+        return read_image_subs(path, index, info, length, nice, stop)
     cmd = ["ffmpeg", "-hide_banner", "-nostdin", "-v", "error"]
     if length:
         cmd += ["-t", f"{length:.1f}"]
@@ -482,7 +587,9 @@ def find_recap_subs(cues, prev_lines, after=0.0, skip=()):
         if repeated(t):
             last, hits = e, hits + 1
             places.add(t)
-        elif last is None and s > start + SUB_GAP:
+        # Dopo «Nelle puntate precedenti» le prime battute possono venire da episodi piu'
+        # vecchi (non confrontati): si aspetta di piu' la prima uguale
+        elif last is None and s > start + (SUB_SAID_GAP if said else SUB_GAP):
             break
     if last is None or len(places) < (2 if said else 3) or last - start > RECAP_MAX:
         return None
