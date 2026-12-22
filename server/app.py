@@ -2928,6 +2928,21 @@ def recap_missing(r):
 def marks_info(r):
     intro = r["intro_s"] is not None and r["intro_e"] and r["intro_e"] > r["intro_s"]
     recap = r["recap_s"] is not None and r["recap_e"] and r["recap_e"] > r["recap_s"]
+    # Sigla e subito dopo il riassunto (Dragon Ball): «Salta intro» porta gia' oltre il
+    # riassunto, al titolo dell'episodio, senza un secondo salto
+    if intro and recap and -1 <= r["intro_s"] - r["recap_e"] <= 3:
+        # Il contrario: riassunto e subito la sigla, «Salta riassunto» salta tutti e due
+        return {"recap_start": round(r["recap_s"], 2), "recap_end": round(r["intro_e"], 2),
+                "intro_start": 0, "intro_end": 0,
+                "credits": round(r["credits_s"], 2) if r["credits_s"] else 0,
+                "marks_pending": marks_missing(r),
+                "recap_pending": recap_missing(r) and r["id"] in sigle_recap_soon}
+    if intro and recap and -1 <= r["recap_s"] - r["intro_e"] <= 3:
+        return {"recap_start": 0, "recap_end": 0,
+                "intro_start": round(r["intro_s"], 2), "intro_end": round(r["recap_e"], 2),
+                "credits": round(r["credits_s"], 2) if r["credits_s"] else 0,
+                "marks_pending": marks_missing(r),
+                "recap_pending": recap_missing(r) and r["id"] in sigle_recap_soon}
     return {"recap_start": round(r["recap_s"], 2) if recap else 0,
             "recap_end": round(r["recap_e"], 2) if recap else 0,
             "intro_start": round(r["intro_s"], 2) if intro else 0,
