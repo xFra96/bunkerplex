@@ -3031,6 +3031,8 @@ def sigle_recap(con, r, stop=None):
         # da riassumere: li' il prologo e' una scena vera)
         if picked:
             found = sigle.from_chapters(r["path"])["recap"]
+            if found and found[0] <= 2:        # (il capitolo parte a 0,2 s: il bottone da subito)
+                found = (0.0, found[1])
         if picked and not found:
             found = sigle_recap_subs(r, picked, after, stop, [intro] if intro else [])
             if found is False:
