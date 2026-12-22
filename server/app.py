@@ -3086,7 +3086,8 @@ def sigle_episode(con, r, season, nice):
     # Capitolo «Recap»: esatto, niente da cercare nell'audio (ma non nel primo episodio)
     if found["recap"] and ((r["season"] or 0) > 1 or (r["episode"] or 0) > 1):
         con.execute("UPDATE items SET recap_s=?, recap_e=?, recap_v=? WHERE id=?",
-                    (found["recap"][0], found["recap"][1], RECAP_V, r["id"]))
+                    (0.0 if found["recap"][0] <= 2 else found["recap"][0],
+                     max(found["recap"][0], found["recap"][1] - 1.0), RECAP_V, r["id"]))
     dur = r["duration"] or 0
     if dur >= sigle.MIN_EPISODE and (intro is None or credits is None):
         tail = sigle.windows(dur)[1]
