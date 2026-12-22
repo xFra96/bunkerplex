@@ -284,9 +284,10 @@ class PlayerActivity : AppCompatActivity() {
             // su un PC lento ci mette a partire); se invece risulta "pronto" e non avanza,
             // di solito e' l'uscita audio della TV rimasta bloccata dopo una pausa o un salto.
             val stuckReady = state == Player.STATE_READY
-            val limit = if (stuckReady) 6_000L else if (transcoding) 45_000L else 20_000L
+            val limit = if (stuckReady) 6_000L else if (transcoding || abrMode) 45_000L else 20_000L
             if (now - lastMoveAt < limit) return
             lastMoveAt = now
+            playlog("Fermo da ${limit / 1000} s", recoveries >= 3)
             if (recoveries >= 3) {
                 p.pause()
                 showControls(Zone.BAR)
@@ -1288,6 +1289,8 @@ class PlayerActivity : AppCompatActivity() {
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            playlog(error.errorCodeName + (generateSequence(error.cause) { it.cause }.lastOrNull()
+                ?.let { ": " + it.javaClass.simpleName + " " + (it.message ?: "") } ?: ""))
             val at = realPosition()
             val code = error.errorCode
             val network = code == PlaybackException.ERROR_CODE_IO_UNSPECIFIED ||
@@ -1349,6 +1352,7 @@ class PlayerActivity : AppCompatActivity() {
                     open(data, at, true)
                 }
                 else -> {
+                    playlog("Impossibile riprodurre: provato tutto", true)
                     Toast.makeText(this@PlayerActivity, "Impossibile riprodurre questo video", Toast.LENGTH_LONG).show()
                     finish()
                 }
@@ -1397,6 +1401,7 @@ class PlayerActivity : AppCompatActivity() {
             // Video o audio in un formato che questa TV non sa decodificare
             if (transcoding) {
                 if (videoCopy && hasVideo && !videoOk) {
+                    playlog("Video che il dispositivo non decodifica: conversione completa")
                     videoCopy = false
                     open(data, realPosition(), true)
                 } else if (hasAudio && !audioOk && audioOut != "aac") {
@@ -1408,10 +1413,25 @@ class PlayerActivity : AppCompatActivity() {
             }
             // Se la TV decodifica il video e le manca solo l'audio, il PC converte solo quello
             if ((hasVideo && !videoOk) || (hasAudio && !audioOk)) {
+                playlog((if (hasVideo && !videoOk) "Video" else "Audio") + " che il dispositivo non decodifica: conversione")
                 if (hasAudio && !audioOk) audioOut = "ac3"      // l'originale qui non va: non copiarlo
                 fallbackToTranscode(!hasVideo || videoOk)
             }
         }
+    }
+
+    /** Il problema finisce nel registro del server («Problemi di riproduzione»). */
+    private fun playlog(error: String, fatal: Boolean = false) {
+        val mode = when {
+            abrMode -> "qualità automatica" + (if (abrHeight > 0) " ${abrHeight}p" else "")
+            !transcoding -> "file originale"
+            else -> "conversione" + (if (videoCopy) " (video copiato)" else "") + ", audio $audioOut"
+        }
+        val screen = resources.displayMetrics
+        Net.postAsync(api("/api/playlog/${data.optInt("id")}"), JSONObject()
+            .put("mode", mode).put("error", error).put("fatal", fatal).put("at", realPosition() / 1000)
+            .put("device", "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} · Android ${android.os.Build.VERSION.RELEASE}")
+            .put("screen", "${screen.widthPixels}x${screen.heightPixels}").toString())
     }
 
     private fun fallbackToTranscode(keepVideo: Boolean) {

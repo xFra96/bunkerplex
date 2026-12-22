@@ -10,6 +10,7 @@ import collections
 import concurrent.futures
 import datetime
 import difflib
+import functools
 import gzip
 import hashlib
 import hmac
@@ -60,6 +61,7 @@ import cast
 import sigle
 import samsunginstall
 import tvinstall
+import registro
 import updater
 import migrazioni
 from accounts import CURRENT
@@ -8516,7 +8518,7 @@ def item_detail(item_id: int):
 
 
 @app.get("/api/play/{item_id}")
-def play(item_id: int):
+def play(item_id: int, request: Request = None):
     con = db()
     try:
         r = get_item(con, item_id)
@@ -8528,6 +8530,8 @@ def play(item_id: int):
         elif r["kind"] == "episode":
             sigle_recap_now(con, r)
         out = guest_cap(play_info(con, r), r)
+        video_problem("video aperto", r, info=True, quality=out["quality"],
+                      device=request.headers.get("user-agent", "")[:200] if request else None)
         # Sottotitoli dentro il file, come testo: servono quando il video arriva convertito
         out["esubs"], out["esubs_pending"] = esub_info(r)
         if out["esubs_pending"]:
@@ -8574,6 +8578,37 @@ def guest_cap(out, r):
     # prova 'url', trova un file che non e' un video e passa da sola alla conversione
     out.update(browser_direct=False, url="/api/friend/convert", vcodec="h264", bits=8, hdr=False)
     return out
+
+
+@app.get("/api/friend/convert")
+def friend_convert():
+    """Non e' un video, apposta: vedi guest_cap."""
+    return Response(b"BunkerPlex: questo titolo arriva convertito.\n" * 40,
+                    media_type="application/octet-stream", headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/playlog/{item_id}")
+async def playlog_add(item_id: int, request: Request):
+    """Il player (web, TV Samsung, app Android) racconta un problema: che lettore usava,
+    in che modo arrivava il video e l'errore del dispositivo."""
+    body = await read_json(request)
+    text = {k: str(body.get(k) or "")[:n] for k, n in
+            (("mode", 60), ("error", 400), ("next", 60), ("device", 120), ("app", 40), ("screen", 40))}
+    device = text.pop("device") or request.headers.get("user-agent", "")[:200]
+    await asyncio.to_thread(functools.partial(
+        item_problem, "video non riprodotto" if body.get("fatal") else "errore del player", item_id,
+        device=device, at=int(body["at"]) if isinstance(body.get("at"), (int, float)) else None, **text))
+    return {"ok": True}
+
+
+@app.get("/api/playlog")
+def playlog_list(tutto: int = 0):
+    """Il registro dei problemi di riproduzione: solo per il proprietario del server.
+    Con 'tutto' anche le righe di servizio (video aperti, conversioni avviate)."""
+    u = CURRENT.get()
+    if u is None or u.get("guest") or not can_update(u["id"]):
+        raise HTTPException(403, "Solo il proprietario di questo server può vedere il registro")
+    return {"rows": registro.rows(DATA, problems=not tutto)}
 
 
 @app.get("/api/marks/{item_id}")
@@ -10131,17 +10166,27 @@ CORES = os.cpu_count() or 4
 SLOW_PC = CORES <= 4
 
 
+def fit_box(height):
+    """Rimpicciolisce (mai ingrandisce) dentro un riquadro 16:9 alto 'height', con le
+    proporzioni del file. Conta anche la larghezza: guardando solo l'altezza un film 4K in
+    2,35:1 (3840x1632) diventava 2540x1080, che una TV Full HD non decodifica."""
+    width = int(round(height * 16 / 9 / 2.0)) * 2
+    return (f"scale=w=min({width}\\,iw):h=min({height}\\,ih):force_original_aspect_ratio=decrease"
+            ":force_divisible_by=2:flags=fast_bilinear")
+
+
 def transcode_plan(r, vcopy=False):
     """Come convertire spendendo meno processore possibile.
     La parte pesante e' ricodificare il video: si evita ogni volta che si puo'.
-    - Video H.264 normale: si copia sempre cosi' com'e'.
+    - Video H.264 fino a 1080p: si copia sempre cosi' com'e', lo leggono tutti. In 4K
+      solo con 'vcopy': una TV Full HD non lo decodifica, e la copia non le serviva.
     - 'vcopy': il dispositivo ha detto di saper decodificare il video originale
       (es. H.265 4K HDR) e gli serve solo un altro contenitore o un altro audio:
       si copia, quindi la qualita' resta quella del file, HDR compreso.
     L'audio lo sceglie audio_plan.
     Restituisce (argomenti video, True se il video viene ricodificato)."""
     vcodec, pix = r["vcodec"] or "", r["pix"] or ""
-    if vcodec == "h264" and pix in ("yuv420p", "yuvj420p"):
+    if vcodec == "h264" and pix in ("yuv420p", "yuvj420p") and quality(r) != "4K":
         vargs, heavy = ["-c:v", "copy"], False
     elif vcopy and vcodec == "hevc":
         vargs, heavy = ["-c:v", "copy", "-tag:v", "hvc1"], False
@@ -10153,7 +10198,7 @@ def transcode_plan(r, vcopy=False):
         # a 720p su quelli medi; su quelli lenti si rinuncia (colori spenti ma niente scatti).
         height = 720 if SLOW_PC or (hdr and CORES < 12) else 1080
         # Prima si rimpicciolisce (mai oltre 1080p), poi si lavora sul fotogramma piccolo.
-        chain = f"scale=-2:min({height}\\,ih):flags=fast_bilinear"
+        chain = fit_box(height)
         if hdr and not SLOW_PC:
             # HDR -> schermo normale: senza questa conversione i colori escono
             # grigi e slavati. Si fa dopo aver rimpicciolito, cosi' costa meno.
@@ -10235,7 +10280,7 @@ def uplink_plan(r, height, vcopy=False):
         vargs, heavy = ["-c:v", "copy"] + (["-tag:v", "hvc1"] if vcodec == "hevc" else []), False
     else:
         hdr = "10" in pix and is_hdr(r["path"])
-        chain = f"scale=-2:min({height}\\,ih):flags=fast_bilinear"
+        chain = fit_box(height)
         if hdr and not SLOW_PC:
             chain += (",zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,"
                       "tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv")
@@ -10268,6 +10313,27 @@ def bwtest(kb: int = 512):
     kb = max(16, min(kb, 4096))           # 4 MB: per decidere se l'originale regge online
     return Response(_BW_BLOB[:kb * 1024], media_type="application/octet-stream",
                     headers={"Cache-Control": "no-store"})
+
+
+SLOW_START = 8                  # secondi: oltre, chi guarda pensa che non funzioni
+
+
+def video_problem(ev, r, who=None, **fields):
+    """Una riga nel registro dei problemi di riproduzione (vedi registro.py)."""
+    who = who or CURRENT.get() or {}
+    registro.add(DATA, ev, id=r["id"], title=os.path.basename(r["path"]), user=who.get("name"),
+                 guest=bool(who.get("guest")) or None,
+                 video=f"{r['vcodec']} {r['pix']} {r['width']}x{r['height']}", cores=CORES, **fields)
+
+
+def item_problem(ev, item_id, who=None, **fields):
+    con = db()
+    try:
+        r = con.execute("SELECT * FROM items WHERE id=?", (item_id,)).fetchone()
+    finally:
+        con.close()
+    if r:
+        video_problem(ev, r, who, **fields)
 
 
 def run_transcode(item_id, start=0.0, vcopy=0, audio=0, height=0, aout=""):
@@ -10315,22 +10381,38 @@ def run_transcode(item_id, start=0.0, vcopy=0, audio=0, height=0, aout=""):
             # (HEVC 4K, GOP da 6-8 s) il primo pezzo era di decine di MB e da fuori casa
             # il player restava fermo finche' non arrivava tutto.
             ["-movflags", movflags, "-frag_duration", "1000000", "-f", "mp4", "pipe:1"])
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    video_problem("conversione avviata", r, info=True, start=round(start), heavy=heavy, height=height,
+                  vcopy=vcopy, aout=aout)
+    errors = registro.stderr_file()
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=errors)
+    t0, who = time.monotonic(), CURRENT.get()
 
     async def body():
         # Generatore asincrono: quando il dispositivo chiude il video o salta in un
         # altro punto, il 'finally' parte subito e ferma ffmpeg. (Con quello normale
         # il processo restava appeso sul PC a ogni salto.)
         loop = asyncio.get_running_loop()
+        sent, first, ended = 0, 0.0, False
         try:
             while True:
                 chunk = await loop.run_in_executor(None, proc.stdout.read1, 256 * 1024)
                 if not chunk:
+                    ended = True
                     break
+                first = first or time.monotonic() - t0
+                sent += len(chunk)
                 yield chunk
         finally:
-            proc.kill()
-            proc.wait()
+            if not ended:                # il dispositivo ha chiuso: ffmpeg si ferma, non e' un errore
+                proc.kill()
+            code = proc.wait()
+            if ended and code:
+                video_problem("conversione fallita", r, who, code=code, sent=sent, start=round(start),
+                              heavy=heavy, height=height, vcopy=vcopy, ffmpeg=registro.stderr_tail(errors))
+            elif first > SLOW_START or (not sent and time.monotonic() - t0 > SLOW_START):
+                video_problem("conversione lenta a partire", r, who, seconds=round(first or time.monotonic() - t0),
+                              start=round(start), heavy=heavy, height=height, vcopy=vcopy)
+            errors.close()
 
     return StreamingResponse(body(), media_type="video/mp4",
                              headers={"Cache-Control": "no-store"})
@@ -10423,9 +10505,10 @@ async def hls_start(item_id, tok, start, vcopy, audio, height=0):
            "-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", "init.mp4",
            "-hls_segment_filename", str(d / "s%05d.m4s"),
            "-hls_flags", "independent_segments+temp_file", str(d / "index.m3u8")]
+    errors = registro.stderr_file()
     proc = await asyncio.create_subprocess_exec(*cmd, stdin=subprocess.PIPE,
-                                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    s = {"proc": proc, "dir": d, "player": player, "seen": time.monotonic(), "last": 0, "task": None}
+                                                stdout=subprocess.DEVNULL, stderr=errors)
+    s = {"proc": proc, "errors": errors, "dir": d, "player": player, "seen": time.monotonic(), "last": 0, "task": None}
 
     async def pump():
         it = src.body_iterator
@@ -10488,6 +10571,10 @@ async def hls_serve(item_id, tok, name, start=0, vcopy=0, audio=0, height=0):
             if s["proc"].returncode is not None or hls_sessions.get(key) is not s:
                 break
             await asyncio.sleep(0.1)
+        if hls_sessions.get(key) is s:    # altrimenti l'ha chiusa il player, passando ad altro
+            await asyncio.to_thread(item_problem, "HLS: il primo pezzo non arriva", item_id,
+                                    code=s["proc"].returncode, height=height, vcopy=vcopy,
+                                    ffmpeg=registro.stderr_tail(s["errors"]))
         hls_stop(key)
         raise HTTPException(502, "Conversione non riuscita")
     if m.group(2):
@@ -10648,9 +10735,10 @@ async def abr_start(key, r, k):
         except ProcessLookupError:
             pass
     d.mkdir(parents=True, exist_ok=True)
+    errors = registro.stderr_file()
     proc = await asyncio.create_subprocess_exec(*abr_cmd(r, d, k, h, audio), stdin=subprocess.DEVNULL,
-                                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    run = {"proc": proc, "dir": d, "start": k, "last": k, "seen": time.monotonic(), "paused": False}
+                                                stdout=subprocess.DEVNULL, stderr=errors)
+    run = {"proc": proc, "errors": errors, "dir": d, "start": k, "last": k, "seen": time.monotonic(), "paused": False}
     abr_runs[key] = run
     return run
 
@@ -10670,6 +10758,7 @@ def abr_master_get(item_id: int, tok: str, audio: int = 0):
     if not abr_ok(r):
         raise HTTPException(404, "Qualità automatica non disponibile per questo titolo")
     abr_tokens[tok] = {"item": item_id, "user": u, "seen": time.monotonic()}
+    video_problem("qualità automatica avviata", r, u, info=True)
     return Response(abr_master(r, max(0, audio), guest_cap_height(u)), media_type="application/vnd.apple.mpegurl",
                     headers={"Cache-Control": "no-store"})
 
@@ -10712,14 +10801,21 @@ async def abr_get(item_id: int, tok: str, variant: str, name: str):
             run["paused"] = False
         except ProcessLookupError:
             pass
+    t0 = time.monotonic()
     for _ in range(900):
         if path.is_file():
             break
         if abr_runs.get(key) is not run or run["proc"].returncode not in (None, 0):
             break
         await asyncio.sleep(0.1)
+    waited = round(time.monotonic() - t0)
     if not path.is_file():
+        if abr_runs.get(key) is run:     # altrimenti il player e' passato a un'altra qualita'
+            video_problem("qualità automatica: pezzo non arrivato", r, t["user"], height=h, piece=k, seconds=waited,
+                          code=run["proc"].returncode, ffmpeg=registro.stderr_tail(run["errors"]))
         raise HTTPException(502, "Conversione non riuscita")
+    if waited > SLOW_START:
+        video_problem("qualità automatica: pezzo lento", r, t["user"], height=h, piece=k, seconds=waited)
     return FileResponse(path, media_type="video/mp2t", headers={"Cache-Control": "no-store"})
 
 

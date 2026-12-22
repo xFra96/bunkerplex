@@ -7397,7 +7397,7 @@ async function settingsArea(area) {
         '<a class="link f" href="#/settings/app" data-key="upd-app">' + deviceTitle() + ' → ' + appLabel() + '</a>' +
         (appOld(i) ? ' <span class="nodot">(c\'è una versione nuova)</span>' : '') + '.</p>' : '') +
       (u && u.enabled ? updatePanel(u, 'Server · ' + srvLabel()) : '<div class="panel"><p>Gli aggiornamenti automatici del server non sono configurati su questo PC.</p></div>') +
-      changelogPanel(u) + (u && u.can_update !== false ? await backupPanel() : '') + releasePanel());
+      changelogPanel(u) + (u && u.can_update !== false ? await backupPanel() + await playlogPanel() : '') + releasePanel());
   }
 
   // L'app Android installata qui (APK): versione e aggiornamento
@@ -9096,11 +9096,12 @@ async function playRoute(id) {
   };
 }
 
-function canDecode(v, codec, bits) {
+function canDecode(v, codec, bits, k4) {
   // Browser delle Samsung fino al 2022: dice di saper leggere l'H.265 ma con il video copiato
   // restava per sempre su «Conversione in corso» (Dr House, H.265 10 bit): il PC lo converte
   if (TIZEN_VER > 0 && TIZEN_VER < 7) return false;
-  var type = codec === 'hevc' ? (bits === 10 ? 'hvc1.2.4.L153.B0' : 'hvc1.1.6.L123.B0') : '';
+  var type = codec === 'hevc' ? (bits === 10 ? 'hvc1.2.4.L153.B0' : 'hvc1.1.6.L123.B0')
+    : codec === 'h264' && k4 && bits === 8 ? 'avc1.640033' : '';      // H.264 4K: non tutti i dispositivi ci arrivano
   if (!type) return false;
   type = 'video/mp4; codecs="' + type + '"';
   try {
@@ -9439,7 +9440,7 @@ function startPlayer(p) {
   }
   // Se questo dispositivo sa decodificare il video originale (es. H.265), il PC lo
   // copia cosi' com'e' invece di ricodificarlo: quasi nessun lavoro per il processore.
-  st.vcopy = v.isAvplay ? /^(h264|hevc|vp9|av1)$/.test(p.vcodec || '') : canDecode(v, p.vcodec, p.bits);
+  st.vcopy = v.isAvplay ? /^(h264|hevc|vp9|av1)$/.test(p.vcodec || '') : canDecode(v, p.vcodec, p.bits, p.quality === '4K');
   st.hlsId = Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
   // Qualita' adattiva online: se il lettore del dispositivo legge l'HLS da se' (Safari,
   // Chrome su Android, lettore delle TV Samsung) gli si da' l'elenco con piu' qualita' e
@@ -9484,7 +9485,8 @@ function startPlayer(p) {
     load(at);
   }
   // Se la qualita' adattiva non va: il percorso di sempre
-  function abrFallback() {
+  function abrFallback(why) {
+    playlog(why || 'elenco delle qualità non leggibile', 'percorso di sempre');
     dropHls();
     st.abr = false;
     st.abrOff = true;
@@ -9702,7 +9704,7 @@ function startPlayer(p) {
           if (!d || !d.fatal || player !== st || st.hls !== h) return;
           if (d.type === H.ErrorTypes.NETWORK_ERROR && (st.hlsRetry = (st.hlsRetry || 0) + 1) <= 3) { h.startLoad(); return; }
           if (d.type === H.ErrorTypes.MEDIA_ERROR && !st.hlsMedia) { st.hlsMedia = true; h.recoverMediaError(); return; }
-          abrFallback();
+          abrFallback('hls.js ' + d.details + (d.response && d.response.code ? ' HTTP ' + d.response.code : ''));
         });
         h.on(H.Events.FRAG_LOADED, function () { st.hlsRetry = 0; if (player === st) showQuality(); });
         h.loadSource(p.abr + '/' + st.hlsId + '-' + id + '/master.m3u8?audio=' + st.audio);
@@ -9787,10 +9789,22 @@ function startPlayer(p) {
     st.seekTimer = setTimeout(function () { load(t); }, 450);
   }
 
+  // Il problema finisce nel registro del server («Problemi di riproduzione»)
+  function playlog(error, next) {
+    post('/playlog/' + p.id, {
+      mode: (st.abr ? 'qualità automatica' : st.orig || !st.transcoding ? 'file originale' : 'conversione' + (st.vcopy ? ' (video copiato)' : '')) +
+        (st.height ? ' ' + st.height + 'p' : '') + (v.isAvplay ? ' · lettore Samsung' : HLS ? ' · HLS' : ''),
+      error: error, next: next, fatal: !next, at: Math.round(st.at || 0),
+      device: UA.os + (UA.browser ? ' · ' + UA.browser : '') + (UA.model ? ' · ' + UA.model : '') + (TIZEN_VER ? ' · Tizen ' + TIZEN_VER : ''),
+      screen: Math.round(screen.width * (window.devicePixelRatio || 1)) + 'x' + Math.round(screen.height * (window.devicePixelRatio || 1))
+    }).catch(function () {});
+  }
+
   // Riapre il video dal punto in cui era: per quando si blocca o cade il collegamento.
   function recover(message) {
     if (st.recov >= 3) {
       st.fatal = true;
+      playlog('fermo dopo 3 tentativi');
       v.pause();
       setNote('Il video non riparte. Controlla che il PC sia acceso e il disco collegato, poi premi Play.');
       return;
@@ -10343,12 +10357,15 @@ function startPlayer(p) {
     if (player !== st || !v.getAttribute('src')) return;
     var code = v.error ? v.error.code : 0;
     var early = v.currentTime < 1;
+    var why = 'errore ' + code + (v.error && v.error.message ? ' ' + v.error.message : '');
     if (code === 2 || (!early && st.recov < 2)) {
       // Collegamento caduto (o intoppo a meta' video): si riprova dallo stesso punto
+      playlog(why, 'riprova');
       setTimeout(function () { if (player === st) recover(); }, 800);
     } else if (st.abr) {              // l'elenco adattivo non va: il percorso di sempre
-      abrFallback();
+      abrFallback(why);
     } else if (st.orig) {             // l'originale online non va: qualita' adattiva
+      playlog(why, 'qualità automatica');
       st.orig = false;
       st.origOff = true;
       st.abr = abrOk();
@@ -10357,10 +10374,12 @@ function startPlayer(p) {
       showQuality();
       load(st.at);
     } else if (!st.transcoding) {     // il browser non legge il file: si passa alla conversione
+      playlog(why, 'conversione');
       st.transcoding = true;
       st.forced = true;
       load(st.at);
     } else if (st.vcopy) {            // la copia del video non va: conversione completa
+      playlog(why, 'conversione completa');
       st.vcopy = false;
       load(st.at);
     } else if (useTvHls()) {          // smart TV: l'MP4 convertito non va, si passa all'HLS
@@ -10372,14 +10391,15 @@ function startPlayer(p) {
       load(st.at);
     } else {
       st.fatal = true;
+      playlog(why);
       setNote('Impossibile riprodurre questo video.');
       // Sulle smart TV: cosa si e' provato, per capire il perche' (anche da una foto)
       if (SMART_TV) {
-        var why = (v.isAvplay ? 'Lettore della TV: ' + avplayLog.slice(-8).join(' · ')
+        var tried = (v.isAvplay ? 'Lettore della TV: ' + avplayLog.slice(-8).join(' · ')
           : 'Browser' + (TIZEN_APP ? ' (lettore TV ' + (window.webapis ? (webapis.avplay ? 'spento' : 'assente') : 'non caricato') + ')' : '') +
             ' · ' + (HLS ? 'HLS' : 'MP4') + ' · errore ' + (v.error ? v.error.code + (v.error.message ? ' ' + v.error.message : '') : '?')) +
           ' · ' + (p.vcodec || '?') + ' ' + (p.bits || '') + ' bit / ' + (p.acodec || '?') + (TIZEN_VER ? ' · Tizen ' + TIZEN_VER : '');
-        note.insertAdjacentHTML('beforeend', '<small style="display:block;margin-top:.6rem;opacity:.75;font-size:.8em">' + esc(why) + '</small>');
+        note.insertAdjacentHTML('beforeend', '<small style="display:block;margin-top:.6rem;opacity:.75;font-size:.8em">' + esc(tried) + '</small>');
       }
     }
   });
@@ -11200,6 +11220,24 @@ async function backupPanel() {
     (inCloud ? '<h3>Nel tuo account</h3>' + inCloud : d.cloud_list_error ? '<p class="snote">' + esc(d.cloud_list_error) + '</p>' : '') +
     (!d.home ? '<p class="snote">Per ripristinare un backup apri le impostazioni del server in casa: dal browser del PC del server ' +
       '(<b>http://localhost:32500</b>) o di un computer nella stessa rete.</p>' : '') + '</div>';
+}
+
+// Registro dei problemi di riproduzione (solo il proprietario): chi, con che dispositivo,
+// cosa si e' provato e l'errore vero. Lo scrivono i player e il server (registro.py).
+async function playlogPanel() {
+  var d = await api('/playlog').catch(function () { return null; });
+  if (!d || !d.rows) return '';
+  var row = function (x) {
+    var sub = [ago(x.t), x.user, x.device, x.screen ? 'schermo ' + x.screen : '', x.video,
+      x.mode || (x.height ? x.height + 'p' : ''), x.at ? 'al minuto ' + Math.floor(x.at / 60) : '', x.seconds ? x.seconds + ' s di attesa' : ''];
+    var why = [x.error, x.ffmpeg, x.code ? 'codice ' + x.code : '', x.next ? 'poi: ' + x.next : ''];
+    return '<div class="lib"><div class="head"><div class="name"><b>' + esc(x.title) + '</b>' +
+      '<small>' + esc(x.ev) + ' · ' + esc(sub.filter(Boolean).join(' · ')) + '</small>' +
+      '<small>' + esc(why.filter(Boolean).join(' · ')) + '</small></div></div></div>';
+  };
+  return '<div class="panel"><h2>Problemi di riproduzione</h2>' +
+    (d.rows.length ? '<p>I video che non sono partiti, si sono fermati o ci hanno messo troppo, con il dispositivo e l\'errore.</p>' + d.rows.slice(0, 20).map(row).join('')
+      : '<p>' + dot(true) + ' Nessun problema registrato.</p>') + '</div>';
 }
 
 function updatesLabel() {
