@@ -2905,7 +2905,7 @@ def saga_next(con, r):
 
 MARKS_V = 1                           # aumentarlo fa rifare il riconoscimento a tutti
 MOVIE_MARKS_V = 1                     # lo stesso per i titoli di coda dei film
-RECAP_V = 2                           # lo stesso per il riassunto (2: anche dai sottotitoli)
+RECAP_V = 3                           # lo stesso per il riassunto (2: sottotitoli; 3: «Prologo», niente sigla)
 RECAP_BACK = 3                        # episodi precedenti in cui cercare gli spezzoni del riassunto
 SIGLE_DIR = DATA / "sigle"            # impronte dell'audio, per confrontare gli episodi aggiunti dopo
 sigle_wake = threading.Event()
@@ -2975,7 +2975,7 @@ def sigle_stop():
     return bool(sigle_urgent) or updater.busy()
 
 
-def sigle_recap_subs(r, picked, after, stop):
+def sigle_recap_subs(r, picked, after, stop, skip=()):
     """Il riassunto dai sottotitoli di testo (vedi sigle.find_recap_subs).
     (inizio, fine), None se non c'e' o non si puo' dire, False se interrotto."""
     tracks = sigle.sub_tracks(r["path"])
@@ -2988,7 +2988,7 @@ def sigle_recap_subs(r, picked, after, stop):
         return False
     if len(cues) < 5:
         return None
-    lines = set()
+    lines = []
     for o in picked:
         same = [i for i, x in sigle.sub_tracks(o["path"]) if x == lang]
         if not same:
@@ -2996,8 +2996,8 @@ def sigle_recap_subs(r, picked, after, stop):
         got = sigle.subs_cached(SIGLE_DIR, sigle_key(o, f"s{tag}"), o["path"], same[0], None, True, stop)
         if got is None:
             return False
-        lines.update(t for _, _, t in got)
-    return sigle.find_recap_subs(cues, lines, after) if lines else None
+        lines.append({t for _, _, t in got})
+    return sigle.find_recap_subs(cues, lines, after, skip) if lines else None
 
 
 def sigle_recap(con, r, stop=None):
@@ -3026,8 +3026,13 @@ def sigle_recap(con, r, stop=None):
             if len(picked) >= RECAP_BACK:
                 break
         after = r["intro_e"] if r["intro_s"] is not None and r["intro_e"] else 0.0
+        intro = (r["intro_s"], r["intro_e"]) if r["intro_s"] is not None and r["intro_e"] else None
+        # Capitolo «Riassunto» / «Prologo»: esatto. Mai nel primo episodio (non c'e' niente
+        # da riassumere: li' il prologo e' una scena vera)
         if picked:
-            found = sigle_recap_subs(r, picked, after, stop)
+            found = sigle.from_chapters(r["path"])["recap"]
+        if picked and not found:
+            found = sigle_recap_subs(r, picked, after, stop, [intro] if intro else [])
             if found is False:
                 return False
         if picked and not found:
@@ -3043,7 +3048,6 @@ def sigle_recap(con, r, stop=None):
                 if o["credits_s"]:
                     skip.append((o["credits_s"], float(o["duration"] or 0) + 1))
                 others.append((b, skip))
-            intro = (r["intro_s"], r["intro_e"]) if r["intro_s"] is not None and r["intro_e"] else None
             found = sigle.find_recap(a, others, [intro] if intro else [], intro[1] if intro else 0.0)
     con.execute("UPDATE items SET recap_s=?, recap_e=?, recap_v=? WHERE id=?",
                 (found[0] if found else None, found[1] if found else None, RECAP_V, r["id"]))
@@ -3058,7 +3062,8 @@ def sigle_episode(con, r, season, nice):
         return False
     found = sigle.from_chapters(r["path"])
     intro, credits = found["intro"], found["credits"]
-    if found["recap"]:            # capitolo «Recap»: esatto, niente da cercare nell'audio
+    # Capitolo «Recap»: esatto, niente da cercare nell'audio (ma non nel primo episodio)
+    if found["recap"] and ((r["season"] or 0) > 1 or (r["episode"] or 0) > 1):
         con.execute("UPDATE items SET recap_s=?, recap_e=?, recap_v=? WHERE id=?",
                     (found["recap"][0], found["recap"][1], RECAP_V, r["id"]))
     dur = r["duration"] or 0
