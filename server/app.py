@@ -2907,7 +2907,7 @@ def saga_next(con, r):
 
 MARKS_V = 1                           # aumentarlo fa rifare il riconoscimento a tutti
 MOVIE_MARKS_V = 1                     # lo stesso per i titoli di coda dei film
-RECAP_V = 3                           # lo stesso per il riassunto (2: sottotitoli; 3: «Prologo», niente sigla)
+RECAP_V = 4                           # lo stesso per il riassunto (4: sottotitoli a immagini, piu' attesa dopo la formula)
 RECAP_BACK = 3                        # episodi precedenti in cui cercare gli spezzoni del riassunto
 SIGLE_DIR = DATA / "sigle"            # impronte dell'audio, per confrontare gli episodi aggiunti dopo
 sigle_wake = threading.Event()
@@ -2932,14 +2932,14 @@ def marks_info(r):
     recap = r["recap_s"] is not None and r["recap_e"] and r["recap_e"] > r["recap_s"]
     # Sigla e subito dopo il riassunto (Dragon Ball): «Salta intro» porta gia' oltre il
     # riassunto, al titolo dell'episodio, senza un secondo salto
-    if intro and recap and -1 <= r["intro_s"] - r["recap_e"] <= 3:
+    if intro and recap and -1 <= r["intro_s"] - r["recap_e"] <= 6:
         # Il contrario: riassunto e subito la sigla, «Salta riassunto» salta tutti e due
         return {"recap_start": round(r["recap_s"], 2), "recap_end": round(r["intro_e"], 2),
                 "intro_start": 0, "intro_end": 0,
                 "credits": round(r["credits_s"], 2) if r["credits_s"] else 0,
                 "marks_pending": marks_missing(r),
                 "recap_pending": recap_missing(r) and r["id"] in sigle_recap_soon}
-    if intro and recap and -1 <= r["recap_s"] - r["intro_e"] <= 3:
+    if intro and recap and -1 <= r["recap_s"] - r["intro_e"] <= 6:
         return {"recap_start": 0, "recap_end": 0,
                 "intro_start": round(r["intro_s"], 2), "intro_end": round(r["recap_e"], 2),
                 "credits": round(r["credits_s"], 2) if r["credits_s"] else 0,

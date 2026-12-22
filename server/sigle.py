@@ -49,7 +49,8 @@ RECAP_START = 45                # inizia entro 45 s dall'inizio (o dalla fine de
 RECAP_LOOSE = 60                # spezzoni radi: fino a 60 s l'uno dall'altro...
 RECAP_SPREAD = 30               # ...ma presi da punti lontani almeno 30 s negli episodi prima
 SUB_GAP = 25                    # battute ripetute a meno di 25 s: stesso riassunto
-SUB_SAID_GAP = 60               # dopo la formula, la prima battuta ripetuta entro 60 s
+SUB_SAID_GAP = 45               # dopo la formula: battute ripetute fino a 45 s l'una dall'altra
+                                # (le altre vengono da episodi piu' vecchi, non confrontati)
 SUB_HEAD = 600                  # i sottotitoli dell'episodio si leggono fino a qui
 MIN_EPISODE = 8 * 60            # episodi piu' corti: niente ricerca nell'audio
 
@@ -582,7 +583,7 @@ def find_recap_subs(cues, prev_lines, after=0.0, skip=()):
     said = bool(RECAP_SAY.match(cues[begin][2]))
     last, hits, places = None, 0, set()
     for s, e, t in cues[begin + (1 if said else 0):]:
-        if last is not None and s > last + SUB_GAP:
+        if last is not None and s > last + (SUB_SAID_GAP if said else SUB_GAP):
             break
         if repeated(t):
             last, hits = e, hits + 1

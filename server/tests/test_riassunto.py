@@ -140,6 +140,19 @@ class Riassunto(unittest.TestCase):
         self.assertEqual(got[0], 0.0)
         self.assertAlmostEqual(got[1], 65.0)
 
+    def test_formula_buco_di_35_secondi(self):
+        """Dexter 2x9: dopo la formula, 35 s senza battute uguali in mezzo al riassunto."""
+        times = [15, 17, 29, 32, 41, 44, 81, 101, 109, 112]
+        prev = [{f"battuta ripetuta numero {k} dal passato" for k in range(len(times))}]
+        cues = [(2.7, 4.0, "nelle puntate precedenti di dexter")]
+        cues += [(t + 0.0, t + 0.3, f"battuta ripetuta numero {k} dal passato") for k, t in enumerate(times)]
+        cues += [(60.0, 61.0, "frase da un episodio piu vecchio")]
+        cues += [(130.0 + k, 131.0 + k, f"scena nuova numero {k} di oggi") for k in range(5)]
+        cues.sort()
+        got = sigle.find_recap_subs(cues, prev)
+        self.assertEqual(got[0], 0.0)
+        self.assertAlmostEqual(got[1], 113.3)
+
     def test_prologo(self):
         for name in ("Prologo", "Prologue", "prologo"):
             self.assertTrue(sigle.RECAP_NAMES.match(name), name)
