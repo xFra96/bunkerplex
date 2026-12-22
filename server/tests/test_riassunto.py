@@ -128,6 +128,18 @@ class Riassunto(unittest.TestCase):
         # Con un solo episodio prima si salta lo stesso, se e' dentro la sigla
         self.assertIsNone(sigle.find_recap_subs(cues, prev[:1], skip=[(0, 20)]))
 
+    def test_formula_poi_battute_vecchie(self):
+        """Dopo la formula, battute da episodi piu' vecchi (non confrontati) per 35 s."""
+        prev = [{f"battuta ripetuta numero {k} dal passato" for k in range(5)}]
+        cues = [(1.5, 3.0, "precedentemente in dexter")]
+        cues += [(3.0 + 2.5 * k, 5.0 + 2.5 * k, f"frase da un episodio vecchio {k}") for k in range(14)]
+        cues += [(38.5 + 6 * k, 40.0 + 6 * k, f"battuta ripetuta numero {k} dal passato") for k in range(5)]
+        cues += [(90.0 + k, 91.0 + k, f"scena nuova numero {k} di oggi") for k in range(5)]
+        got = sigle.find_recap_subs(cues, prev)
+        self.assertIsNotNone(got)
+        self.assertEqual(got[0], 0.0)
+        self.assertAlmostEqual(got[1], 63.0)
+
     def test_prologo(self):
         for name in ("Prologo", "Prologue", "prologo"):
             self.assertTrue(sigle.RECAP_NAMES.match(name), name)

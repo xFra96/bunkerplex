@@ -2993,25 +2993,26 @@ def sigle_stop():
 def sigle_recap_subs(r, picked, after, stop, skip=()):
     """Il riassunto dai sottotitoli di testo (vedi sigle.find_recap_subs).
     (inizio, fine), None se non c'e' o non si puo' dire, False se interrotto."""
-    tracks = sigle.sub_tracks(r["path"])
-    if not tracks:
+    # La prima traccia che ha davvero delle battute (ce ne sono di vuote, es. «Nullo»)
+    for n, (idx, lang) in enumerate(sigle.sub_tracks(r["path"])[:4]):
+        tag = (re.sub(r"[^a-z0-9]", "", lang)[:8] or "und") + (str(idx) if n else "")
+        cues = sigle.subs_cached(SIGLE_DIR, sigle_key(r, f"s{tag}h"), r["path"], idx, sigle.SUB_HEAD + 60, True, stop)
+        if cues is None:
+            return False
+        if len(cues) >= 5:
+            break
+    else:
         return None
-    idx, lang = tracks[0]
     tag = re.sub(r"[^a-z0-9]", "", lang)[:8] or "und"
-    cues = sigle.subs_cached(SIGLE_DIR, sigle_key(r, f"s{tag}h"), r["path"], idx, sigle.SUB_HEAD + 60, True, stop)
-    if cues is None:
-        return False
-    if len(cues) < 5:
-        return None
     lines = []
     for o in picked:
-        same = [i for i, x in sigle.sub_tracks(o["path"]) if x == lang]
-        if not same:
-            continue
-        got = sigle.subs_cached(SIGLE_DIR, sigle_key(o, f"s{tag}"), o["path"], same[0], None, True, stop)
-        if got is None:
-            return False
-        lines.append({t for _, _, t in got})
+        for j, i in enumerate([i for i, x in sigle.sub_tracks(o["path"]) if x == lang][:3]):
+            got = sigle.subs_cached(SIGLE_DIR, sigle_key(o, f"s{tag}" + (str(i) if j else "")), o["path"], i, None, True, stop)
+            if got is None:
+                return False
+            if len(got) >= 20:
+                lines.append({t for _, _, t in got})
+                break
     return sigle.find_recap_subs(cues, lines, after, skip) if lines else None
 
 
