@@ -57,7 +57,11 @@ INTRO_NAMES = re.compile(
     r"title\s+sequence|opening\s+(credits|titles|song|theme)|main\s+titles?|generique(\s+debut)?)\s*$", re.I)
 RECAP_NAMES = re.compile(
     r"^\s*(recap|previously(\s+on.*)?|riassunto|nelle\s+puntate\s+precedenti|"
-    r"nell['’]?\s*episodio\s+precedente|zuvor|anteriormente|precedemment|resume)\s*$", re.I)
+    r"nell['’]?\s*episodio\s+precedente|zuvor|anteriormente|precedemment|resume|"
+    # «Prologo» (es. Dragon Ball Z): il riassunto narrato prima della sigla. Solo se breve
+    # e mai nel primo episodio (li' e' una scena vera): vedi from_chapters e app.py
+    r"prolog(o|ue)?)\s*$", re.I)
+PROLOGUE = re.compile(r"^\s*prolog", re.I)
 # «Nelle puntate precedenti» detto (e scritto nei sottotitoli) all'inizio del riassunto
 RECAP_SAY = re.compile(
     r"^(nelle|negli|nella|nell)\s+(puntat\w*|episod\w*)\s+precedent\w*|^(precedentemente|in\s+precedenza|"
@@ -87,7 +91,9 @@ def from_chapters(path):
             continue
         if out["intro"] is None and INTRO_NAMES.match(name) and 5 <= end - start <= 240:
             out["intro"] = (start, end)
-        elif out["recap"] is None and RECAP_NAMES.match(name) and 5 <= end - start <= 420:
+        elif (out["recap"] is None and RECAP_NAMES.match(name) and 5 <= end - start <= 420
+              and (start <= 60 or not PROLOGUE.match(name))
+              and (end - start <= 240 or not PROLOGUE.match(name))):
             out["recap"] = (start, end)
         elif out["credits"] is None and CREDITS_NAMES.match(name) and end - start >= 5:
             out["credits"] = start
@@ -439,13 +445,21 @@ def subs_cached(folder, key, path, index, length=None, nice=True, stop=None):
     return cues
 
 
-def find_recap_subs(cues, prev_lines, after=0.0):
-    """Riassunto dalle battute dell'episodio (cues) e dall'insieme delle battute degli
-    episodi prima (prev_lines). (inizio, fine) in secondi, oppure None."""
+def find_recap_subs(cues, prev_lines, after=0.0, skip=()):
+    """Riassunto dalle battute dell'episodio (cues) e dalle battute degli episodi prima
+    (prev_lines: un insieme per episodio). skip: tratti da ignorare (la sigla, che
+    spesso ha il testo della canzone). (inizio, fine) in secondi, oppure None."""
+    if isinstance(prev_lines, (set, frozenset)):
+        prev_lines = [prev_lines]
     seen = Counter(t for _, _, t in cues)
     def repeated(t):
         # Battute vere (non «Sì.», «Andiamo!»), che nell'episodio non tornano di continuo
-        return len(t) >= 12 and len(t.split()) >= 3 and seen[t] <= 2 and t in prev_lines
+        if len(t) < 12 or len(t.split()) < 3 or seen[t] > 2:
+            return False
+        n = sum(1 for p in prev_lines if t in p)
+        # In tutti gli episodi prima: la canzone della sigla o una frase fissa, non un riassunto
+        return n >= 1 and (n < len(prev_lines) or len(prev_lines) == 1)
+    cues = [c for c in cues if not any(min(c[1], y) - max(c[0], x) > 0.3 for x, y in skip)]
     begin = None
     for k, (s, e, t) in enumerate(cues):
         if s > SUB_HEAD:

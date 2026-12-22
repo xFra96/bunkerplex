@@ -117,6 +117,21 @@ class Riassunto(unittest.TestCase):
         self.assertAlmostEqual(got[1], 45.7)
         self.assertIsNone(sigle.find_recap_subs(cues[1:4] + cues[6:], prev))
 
+    def test_sottotitoli_canzone_della_sigla(self):
+        """Il testo della sigla e' in tutti gli episodi: non e' un riassunto (South Park)."""
+        song = ["Sto andando giu' a South Park", "Passero' un po' di tempo qui",
+                "Facce amiche dappertutto", "Gente che non conosco ancora"]
+        prev = [{sigle.sub_norm(t) for t in song + [f"battuta {k} numero uno dell episodio"]} for k in range(3)]
+        cues = [(2.0 + 4 * k, 5.0 + 4 * k, sigle.sub_norm(t)) for k, t in enumerate(song)]
+        cues += [(40.0 + k, 41.0 + k, f"battuta nuova {k} del giorno") for k in range(10)]
+        self.assertIsNone(sigle.find_recap_subs(cues, prev))
+        # Con un solo episodio prima si salta lo stesso, se e' dentro la sigla
+        self.assertIsNone(sigle.find_recap_subs(cues, prev[:1], skip=[(0, 20)]))
+
+    def test_prologo(self):
+        for name in ("Prologo", "Prologue", "prologo"):
+            self.assertTrue(sigle.RECAP_NAMES.match(name), name)
+
     def test_formula(self):
         for t in ("Nelle puntate precedenti di Lost", "Precedentemente in Dexter", "Previously on Lost",
                   "Nell'episodio precedente", "Negli episodi precedenti"):
