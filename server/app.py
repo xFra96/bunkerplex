@@ -3048,6 +3048,10 @@ def sigle_recap(con, r, stop=None):
             found = sigle.from_chapters(r["path"])["recap"]
             if found and found[0] <= 2:        # (il capitolo parte a 0,2 s: il bottone da subito)
                 found = (0.0, found[1])
+            # Il titolo dell'episodio parte proprio alla fine del capitolo: un secondo prima,
+            # per vederlo entrare (e non tagliare la voce che lo legge)
+            if found and found[1] - 1 > found[0]:
+                found = (found[0], found[1] - 1.0)
         if picked and not found:
             found = sigle_recap_subs(r, picked, after, stop, [intro] if intro else [])
             if found is False:
