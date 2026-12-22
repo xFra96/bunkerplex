@@ -10327,7 +10327,7 @@ def video_problem(ev, r, who=None, **fields):
 
 
 def item_problem(ev, item_id, who=None, **fields):
-    con = db()
+    con = db(raw=True)
     try:
         r = con.execute("SELECT * FROM items WHERE id=?", (item_id,)).fetchone()
     finally:
