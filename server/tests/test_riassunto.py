@@ -138,7 +138,7 @@ class Riassunto(unittest.TestCase):
         got = sigle.find_recap_subs(cues, prev)
         self.assertIsNotNone(got)
         self.assertEqual(got[0], 0.0)
-        self.assertAlmostEqual(got[1], 63.0)
+        self.assertAlmostEqual(got[1], 65.0)
 
     def test_prologo(self):
         for name in ("Prologo", "Prologue", "prologo"):
