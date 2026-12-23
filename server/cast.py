@@ -61,7 +61,7 @@ class CastError(Exception):
 
 
 def setup(lan_ip, media, save, next_item, launch=None, start=lambda item_id, plan, at: at):
-    """Lo chiama app.py.
+    """Lo chiama trasmetti.py.
     lan_ip(): indirizzo del PC nella rete di casa.
     media(user, item_id, kind, audio=0, hint=None): dati del video per quel tipo di
       dispositivo (titolo, durata, come mandarlo: file originale o conversione,
@@ -973,7 +973,7 @@ def _load(s, pos):
 def session_for(user_id, device_id=None):
     """Le visioni di chi chiede. Con 'device_id' anche quella di un altro di casa su
     quella TV: come col Chromecast, chi e' nella stessa rete puo' farle da telecomando
-    (a queste API arriva solo chi e' di casa, vedi cast_here in app.py)."""
+    (a queste API arriva solo chi e' di casa, vedi cast_here in trasmetti.py)."""
     with _lock:
         mine = [s for s in _sessions.values() if s.user["id"] == user_id]
         if device_id:

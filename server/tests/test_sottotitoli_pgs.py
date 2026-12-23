@@ -9,7 +9,7 @@ import time
 import unittest
 
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
-import app  # noqa: E402
+from tests.tutto import app  # noqa: E402
 import pgs  # noqa: E402
 
 try:

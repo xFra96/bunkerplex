@@ -61,7 +61,7 @@ RECAP_NAMES = re.compile(
     r"^\s*(recap|previously(\s+on.*)?|riassunto|nelle\s+puntate\s+precedenti|"
     r"nell['’]?\s*episodio\s+precedente|zuvor|anteriormente|precedemment|resume|"
     # «Prologo» (es. Dragon Ball Z): il riassunto narrato prima della sigla. Solo se breve
-    # e mai nel primo episodio (li' e' una scena vera): vedi from_chapters e app.py
+    # e mai nel primo episodio (li' e' una scena vera): vedi from_chapters e sigle_giro.py
     r"prolog(o|ue)?)\s*$", re.I)
 PROLOGUE = re.compile(r"^\s*prolog", re.I)
 # «Nelle puntate precedenti» detto (e scritto nei sottotitoli) all'inizio del riassunto

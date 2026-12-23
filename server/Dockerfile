@@ -24,6 +24,6 @@ ENV DATA_DIR=/data HOST_ROOT=/host PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 EXPOSE 32500
 # Il server parte dai file della cartella di BunkerPlex (montata in /programma):
 # cosi' un aggiornamento scaricato da GitHub vale al riavvio, senza ricostruire
-# l'immagine. Se il disco non e' collegato o quei file sono rovinati, parte la
-# copia che sta dentro l'immagine (/app).
-CMD ["sh", "-c", "if python -m py_compile /programma/server/app.py /programma/server/updater.py /programma/server/accounts.py /programma/server/tvinstall.py /programma/server/pgs.py 2>/dev/null; then cd /programma/server; fi; exec uvicorn app:app --host 0.0.0.0 --port 32500"]
+# l'immagine. Se il disco non e' collegato o quei file non vanno (rovinati, o
+# aggiornati a meta'), parte la copia che sta dentro l'immagine (/app).
+CMD ["sh", "-c", "cd /programma/server && PYTHONDONTWRITEBYTECODE= python -c 'import app' || cd /app; exec uvicorn app:app --host 0.0.0.0 --port 32500"]

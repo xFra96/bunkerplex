@@ -7,7 +7,7 @@ import urllib.error
 from unittest import mock
 
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
-import app  # noqa: E402
+from tests.tutto import app  # noqa: E402
 
 
 def video(key, lang="en", kind="Trailer", official=True, at="2020-01-01", site="YouTube"):

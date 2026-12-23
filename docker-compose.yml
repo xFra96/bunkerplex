@@ -10,7 +10,7 @@ services:
     restart: unless-stopped
     ports:
       - "32500:32500"
-      # https con certificato valido, per la PWA nella rete di casa (vedi server/app.py,
+      # https con certificato valido, per la PWA nella rete di casa (vedi server/indirizzi.py,
       # «HTTPS valido nella rete di casa»). Non si apre sul router.
       - "32443:32443"
     environment:

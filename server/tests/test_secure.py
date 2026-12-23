@@ -10,7 +10,7 @@ import unittest
 from unittest import mock
 
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
-import app  # noqa: E402
+from tests.tutto import app  # noqa: E402
 
 from cryptography import x509  # noqa: E402
 from cryptography.hazmat.primitives import hashes, serialization  # noqa: E402

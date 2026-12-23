@@ -1,7 +1,7 @@
 """Le firme ES256: i gettoni del servizio account, e la chiave del certificato di casa.
 
 Il pacchetto cryptography manca nelle immagini Docker di prima: li' `ec` e' None, niente https di casa,
-e la firma di un gettone la controlla il servizio account (token_signed in app.py)."""
+e la firma di un gettone la controlla il servizio account (token_signed in servizio.py)."""
 import base64
 
 try:
