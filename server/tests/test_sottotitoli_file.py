@@ -148,6 +148,21 @@ class NelFile(unittest.TestCase):
             self.assertIn(b"\nBeside", app.cast_sub(tk, 0, 0.0, "srt").body)
             self.assertIn(b"00:00:03,250 --> 00:00:04,900\n<i>Battuta</i> 0", app.cast_sub(tk, 1, 0.0, "srt").body)
 
+    def test_l_episodio_dopo_li_trova_pronti(self):
+        """Nella lingua accesa in questo, e una volta sola; se sono spenti non si prepara niente."""
+        this, after = self.row(48, self.film), self.row(49, self.senza)
+        app.esub_ahead(this, after)
+        self.assertEqual((app.esub_ready(after), app.esub_jobs.get(49)), ({}, None))
+        with mock.patch.object(sottotitoli, "get_video", return_value=this):
+            app.esubs_file(48, 1)
+        app.esub_ahead(this, after)
+        self.wait(49)
+        self.assertEqual(list(app.esub_ready(after)), [1])
+        self.wait(48)
+        with mock.patch.object(sottotitoli, "esub_prepare") as again:
+            app.esub_ahead(this, after)
+        again.assert_not_called()
+
     def test_una_traccia_vuota_non_si_offre(self):
         r = self.row(46, self.film)
         d = app.esub_dir(46)

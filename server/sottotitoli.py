@@ -24,6 +24,7 @@ from streaming import real_start, shift_vtt
 ESUB_TEXT = {"subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text"}
 ESUB_IMAGE = {"hdmv_pgs_subtitle"}
 ESUB_FIRST = 300                 # secondi di film dati subito, mentre il resto si prepara
+esub_on = {}                     # video -> la traccia che ci si e' accesa (vedi esub_ahead)
 esub_lock = threading.Lock()
 esub_pool = concurrent.futures.ThreadPoolExecutor(max_workers=2)
 ocr_state = {"tried": False}
@@ -172,6 +173,17 @@ def esub_info(r):
     return out
 
 
+def esub_ahead(r, after):
+    """Fra poco comincia l'episodio dopo: i sottotitoli accesi in questo si preparano gia' anche per quello."""
+    n = esub_on.pop(r["id"], None)
+    if n is None or not after:
+        return
+    this = next((t for t in sub_streams(r) if t["n"] == n), None)
+    same = [t for t in esub_wanted(after) if this and (t["lang"], t["forced"]) == (this["lang"], this["forced"])]
+    if same:
+        esub_prepare(after, next((t for t in same if t["title"] == this["title"]), same[0])["n"])
+
+
 @app.get("/api/esubs/{item_id}")
 def esubs_list(item_id: int):
     """Le app fino alla 3.38: si preparano tutte insieme, e si richiede quali sono pronte."""
@@ -189,6 +201,7 @@ def esubs_file(item_id: int, n: int, offset: float = 0, vcopy: int = 0, height: 
     """Una traccia. La prima volta il PC la deve ancora preparare: risponde 202 coi soli minuti dopo «at»
     (o niente), e chi guarda la richiede finche' non c'e' tutta."""
     r = get_video(item_id)
+    esub_on[item_id] = n
     f, text, status = esub_ready(r).get(n), "", 200
     if f:
         text = f.read_text(encoding="utf-8", errors="replace")

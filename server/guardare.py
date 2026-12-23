@@ -22,7 +22,7 @@ from catalogo import file_info, get_item, get_show, next_episode, quality, set_s
 from sigle_giro import marks_info, marks_missing, sigle_now, sigle_recap_now
 from streaming import audio_tracks, guest_cap_height, guest_over_cap, item_problem, video_problem
 from hls import abr_ok
-from sottotitoli import esub_info
+from sottotitoli import esub_ahead, esub_info, esub_on
 from sottotitoli_rete import SUBDL_BASE_ID, subs_auto, subs_available, subs_download, subs_slot_files, SubsError
 
 
@@ -298,6 +298,8 @@ def save_progress(item_id, pos, dur, ended=False):
         else:
             set_state(con, [item_id], position=pos, last_played=time.time())
         con.commit()
+        if item_id in esub_on and dur and pos > dur * 0.7:
+            esub_ahead(r, next_episode(con, r))
         show = get_show(con, r["show_id"]) if r["kind"] == "episode" and r["show_id"] else None
         note_playing({"id": r["id"], "kind": r["kind"], "title": r["title"] or "", "year": r["year"],
                       "show": show["title"] if show else "", "season": r["season"], "episode": r["episode"],
