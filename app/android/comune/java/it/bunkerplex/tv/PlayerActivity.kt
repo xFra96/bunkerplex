@@ -153,7 +153,7 @@ class PlayerActivity : AppCompatActivity() {
     private var qPick = ""
     private var qPickFor = -1
     private var origStalls = mutableListOf<Long>()
-    private var settledAt = 0L         // ultimo avvio o salto: le attese subito dopo sono normali
+    private var settledAt = 0L         // ultimo avvio, salto o pausa: le attese subito dopo sono normali
 
     // In conversione: true = il PC copia il video cosi' com'e' (la TV lo sa decodificare,
     // andava cambiato solo l'audio o il contenitore). Non impegna il processore del PC.
@@ -183,6 +183,7 @@ class PlayerActivity : AppCompatActivity() {
     // Controllo anti-blocco
     private var lastPos = -1L
     private var lastMoveAt = 0L
+    private var readyAt = 0L            // ultima volta che i dati sono bastati per andare
     private var recoveries = 0
     private var recoveredAt = 0L
     private var softRetried = false
@@ -299,15 +300,21 @@ class PlayerActivity : AppCompatActivity() {
                     recoveries = 0
                     softRetried = false
                 }
+                if (waiting) settledAt = now
                 lastPos = pos
                 lastMoveAt = now
                 return
             }
             // Dovrebbe andare ma e' fermo: in caricamento si aspetta di piu' (la conversione
             // su un PC lento ci mette a partire); se invece risulta "pronto" e non avanza,
-            // di solito e' l'uscita audio della TV rimasta bloccata dopo una pausa o un salto.
+            // di solito e' l'uscita audio della TV rimasta bloccata. Se andava bene da un po' si aspetta
+            // poco; subito dopo un avvio, un salto o una pausa la TV puo' metterci qualche secondo.
             val stuckReady = state == Player.STATE_READY
-            val limit = if (stuckReady) 6_000L else if (transcoding || abrMode) 45_000L else 20_000L
+            val limit = when {
+                !stuckReady -> if (transcoding || abrMode) 45_000L else 20_000L
+                lastMoveAt - maxOf(settledAt, readyAt) > 5_000 -> 3_000L
+                else -> 6_000L
+            }
             if (now - lastMoveAt < limit) return
             lastMoveAt = now
             playlog("Fermo da ${limit / 1000} s", recoveries >= 3)
@@ -930,6 +937,7 @@ class PlayerActivity : AppCompatActivity() {
         val renderers = object : DefaultRenderersFactory(this@PlayerActivity) {
             override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink? {
                 if (!voci) return super.buildAudioSink(context, enableFloatOutput, enableAudioTrackPlaybackParams)
+                    ?.let { StereoDecodificato(it) }
                 // Senza Context: niente passthrough, all'uscita va solo audio gia' decodificato
                 @Suppress("DEPRECATION")
                 return DefaultAudioSink.Builder()
@@ -1375,10 +1383,12 @@ class PlayerActivity : AppCompatActivity() {
         finished = false
         // Online, con l'elenco a piu' qualita' disponibile: si usa quello (vedi abrMode)
         val wantAbr = d.optBoolean("abr_on") && d.optString("abr").isNotEmpty() && !abrOff
+        // L'originale supera la qualita' decisa per gli ospiti: senza quell'elenco lo converte il PC
+        val convert = useTranscode || (!wantAbr && !d.optBoolean("orig_ok", true))
         val id = d.optInt("id")
         if (qPickFor != id) { qPickFor = id; qPick = "" }
         if (qPick.isNotEmpty()) { origFor = id; origMode = qPick == "orig" }
-        if (wantAbr && !useTranscode && origFor != id) {
+        if (wantAbr && !convert && origFor != id) {
             origFor = id
             origMode = false
             val kbps = d.optInt("kbps")
@@ -1403,15 +1413,15 @@ class PlayerActivity : AppCompatActivity() {
                 origMode = line >= kbps * 3 / 2 + 2000
             }
         }
-        if (useTranscode || !wantAbr) origMode = false
+        if (convert || !wantAbr) origMode = false
         val useAbr = wantAbr && !origMode
-        if ((useAbr || useTranscode) != (abrMode || transcoding)) {     // i sottotitoli arrivano da un'altra parte: si riscelgono
+        if ((useAbr || convert) != (abrMode || transcoding)) {     // i sottotitoli arrivano da un'altra parte: si riscelgono
             autoSubs = true
             subRestored = false
         }
         if (abrMode && !useAbr) freePc()
         abrMode = useAbr
-        transcoding = useTranscode && !useAbr
+        transcoding = convert && !useAbr
         handler.removeCallbacks(applySeek)
         pendingSeek = -1
         lastMoveAt = SystemClock.elapsedRealtime()
@@ -1435,7 +1445,7 @@ class PlayerActivity : AppCompatActivity() {
 
         // Col video convertito la lingua la sceglie il PC: si parte gia' con quella della serie
         // (le tracce arrivano col video; i server di prima della 3.107 le dicono a parte)
-        if ((useAbr || useTranscode) && serverAudios.isEmpty()) {
+        if ((useAbr || convert) && serverAudios.isEmpty()) {
             val list = d.optJSONArray("audios")
             if (list != null) serverAudio = useServerAudios(list) else loadServerAudios(id)
         }
@@ -1443,7 +1453,7 @@ class PlayerActivity : AppCompatActivity() {
         if (useAbr) {
             offsetMs = 0
             uri = abs(d.optString("abr")) + "/$abrName-1/master.m3u8?audio=$serverAudio"
-        } else if (useTranscode) {
+        } else if (convert) {
             offsetMs = start
             uri = abs(d.optString("transcode")) + "?start=" + String.format(Locale.US, "%.1f", start / 1000.0) +
                 (if (videoCopy) "&vcopy=1" else "") + (if (serverAudio > 0) "&audio=$serverAudio" else "") +
@@ -1549,6 +1559,8 @@ class PlayerActivity : AppCompatActivity() {
             if (state == Player.STATE_ENDED) onEnded()
             if (state == Player.STATE_READY) {
                 lostAt = 0
+                readyAt = SystemClock.elapsedRealtime()
+                lastMoveAt = readyAt            // quanto ha aspettato i dati non conta: da qui tocca all'audio
                 partyReady()
             }
             // Originale online: alla seconda pausa per caricare in un minuto, qualita' adattiva
