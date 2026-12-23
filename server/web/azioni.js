@@ -833,16 +833,9 @@ var actions = {
     focusMemory[target] = 'seasonpick';
     if (target !== location.hash) location.replace(target);
   },
-  // Menu a tendina delle stagioni, con quanti episodi ha ciascuna e quanti restano da vedere
   seasons: function (arg) {
-    var parts = arg.split(':'), id = parts[0], current = +parts[1];
-    var s = cache.show;
-    if (!s || String(s.id) !== id) return;
-    openPicker('Stagioni', s.seasons.map(function (x) {
-      var left = x.episodes.filter(function (e) { return !e.watched; }).length;
-      return { value: x.season, label: x.season === 0 ? 'Speciali' : 'Stagione ' + x.season,
-        count: x.episodes.length + ' ep.' + (left === 0 ? ' · visti' : left < x.episodes.length ? ' · ' + left + ' da vedere' : '') };
-    }), current, function (n) { actions.season(id + ':' + n); });
+    var parts = arg.split(':'), id = parts[0], s = cache.show;
+    if (s && String(s.id) === id) pickSeason(s, +parts[1], function (n) { actions.season(id + ':' + n); });
   },
   mopt: function (arg) {
     var st = modalState;

@@ -2171,14 +2171,55 @@ class PlayerActivity : AppCompatActivity() {
         }
     }
 
-    /** Al prossimo episodio (o film). fromCard: dalla scheda dei titoli di coda, quindi questo e' visto. */
-    private fun goNext(next: Int, fromCard: Boolean) {
+    /** A un altro episodio (o film). fromCard: dalla scheda dei titoli di coda, quindi questo e' visto. */
+    private fun goNext(next: Int, fromCard: Boolean, startMs: Long? = 0L, message: String = "Avvio il successivo") {
         if (next <= 0) return
         report(fromCard)
         finished = true
         hideCard()
         player?.pause()
-        playNext(next)
+        playNext(next, startMs, message)
+    }
+
+    private fun rows(a: JSONArray?) = (0 until (a?.length() ?: 0)).mapNotNull { a?.optJSONObject(it) }
+
+    /** Gli episodi della serie, dalla stagione che si guarda: se ne sceglie un altro senza uscire. */
+    private fun showEpisodes() {
+        val id = data.optInt("id")
+        thread {
+            val show = try { JSONObject(Net.get(api("/api/shows/${data.optInt("show_id")}"))) } catch (_: Exception) { JSONObject() }
+            runOnUiThread {
+                if (isFinishing || data.optInt("id") != id) return@runOnUiThread
+                val seasons = rows(show.optJSONArray("seasons"))
+                val at = seasons.indexOfFirst { s -> rows(s.optJSONArray("episodes")).any { it.optInt("id") == id } }
+                if (at < 0) showOsd("Non riesco a leggere gli episodi: riprova", 3000)
+                else pickEpisode(show.optString("title"), seasons, at)
+            }
+        }
+    }
+
+    private fun pickEpisode(title: String, seasons: List<JSONObject>, at: Int) {
+        val names = seasons.map { s -> s.optInt("season").let { if (it == 0) "Speciali" else "Stagione $it" } }
+        val eps = rows(seasons[at].optJSONArray("episodes"))
+        val more = if (seasons.size > 1) listOf("Altre stagioni…") else listOf()
+        val here = eps.indexOfFirst { it.optInt("id") == data.optInt("id") }
+        pick("$title · ${names[at]}", more + eps.map { e ->
+            val left = e.optDouble("duration", 0.0) - e.optDouble("position", 0.0)
+            "${e.optInt("episode")}. ${e.optString("title")}" + when {
+                e.optBoolean("offline") -> "  ·  non disponibile"
+                e.optBoolean("watched") -> "  ·  visto"
+                e.optDouble("position", 0.0) > 20 && left > 0 -> "  ·  mancano ${(left / 60).toInt().coerceAtLeast(1)} min"
+                else -> ""
+            }
+        }, if (here < 0) -1 else here + more.size) { i ->
+            val e = eps.getOrNull(i - more.size)
+            when {
+                e == null -> pick("Stagioni", names, at) { pickEpisode(title, seasons, it) }
+                e.optBoolean("offline") -> showOsd("Il file di questo episodio adesso non c'è", 3000)
+                e.optInt("id") != data.optInt("id") ->
+                    goNext(e.optInt("id"), false, null, "Avvio l'episodio ${e.optInt("episode")}")
+            }
+        }
     }
 
     /** Salto immediato (senza aspettare altri tasti): «Salta intro». */
@@ -2261,10 +2302,12 @@ class PlayerActivity : AppCompatActivity() {
     private fun sagaLabel(saga: JSONObject): String =
         "«${saga.optString("title")}»" + (if (saga.optInt("year") > 0) " (${saga.optInt("year")})" else "")
 
+    /** startMs null = dal punto dove lo si era lasciato. */
     private fun playNext(next: Int, startMs: Long? = 0L, message: String = "Avvio il successivo", fromParty: Boolean = false) {
         thread {
             try {
                 val info = JSONObject(Net.get(api("/api/play/$next")))
+                val at = startMs ?: (info.optDouble("start", 0.0) * 1000).toLong()
                 // Online con la qualita' automatica anche l'episodio dopo
                 if (data.optBoolean("abr_on") && info.optString("abr").isNotEmpty()) info.put("abr_on", true)
                 if (data.optBoolean("local")) info.put("local", true)
@@ -2284,9 +2327,9 @@ class PlayerActivity : AppCompatActivity() {
                         // Le lingue arrivate dall'account valgono anche per gli episodi dopo
                         if (info.optString("group") == data.optString("group") && data.has("lang_memo"))
                             info.put("lang_memo", data.optJSONObject("lang_memo"))
-                        open(info, startMs, false)
+                        open(info, at, false)
                         // Insieme: l'episodio dopo (o il titolo scelto) vale per tutti
-                        if (!fromParty) partyAct("item", startMs ?: 0L, info)
+                        if (!fromParty) partyAct("item", at, info)
                     }
                 }
             } catch (_: Exception) {
@@ -2995,6 +3038,7 @@ class PlayerActivity : AppCompatActivity() {
         val p = player ?: return
         hideControls()
         val items = mutableListOf<Pair<String, () -> Unit>>()
+        if (data.optInt("show_id") > 0) items.add("Episodi" to { showEpisodes() })
 
         // Qualita': sempre automatica; fuori casa si puo' forzare per questa visione
         val online = data.optBoolean("abr_on") && data.optString("abr").isNotEmpty() && data.optString("friend").isBlank()
