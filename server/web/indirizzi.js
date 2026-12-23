@@ -1,3 +1,5 @@
+// Le pagine e i loro indirizzi. Quelle di gate() (accesso, server, profili, QR, link delle
+// email) non stanno qui: vedi render()
 var routes = [
   [/^#\/stats$/, statsPage],
   [/^#\/stats\/(\d+)$/, statsPage],
@@ -45,16 +47,6 @@ var routes = [
     if (!auth.cloud || auth.user.linked) { location.replace('#/settings/account'); return ''; }
     return tvLoginPage();
   }],
-  // «Cambia profilo» e «Gestisci profili»: li mostra gate(); se no si torna alla Home
-  [/^#\/(chi|profili)$/, function () { location.replace('#/home'); return ''; }],
-  // Accesso e scelta del server: le mostra gate(); qui si arriva solo gia' fatto
-  [/^#\/(login|server)$/, function () { location.replace('#/home'); return ''; }],
-  // Sicurezza dell'accesso: la mostra gate() nella PWA centrale; altrove alla Home
-  [/^#\/sicurezza$/, function () { location.replace('#/home'); return ''; }],
-  // Impostazioni dell'app: le mostra gate() nella PWA centrale dell'app; altrove alla Home
-  [/^#\/app$/, function () { location.replace('#/home'); return ''; }],
-  // I link delle email: li legge gate() (vedi cMailLink); qui si arriva solo gia' fatto
-  [/^#\/(attiva|reset|entra)\?/, function () { location.replace('#/home'); return ''; }],
   [/^#\/tv$/, tvCodePage],
   // Il QR della TV (nella PWA centrale lo legge gate(); qui il codice e' di un altro tipo)
   [/^#\/tv\/[A-Za-z0-9-]+$/, function () { location.replace('#/tv'); return ''; }],

@@ -317,7 +317,8 @@ function castDevicePicker(id, at, done, r) {
 async function castSend(id, at, done) {
   var t = castState.target;
   if (!t) return;
-  if (Date.now() - (castSend.at || 0) < 2500) return;     // un tocco doppio manda un video solo
+  if (castSend.id === +id && Date.now() - castSend.at < 2500) return;     // un tocco doppio manda un video solo
+  castSend.id = +id;
   castSend.at = Date.now();
   castAudioStart();          // comandi sulla schermata di blocco (iPhone) e nei media del browser
   toast(castState.target.wake ? 'Apro BunkerPlex su ' + t.name + '…' : 'Mando il video a ' + t.name + '…');
@@ -907,8 +908,26 @@ function castTracks() {
   ], '', function (v) { if (v === 'a') pickAudio(); else pickSub(); });
 }
 
+// Quello che va sulla TV e' l'episodio di una serie? Si chiede una volta per titolo al
+// server aperto (se e' il suo), e nel telecomando compare «Episodi»
+function castShow(s) {
+  var c = castShow.last;
+  if (c && c.item === s.item) return c.show;
+  c = castShow.last = { item: s.item, show: 0 };
+  if (!s.sid || s.sid === C.sid) api('/items/' + s.item).then(function (x) { c.show = x.show_id || 0; renderCastRemote(); }, function () { castShow.last = null; });
+  return 0;
+}
+
+function castEpisodes() {
+  var s = castSession();
+  if (!s) return;
+  api('/shows/' + castShow(s)).then(function (x) {
+    pickEpisode(x, s.item, function (id) { if (id !== s.item) castSend(id, null); });
+  }).catch(function (e) { toast(e.message); });
+}
+
 // Il telecomando a tutto schermo (#/cast): locandina, barra, play/pausa, salti,
-// lingua e sottotitoli, volume, episodio dopo, interrompi
+// lingua e sottotitoli, volume, episodi, interrompi
 function castRemotePage() {
   if (!castOn()) { setTimeout(function () { location.replace('#/home'); }, 0); return ''; }
   return {
@@ -922,6 +941,7 @@ function castRemotePage() {
         if (what === 'close') history.back();
         else if (what === 'menu') castMenu();
         else if (what === 'tracks') castTracks();
+        else if (what === 'episodes') castEpisodes();
         else castControl(what);
       });
       box.addEventListener('input', function (e) {
@@ -958,8 +978,8 @@ function renderCastRemote(force) {
   }
   var playing = s.state === 'playing', dur = s.duration || 0, pos = s.position || 0;
   var pct = dur ? Math.max(0, Math.min(100, pos / dur * 100)) : 0;
-  var hasTracks = (s.audios || []).length > 1 || (s.subs || []).length > 0;
-  var sig = JSON.stringify([s.title, s.subtitle, s.poster, s.state, Math.round(pos), dur, s.audio, s.sub, s.volume, s.next_item, t.name, s.remotes]);
+  var hasTracks = (s.audios || []).length > 1 || (s.subs || []).length > 0, show = castShow(s);
+  var sig = JSON.stringify([s.title, s.subtitle, s.poster, s.state, Math.round(pos), dur, s.audio, s.sub, s.volume, s.next_item, show, t.name, s.remotes]);
   if (!force && box.getAttribute('data-sig') === sig) return;
   box.setAttribute('data-sig', sig);
   box.style.setProperty('--crbg', s.poster ? 'url("' + small(s.poster, 342).replace(/"/g, '%22') + '")' : 'none');
@@ -979,7 +999,8 @@ function renderCastRemote(force) {
       '<span class="crvol"><button class="pbtn" data-cr="voldown" aria-label="Abbassa il volume">−</button>' +
         '<span class="num">' + IC.vol + (typeof s.volume === 'number' ? ' ' + s.volume + '%' : '') + '</span>' +
         '<button class="pbtn" data-cr="volup" aria-label="Alza il volume">+</button></span>' +
-      (s.next_item ? '<button class="crbtn" data-cr="next">' + IC.next + '<span>Episodio successivo</span></button>' : '') +
+      (show ? '<button class="crbtn" data-cr="episodes">' + PIC.eps + '<span>Episodi</span></button>' : '') +
+      (s.next_item ? '<button class="crbtn" data-cr="next">' + IC.next + '<span>Successivo</span></button>' : '') +
       '<button class="crbtn" data-cr="stop">' + IC.stop + '<span>Interrompi</span></button>' +
     '</div>';
 }

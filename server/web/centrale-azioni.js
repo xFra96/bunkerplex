@@ -34,8 +34,7 @@ Object.assign(actions, {
     if (code.length !== 8) { toast('Il codice ha 8 caratteri'); return; }
     cClaimSet(code);
     cache.cClaim = null;
-    location.replace('#/home');
-    render();
+    location.hash = '#/collega';
   },
   cclpick: function (sid) {
     var st = cache.cClaim;
@@ -63,9 +62,7 @@ Object.assign(actions, {
     } catch (e) { toast(e.message); }
   },
   cclclose: function () {
-    cClaimSet(null);
-    cache.cClaim = null;
-    C.list = null;
+    cClaimLeave();
     lastHtml = '';
     location.replace('#/home');
     render();
@@ -74,8 +71,7 @@ Object.assign(actions, {
     navigator.share({ title: 'BunkerPlex per il PC', url: location.origin + '/scarica' }).catch(function () { /* annullato */ });
   },
   ctvclose: function () {
-    cTvSet(null);
-    cache.cTvDone = null;
+    cTvLeave();
     lastHtml = '';
     location.replace('#/home');
     render();

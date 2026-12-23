@@ -16,21 +16,10 @@
     openPicker(p.title + (p.subtitle ? ' — ' + p.subtitle : '') + ' · ' + lines.join(' · '), [{ value: 'ok', label: 'Chiudi' }], 'ok', wake);
   }
 
-  // Gli episodi della serie, dalla stagione che si guarda: se ne sceglie un altro senza uscire
+  // Un altro episodio, senza uscire dal video
   function episodes() {
     api('/shows/' + p.show_id).then(function (s) {
-      if (player !== st) return;
-      (function list(x) {
-        var rows = x.episodes.map(function (e) {
-          return { value: e.id, label: e.episode + '. ' + e.title, count: e.offline ? esc(offWhy(e)) : e.watched ? 'visto' :
-            e.position > 20 ? 'mancano ' + fmtDur(e.duration - e.position) : fmtDur(e.duration) };
-        });
-        if (s.seasons.length > 1) rows.push({ value: 0, label: 'Altre stagioni…' });
-        choose(s.title + ' · ' + seasonName(x.season), rows, p.id, function (id) {
-          if (id && id !== p.id) goTo(id, true);
-          if (!id) pickSeason(s, x.season, function (n) { list(s.seasons.filter(function (y) { return y.season === n; })[0]); });
-        });
-      })(s.seasons.filter(function (x) { return x.episodes.some(function (e) { return e.id === p.id; }); })[0] || s.seasons[0]);
+      if (player === st) pickEpisode(s, p.id, function (id) { wake(); if (id !== p.id) goTo(id, true); });
     }).catch(function (e) { toast(e.message); });
   }
 

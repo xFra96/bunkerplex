@@ -106,7 +106,9 @@ async function render() {
     match = h.match(routes[i][0]);
     if (match) { handler = routes[i][1]; break; }
   }
-  if (!handler) { location.replace('#/home'); return; }
+  // Un indirizzo che non e' tra le pagine puo' essere di gate(): accesso, scelta del server,
+  // profili, QR di una TV o di un server nuovo, link delle email. Se no si torna alla Home
+  if (!handler) { match = [h]; handler = function () { location.replace('#/home'); return ''; }; }
 
   // Se la pagina tarda (prima volta, rete lenta) si mostra subito la sua sagoma
   var skel = h !== currentHash ? setTimeout(function () {
