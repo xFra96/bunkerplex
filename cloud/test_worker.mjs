@@ -729,6 +729,12 @@ test('profili: principale + aggiunti, PIN, biglietto firmato, visti separati per
   assert.equal((await t.call('DELETE', `/profiles/${leo.id}`, undefined, anna)).status, 200);
   assert.equal(t.env.DB.raw.prepare('SELECT COUNT(*) n FROM pstate').get().n, 0);
   // Al massimo 6 profili
+  // Tolto un profilo, il suo numero non passa a quello nuovo (sui server ci sono ancora i suoi visti)
+  const via = (await t.call('POST', '/profiles', { name: 'Via' }, anna)).body.profile.id;
+  assert.equal((await t.call('DELETE', '/profiles/' + via, undefined, anna)).status, 200);
+  const nuovo = (await t.call('POST', '/profiles', { name: 'Nuovo' }, anna)).body.profile.id;
+  assert.ok(nuovo > via);
+  assert.equal((await t.call('DELETE', '/profiles/' + nuovo, undefined, anna)).status, 200);
   for (const n of ['a1', 'a2', 'a3', 'a4', 'a5']) assert.equal((await t.call('POST', '/profiles', { name: n }, anna)).status, 200);
   assert.equal((await t.call('POST', '/profiles', { name: 'a6' }, anna)).status, 400);
 });
@@ -1935,6 +1941,8 @@ test('plancia: scheda completa di un account, registro, esci ovunque ed eliminaz
   raw.prepare('INSERT INTO watch_log(user_id, day, hour, k, kind, title, secs, done) VALUES(?,?,?,?,?,?,?,?)')
     .run(t.bob, '2026-12-14', 21, 'm10', 'movie', 'Alien', 6000, 1);
   raw.prepare('INSERT INTO state(user_id, k, w, t, rev) VALUES(?,?,1,1,1)').run(t.bob, 'm10');
+  raw.prepare('INSERT OR REPLACE INTO presence(user_id, t) VALUES(?, 1)').run(t.bob);
+  raw.prepare("INSERT INTO subs_use(user_id, day, n) VALUES(?, '2026-12-14', 3)").run(t.bob);
 
   // solo l'amministratore
   assert.equal((await t.call('GET', '/admin/users/' + t.anna + '/detail', undefined, bob)).status, 403);
@@ -1958,10 +1966,19 @@ test('plancia: scheda completa di un account, registro, esci ovunque ed eliminaz
   const del = await t.call('DELETE', '/admin/users/' + t.bob + '?confirm=BOB', undefined, admin);
   assert.equal(del.status, 200);
   assert.equal(del.body.servers, 1);
-  for (const [table, col] of [['users', 'id'], ['sessions', 'user_id'], ['watch_log', 'user_id'], ['state', 'user_id'],
-    ['servers', 'user_id'], ['server_creds', 'owner_id'], ['user_log', 'user_id'], ['friends', 'b']]) {
-    assert.equal(raw.prepare(`SELECT COUNT(*) n FROM ${table} WHERE ${col} = ?`).get(t.bob).n, 0, table);
+  // non resta niente di suo in nessuna tabella
+  assert.equal(raw.prepare('SELECT COUNT(*) n FROM users WHERE id = ?').get(t.bob).n, 0);
+  for (const { name } of raw.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()) {
+    const cols = raw.prepare(`PRAGMA table_info(${name})`).all().map((c) => c.name);
+    for (const col of ['user_id', 'owner_id', 'owner', 'from_id', 'to_id', 'from_user'].filter((c) => cols.includes(c))) {
+      assert.equal(raw.prepare(`SELECT COUNT(*) n FROM ${name} WHERE ${col} = ?`).get(t.bob).n, 0, name + '.' + col);
+    }
   }
+  assert.equal(raw.prepare('SELECT COUNT(*) n FROM friends WHERE a = ? OR b = ?').get(t.bob, t.bob).n, 0);
+  // il suo numero non torna in uso: sui server degli altri e' ancora legato a quello che aveva visto
+  const dora = await t.call('POST', '/admin/users', { username: 'dora', email: 'dora@example.org', verifier: VER }, admin);
+  assert.equal(dora.status, 200);
+  assert.ok(raw.prepare("SELECT id FROM users WHERE username = 'dora'").get().id > t.bob);
   // il suo server torna all'adozione
   assert.equal(raw.prepare("SELECT COUNT(*) n FROM server_released WHERE sid = '5555abcd'").get().n, 1);
   // nel registro dell'amministratore resta la traccia

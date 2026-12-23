@@ -4,6 +4,7 @@ import asyncio
 import gzip
 import json
 import os
+import shutil
 import sqlite3
 import tempfile
 import threading
@@ -191,6 +192,54 @@ class Pagine(unittest.TestCase):
         self.assertEqual(con.execute("PRAGMA page_size").fetchone()[0], app.DB_PAGE)
         self.assertEqual(con.execute("SELECT COUNT(*) FROM t").fetchone()[0], 500)
         con.close()
+
+
+
+class TitoliTolti(unittest.TestCase):
+    """SQLite ridà al titolo nuovo il numero di quello appena tolto: non deve ereditarne niente."""
+
+    def setUp(self):
+        app.init_db()
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.con = app.db(raw=True)
+        self.addCleanup(self.con.close)
+        for t in ("items", "shows", "user_items", "user_shows"):
+            self.con.execute(f"DELETE FROM {t}")
+        self.con.commit()
+
+    def scan(self):
+        libs = [{"id": 1, "name": "Film", "folders": [str(self.root)], "owner": 7}]
+        with mock.patch.object(app, "get_libraries", return_value=libs), \
+                mock.patch.dict(app.config, {"libraries": libs}), \
+                mock.patch.object(app, "probe", return_value={**app.UNREADABLE, "duration": 60, "vcodec": "h264"}), \
+                mock.patch.object(app, "tmdb_key", return_value=""), \
+                mock.patch.object(app, "queue_notice"):
+            app.scan()
+
+    def film(self, name):
+        (self.root / name).write_bytes(b"x")
+        os.utime(self.root / name, (1, 1))
+        self.scan()
+        return self.con.execute("SELECT id FROM items WHERE path LIKE ?", (f"%{name}",)).fetchone()[0]
+
+    def test_il_film_nuovo_non_nasce_gia_visto(self):
+        resta = self.film("Resta (2001).mkv")
+        vecchio = self.film("Vecchio (2002).mkv")
+        for n in (resta, vecchio):
+            self.con.execute("INSERT INTO user_items(user_id, item_id, watched) VALUES(7, ?, 1)", (n,))
+            (app.SUBS_DIR / str(n)).mkdir(parents=True, exist_ok=True)
+            (app.SUBS_DIR / str(n) / "it.srt").write_text("ciao")
+        self.con.commit()
+        app.esub_jobs[vecchio] = "errore"
+        (self.root / "Vecchio (2002).mkv").unlink()
+        self.scan()
+        nuovo = self.film("Nuovo (2003).mkv")
+        self.assertEqual(nuovo, vecchio)
+        self.assertEqual([r[0] for r in self.con.execute("SELECT item_id FROM user_items")], [resta])
+        self.assertFalse((app.SUBS_DIR / str(nuovo)).exists())
+        self.assertNotIn(nuovo, app.esub_jobs)
+        self.assertTrue((app.SUBS_DIR / str(resta) / "it.srt").exists())
 
 
 if __name__ == "__main__":

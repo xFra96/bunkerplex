@@ -519,7 +519,6 @@ async function googlePage(link) {
     }, function (e) {
       clearInterval(cache.gTimer);
       cache.gflow = null;
-      if (e.data && e.data.ask) { cache.ask = e.data.ask; location.replace('#/home'); render(); return; }
       if (location.hash !== here) return;
       if (e.status !== 404) cache.gError = e.message;   // 404: scaduto, solo un codice nuovo
       render();
@@ -766,42 +765,7 @@ function loginPage() {
     claimBox());
 }
 
-// Non e' il server del tuo account: lo vedi solo se il proprietario e' tuo amico
-function askPage() {
-  var a = cache.ask;
-  var sent = a.status === 'sent';
-  var body;
-  if (a.status === 'received') {
-    body = '<p><b>' + esc(a.owner) + '</b> ti ha già chiesto l\'accesso: accettalo dall\'app BunkerPlex, poi torna qui.</p>';
-  } else if (sent) {
-    body = '<div class="authwait"><i class="spinner"></i><span>Richiesta mandata a <b>' + esc(a.owner) + '</b>. Quando accetta entri da solo.</span></div>';
-  } else {
-    body = '<p>Per guardare i suoi titoli chiedi l\'accesso a <b>' + esc(a.owner) + '</b>: quando accetta, entri qui con il tuo account.</p>' +
-      '<button class="btn primary block f" data-autofocus data-act="asksend" data-key="asksend">Chiedi l\'accesso a ' + esc(a.owner) + '</button>';
-  }
-  if (sent || a.status === 'received') askPoll();
-  return authShell('<div class="authico">' + FRIEND_ICON + '</div>' +
-    '<h1>Questo server è di ' + esc(a.owner) + '</h1>' +
-    '<p class="authsub">' + esc(a.server || '') + (a.user ? ' · sei entrato come <b>' + esc(a.user) + '</b>' : '') + '</p>' + body +
-    '<button class="authlink f"' + (sent ? ' data-autofocus' : '') + ' data-act="askback" data-key="askback">Entra con un altro account</button>');
-}
-
-function askPoll() {
-  clearTimeout(cache.askTimer);
-  cache.askTimer = setTimeout(function () {
-    var a = cache.ask;
-    if (!a || (auth && auth.user)) return;
-    api('/auth/ask/' + a.ticket).then(function (r) {
-      if (!cache.ask) return;
-      if (r.done) { cache.ask = null; toast('Benvenuto'); enterApp(r); return; }
-      if (r.status && r.status !== a.status) { a.status = r.status; render(); return; }
-      askPoll();
-    }, function () { cache.ask = null; toast('Richiesta scaduta: rientra'); render(); });
-  }, 4000);
-}
-
 function loginFailed(e) {
-  if (e && e.data && e.data.ask) { cache.ask = e.data.ask; render(); return true; }
   if (e && e.data && e.data.need_2fa) { cache.s2fa = { t: e.data.need_2fa, user: e.data.user || '' }; render(); return true; }
   return false;
 }
@@ -3675,9 +3639,14 @@ function sagaCard(x, prefix) {
     '<div class="cap"><b>' + esc(x.title) + '</b><small>' + (sub || '&nbsp;') + '</small></div></a>';
 }
 
-// Locandina di un video su un disco scollegato: piu' scura, con il nome del disco
+// Perche' un titolo adesso non si puo' guardare, e dov'e' (o dovrebbe essere) il file
+function offWhy(x) {
+  return x.broken ? 'File rovinato' : x.unplugged === false ? 'File non trovato' : 'Disco ' + (x.disk || '') + ' non collegato';
+}
+function offWhere(x) { return x.broken ? 'Dentro non c\'è un video, di solito perché la copia è rimasta a metà. Serve una copia nuova di' : 'Il file dovrebbe trovarsi in'; }
+// Sulla locandina: piu' scura, con il nome del disco da collegare
 function offBadge(x) {
-  return x.offline ? '<span class="q offb" title="Dovrebbe trovarsi in ' + esc(x.where || '') + '">' + IC.disk + esc(x.disk || 'Non collegato') + '</span>' : '';
+  return x.offline ? '<span class="q offb" title="' + esc(offWhere(x) + ' ' + (x.where || '')) + '">' + IC.disk + esc(x.broken ? 'Rovinato' : x.disk || 'Non collegato') + '</span>' : '';
 }
 
 function wideCard(x, prefix) {
@@ -5912,14 +5881,14 @@ async function show(id) {
   var eps = season ? season.episodes.map(function (e) {
     var started = e.position > 20 && !e.watched;
     return '<div class="eprow' + (up && up.id === e.id ? ' cur' : '') + (e.watched ? ' seen' : '') + (e.offline ? ' off' : '') + '"' +
-        (e.offline ? ' title="Dovrebbe trovarsi in ' + esc(e.where) + '"' : '') + '>' +
+        (e.offline ? ' title="' + esc(offWhere(e) + ' ' + e.where) + '"' : '') + '>' +
       '<button class="ep f" data-act="play" data-arg="' + e.id + '" data-key="ep-' + e.id + '">' +
         '<span class="num">' + e.episode + '</span>' +
         '<div class="art" style="--h:' + hue(s.title) + '"><img loading="lazy" decoding="async" src="' + e.thumb + '" alt="" onerror="this.style.display=\'none\'">' +
           '<span class="playico">' + IC.play + '</span>' + progressBar(e) + '</div>' +
         '<div class="head"><h3><span class="n">' + e.episode + '. </span>' + esc(e.title) + '</h3>' +
           '<span class="dur' + (e.offline ? ' gone' : started ? ' left' : '') + '">' +
-            (e.offline ? IC.disk + 'Disco ' + esc(e.disk) + ' non collegato'
+            (e.offline ? IC.disk + esc(offWhy(e))
               : started ? 'mancano ' + fmtDur(e.duration - e.position) : fmtDur(e.duration)) + '</span></div>' +
         '<p>' + esc(e.overview || '') + '</p>' +
       '</button>' +
@@ -6532,7 +6501,9 @@ function loadMyProfile(force) {
     loadMyProfile.busy = false;
     var was = JSON.stringify(C.mp || null);
     C.mp = { avatar: r.avatar || '', bio: r.bio || '' };
-    if (JSON.stringify(C.mp) !== was) { lastHtml = ''; render(); }
+    if (JSON.stringify(C.mp) === was) return;
+    markMe();                   // il volto in alto
+    if (!player) render();      // la pagina cambia solo se mostra foto o presentazione
   }, function () { loadMyProfile.busy = false; });
 }
 
@@ -7341,6 +7312,11 @@ async function settingsArea(area) {
       'Le voci del menu (Film, Serie TV…) con le cartelle di questo PC. BunkerPlex legge soltanto: non tocca mai i tuoi file.',
       '<div class="panel">' + (libsHtml || '<p>Ancora nessuna raccolta su questo PC.</p>') +
       '<div class="actions" style="margin-top:.6rem"><a class="btn primary f" href="#/newlib" data-key="new-lib">+ Aggiungi raccolta</a></div></div>' +
+      (i.broken && i.broken.length ? '<div class="panel"><h2>File rovinati</h2><p>' + offWhere({ broken: true }) + ' questi file. Appena li sostituisci tornano da soli tra i titoli da guardare.</p>' +
+        i.broken.map(function (p) {
+          var cut = Math.max(p.lastIndexOf('\\'), p.lastIndexOf('/'));
+          return '<div class="folder"><div class="where"><b>' + esc(p.slice(cut + 1)) + '</b><small>' + esc(p.slice(0, cut)) + '</small></div></div>';
+        }).join('') + '</div>' : '') +
       accountPanelHtml);
   }
 
@@ -10966,21 +10942,17 @@ function openPicker(title, options, current, onPick) {
   if (first) first.focus();
 }
 
-// Video su un disco scollegato (o spostato): quale disco collegare e dove dovrebbe stare il file
+// Premuto Play su un titolo che non si puo' guardare: cosa fare e dove
 function missingBox(m) {
-  openPicker(m.unplugged ? 'Il disco ' + m.disk + ' non è collegato' : 'File non trovato',
-    [{ value: 'ok', label: 'OK' }], 'ok', function () {});
+  openPicker(offWhy(m), [{ value: 'ok', label: 'OK' }], 'ok', function () {});
   var h = modal.querySelector('.sheet h3');
   if (h) h.insertAdjacentHTML('afterend', '<div class="missing"><p>' +
-    (m.unplugged ? 'Collega il disco ' + esc(m.disk) + ' e riprova. Il file dovrebbe trovarsi in:'
-                 : 'Il disco c\'è, ma il file non è più al suo posto. Dovrebbe trovarsi in:') +
-    '</p><code>' + esc(m.where) + '</code></div>');
+    (m.unplugged ? 'Collega il disco ' + esc(m.disk) + ' e riprova. ' : '') + offWhere(m) + ':</p><code>' + esc(m.where) + '</code></div>');
 }
 
 function offlineNote(x) {
   if (!x.offline) return '';
-  return '<div class="offnote">' + IC.disk + '<div><b>' + (x.unplugged === false ? 'File non trovato' : 'Disco ' + esc(x.disk || '') + ' non collegato') +
-    '</b><span>Il file dovrebbe trovarsi in <code>' + esc(x.where || '') + '</code></span></div></div>';
+  return '<div class="offnote">' + IC.disk + '<div><b>' + esc(offWhy(x)) + '</b><span>' + offWhere(x) + ' <code>' + esc(x.where || '') + '</code></span></div></div>';
 }
 
 function confirmBox(question, yesLabel, onYes) {
@@ -11679,22 +11651,6 @@ var actions = {
       authErr(e.message);
       return loadAuth().then(render);
     });
-  },
-  asksend: function () {
-    var a = cache.ask;
-    if (!a) return;
-    post('/auth/ask/' + a.ticket).then(function (r) {
-      if (r.done) { cache.ask = null; enterApp(r); return; }
-      a.status = r.status || 'sent';
-      toast('Richiesta mandata a ' + a.owner);
-      render();
-    }, function (e) { toast(e.message); });
-  },
-  askback: function () {
-    cache.ask = null;
-    clearTimeout(cache.askTimer);
-    location.replace('#/home');
-    render();
   },
   setup: function () {
     var name = fieldValue('lname').trim(), pass = fieldValue('lpass');
@@ -13798,7 +13754,6 @@ async function gate() {
     }
     if (!auth.user) {
       lockScreen(true);
-      if (cache.ask) return askPage();
       if (location.hash === '#/google' && auth.google && !TVLOGIN) return googlePage(false);
       if (location.hash === '#/reset' && auth.reset) return resetPage();
       if (!auth.cloud || auth.setup) return profilesPage();
@@ -13807,7 +13762,6 @@ async function gate() {
       return location.hash === '#/tvlogin' ? tvLoginPage() : loginPage();
     }
   }
-  cache.ask = null;
   if (!CENTRAL && claimOpen() && claimCanLink() && !cache.claimAuto) claimAuto();
   if (auth.user.must_change && (needsName() || !pwLater())) { lockScreen(true); return passwordPage(true); }
   if (conflicts) { lockScreen(true); return conflictsPage(); }
@@ -14738,6 +14692,10 @@ function activityState() {
   if (i.duplicates) {
     notes.push({ key: 'dup:' + i.duplicates, href: '#/doppioni', title: i.duplicates === 1 ? 'Un titolo è doppio' : i.duplicates + ' titoli doppi',
       text: 'Lo stesso film o episodio in più file: scegli quale copia tenere' });
+  }
+  if (i.broken && i.broken.length) {
+    notes.push({ key: 'broken:' + i.broken.join('|'), href: '#/settings/libraries', title: i.broken.length === 1 ? 'Un file è rovinato' : i.broken.length + ' file rovinati',
+      text: (i.broken.length === 1 ? 'Non si può guardare' : 'Non si possono guardare') + ': serve una copia nuova' });
   }
   if (i.devices_full) {
     notes.push({ key: 'devfull', href: '#/settings/pcs', title: 'Troppi dispositivi nell\'account',

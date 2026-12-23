@@ -273,7 +273,6 @@ html.tv .rows .card.wide { width: 46vh; }
 .row::after { content: ""; flex: none; width: 60vw; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--poster), 1fr)); grid-gap: 1.9rem 1.3rem; gap: 1.9rem 1.3rem; padding: 1.4rem var(--pad) 2rem; }
 .grid .card { margin: 0; width: auto; }
-.more-note { padding: 0 var(--pad) 2rem; color: var(--ink3); }
 
 .card { flex: none; display: block; margin-right: 1.3rem; text-align: left; transition: transform .14s ease-out; }
 .card.poster { width: var(--poster); }
@@ -736,6 +735,9 @@ html.tv .player .phint { display: inline; }
   html:not(.tv) .pgrp .pbtn:hover .plbl, html:not(.tv) .pgrp .pbtn:focus-visible .plbl { display: none; }
   html:not(.tv) .pgrp .pbtn { min-width: 2.8rem; height: 2.8rem; padding: 0 .7rem; font-size: 1.25rem; }
   html:not(.tv) .player .ptrack .knob { transform: none; }
+  /* I tasti bassi si prendono anche toccando poco sopra o sotto */
+  .srvtool, .authlink, .settings .sup, a.chip, button.chip, .folder .btn { position: relative; }
+  .srvtool::after, .authlink::after, .settings .sup::after, a.chip::after, button.chip::after, .folder .btn::after { content: ""; position: absolute; inset: -.5rem 0; }
 }
 
 #toast { position: fixed; left: 50%; bottom: 2.5rem; transform: translate(-50%, 2rem); z-index: 60; max-width: 90vw; padding: .8rem 1.4rem; border-radius: var(--r); background: var(--ink); color: var(--bg); font-weight: 700; opacity: 0; transition: opacity .16s, transform .16s; pointer-events: none; }
@@ -879,6 +881,7 @@ body:not(.kb) .letter:focus { background: var(--surface2); color: inherit; }
   .ephead h2 { font-size: 1.3rem; }
   .ephead .btn { margin: .8rem 0 0; }
   .lib .btn { margin-left: 0; margin-right: .5rem; }
+  .lib .head { row-gap: .35rem; }
   .panel { padding: 1.2rem; }
   .inline { flex-wrap: wrap; }
   .inline .field { flex: 1 1 100%; margin: 0 0 .6rem; }
@@ -1005,16 +1008,10 @@ body.kb .card:focus .art::after {
 /* Impostazioni: il menu dell'area resta fermo, entrano solo titolo, righe e pannelli,
    uno dopo l'altro (pochi elementi, attese brevissime) */
 #view.enter .page.settings { animation: none; }
-#view.enter .smain > *, #view.enter .soverview > *, #view.enter .slist .srow:nth-child(-n+14) { animation: rise .24s cubic-bezier(.2, .8, .2, 1) backwards; }
-#view.enter .soverview > .slist { animation: none; }
+#view.enter .smain > *, #view.enter .soverview > * { animation: rise .24s cubic-bezier(.2, .8, .2, 1) backwards; }
 #view.enter .smain > :nth-child(n+3), #view.enter .soverview > :nth-child(n+3) { animation-delay: .03s; }
 #view.enter .smain > :nth-child(n+4), #view.enter .soverview > :nth-child(n+5) { animation-delay: .06s; }
 #view.enter .smain > :nth-child(n+5) { animation-delay: .09s; }
-#view.enter .slist .srow:nth-child(n+3) { animation-delay: .02s; }
-#view.enter .slist .srow:nth-child(n+5) { animation-delay: .04s; }
-#view.enter .slist .srow:nth-child(n+7) { animation-delay: .06s; }
-#view.enter .slist .srow:nth-child(n+9) { animation-delay: .08s; }
-
 
 @media (max-width: 720px) { .railitem span, #rail:hover .railitem span { transform: none; } }
 html.lite *, html.lite *::before, html.lite *::after { transition: none !important; animation: none !important; }
@@ -1035,8 +1032,7 @@ body.locked #view { margin-left: 0; }
 .panel.login.wide { max-width: 44rem; }
 
 /* Modalita' offline */
-.offbox { margin: 0 0 1.4rem; padding: 1rem 1.2rem; border-radius: var(--r); background: var(--surface2); border-left: 4px solid #d9a441; }
-.offbox h2 { margin-bottom: .5rem; }
+
 #offpill { position: fixed; right: 1rem; bottom: 1rem; z-index: 50; padding: .45rem .9rem; border-radius: 999px; background: #3a2f12; color: #f3d48a; font-size: .9rem; font-weight: 600; pointer-events: none; }
 #offpill[hidden] { display: none; }
 
@@ -1059,23 +1055,9 @@ body.locked #view { margin-left: 0; }
 .settings .ssub.warn { color: var(--warn); }
 .soverview { padding: 0 var(--pad); max-width: calc(60rem + 2 * var(--pad)); }
 /* Versioni di server e app, sotto il titolo */
-.versions { display: flex; flex-wrap: wrap; gap: .7rem; margin: -.4rem 0 1.4rem; }
-.vchip { display: flex; flex-direction: column; gap: .1rem; min-width: 11rem; padding: .7rem 1rem; border-radius: .7rem;
-  background: var(--surface); border-left: 3px solid var(--ok); }
-.vchip.warn { border-left-color: var(--warn); }
-.vchip small { color: var(--ink2); font-size: .85rem; }
-.vchip b { font-size: 1.35rem; font-weight: 700; letter-spacing: .01em; }
-.vchip span { color: var(--ink2); font-size: .85rem; }
-.vchip.warn span { color: var(--warn); }
+
 /* Le versioni aprono Aggiornamenti: tutto il riquadro e' un pulsante (una pressione col telecomando) */
-a.versions { color: inherit; text-decoration: none; align-items: stretch; }
-.versions .vgo { display: flex; align-items: center; gap: .3rem; padding: 0 .4rem; color: var(--ink2); font-size: .9rem; font-weight: 600; }
-a.versions:hover .vchip { background: var(--surface2); }
-a.versions:focus .vchip { background: var(--ink); color: var(--bg); }
-a.versions:focus .vchip small, a.versions:focus .vchip span { color: var(--bg); }
-a.versions:focus .vgo { color: var(--ink); }
-a.versions:focus .vgo .chev { stroke: var(--ink); }
-.slist { background: var(--surface); border-radius: .7rem; padding: .35rem; }
+
 .srow { display: flex; align-items: center; gap: 1rem; min-height: 4.5rem; padding: .7rem 1rem; border-radius: var(--r); }
 .srow + .srow { border-top: 1px solid #ffffff0d; }
 .srow:hover { background: var(--surface2); }
@@ -1311,7 +1293,6 @@ html.tv #modal.corner { padding-right: calc(var(--pad) + 5.4rem); }
 .qrtile svg { display: block; width: 100%; height: 100%; }
 .apktext { min-width: 0; }
 .panel p.apkurl { color: var(--ink); font-weight: 600; word-break: break-all; }
-.panel p.paircode { color: var(--ink); font-size: 2.4rem; font-weight: 700; letter-spacing: .18em; margin: .4rem 0 .6rem; }
 
 /* Indirizzi e cartelle su altri PC */
 .kv dt small, .kv dd small { display: block; margin-top: .15rem; color: var(--ink2); font-size: .85rem; font-weight: 400; }
@@ -1462,11 +1443,6 @@ body.crem #activity, body.crem #rail .railitem[data-key="nav-settings"] { displa
 
 /* ---------- Impostazioni: niente filetti né barrette, più leggibili ---------- */
 .settings .stitle { font-size: 2.4rem; font-weight: 800; letter-spacing: -.025em; }
-.vchip { border-left: 0; }
-.vchip b { font-size: 1.45rem; font-weight: 800; letter-spacing: -.01em; }
-.vchip span { display: flex; align-items: center; gap: .45rem; color: var(--ok); font-weight: 600; }
-.vchip span::before { content: ""; width: .5rem; height: .5rem; flex: none; border-radius: 50%; background: currentColor; }
-.vchip.warn span { color: var(--warn); }
 .srow + .srow { border-top: 0; }
 .srow .sic { width: 1.5rem; height: 1.5rem; color: var(--ink3); }
 .srow:focus .sic { color: var(--bg); }
@@ -1488,8 +1464,6 @@ body:not(.kb) .setting:focus small { color: var(--ink); background: #ffffff12; }
 /* ---------- TV: in rem lo spazio è sempre lo stesso (1rem = 1,5vw) ---------- */
 @media (min-width: 721px) {
   html.tv .sgrid { grid-template-columns: 13rem minmax(0, 1fr); gap: 2rem; }
-  /* Panoramica: due colonne di righe, l'account in testa su tutta la larghezza */
-  html.tv .slist { display: grid; grid-template-columns: 1fr 1fr; gap: .3rem .6rem; }
   html.tv .srow { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "ic txt chev" "ic val chev"; column-gap: 1rem; row-gap: .25rem; min-height: 5.2rem; padding: .9rem 1.1rem; }
   html.tv .srow > .sic, html.tv .srow > .uface { grid-area: ic; }
   html.tv .srow > .stext { grid-area: txt; }
@@ -1530,10 +1504,6 @@ body:not(.kb) .actrow:hover { background: var(--surface2); }
 body:not(.kb) .actbtn:focus { background: var(--surface2); color: var(--ink); }
 body:not(.kb) .profile:focus { background: var(--surface2); color: inherit; }
 body:not(.kb) .profile:focus .uface { background: hsl(var(--h) 26% 21%); color: hsl(var(--h) 62% 80%); }
-body:not(.kb) a.versions:focus .vchip { background: var(--surface); color: inherit; }
-body:not(.kb) a.versions:focus .vchip small { color: var(--ink2); }
-body:not(.kb) a.versions:focus .vchip span { color: var(--ok); }
-body:not(.kb) a.versions:focus .vchip.warn span { color: var(--warn); }
 body:not(.kb) .link:focus { background: none; color: var(--accent-text); }
 
 /* Avvisi: larghi quanto il testo (non stretti a meta' schermo); il segnale offline
@@ -1646,7 +1616,6 @@ html.tv .srow > .sval { max-width: none; }
   .srow > .sval { grid-area: val; max-width: none; justify-content: flex-start; text-align: left; font-size: .9rem; }
   .srow > .chev { grid-area: chev; }
   .settings .stitle { font-size: 2rem; }
-  .vchip { min-width: 0; flex: 1 1 8rem; }
 
   /* Finestre di scelta: salgono dal basso, a tutta larghezza, a portata di pollice */
   body:not(.playing) #modal:not(.corner) { align-items: flex-end; }
@@ -1898,7 +1867,6 @@ body:not(.kb) .profile:focus .uface.pc, body:not(.kb) .srow:focus .uface.pc, bod
 .claimbox p { color: var(--ink2); line-height: 1.5; margin: 0 0 .7rem; }
 .claimbox p b { color: var(--ink); }
 .claimbox .tvcode { justify-content: center; margin: .4rem 0 .8rem; }
-.claimcode { letter-spacing: .14em; text-transform: uppercase; }
 .cpicks { display: flex; flex-direction: column; gap: .5rem; margin: 0 0 .8rem; }
 .cpick { display: block; width: 100%; text-align: left; padding: .75rem 1rem; border-radius: var(--r); background: var(--surface2); border: 2px solid transparent; font-weight: 600; }
 .cpick small { display: block; margin-top: .2rem; color: var(--ink2); font-weight: 500; font-size: .88rem; }
@@ -1926,7 +1894,7 @@ html.tv .whopick .uface.big.emo { font-size: 4.8rem; }
 .steps { margin: .4rem 0 1rem; padding-left: 1.3rem; color: var(--ink2); }
 .steps li { margin: .25rem 0; }
 .nlist dt small { display: block; color: var(--ink2); font-weight: 400; font-size: .85rem; }
-@media (max-width: 640px) { .nkinds, .nlist { grid-template-columns: 1fr; } .nkinds dd, .nlist dd { border-top: 0; padding-top: 0; } }
+@media (max-width: 640px) { .nlist { grid-template-columns: 1fr; } .nlist dd { border-top: 0; padding-top: 0; } }
 /* Avvisi letti e non letti (campanella e Impostazioni → Notifiche) */
 .actrow.read { opacity: .62; }
 .actrow.read .ndot { visibility: hidden; }
@@ -2091,7 +2059,7 @@ html.tv .akpi b { font-size: 2.4rem; }
 /* «‹ Impostazioni» solo sul telefono (su TV e PC l'elenco delle aree e' sempre a sinistra) */
 .settings .sup { display: none; }
 @media (max-width: 720px) { html:not(.tv) .settings .sup { display: inline-flex; } }
-.settings .sup { align-items: center; align-items: center; gap: .35rem; margin: .2rem 0 .6rem -.3rem; padding: .35rem .5rem; border-radius: var(--r);
+.settings .sup { align-items: center; gap: .35rem; margin: .2rem 0 .6rem -.3rem; padding: .35rem .5rem; border-radius: var(--r);
   color: var(--accent-text); font-weight: 600; font-size: 1rem; }
 .settings .sup .ic { width: 1.25rem; height: 1.25rem; }
 .settings .sup:focus { background: var(--ink); color: var(--bg); }
@@ -2221,10 +2189,6 @@ html.tv .gstatus { font-size: 1.15rem; margin-bottom: 1.8rem; }
 .autherr, .authcard > p.autherr, .panel p.autherr { display: block; color: #ff8f80; font-size: .95rem; line-height: 1.4; margin: .1rem 0 .9rem; }
 .authcard > p.autherr { text-align: center; }
 .autherr::before { content: "●"; margin-right: .45rem; font-size: .7em; vertical-align: .15em; }
-.pklist { display: flex; flex-direction: column; gap: .5rem; margin: .4rem 0 1rem; }
-.pklist .pkrow { display: flex; align-items: center; gap: .8rem; padding: .7rem .9rem; border-radius: .6rem; background: var(--surface); }
-.pklist .pkrow span { flex: 1; min-width: 0; }
-.pklist .pkrow small { display: block; color: var(--ink3); }
 /* Verifica in due passaggi e sicurezza dell'accesso: «Ricorda questo dispositivo», QR dell'app, codici di recupero */
 .tfarem { display: flex; align-items: center; justify-content: center; gap: .55rem; margin: .2rem 0 1rem; color: var(--ink2); font-size: .92rem; cursor: pointer; }
 .tfarem input { width: 1.1rem; height: 1.1rem; accent-color: var(--accent); }
@@ -2233,14 +2197,7 @@ html.tv .gstatus { font-size: 1.15rem; margin-bottom: 1.8rem; }
 .secqr .qrtile { width: 11rem; height: 11rem; }
 .seckey { font: 600 .95rem/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: .08em; word-break: break-all; color: var(--ink); }
 .reccodes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .4rem .9rem; margin: .6rem 0 1rem; padding: 1rem 1.1rem; border-radius: .6rem; background: var(--bg); font: 600 1rem/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: .06em; color: var(--ink); }
-.secline { display: flex; align-items: center; gap: .8rem; padding: .7rem 0; border-top: 1px solid var(--surface2); }
-.secline:first-child { border-top: 0; }
-.secline > svg { width: 1.3rem; height: 1.3rem; flex: none; fill: none; stroke: var(--accent-text); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-.secline span { flex: 1; min-width: 0; }
-.secline small { display: block; color: var(--ink3); }
-.secline .actions { margin: 0; flex-wrap: nowrap; }
 .secerr { color: #ff8f80; margin: .2rem 0 .8rem; }
-@media (max-width: 520px) { .secline { flex-wrap: wrap; } .secline .actions { width: 100%; } }
 /* Sicurezza dell'accesso dentro il riquadro Account: sezioni come «Email» e «Google», non un riquadro nel riquadro */
 .secbox .secsec h2 { margin-top: 1.2rem; }
 .secpage .secsec:first-child h2 { margin-top: 0; }
@@ -2346,22 +2303,13 @@ button.chip { line-height: 2.1; font-weight: 600; }
 .stbarbox i { display: block; width: 100%; max-width: 2.4rem; margin: 0 auto; background: var(--accent); border-radius: .2rem .2rem 0 0; }
 .stcol:hover .stbarbox i { background: var(--accent-text); }
 .stcol small { display: block; height: 1.4rem; margin-top: .35rem; color: var(--ink3); font-size: .75rem; text-align: center; white-space: nowrap; overflow: visible; }
-.strank, .stboard { list-style: none; margin: 0; padding: 0; }
+.strank { list-style: none; margin: 0; padding: 0; }
 .strank li { margin-bottom: .9rem; }
 .stline { display: flex; align-items: baseline; margin-bottom: .35rem; }
 .stline b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; margin-right: .8rem; }
 .stline span { color: var(--ink2); white-space: nowrap; font-size: .9rem; }
 .sttrack { height: .4rem; border-radius: .2rem; background: var(--surface2); }
 .sttrack i { display: block; height: 100%; border-radius: .2rem; background: var(--accent); }
-.stperson { display: flex; align-items: center; width: 100%; padding: .7rem .8rem; border-radius: var(--r); text-align: left; }
-.stperson .uface { margin-right: .9rem; flex: none; }
-.stwho { flex: 1; font-weight: 600; }
-.stval { text-align: right; }
-.stval b { display: block; }
-.stval small { color: var(--ink2); }
-button.stperson:hover { background: var(--surface2); }
-button.stperson:focus { background: var(--ink); color: var(--bg); }
-button.stperson:focus small { color: var(--bg); }
 @media (max-width: 720px) {
   .stgrid .panel { flex-basis: 100%; }
   .sttile { flex-basis: 40%; padding: 1rem; }
@@ -2393,7 +2341,6 @@ button.stperson:focus small { color: var(--bg); }
 .snav { border-radius: 99rem; padding-left: .55rem; }
 .snav.on::before { display: none; }
 .snav.on { background: var(--surface2); color: var(--ink); }
-.versions .vchip { border-radius: 1rem; }
 html.tv .settings .stitle { font-size: 2.2rem; }
 @media (max-width: 720px) { html:not(.tv) .settings .stitle { font-size: 2rem; } }
 
@@ -2422,13 +2369,8 @@ button.soart:focus { outline: 3px solid var(--ink); outline-offset: 2px; }
 .sowho .uface { width: 1.8rem; height: 1.8rem; font-size: .85rem; }
 .sowho:hover b, .sowho:focus b { text-decoration: underline; }
 .sowho:focus { outline: none; }
-.soacts { margin-top: .6rem; }
 .solevel { display: inline-block; padding: .15rem .6rem; border-radius: 99px; background: var(--sun); color: #201600; font-weight: 700; font-size: .85rem; white-space: nowrap; }
 .sosub { display: block; color: var(--ink2); font-weight: 400; font-size: .85rem; margin-top: .15rem; }
-a.stperson { color: inherit; text-decoration: none; }
-a.stperson:hover { background: var(--surface2); }
-a.stperson:focus { background: var(--ink); color: var(--bg); outline: none; }
-a.stperson:focus small, a.stperson:focus .sosub { color: var(--bg); }
 .soprof { margin: 1.4rem var(--pad) 0; max-width: 60rem; }
 .soprof h1 { margin: 0 0 .4rem; }
 .solvtrack { max-width: 22rem; margin: .7rem 0 .3rem; }
@@ -2459,21 +2401,6 @@ a.stperson:focus small, a.stperson:focus .sosub { color: var(--bg); }
 .proflbl small { color: var(--ink3); font-weight: 400; }
 .sobio { color: var(--ink2); margin: .1rem 0 .4rem; font-style: italic; }
 small.sobio { display: block; font-size: .85rem; margin: .15rem 0 0; }
-.soacts { display: flex; flex-wrap: wrap; gap: .5rem; }
-.socoms { margin-top: .7rem; display: flex; flex-direction: column; gap: .45rem; }
-.socom { display: flex; align-items: flex-start; gap: .55rem; }
-.socom .uface { width: 1.6rem; height: 1.6rem; font-size: .75rem; margin-top: .1rem; }
-.socom p { flex: 1; margin: 0; padding: .4rem .75rem; border-radius: .9rem; background: var(--surface2); overflow-wrap: anywhere; }
-.socom p a { color: inherit; text-decoration: none; }
-.socom p a:focus b, .socom p a:hover b { text-decoration: underline; outline: none; }
-.socom small { color: var(--ink3); font-size: .78rem; margin-left: .2rem; }
-.socdel { width: 1.8rem; height: 1.8rem; border-radius: 50%; background: none; color: var(--ink3); font-size: 1.1rem; flex: none; }
-.socdel:hover, .socdel:focus { background: var(--surface2); color: var(--ink); outline: none; }
-.somore { align-self: flex-start; background: none; color: var(--ink2); padding: .2rem .3rem; border-radius: .4rem; font-weight: 600; }
-.somore:focus, .somore:hover { color: var(--ink); text-decoration: underline; outline: none; }
-.socin { display: flex; align-items: center; gap: .5rem; }
-.socin .uface { width: 1.6rem; height: 1.6rem; font-size: .75rem; }
-.socin .field { flex: 1; min-width: 0; }
 /* La fila in Home: locandina con la foto di chi l'ha vista */
 .sologrow h2 { display: flex; align-items: baseline; }
 .sologrow h2 .somorelink { margin-left: auto; font-size: .95rem; font-weight: 600; color: var(--accent-text); }

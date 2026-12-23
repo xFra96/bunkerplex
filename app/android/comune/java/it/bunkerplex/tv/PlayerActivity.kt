@@ -35,6 +35,7 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -195,6 +196,12 @@ class PlayerActivity : AppCompatActivity() {
     private lateinit var stateIcon: TextView
     private lateinit var remainView: TextView
     private lateinit var scrubLabel: TextView
+    // Com'e' il video nel punto dove si sta andando (vedi "Anteprima")
+    private lateinit var scrubFrame: ImageView
+    private var scrubbing = false
+    private var frameAt = -1L
+    private var frameBusy = false
+    private var frameBad = 0
     private lateinit var episodeView: TextView
     private lateinit var qualityView: TextView
     private lateinit var subRow: LinearLayout
@@ -896,6 +903,17 @@ class PlayerActivity : AppCompatActivity() {
         }
         root.addView(controls, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
 
+        scrubFrame = ImageView(this)
+        scrubFrame.adjustViewBounds = true
+        scrubFrame.setPadding(dp(2), dp(2), dp(2), dp(2))
+        scrubFrame.background = GradientDrawable().apply {
+            setColor(inkC)
+            cornerRadius = dp(8).toFloat()
+        }
+        scrubFrame.clipToOutline = true
+        scrubFrame.visibility = View.INVISIBLE
+        root.addView(scrubFrame, FrameLayout.LayoutParams(dp(if (touch) 170 else 216), -2))
+
         // In basso a destra, sopra i comandi quando ci sono: «Salta intro» e la scheda
         // del prossimo episodio (titoli di coda o fine video)
         floatWrap = LinearLayout(this)
@@ -1037,6 +1055,7 @@ class PlayerActivity : AppCompatActivity() {
                     v.parent.requestDisallowInterceptTouchEvent(true)
                     seekAbs(ms, "")
                     handler.removeCallbacks(applySeek)      // si aspetta che il dito si alzi
+                    scrubbing = true
                     showControls(Zone.BAR)
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -1105,6 +1124,7 @@ class PlayerActivity : AppCompatActivity() {
             introDismissed = false
             cardDismissed = false
             marksTries = 0
+            frameBad = 0
             hideCard()
             if (d.optBoolean("marks_pending") || d.optBoolean("recap_pending")) fetchMarks(d.optInt("id"))
         }
@@ -1757,8 +1777,10 @@ class PlayerActivity : AppCompatActivity() {
                 val half = scrubLabel.width / 2f
                 scrubLabel.translationX = (bar.thumbX() - half).coerceIn(0f, (bar.width - scrubLabel.width).toFloat().coerceAtLeast(0f))
                 scrubLabel.visibility = View.VISIBLE
+                if (scrubbing) preview(posMs)
             } else {
                 scrubLabel.visibility = View.INVISIBLE
+                if (scrubbing) endPreview()
             }
             // Si nascondono da soli dopo 5 secondi senza tasti, se il video va
             if (p.playWhenReady && pendingSeek < 0 && !finished && now - lastKeyAt > 5000) hideControls()
@@ -2066,6 +2088,49 @@ class PlayerActivity : AppCompatActivity() {
         if (arrow != null && !shown) {
             showOsd(arrow + format(target) + (if (duration > 0) " / " + format(duration) else ""))
         }
+    }
+
+    // ---- Anteprima
+    // Scorrendo (tasto tenuto premuto o dito sulla barra) sopra l'ora si vede com'e' il video
+    // in quel punto: un'immagine alla volta, poi quella dell'ultimo punto. Per un salto solo
+    // non si chiede: arriverebbe a salto fatto, e intanto il PC leggerebbe due cose insieme.
+
+    private fun preview(posMs: Long) {
+        val id = data.optInt("id")
+        val path = data.optString("frame")          // vuoto: server che non le sa fare
+        val t = posMs / 10_000 * 10
+        if (path.isNotEmpty() && !frameBusy && frameBad < 2 && t != frameAt) {
+            frameBusy = true
+            thread {
+                val pic = Net.picture(abs(path) + "?t=$t")
+                runOnUiThread {
+                    frameBusy = false
+                    frameBad = if (pic == null) frameBad + 1 else 0
+                    if (pic != null && scrubbing && data.optInt("id") == id) {
+                        frameAt = t
+                        scrubFrame.setImageBitmap(pic)
+                        scrubFrame.visibility = View.VISIBLE
+                        titleView.alpha = 0f        // il titolo sta li' sotto
+                        subRow.alpha = 0f
+                    }
+                }
+            }
+        }
+        val at = IntArray(2)
+        barFrame.getLocationInWindow(at)
+        val edge = dp(8).toFloat()
+        val room = (playerView.width - scrubFrame.width - edge).coerceAtLeast(edge)
+        scrubFrame.translationX = (at[0] + bar.thumbX() - scrubFrame.width / 2f).coerceIn(edge, room)
+        scrubFrame.translationY = (at[1] - scrubFrame.height - dp(4)).toFloat()
+    }
+
+    private fun endPreview() {
+        scrubbing = false
+        frameAt = -1
+        scrubFrame.visibility = View.INVISIBLE
+        scrubFrame.setImageBitmap(null)
+        titleView.alpha = 1f
+        subRow.alpha = 1f
     }
 
     // ---- Opzioni
@@ -2898,6 +2963,7 @@ class PlayerActivity : AppCompatActivity() {
                 else -> 10_000L
             }
             seekBy(dir * step)
+            scrubbing = true
         }
         holdSeekAt = now
         showControls(Zone.BAR)
