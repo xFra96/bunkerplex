@@ -115,15 +115,19 @@
 
   function setAudio(index) {
     if (index === st.audio) return;
-    if (st.abr) { st.audio = index; st.loaded = false; load(st.at); return; }     // la lingua la sceglie il PC
-    // Lettore della TV sul file originale: cambia traccia da se', niente conversione
-    if (v.isAvplay && !st.transcoding && v.selectAudio(index)) { st.audio = index; return; }
     st.audio = index;
+    if (v.isAvplay && !st.transcoding && !st.abr) { v.selectAudio(index); return; }      // la cambia il lettore della TV
     // La prima lingua si puo' leggere dal file originale; le altre le prepara il PC
-    st.transcoding = viaPc();
+    if (!st.abr) st.transcoding = viaPc();
     st.loaded = false;
     load(st.at);
   }
+  // Il lettore della TV non ci riesce: la lingua la prepara il PC
+  v.addEventListener('nolang', function () {
+    if (player !== st) return;
+    st.transcoding = st.forced = true;
+    load(st.at);
+  });
 
   function togglePip() {
     (document.pictureInPictureElement ? document.exitPictureInPicture() : v.requestPictureInPicture())

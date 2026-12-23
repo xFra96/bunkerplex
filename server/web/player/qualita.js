@@ -13,8 +13,9 @@
     return !!p.orig_ok && p.kbps > 0 && !v.isAvplay &&
       (!!p.browser_direct || st.vcopy || (p.vcodec === 'h264' && p.bits === 8 && p.quality !== '4K'));
   }
-  // Il video passa dal PC: contenitore, lingua o misura diversi da quelli del file
-  function viaPc() { return !p.browser_direct || st.audio > 0 || st.height > 0 || !!st.forced; }
+  // Il video passa dal PC: contenitore, lingua o misura diversi da quelli del file (la lingua il lettore
+  // delle TV Samsung la cambia da se')
+  function viaPc() { return !p.browser_direct || st.audio > 0 && !v.isAvplay || st.height > 0 || !!st.forced; }
   // Qualita' scelta a mano per questa visione: '' automatica, 'orig' originale, '720' 720p fisso
   function setPick(k) {
     var at = pos();

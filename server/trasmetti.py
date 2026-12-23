@@ -14,7 +14,7 @@ from accounts import CURRENT
 from base import app, db, img_url, in_thread, MIME, read_json
 from dischi import missing_file
 from catalogo import file_info, get_item, get_show, get_video, next_episode, subtitle_files
-from streaming import audio_tracks, guest_cap_height, guest_over_cap, real_start, run_transcode, stream, subs
+from streaming import audio_tracks, first_audio, guest_cap_height, guest_over_cap, real_start, run_transcode, stream, subs
 from sottotitoli import esub_label, esub_wanted, esubs_file
 from guardare import play_info, save_progress
 from indirizzi import private_ip
@@ -30,7 +30,25 @@ def tmdb_art(name, w=342):
     return f"https://image.tmdb.org/t/p/w{w}/{m.group(2)}" if m else ""
 
 
-def cast_media(user, item_id, kind, audio=0, hint=None):
+def number(x):
+    return x if isinstance(x, int) else None
+
+
+def cast_audio(tracks, want):
+    """La traccia per la TV: quella scelta (il suo numero) o, nell'episodio dopo, quella che somiglia di
+    piu' alla scelta fatta prima; se no quella con cui si parte sempre."""
+    if isinstance(want, dict):
+        same = [t for t in tracks if t["lang"] == want["lang"]]
+        if same:
+            return max(same, key=lambda t: (t["title"] == want["title"], t["channels"] == want["channels"]))["index"]
+    elif want is not None and 0 <= want < len(tracks):
+        return want
+    return first_audio(tracks)
+
+
+def cast_media(user, item_id, kind, audio=None):
+    """audio: vedi cast_audio. In "want" la lingua scelta, se non e' quella di sempre: vale anche per
+    l'episodio dopo."""
     tok = CURRENT.set(user)
     con = db()
     try:
@@ -60,14 +78,19 @@ def cast_media(user, item_id, kind, audio=0, hint=None):
             ok = (ext in (".mp4", ".m4v", ".webm") and (h264 or vc in ("vp8", "vp9"))
                   and ac in ("aac", "mp3", "opus", "vorbis", ""))
             plan = {"mode": "direct"} if ok else {"mode": "transcode", "vcopy": 1 if h264 else 0, "aout": "aac"}
-        audios, subs = [], []
-        if kind != "app":
+        audios, subs, want = [], [], None
+        if kind == "app":
+            audio = 0                      # la lingua la sceglie il suo player
+        else:
             # Lingue e sottotitoli tra cui scegliere dal telecomando del telefono. Una
             # lingua diversa dalla prima: la TV legge solo quella predefinita del file,
             # quindi l'audio si converte (il video resta quello originale se si puo').
-            audios = [a["label"] + (f" ({a['title']})" if a.get("title") else "") for a in audio_tracks(r)]
+            tracks = audio_tracks(r)
+            audio = cast_audio(tracks, audio)
+            want = tracks[audio] if audio != first_audio(tracks) else None
+            audios = [a["label"] + (f" ({a['title']})" if a.get("title") else "") for a in tracks]
             subs = [x["label"] for x in play_info(con, r)["subs"]] + [esub_label(t) for t in esub_wanted(r)]
-            if 0 < audio < len(audios):
+            if audio:
                 plan = ({"mode": "transcode", "vcopy": 1, "aout": "ac3"} if kind == "dlna"
                         else {"mode": "transcode", "vcopy": 1 if h264 else 0, "aout": "aac"})
             cap = guest_cap_height(user)
@@ -76,7 +99,7 @@ def cast_media(user, item_id, kind, audio=0, hint=None):
                 plan = {"mode": "transcode", "vcopy": 0, "height": cap,
                         "aout": "ac3" if kind == "dlna" else "aac"}
             if plan["mode"] == "transcode":
-                plan["audio"] = audio if 0 <= audio < len(audios) else 0
+                plan["audio"] = audio
         direct = plan["mode"] == "direct"
         nxt = next_episode(con, r)
         return {
@@ -87,7 +110,7 @@ def cast_media(user, item_id, kind, audio=0, hint=None):
             "poster": tmdb_art(poster), "poster_path": img_url(poster) or "",
             "resume": 0 if r["watched"] else float(r["position"] or 0),
             "next_title": f"S{nxt['season']} · E{nxt['episode']}" if nxt else "",
-            "next_item": nxt["id"] if nxt else 0, "audios": audios, "subs": subs,
+            "next_item": nxt["id"] if nxt else 0, "audios": audios, "audio": audio, "want": want, "subs": subs,
         }
     finally:
         con.close()
@@ -219,7 +242,7 @@ async def cast_start(request: Request):
     at = body.get("at")
     try:
         return await in_thread(cast.start, u, str(body.get("device") or ""), int(body.get("item") or 0),
-                               None if at is None else float(at), body.get("hint"))
+                               None if at is None else float(at), number(body.get("audio")), number(body.get("sub")))
     except cast.CastError as ex:
         raise HTTPException(400, str(ex))
 
@@ -300,21 +323,19 @@ async def cast_phone(request: Request):
         item = 0
     if item <= 0:
         raise HTTPException(400, "Titolo non valido")
-
-    def pick(want, names):       # dal numero dell'elenco, o dal nome (un altro episodio, in un altro ordine)
-        return names.index(want) if want in names else want if isinstance(want, int) and 0 <= want < len(names) else -1
     try:
-        media = await in_thread(cast_media, u, item, kind)
-        audio, sub = max(0, pick(body.get("audio"), media["audios"])), pick(body.get("sub"), media["subs"])
-        if audio:
-            media = await in_thread(cast_media, u, item, kind, audio)
+        media = await in_thread(cast_media, u, item, kind, number(body.get("audio")))
     except cast.CastError as ex:
         raise HTTPException(400, str(ex))
+    sub = number(body.get("sub"))
+    if sub is None or sub >= len(media["subs"]):
+        sub = -1
     ready = sub >= 0 and await in_thread(cast_sub_ready, item, sub)
     t = cast._new_ticket(u, item, media["plan"])
     base = f"/api/cast/media/{t}/"
     plan = media.pop("plan")
-    media.update(item=item, audio=audio, sub_index=-1 if ready is None else sub, sub_ready=bool(ready),
+    media.pop("want")
+    media.update(item=item, sub_index=-1 if ready is None else sub, sub_ready=bool(ready),
                  video=base + ("video" + media["ext"] if media["seekable"] else "{start}/video.mp4"),
                  keyframe=f"/keyframe/{item}?start={{start}}&vcopy={plan.get('vcopy', 0)}&height={plan.get('height', 0)}",
                  sub=base + "sub/{sub}/{start}/sub." + ("srt" if kind == "dlna" else "vtt"))

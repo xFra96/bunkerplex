@@ -34,8 +34,7 @@
         choose('Lingua audio', st.audios.map(function (a) {
           return { value: a.index, label: a.label + (a.title ? ' (' + a.title + ')' : '') };
         }), st.audio, function (i) {
-          var a = st.audios.filter(function (x) { return x.index === i; })[0];
-          if (a && lang2(a.lang)) rememberLang(p.group, 'audio', { lang: lang2(a.lang), title: a.title || '', ch: a.channels || 0 });
+          keepAudio(p, i);
           setAudio(i);
         });
       });

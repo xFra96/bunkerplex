@@ -23,7 +23,7 @@ function avplayDirect(p) {
 function avVideo(el, root) {
   var av = webapis.avplay, on = {}, subBox = document.createElement('div');
   var s = { src: '', state: 'none', paused: true, ended: false, seeking: false, t: 0, dur: NaN,
-    ready: 0, err: null, want: false, seekTo: -1, w: 0, h: 0, vol: 1, muted: false, cues: [], gen: 0, lastTick: 0 };
+    ready: 0, err: null, want: false, seekTo: -1, w: 0, h: 0, vol: 1, muted: false, cues: [], gen: 0, lastTick: 0, audio: 0, heard: true };
   subBox.className = 'avsub';
   root.appendChild(subBox);
   // La superficie del lettore: senza questo <object> AVPlay non ha dove disegnare
@@ -63,6 +63,18 @@ function avVideo(el, root) {
     avplayLog.push('errore ' + (why || code));
     emit('error');
   }
+  // La TV cambia lingua solo mentre il video va: chiesta prima (o in pausa) si mette appena parte.
+  // Se non ci riesce lo dice ('nolang')
+  function pickAudio() {
+    if (s.heard || s.state !== 'playing') return;
+    s.heard = true;
+    try {
+      av.setSelectTrack('AUDIO', av.getTotalTrackInfo().filter(function (t) { return t.type === 'AUDIO'; })[s.audio].index);
+    } catch (e) {
+      avplayLog.push('lingua ' + (s.audio + 1) + ': ' + (e && (e.name || e.message) || e));
+      emit('nolang');
+    }
+  }
   function showSub() {
     var t = s.t, txt = '';
     for (var i = 0; i < s.cues.length; i++) {
@@ -76,6 +88,8 @@ function avVideo(el, root) {
   function open(url) {
     stop();
     var gen = s.gen;
+    if (url !== s.src) s.audio = 0;
+    s.heard = !s.audio;                // la prima e' quella con cui la TV parte da se'
     s.src = url; s.err = null; s.ended = false; s.t = 0; s.dur = NaN; s.seekTo = -1;
     if (!url) return;
     avplayLog.push((/\/api\/hls\//.test(url) ? 'conversione' : 'originale') + (/vcopy=1/.test(url) ? ' (video copiato)' : ''));
@@ -91,6 +105,7 @@ function avVideo(el, root) {
           if (gen !== s.gen) return;
           s.t = ms / 1000;
           s.seeking = false;
+          pickAudio();
           showSub();
           var now = Date.now();
           if (now - s.lastTick > 240) { s.lastTick = now; emit('timeupdate'); }
@@ -150,14 +165,7 @@ function avVideo(el, root) {
       }
     },
     // Lingua audio dal file originale: l'n-esima traccia audio (come -map 0:a:n sul PC)
-    selectAudio: function (n) {
-      try {
-        var list = (av.getTotalTrackInfo() || []).filter(function (t) { return t.type === 'AUDIO'; });
-        if (!list[n]) return false;
-        av.setSelectTrack('AUDIO', list[n].index);
-        return true;
-      } catch (e) { return false; }
-    },
+    selectAudio: function (n) { s.audio = n; s.heard = false; pickAudio(); },
     // Sottotitoli: un testo WebVTT, disegnato sopra il video; '' li toglie
     subs: function (text) {
       subBox.innerHTML = '';

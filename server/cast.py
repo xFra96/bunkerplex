@@ -64,7 +64,7 @@ def setup(lan_ip, media, save, next_item, launch=None, start=lambda item_id, pla
           sub_ready=lambda item_id, i: True):
     """Lo chiama trasmetti.py.
     lan_ip(): indirizzo del PC nella rete di casa.
-    media(user, item_id, kind, audio=0, hint=None): dati del video per quel tipo di
+    media(user, item_id, kind, audio=None): dati del video per quel tipo di
       dispositivo (titolo, durata, come mandarlo: file originale o conversione,
       lingue audio e sottotitoli tra cui scegliere).
     save(user, item_id, pos, dur): salva la ripresa; True se il titolo e' finito.
@@ -764,13 +764,12 @@ def device_for(device_id):
 def _app_media(user, item, st):
     """Titolo e locandina di quello che guarda la TV con l'app (anche un titolo di un
     amico: allora li dice la TV stessa)."""
-    hint = {"title": st.get("title") or "Sulla TV", "subtitle": st.get("subtitle") or "",
-            "duration": st.get("duration") or 0, "poster": st.get("poster") or ""}
     try:
-        media = _hooks["media"](user, item, "app", 0, hint)
+        media = _hooks["media"](user, item, "app")
     except Exception:
-        media = {"title": hint["title"], "subtitle": hint["subtitle"], "duration": hint["duration"],
-                 "seekable": True, "plan": {"mode": "direct"}, "poster_path": hint["poster"], "resume": 0}
+        media = {"title": st.get("title") or "Sulla TV", "subtitle": st.get("subtitle") or "",
+                 "duration": st.get("duration") or 0, "seekable": True, "plan": {"mode": "direct"},
+                 "poster_path": st.get("poster") or "", "resume": 0}
     media["item"] = item
     return media
 
@@ -853,7 +852,7 @@ class Session:
         self.ended = False
         self.wake = threading.Event()
         self.gen = 0                 # cambia a ogni nuovo video (salto in conversione, episodio dopo)
-        self.audio = 0               # lingua audio scelta (per la TV senza app: la conversione)
+        self.audio = media.get("audio") or 0     # lingua audio (per la TV senza app: la conversione)
         self.sub = -1                # sottotitolo scelto (-1: nessuno)
         self.volume = None           # ultimo volume noto (0-100)
 
@@ -898,10 +897,10 @@ class Session:
                 "remotes": remotes(self.device.id)}
 
 
-def start(user, device_id, item_id, at=None, hint=None, like=None):
+def start(user, device_id, item_id, at=None, audio=None, sub=None, like=None):
     """Manda il titolo al dispositivo, dal punto di ripresa (o da 'at' secondi).
-    hint: titolo e locandina come li vede il telefono (per i titoli degli amici,
-    che questo PC non ha)."""
+    audio, sub: il loro numero nell'elenco (None: la lingua di sempre, senza sottotitoli).
+    like: l'episodio di prima, di cui tenere lingua e sottotitoli. La TV con l'app li sceglie da se'."""
     with _lock:
         dev = _devices.get(device_id)
     if not dev:
@@ -912,15 +911,19 @@ def start(user, device_id, item_id, at=None, hint=None, like=None):
         app = _wake_app(getattr(dev, "ip", ""))
         if app:
             dev, device_id = app, app.id
-    media = _hooks["media"](user, item_id, dev.kind, 0, hint)
+    media = _hooks["media"](user, item_id, dev.kind, like.media.get("want") if like else audio)
     media["item"] = item_id
     old = _sessions.get(device_id)
     if old:
         _finish(old, keep_device=True)
     s = Session(dev, user, item_id, media)
     s.volume = (like or old).volume if (like or old) else None
-    if not isinstance(dev, AppTv):
-        _same_tracks(s, like or old)
+    names = media.get("subs") or []
+    if like and like.sub >= 0:             # per nome: in un altro episodio possono cambiare posto
+        name = like.media["subs"][like.sub]
+        s.sub = names.index(name) if name in names else -1
+    elif sub is not None and sub < len(names):
+        s.sub = sub
     s.ticket = _new_ticket(user, item_id, s.media["plan"])
     pos = media.get("resume", 0.0) if at is None else max(0.0, float(at))
     _load(s, pos)
@@ -941,25 +944,6 @@ def _make_sure(dev, after=5.0):
             _hooks["launch"](dev.ip)
         except Exception as ex:
             print("App sulla TV non riaperta (Trasmetti):", repr(ex), flush=True)
-
-
-def _same_tracks(s, prev):
-    """Episodio dopo (o un altro titolo sulla stessa TV): stessa lingua e stessi
-    sottotitoli di prima, se ci sono anche qui (si cercano per nome)."""
-    if not prev or prev.user["id"] != s.user["id"] or isinstance(prev.device, AppTv):
-        return
-    pa, _, ps, _ = prev.tracks()
-    audios, subs = s.media.get("audios") or [], s.media.get("subs") or []
-    if 0 <= prev.sub < len(ps) and ps[prev.sub] in subs:
-        s.sub = subs.index(ps[prev.sub])
-    if 0 < prev.audio < len(pa) and pa[prev.audio] in audios[1:]:
-        i = audios.index(pa[prev.audio], 1)
-        try:
-            media = _hooks["media"](s.user, s.item, s.device.kind, i, None)
-            media["item"] = s.item
-            s.audio, s.media = i, media
-        except Exception:
-            pass
 
 
 def _load(s, pos):
@@ -1097,7 +1081,7 @@ def _tracks(s, what, i):
             raise CastError("Lingua non trovata")
         if i == s.audio:
             return
-        media = _hooks["media"](s.user, s.item, s.device.kind, i, None)
+        media = _hooks["media"](s.user, s.item, s.device.kind, i)
         media["item"] = s.item
         s.audio, s.media = i, media
         with _lock:

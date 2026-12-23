@@ -56,7 +56,7 @@ class DalTelefono(unittest.TestCase):
             with mock.patch.object(app, "read_json", mock.AsyncMock(return_value=body)), \
                     mock.patch.object(app, "cast_media", return_value={
                         "title": "Film", "ext": ".mp4", "seekable": False, "plan": {"mode": "transcode"},
-                        "audios": ["Italiano", "Inglese"], "subs": []}) as cm:
+                        "audios": ["Italiano", "Inglese"], "audio": 1, "want": {}, "subs": []}) as cm:
                 out = asyncio.run(app.cast_phone(req))
                 return out, cm
         finally:
@@ -68,7 +68,7 @@ class DalTelefono(unittest.TestCase):
         self.assertRegex(out["video"], r"^/api/cast/media/[^/]+/\{start\}/video\.mp4$")
         self.assertTrue(out["sub"].endswith("/sub.srt"))
         self.assertNotIn("plan", out)
-        self.assertEqual(out["audio"], 1)
+        self.assertEqual((cm.call_args[0][3], out["audio"]), (1, 1))
         self.assertIsNotNone(app.cast.ticket(out["video"].split("/")[4]))
 
 

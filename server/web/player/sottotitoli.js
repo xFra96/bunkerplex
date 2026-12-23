@@ -1,11 +1,5 @@
   // ---- I sottotitoli: del file, scaricati, da cercare su Internet
 
-  function noteSub() {
-    var s = st.sub >= 0 ? p.subs[st.sub] : null;
-    rememberLang(p.group, 'sub', s && s.lang && !s.forced
-      ? { lang: s.lang, forced: false, online: !!s.online, label: s.label, name: s.label.split(' · ')[0] } : null);
-  }
-
   // Un posto per ogni sottotitolo; il testo arriva solo per quello acceso (loadSub)
   function tracks() {
     Array.prototype.slice.call(v.querySelectorAll('track')).forEach(function (t) {
@@ -31,7 +25,7 @@
     if (!v.webkitDisplayingFullscreen) return;
     var on = -1;
     for (var i = 0; i < p.subs.length; i++) if (v.textTracks[i] && v.textTracks[i].mode === 'showing') on = i;
-    if (on !== st.sub) { st.sub = on; loadSub(); noteSub(); }
+    if (on !== st.sub) { st.sub = on; loadSub(); keepSub(p, on); }
   });
 
   // Il testo del sottotitolo acceso. Se il PC lo sta ancora preparando risponde 202, coi minuti dopo «at»:
@@ -120,7 +114,7 @@
       if (!r.ok) { toast(r.error); return; }
       p.subs = allSubs(p, r.subs);
       st.sub = r.index;
-      noteSub();
+      keepSub(p, st.sub);
       tracks();
       toast((s.auto ? 'Messo il migliore (per cambiarlo: Sottotitoli → Cambia o cerca altri). ' : '') +
         'Sottotitoli: ' + p.subs[st.sub].label +
@@ -153,7 +147,7 @@
     choose('Sottotitoli', list, st.sub, function (i) {
       if (i === -2) { findSubs(); return; }
       if (i === -3) { subStyle(); return; }
-      st.sub = i; showSubs(); noteSub();
+      st.sub = i; showSubs(); keepSub(p, i);
     });
   }
 

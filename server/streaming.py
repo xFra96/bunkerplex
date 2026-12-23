@@ -221,6 +221,11 @@ def audio_tracks(r):
     return out
 
 
+def first_audio(tracks):
+    """La traccia con cui si parte finche' nessuno sceglie: l'italiano, dovunque stia nel file."""
+    return next((t["index"] for t in tracks if t["lang"] in ("ita", "it")), 0)
+
+
 @app.get("/api/tracks/{item_id}")
 def tracks(item_id: int):
     """Tracce audio tra cui scegliere nel player (lingua)."""

@@ -979,11 +979,11 @@ class PlayerActivity : AppCompatActivity() {
         // La frequenza dello schermo la decide matchRefresh: Media3 la chiederebbe solo
         // "se senza schermo nero", e sulle TV non succede mai
         p.videoChangeFrameRateStrategy = C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF
-        // Se il file ha piu' lingue, parte con quella della TV. I sottotitoli partono
-        // spenti, anche se il file ne segna una traccia come predefinita: si accendono
-        // dal menu. Solo quelli forzati si accendono da soli (applyAutoSubs).
+        // Se il file ha piu' lingue parte in italiano, come dappertutto (first_audio nel server).
+        // I sottotitoli partono spenti, anche se il file ne segna una traccia come predefinita:
+        // si accendono dal menu. Solo quelli forzati si accendono da soli (applyAutoSubs).
         p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
-            .setPreferredAudioLanguage(Locale.getDefault().language)
+            .setPreferredAudioLanguage("it")
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
             .build()
         p.addListener(listener)
@@ -1475,14 +1475,14 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     /** In conversione le lingue non si leggono dal flusso (ne arriva una sola): le elenca il PC.
-     *  Torna quella scelta per la serie, 0 se e' la prima o non c'e'. */
+     *  Torna quella scelta per la serie, o quella con cui dice di partire (l'italiano, se c'e'). */
     private fun useServerAudios(list: JSONArray): Int {
         serverTracks = (0 until list.length()).map { list.getJSONObject(it) }
         serverAudios = serverTracks.mapIndexed { i, t -> t.optString("label", "Traccia ${i + 1}") }
-        val saved = savedAudio() ?: return 0
+        val saved = savedAudio() ?: return data.optInt("audio")
         val scores = serverTracks.map { audioScore(saved, it.optString("title"), it.optString("lang"), it.optInt("channels")) }
         val best = scores.maxOrNull() ?: 0
-        return if (best > 0) scores.indexOf(best) else 0
+        return if (best > 0) scores.indexOf(best) else data.optInt("audio")
     }
 
     /** Il video copiato parte dal fotogramma chiave prima del punto chiesto, anche 10 secondi: quale
@@ -3019,7 +3019,7 @@ class PlayerActivity : AppCompatActivity() {
         // Qualita': sempre automatica; fuori casa si puo' forzare per questa visione
         val online = data.optBoolean("abr_on") && data.optString("abr").isNotEmpty() && data.optString("friend").isBlank()
         if (online) {
-            val canOrig = data.optBoolean("orig_ok") && data.optInt("kbps") > 0 && serverAudio == 0
+            val canOrig = data.optBoolean("orig_ok") && data.optInt("kbps") > 0
             val picks = mutableListOf("" to "Automatica")
             if (canOrig) picks.add("orig" to "Originale (serve una linea veloce)")
             picks.add("720" to "720p (linea lenta)")
