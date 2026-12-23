@@ -11463,7 +11463,8 @@ app.add_middleware(Cors)
 PUBLIC_PORT = int(os.environ.get("PUBLIC_PORT", "32502") or 0)
 public = {"on": False, "url": "", "error": "", "at": 0.0, "until": 0.0}
 PUBLIC_IDLE = 3600               # acceso fino a un'ora dopo l'ultima visita da fuori
-WAKE_EVERY = 15                  # ogni quanto si chiede al servizio se qualcuno lo vuole
+WAKE_EVERY = 15                  # ogni quanto, al massimo, si chiede al servizio se qualcuno lo vuole
+WAKE_WAIT = 25                   # il servizio tiene ferma la domanda finche' qualcuno non lo vuole
 wake_tick = threading.Event()    # il Funnel si e' appena acceso o spento: lo si dice subito
 
 
@@ -11491,18 +11492,27 @@ def wake_loop():
     il Funnel quando non serve piu'. Ogni volta gli dice anche se il Funnel e' acceso:
     chi apre da fuori aspetta quello prima di cercare il nome (vedi cWake nell'app)."""
     while True:
-        wake_tick.wait(WAKE_EVERY)
+        wake_tick.wait(wake_ask())
         wake_tick.clear()
-        try:
-            cred = server_cred()
-            if cred and public_allowed() and tailnet_on():
-                on = "1" if public["on"] else "0"
-                if accounts.call("GET", "/server/wake?on=" + on, token=cred["secret"]).get("wake"):
-                    public_need(10 * 60)
-            if public["on"] and not public_wanted():
-                tailnet_wake.set()
-        except (accounts.CloudError, accounts.CloudOffline):
-            pass
+
+
+def wake_ask():
+    """Una domanda al servizio. Torna fra quanti secondi rifarla."""
+    start = time.time()
+    try:
+        cred = server_cred()
+        if cred and public_allowed() and tailnet_on():
+            # A Funnel spento la risposta arriva appena qualcuno chiama; acceso lo si conferma e basta
+            wait = 0 if public["on"] else WAKE_WAIT
+            if accounts.call("GET", f"/server/wake?on={int(public['on'])}&wait={wait}",
+                             token=cred["secret"], timeout=wait + 12).get("wake"):
+                public_need(10 * 60)
+                return WAKE_EVERY       # intanto si accende: public_sync lo fa dire subito
+        if public["on"] and not public_wanted():
+            tailnet_wake.set()
+    except (accounts.CloudError, accounts.CloudOffline):
+        return WAKE_EVERY
+    return max(0, WAKE_EVERY - (time.time() - start))
 
 
 def public_listener():

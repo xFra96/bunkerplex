@@ -1335,30 +1335,26 @@ document.addEventListener('visibilitychange', function () {
 // Si chiede al servizio di svegliarlo e si aspetta che il server dica «acceso» PRIMA di
 // cercarne il nome: a Funnel spento il nome non esiste, e il telefono si ricorda
 // «inesistente» per minuti (un amico da iPhone ha aspettato 5 minuti, 20/12).
+// Il servizio risponde appena e' acceso, o dopo 20 secondi: allora si richiede.
 // Un server di prima della 3.104.1 non lo dice (on: null): si prova subito come prima.
 async function cWake(host, pub) {
-  var wake = function () { return cloud('POST', '/servers/' + host.sid + '/wake').catch(function () { return {}; }); };
+  var wake = function () { return cloud('POST', '/servers/' + host.sid + '/wake?wait=20').catch(function () { return {}; }); };
   var sleep = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
-  var tell = function () { toast('Apro ' + (host.name || 'il server') + ' da fuori casa: qualche secondo…'); };
-  var w = await wake();
-  if (w.on === false) {
-    var until = Date.now() + 90000;
+  var telling = setInterval(function () { toast('Apro ' + (host.name || 'il server') + ' da fuori casa: qualche secondo…'); }, 2500);
+  try {
+    var w = await wake(), fresh = w.fresh, until = Date.now() + 70000;
     while (w.on === false) {
       if (Date.now() > until) throw new Error('il server non accende l\'indirizzo da fuori casa');
-      tell();
-      await sleep(3000);
       w = await wake();
     }
-    await sleep(4000);       // il nome appena acceso fa il giro di Internet
-  }
-  var end = Date.now() + 60000;
-  for (;;) {
-    try { return await cProbe(pub, host.sid, 5000); } catch (e) {
-      if (Date.now() > end) throw e;
+    if (fresh) await sleep(4000);       // il nome appena acceso fa il giro di Internet
+    for (until = Date.now() + 60000; ;) {
+      try { return await cProbe(pub, host.sid, 5000); } catch (e) {
+        if (Date.now() > until) throw e;
+      }
+      await sleep(3000);
     }
-    tell();
-    await sleep(3000);
-  }
+  } finally { clearInterval(telling); }
 }
 
 // Un server alla volta: un secondo tocco mentre si apre non ricomincia da capo
