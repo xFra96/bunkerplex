@@ -28,12 +28,17 @@ class TempiSenzaOre(unittest.TestCase):
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "servono ffmpeg e ffprobe")
 class VideoCopiato(unittest.TestCase):
     def test_keyframe_prima_del_salto(self):
+        """Il punto detto e' quello da cui il video copiato parte davvero, anche a ridosso di un
+        keyframe (coi fotogrammi B ffmpeg riparte da quello ancora prima)."""
         with tempfile.TemporaryDirectory() as d:
-            f = os.path.join(d, "v.mkv")
+            f, out = os.path.join(d, "v.mkv"), os.path.join(d, "copia.mp4")
             subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=d=30:s=160x120:r=10",
                             "-c:v", "libx264", "-g", "50", "-keyint_min", "50", "-sc_threshold", "0", f], check=True)
-            self.assertAlmostEqual(app.keyframe_before(f, 13.0), 10.0, places=1)
-            self.assertAlmostEqual(app.keyframe_before(f, 15.0), 15.0, places=1)
+            for t, k in ((13.0, 10), (15.0, 10), (15.2, 15), (22.0, 20)):
+                subprocess.run(["ffmpeg", "-v", "error", "-y", "-noaccurate_seek", "-ss", str(t), "-i", f, "-c", "copy",
+                                "-avoid_negative_ts", "make_zero", out], check=True)
+                self.assertAlmostEqual(app.probe(out)["duration"], 30 - k, delta=0.25)
+                self.assertAlmostEqual(app.keyframe_before(f, t), k, places=1)
 
     def test_ricodificato_parte_dal_punto_esatto(self):
         r = {"vcodec": "hevc", "pix": "yuv420p10le", "path": "/non/esiste.mkv"}

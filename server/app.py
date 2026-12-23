@@ -9129,21 +9129,20 @@ keyframe_cache = {}               # (file, secondo) -> keyframe da cui parte il 
 
 
 def keyframe_before(path, t):
-    """Il keyframe da cui parte davvero il video copiato quando si salta a t:
-    ffmpeg (-noaccurate_seek) non puo' partire in mezzo, riparte dal keyframe prima
-    (anche qualche secondo prima). I sottotitoli vanno spostati da li', non da t."""
+    """Il keyframe da cui parte davvero il video copiato quando si salta a t: non si puo' partire
+    in mezzo, e ffmpeg riparte da quello prima (anche qualche secondo). I sottotitoli vanno
+    spostati da li', non da t. Si chiede a ffmpeg stesso, con lo stesso salto della conversione."""
     key = (str(path), round(t, 1))
     if key in keyframe_cache:
         return keyframe_cache[key]
     try:
         out = subprocess.run(
-            ["ffprobe", "-v", "error", "-select_streams", "v:0", "-read_intervals",
-             f"{max(0.0, t - 20):.2f}%{t + 0.05:.2f}", "-show_entries", "packet=pts_time,flags",
-             "-of", "csv=p=0", str(path)], capture_output=True, timeout=20).stdout.decode()
-        keys = [float(a) for a, _, f in (ln.partition(",") for ln in out.split())
-                if "K" in f and a not in ("", "N/A") and float(a) <= t + 0.001]
-        k = max(keys) if keys else t
-    except Exception:
+            ["ffmpeg", "-v", "error", "-nostdin", "-fflags", "+genpts", "-ss", f"{t:.2f}", "-noaccurate_seek",
+             "-i", str(path), "-map", "0:v:0", "-c", "copy", "-copyts", "-start_at_zero", "-frames:v", "1",
+             "-f", "framecrc", "-"], capture_output=True, timeout=20).stdout.decode()
+        num, den, pts = map(int, re.search(r"#tb 0: (\d+)/(\d+)\n(?:.*\n)*?0, *-?\d+, *(-?\d+),", out).groups())
+        k = pts * num / den
+    except (OSError, subprocess.SubprocessError, AttributeError):
         k = t
     if len(keyframe_cache) > 2000:
         keyframe_cache.clear()
