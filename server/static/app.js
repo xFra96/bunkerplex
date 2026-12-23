@@ -9550,7 +9550,7 @@ function startPlayer(p) {
   var st = {
     id: p.id, v: v, offset: 0, transcoding: !p.browser_direct, loaded: false, dragging: false, sub: forcedSub(p.subs), done: false,
     audio: 0, audios: [], rate: 1, at: p.start || 0, pending: null, loadId: 0,
-    height: 0, bw: 0, stalls: [], qcool: 0, lastLoad: 0,
+    height: 0, bw: 0, got: [], stalls: [], qcool: 0, lastLoad: 0, opening: true,
     lastT: -1, lastMove: Date.now(), recov: 0, recovAt: 0, fatal: false, endAt: null, sleepAt: 0, sleepEnd: false,
     introOn: false, introOff: false, card: false, cardOff: false, cardLeft: 10
   };
@@ -9632,7 +9632,7 @@ function startPlayer(p) {
   // Il server parte a convertire gia' da qui, se sa la linea e il punto
   function abrUrl(id, at) {
     return p.abr + '/' + st.hlsId + '-' + id + '/master.m3u8?audio=' + st.audio +
-      (st.bw ? '&bw=' + Math.round(st.bw * 1000) : '') + (at > 1 ? '&at=' + at.toFixed(1) : '');
+      (st.bw ? '&bw=' + Math.round(st.bw * 1000) : '') + (at ? '&at=' + at : '');
   }
   function dropHls() {
     if (!st.hls) return;
@@ -9680,7 +9680,14 @@ function startPlayer(p) {
   }
   v.addEventListener('resize', function () { if (player === st) showQuality(); });
   function dur() { return p.duration || (isFinite(v.duration) ? v.duration : 0); }
-  function shown() { return st.dragging ? +seek.value : (st.pending !== null ? st.pending : pos()); }
+  // Il punto da mostrare: mentre il video si apre e' quello chiesto, non ancora quello del lettore
+  function shown() { return st.dragging ? +seek.value : st.pending !== null ? st.pending : st.opening ? st.at : pos(); }
+  // Fin dove il video e' gia' arrivato, a partire da 't' (tempi del lettore; 0: 't' non c'e')
+  function loadedTo(t) {
+    var b = v.buffered, end = 0;
+    for (var i = 0; i < b.length; i++) if (b.start(i) <= t + 1 && b.end(i) > Math.max(t, end)) end = b.end(i);
+    return end;
+  }
   function steps() { return SEEK_STEPS[prefs.step] || SEEK_STEPS.normal; }
   function two(n) { return (n < 10 ? '0' : '') + n; }
 
@@ -9700,10 +9707,8 @@ function startPlayer(p) {
 
   // Quanto video e' gia' arrivato: la parte piu' chiara della barra
   function showBuffer() {
-    var b = v.buffered, ct = v.currentTime, end = 0, d = dur();
-    if (!d) return;
-    for (var i = 0; i < b.length; i++) if (b.start(i) <= ct + 1 && b.end(i) > end) end = b.end(i);
-    bufEl.style.width = Math.min(100, ((st.transcoding ? st.offset : 0) + end) / d * 100) + '%';
+    var d = dur();
+    if (d) bufEl.style.width = Math.min(100, ((st.transcoding ? st.offset : 0) + loadedTo(v.currentTime)) / d * 100) + '%';
   }
 
   // Tacche sulla barra: inizio e fine della sigla, inizio dei titoli di coda
@@ -9822,12 +9827,17 @@ function startPlayer(p) {
   // in conversione il flusso riparte da li'.
   function load(at) {
     at = Math.max(0, Math.min(at, Math.max(0, dur() - 3)));
+    // Le qualita' adattive arrivano a pezzi di 2 secondi: partendo dall'inizio del suo ne basta uno
+    if (st.abr && !(st.loaded && loadedTo(at))) at = Math.floor(at / 2) * 2;
     clearTimeout(st.seekTimer);
     st.pending = null;
     st.at = at;
     st.lastMove = Date.now();
     var id = ++st.loadId;
     st.lastLoad = Date.now();
+    st.opening = st.opening || !st.loaded || st.transcoding;
+    st.got = [];
+    if (st.opening) showTime();
     if (!st.abr || !st.loaded) dropHls();
     if (st.abr && !st.loaded && !nativeHls()) {
       // Chrome, Edge, Firefox sul computer: l'HLS lo legge hls.js (sopra il lettore del browser)
@@ -9918,18 +9928,30 @@ function startPlayer(p) {
     if (pr && pr.catch) pr.catch(function () { if (id === st.loadId && v.paused) setNote('Premi Play per avviare'); });
   }
 
-  // Salto: nel file originale subito; in conversione si aspetta che si smetta di
-  // premere, altrimenti ogni pressione farebbe ripartire la conversione sul PC.
+  // Salto: subito dove il video e' gia' arrivato, e in casa anche nel resto del file. Altrimenti
+  // si aspetta che si smetta di premere: ogni pressione farebbe ripartire la conversione sul PC.
+  // Nel file originale un salto alla volta: Chrome, interrotto mentre legge l'indice di un MKV,
+  // lo perde, e per arrivare al punto si scarica tutto il film che c'e' in mezzo.
   function seekTo(t) {
     t = Math.max(0, Math.min(t, Math.max(0, dur() - 3)));
     if (st.party && !st.partyQuiet) partyAct({ act: 'seek', pos: t });
     clearTimeout(st.seekTimer);
-    if (!st.transcoding) { load(t); showTime(); checkMarks(t); return; }
+    var file = !st.transcoding && !st.abr && !st.opening, limit = Date.now() + 6000;
+    if (file ? !v.seeking && (hereReach() !== 'net' || loadedTo(t)) : st.abr && !st.opening && loadedTo(t)) {
+      load(t);
+      showTime();
+      checkMarks(t);
+      return;
+    }
     st.pending = t;
     seek.value = t;
     showTime();
     checkMarks(t);
-    st.seekTimer = setTimeout(function () { load(t); }, 450);
+    st.seekTimer = setTimeout(function go() {
+      if (file && v.seeking && Date.now() < limit) { st.seekTimer = setTimeout(go, 100); return; }
+      if (st.opening) st.loaded = false;                      // si apre direttamente nel punto nuovo
+      load(t);
+    }, file && hereReach() !== 'net' ? 100 : 450);
   }
 
   // Il problema finisce nel registro del server («Problemi di riproduzione»)
@@ -10193,6 +10215,13 @@ function startPlayer(p) {
     }
   }
 
+  // La linea non regge piu' l'originale: la sua velocita' (Mbit/s) la dice il video arrivato negli
+  // ultimi secondi (st.got, uno al secondo). Con prudenza: ripartire in basso e salire e' un attimo
+  function arrived() {
+    var n = st.got.length - 1;
+    return p.kbps / 1000 * 0.6 * Math.min(1, Math.max(0.1, n > 1 ? (st.got[n] - st.got[0]) / n : 1));
+  }
+
   // Auto: il video si ferma 3 volte in 40 secondi -> si misura di nuovo e si scende
   function noteStall() {
     // Originale online: alla seconda pausa in un minuto si passa alla qualita' adattiva
@@ -10204,7 +10233,7 @@ function startPlayer(p) {
         var at = pos();
         st.orig = false;
         st.origOff = true;
-        line.at = 0;                    // la linea non e' quella misurata: al prossimo video si riguarda
+        st.bw = line.bw = arrived();
         if (abrOk()) { st.abr = true; st.transcoding = false; st.loaded = false; showQuality(); load(at); }
         else showQuality();
       }
@@ -10462,7 +10491,7 @@ function startPlayer(p) {
     else if (name === 'cast') {
       // Dal punto in cui sei: il video passa sulla TV e qui il player si chiude
       v.pause();
-      castPick(p.id, pos(), function () { location.replace('#/cast'); });
+      castPick(p.id, shown(), function () { location.replace('#/cast'); });
     }
     else if (name === 'intro') { if (st.introOn) { setIntro(false); seekTo(st.skipEnd || p.intro_end); } }
     else if (name === 'credits') watchCredits();
@@ -10535,7 +10564,7 @@ function startPlayer(p) {
       }
     }
   });
-  v.addEventListener('playing', function () { st.waiting = false; setNote(''); setToggle(false); wake(); });
+  v.addEventListener('playing', function () { st.opening = st.waiting = false; setNote(''); setToggle(false); wake(); });
   v.addEventListener('waiting', function () { st.waiting = true; busy(); noteStall(); });
   v.addEventListener('canplay', function () {
     st.waiting = false;
@@ -10547,7 +10576,7 @@ function startPlayer(p) {
   v.addEventListener('loadedmetadata', drawMarks);
   v.addEventListener('timeupdate', function () {
     if (v.currentTime > 0 && !v.seeking && st.pending === null) st.at = pos();
-    if (!st.dragging && st.pending === null) seek.value = pos();
+    if (!st.dragging && st.pending === null) seek.value = shown();
     if (dur() && +seek.max !== Math.floor(dur())) seek.max = Math.floor(dur());
     showTime();
     showBuffer();
@@ -10699,6 +10728,7 @@ function startPlayer(p) {
       st.lastMove = now; st.lastT = v.currentTime;
       return;
     }
+    st.got = st.got.concat(Math.max(v.currentTime, loadedTo(v.currentTime))).slice(-10);
     if (v.currentTime !== st.lastT) {
       st.lastT = v.currentTime; st.lastMove = now;
       if (st.recov && now - st.recovAt > 30000) st.recov = 0;
