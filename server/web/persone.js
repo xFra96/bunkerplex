@@ -221,6 +221,7 @@ function socialEps(e) {
   var a = eps[0], b = eps[eps.length - 1];
   var one = function (x) { return x.season ? 'S' + x.season + ' E' + x.episode : ''; };
   if (eps.length === 1) return one(a);
+  if (a.season && a.season === b.season && b.episode - a.episode === eps.length - 1) return one(a) + '–E' + b.episode;   // di fila: il numero si legge gia'
   return eps.length + ' episodi' + (a.season ? ' · ' + one(a) + (a.season === b.season ? '–E' + b.episode : '–' + one(b)) : '');
 }
 

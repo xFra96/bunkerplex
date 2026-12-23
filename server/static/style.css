@@ -255,7 +255,7 @@ html.tv .rows .card.wide { width: 46vh; }
 .sheetacts .btn { margin-right: .5rem; }
 .sheetacts .btn:not(.primary) { padding-left: 1rem; padding-right: 1rem; }
 @media (max-width: 720px) {
-  .sheetacts .btn, .sheetacts .btn:not(.primary) { flex: 1 1 0; flex-direction: column; gap: .35rem; margin: .5rem 0 0; padding: .45rem 0; border-radius: var(--r); background: none; font-size: clamp(.68rem, 3.1vw, .78rem); font-weight: 600; white-space: nowrap; }
+  .sheetacts .btn, .sheetacts .btn:not(.primary) { flex: 1 1 auto; flex-direction: column; gap: .35rem; margin: .5rem 0 0; padding: .45rem 0; border-radius: var(--r); background: none; font-size: clamp(.68rem, 3.1vw, .78rem); font-weight: 600; white-space: nowrap; }
   .sheetacts .btn .ic { width: 1.6rem; height: 1.6rem; margin: 0; }
   .sheetacts .btn.primary { flex: 1 0 100%; flex-direction: row; justify-content: center; gap: .55rem; margin: 0; padding: .85rem 1rem; border-radius: 2rem; background: var(--accent); font-size: 1.08rem; font-weight: 700; }
 }
@@ -267,7 +267,7 @@ html.tv .rows .card.wide { width: 46vh; }
 .row { position: relative; display: flex; overflow-x: auto; padding: 1rem var(--pad) 1.2rem; }
 .row::after { content: ""; flex: none; width: 60vw; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--poster), 1fr)); grid-gap: 1.9rem 1.3rem; gap: 1.9rem 1.3rem; padding: 1.4rem var(--pad) 2rem; }
-.grid .card { margin: 0; width: auto; }
+.grid .card.poster { margin: 0; width: auto; }      /* riempie la sua colonna */
 
 .card { flex: none; display: block; margin-right: 1.3rem; text-align: left; transition: transform .14s ease-out; }
 .card.poster { width: var(--poster); }
@@ -852,7 +852,8 @@ body:not(.kb) .letter:focus { background: var(--surface2); color: inherit; }
   .toolbar { row-gap: .3rem; }
   .libhead > .avatar { width: 2.9rem; height: 2.9rem; margin-right: .9rem; font-size: 1rem; }
   .libmeta { font-size: .9rem; }
-  .grid { grid-gap: 1.2rem .8rem; gap: 1.2rem .8rem; }
+  .grid { grid-template-columns: repeat(auto-fill, minmax(5.9rem, 1fr)); grid-gap: 1.2rem .8rem; gap: 1.2rem .8rem; }      /* 3 per riga */
+  .bigposters .grid { grid-template-columns: repeat(auto-fill, minmax(8.8rem, 1fr)); }      /* 2 */
   /* Episodi sul telefono, come nell'app: miniatura e titolo affiancati, trama sotto */
   .ep { grid-template-columns: 9.5rem 1fr; grid-template-areas: "art head" "desc desc"; padding: 1rem 0 1rem .2rem; }
   .ep .num { display: none; }
@@ -1140,9 +1141,12 @@ body.kb .link:focus, body.kb .tvguide summary:focus { background: var(--ink); co
 .sheet.secret .actions { padding: 0 1.7rem; margin-top: 1.1rem; }
 .num { font-variant-numeric: tabular-nums; }
 
-/* Tablet e finestre non larghe: l'elenco delle aree resta a sinistra, solo piu' stretto */
+/* Tablet e finestre non larghe: l'elenco delle aree resta a sinistra, solo piu' vicino */
 @media (min-width: 721px) and (max-width: 1100px) {
-  html:not(.tv) .sgrid { grid-template-columns: 14.5rem minmax(0, 1fr); gap: 1.5rem; }
+  html:not(.tv) .sgrid { gap: 1.5rem; }
+  html:not(.tv) .lib .head { row-gap: .5rem; }
+  html:not(.tv) .lib .name { flex-basis: calc(100% - 4.6rem); }      /* il nome su una riga, i pulsanti sotto */
+  html:not(.tv) .lib .btn { margin-left: 0; margin-right: .5rem; }
 }
 @media (max-width: 720px) {
   .srow { gap: .8rem; padding: .7rem .6rem; }
@@ -1514,12 +1518,14 @@ html.tv .srow > .sval { max-width: none; }
 }
 
 /* Tablet (e telefono in orizzontale): caratteri piu' grandi, menu a sinistra sempre
-   uguale con l'etichetta sotto l'icona, senza aprirsi a ogni tocco */
+   uguale con l'etichetta sotto l'icona, senza aprirsi a ogni tocco. Come sul telefono
+   scorrono solo le voci di #railtabs: il tuo nome e le Impostazioni si vedono sempre */
 @media (hover: none) and (pointer: coarse) and (min-width: 721px) {
   html:not(.tv) { font-size: clamp(15px, 1.4vw, 18px); --rail: 6.4rem; }
   html:not(.tv) #rail, html:not(.tv) #rail:hover, html:not(.tv) #rail:focus-within {
-    width: 5rem; padding: .8rem .3rem calc(.8rem + env(safe-area-inset-bottom)); border-radius: 2.5rem; overflow-y: auto;
+    width: 5.4rem; padding: .8rem .3rem calc(.8rem + env(safe-area-inset-bottom)); border-radius: 2.5rem; overflow: hidden;
   }
+  html:not(.tv) #railtabs { flex-shrink: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
   html:not(.tv) .brand { justify-content: center; height: 2.6rem; margin-bottom: .6rem; padding: 0; }
   html:not(.tv) .brand span { display: none; }
   html:not(.tv) .raillabel { height: .6rem; margin: .3rem .6rem .5rem; border-top: 1px solid var(--surface2); }
@@ -1529,14 +1535,27 @@ html.tv .srow > .sval { max-width: none; }
   html:not(.tv) .railitem svg { padding: .2rem; }
   html:not(.tv) .railitem span, html:not(.tv) #rail:hover .railitem span, html:not(.tv) #rail:focus-within .railitem span {
     opacity: 1; transform: none; max-width: 100%; margin: .2rem 0 0; padding: 0; font-size: .68rem; font-weight: 600; text-align: center;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; line-height: 1.15;
   }
+  html:not(.tv):not(.bigposters) .grid { grid-template-columns: repeat(auto-fill, minmax(8.8rem, 1fr)); }
   html:not(.tv) .card:focus { transform: none; }
   html:not(.tv) .btn { padding: .8rem 1.4rem; }
   html:not(.tv) .filter { padding: .6rem 1rem; }
 }
 @media (hover: none) and (pointer: coarse) and (min-width: 721px) and (max-height: 560px) {
-  html:not(.tv) .brand { display: none; }
+  html:not(.tv) .brand, html:not(.tv) .htiles, html:not(.tv) .stage .overview { display: none; }
   html:not(.tv) .railitem { min-height: 3.2rem; }
+  html:not(.tv) .stage .info { bottom: 4.6rem; width: auto; right: 2.2rem; }
+  html:not(.tv) .stage h1 { font-size: 2.2rem; }
+}
+
+/* iPhone girato: la tacca copre un lato dello schermo, menu e pagine le lasciano il posto */
+@supports (left: max(0px, env(safe-area-inset-left))) {
+  @media (hover: none) and (pointer: coarse) and (min-width: 721px) {
+    html:not(.tv) { --rail: calc(6.4rem + env(safe-area-inset-left)); --pad: max(2rem, env(safe-area-inset-left), env(safe-area-inset-right)); }
+    html:not(.tv) #rail { left: calc(.8rem + env(safe-area-inset-left)); }
+    html:not(.tv) .auth { padding-left: max(1rem, env(safe-area-inset-left)); padding-right: max(1rem, env(safe-area-inset-right)); }
+  }
 }
 
 /* Schermo in verticale (tablet): l'anteprima della Home e le schede usano tutta la larghezza */
