@@ -14,6 +14,8 @@ class Interfaccia(unittest.TestCase):
     def test_ci_sono_tutti_i_file(self):
         """Un file nuovo va messo nell'elenco: se no non arriva a nessuno."""
         self.assertEqual(sorted(interfaccia.PARTS), sorted(f.stem for f in interfaccia.WEB.glob("*.js")))
+        self.assertEqual(sorted(interfaccia.PLAYER), sorted(f.stem for f in interfaccia.WEB.glob("player/*.js")))
+        self.assertNotIn("//@player", interfaccia.app_js())
 
     def test_app_js(self):
         def chiedi(tag=""):

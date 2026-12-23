@@ -300,72 +300,210 @@ function pwLater() {
   try { return sessionStorage.getItem('fpPwLater') === '1'; } catch (e) { return false; }
 }
 
-function whenDate(sec) {
-  if (!sec) return 'mai';
-  var d = new Date(sec * 1000);
-  return d.toLocaleDateString('it-IT') + ' alle ' + d.toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
+// ---- Accesso: errori scritti sotto i campi (non un avviso che sparisce), il pulsante
+// che gira mentre si entra, l'occhio per vedere la password e l'avviso del Bloc Maiusc.
+
+// L'errore resta sulla pagina dov'e' nato, anche se la pagina si ridisegna
+function authErr(msg) {
+  cache.authErr = { msg: msg, hash: location.hash };
+  showAuthErr();
 }
 
-// Segnale fisso in basso: account, ma il servizio non si raggiunge
-function markOffline() {
-  var on = !!(auth && auth.user && auth.user.linked && auth.offline);
-  var el = document.getElementById('offpill');
-  if (on && !el) {
-    el = document.createElement('div');
-    el.id = 'offpill';
-    document.body.appendChild(el);
+function showAuthErr() {
+  var a = cache.authErr;
+  if (!a) return;
+  if (a.hash !== location.hash) { cache.authErr = null; return; }
+  var box = view.querySelector('.authcard, .panel.login, .panel');
+  if (!box) return;
+  var el = box.querySelector('.autherr');
+  if (!el) {
+    el = document.createElement('p');
+    el.className = 'autherr';
+    el.setAttribute('role', 'alert');
+    var at = box.querySelector('.btn.primary');
+    if (at && at.parentNode.classList.contains('actions')) at = at.parentNode;
+    if (at) at.parentNode.insertBefore(el, at); else box.appendChild(el);
   }
-  if (el) {
-    el.hidden = !on;
-    el.textContent = 'Offline · si sincronizza quando torna la rete';
+  el.textContent = a.msg;
+}
+
+var EYE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+var EYE_OFF = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3l18 18M10.6 5.1A10.8 10.8 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3.2 4.1M6.6 6.6C3.8 8.5 2 12 2 12s3.6 7 10 7c1.9 0 3.6-.6 5-1.5"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>';
+
+// L'occhio accanto ai campi password (non ai PIN), dopo ogni disegno della pagina
+function enhancePasswords(root) {
+  if (TV) return;                      // sulla TV la password non si scrive
+  root.querySelectorAll('input.field[type="password"]').forEach(function (inp) {
+    if (inp.closest('.pwwrap') || inp.inputMode === 'numeric' || inp.hasAttribute('data-noeye')) return;
+    var wrap = document.createElement('span');
+    wrap.className = 'pwwrap';
+    wrap.style.marginBottom = inp.style.marginBottom;
+    inp.style.marginBottom = '';
+    inp.parentNode.insertBefore(wrap, inp);
+    wrap.appendChild(inp);
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'pweye';
+    b.tabIndex = -1;
+    b.setAttribute('data-act', 'pweye');
+    b.setAttribute('aria-label', 'Mostra la password');
+    b.innerHTML = EYE;
+    wrap.appendChild(b);
+  });
+}
+
+// Bloc Maiusc acceso mentre si scrive una password: lo si dice sotto il campo
+function capsCheck(e) {
+  var t = e.target;
+  if (!t || t.tagName !== 'INPUT' || !(t.type === 'password' || t.getAttribute('data-pw') === '1') || !e.getModifierState) return;
+  var on = e.getModifierState('CapsLock');
+  var host = t.closest('.pwwrap') || t;
+  var note = host.nextElementSibling && host.nextElementSibling.classList.contains('capsnote') ? host.nextElementSibling : null;
+  if (on && !note) {
+    note = document.createElement('p');
+    note.className = 'capsnote';
+    note.textContent = 'Bloc Maiusc attivo';
+    host.parentNode.insertBefore(note, host.nextSibling);
+  } else if (!on && note) note.remove();
+}
+document.addEventListener('keyup', capsCheck);
+document.addEventListener('keydown', capsCheck);
+
+function enterApp(r) {
+  try { sessionStorage.removeItem('fpNoAuto'); sessionStorage.removeItem('fpPwLater'); } catch (e) { /* niente */ }
+  var wasLocal = !!(auth && auth.user && !auth.user.linked);
+  auth = null;
+  cache.whoMode = '';
+  libsLoadedAt = 0;
+  return loadAuth().then(function () {
+    if (auth.user && !auth.user.must_change) return afterLogin(r && r.conflicts);
+  }).then(function () {
+    if (r && r.offline) toast('Entrato senza Internet: si sincronizza appena torna la rete');
+    else if (wasLocal && auth.user && auth.user.linked) toast('Fatto: sei entrato con il tuo account, sto sincronizzando');
+    // Dalle impostazioni si resta li'; da «Chi guarda?» si va alla Home. afterLogin: la
+    // pagina da cui si e' partiti (es. il QR della TV aperto sul telefono, poi Google)
+    var next = cache.afterLogin;
+    cache.afterLogin = '';
+    if (next && auth.user) location.replace(next);
+    else if (!/^#\/settings/.test(location.hash) || !auth.user) location.replace('#/home');
+    render();
+  });
+}
+
+Object.assign(actions, {
+  login: function () {
+    var name = fieldValue('lname').trim(), pass = fieldValue('lpass');
+    if (!name || !pass) {
+      authErr(!name ? 'Scrivi il nome utente o l\'email' : 'Scrivi la password');
+      var miss = byKey(!name ? 'lname' : 'lpass');
+      if (miss) miss.focus();
+      return;
+    }
+    cache.loginName = name;
+    return post('/auth/login', { username: name, password: pass, device: devName(), trust: trustFor(name) }).then(enterApp, function (e) {
+      if (loginFailed(e)) return;
+      authErr(e.message);
+      return loadAuth().then(render);
+    });
+  },
+  // Il codice della verifica in due passaggi (server di casa)
+  s2fago: function () {
+    var f = cache.s2fa, code = fieldValue('tfacode').trim();
+    if (!f) return;
+    if (!code) { authErr('Scrivi il codice dell\'app'); return; }
+    return post('/auth/login/2fa', { t: f.t, code: code, remember: rememberChecked() }).then(function (r) {
+      cache.s2fa = null;
+      trustSave([f.user, cache.loginName], r.trust);
+      return enterApp(r);
+    }, function (e) {
+      if (!/sbagliato/i.test(e.message)) cache.s2fa = null;   // scaduto: si ricomincia dalla password
+      authErr(e.message);
+      if (!cache.s2fa) render();
+      var el = byKey('tfacode');
+      if (el) { el.value = ''; el.focus(); }
+    });
+  },
+  s2facancel: function () { cache.s2fa = null; cache.authErr = null; render(); },
+  pwlater: function () {
+    try { sessionStorage.setItem('fpPwLater', '1'); } catch (e) { /* niente */ }
+    render();
+  },
+  // L'occhio del campo password: mostra o nasconde quello che si e' scritto
+  pweye: function (arg, el) {
+    var inp = el && el.parentNode.querySelector('input');
+    if (!inp) return;
+    var show = inp.type === 'password';
+    inp.type = show ? 'text' : 'password';
+    inp.setAttribute('data-pw', '1');
+    el.innerHTML = show ? EYE_OFF : EYE;
+    el.setAttribute('aria-label', show ? 'Nascondi la password' : 'Mostra la password');
+    inp.focus();
+  },
+  changepw: function (forced) {
+    var old = fieldValue('pold'), pw = fieldValue('pnew');
+    var naming = forced && needsName(), name = naming ? fieldValue('pname').trim() : '';
+    if (naming && !name) { toast('Scegli il tuo nome'); return; }
+    if (!old || !pw) { toast('Scrivi la password attuale e quella nuova'); return; }
+    if (pw !== fieldValue('pnew2')) { toast('Le due password nuove non sono uguali'); return; }
+    // Ospite sul server di un amico: la password e' dell'account, si cambia nel servizio
+    if (CENTRAL && C.token && guestHere() && !forced) {
+      if (pw.length < 8) { toast('Almeno 8 caratteri'); return; }
+      toast('Salvo…');
+      Promise.all([cVerifier(C.user.username, old), cVerifier(C.user.username, pw)]).then(function (v) {
+        return cloud('POST', '/password', { verifier: v[0], new_verifier: v[1] });
+      }).then(function () { toast('Password cambiata'); history.back(); }, function (e) { toast(e.message); });
+      return;
+    }
+    toast('Salvo…');
+    post('/auth/password', naming ? { old: old, new: pw, name: name } : { old: old, new: pw }).then(function (r) {
+      toast(naming ? 'Fatto, ' + name + '! Ora crea il tuo profilo' : 'Password cambiata');
+      // Invitato: dal nome e dalla password si passa al pannello Profili per creare il suo
+      if (naming) location.replace('#/settings/account');
+      if (forced) return enterApp(r);
+      history.back();
+    }, function (e) { toast(e.message); });
+  },
+  // «Entra con Google» dalla pagina di accesso: l'email gia' scritta va a Google
+  ggo: function () {
+    var v = fieldValue('lname').trim();
+    cache.gHint = v.indexOf('@') > 0 ? v : '';
+    location.hash = '#/google';
+  },
+  gnew: function () { cache.gflow = null; render(); },
+  pairme: function (code) {
+    post('/auth/pair/' + code, { session: 1 }).then(function (r) {
+      cache.pairDone = { code: code, name: r.name };
+      render();
+    }, function (e) { toast(e.message); });
+  },
+  pairother: function (code) { cache.pairPw = code; render(); },
+  pairsend: function (code) {
+    var name = fieldValue('lname').trim(), pass = fieldValue('lpass'), pw = fieldValue('pnew');
+    if (!name || !pass) { authErr(!name ? 'Scrivi l\'email o il nome utente' : 'Scrivi la password'); return; }
+    if (cache.pairNeedNew === code) {
+      if (!pw) { authErr('Scegli la password nuova'); return; }
+      if (pw !== fieldValue('pnew2')) { authErr('Le due password nuove non sono uguali'); return; }
+    }
+    return post('/auth/pair/' + code, { username: name, password: pass, new: pw, code: fieldValue('pcode').trim() }).then(function (r) {
+      cache.pairDone = { code: code, name: r.name };
+      render();
+    }, function (e) {
+      authErr(e.message);
+      if (e.data && e.data.need_2fa === 'pair' && cache.pair2fa !== code) { cache.pair2fa = code; render(); return; }
+      if (/provvisoria/.test(e.message) && cache.pairNeedNew !== code) { cache.pairNeedNew = code; render(); }
+    });
+  },
+  // Dal QR della TV, senza account qui: si entra con Google e si torna a collegare la TV
+  pairgoogle: function (code) {
+    cache.afterLogin = '#/pair/' + code;
+    location.hash = '#/google';
+  },
+  tvcodego: function () {
+    var code = fieldValue('tvcode').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    // 8 caratteri: la TV e' entrata dalla PWA centrale (browser di una Samsung, l'app TV
+    // senza il server di casa): si conferma li', con l'account
+    if (code.length === 8 && auth && auth.central) { location.href = auth.central + '/tv/' + code; return; }
+    if (code.length !== 6) { toast('Il codice della TV ha 6 caratteri (o 8)'); return; }
+    location.hash = '#/pair/' + code;
   }
-}
-
-var device = devicePrefs();
-// Chiavette e TV con poca memoria: animazioni ridotte da subito, senza aspettare che
-// lo scorrimento perda colpi (si possono riaccendere da Impostazioni)
-if (device.slow === undefined && ((navigator.deviceMemory && navigator.deviceMemory <= 1) ||
-    (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 2))) device.slow = true;
-// Aspetto da TV: dentro l'app, da solo nel browser di una smart TV (si spegne da
-// Impostazioni), oppure scelto a mano (o con ?tv=1)
-var TVLOOK = TV || device.tv === true || (SMART_TV && device.tv !== false) || /[?&]tv=1/.test(location.search);
-// Si entra dal telefono (QR e codice), mai con la password scritta col telecomando:
-// nell'app TV e nel browser di una smart TV con l'aspetto da TV
-var BROWSER_TV = SMART_TV && TVLOOK;
-var TVLOGIN = TV || BROWSER_TV;
-var smooth = 'smooth';               // 'auto' quando le animazioni sono ridotte
-
-// Locandine in dissolvenza: un'immagine si mostra quando e' arrivata (html.imgfade in
-// style.css). L'evento load non risale, ma si prende in fase di cattura per tutte.
-document.addEventListener('load', function (e) {
-  if (e.target && e.target.tagName === 'IMG') e.target.classList.add('imgok');
-}, true);
-
-function markLoadedImages(root) {
-  var imgs = root.getElementsByTagName('img');
-  for (var i = 0; i < imgs.length; i++) if (imgs[i].complete) imgs[i].classList.add('imgok');
-}
-
-// «Da vedere» e «Visto»: dopo la conferma il pulsante fa un piccolo scatto (.popped)
-var popKeys = [];
-
-function applyDevice() {
-  var root = document.documentElement;
-  var lite = device.anim === 'lite' || (device.anim !== 'full' && !!device.slow);
-  smooth = lite ? 'auto' : 'smooth';
-  root.classList.toggle('lite', lite);
-  root.classList.toggle('imgfade', !lite);      // locandine in dissolvenza (style.css)
-  root.classList.toggle('tv', TVLOOK);
-  root.classList.toggle('bigposters', device.posters === 'big');
-  document.body.classList.toggle('tv', TVLOOK);
-}
-
-function setKb(on) {
-  if (kb === on && document.body.classList.contains('kb') === on) return;
-  kb = on;
-  document.body.classList.toggle('kb', on);
-}
-
-applyDevice();
-setKb(TVLOOK);
-if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
+});

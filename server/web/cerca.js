@@ -223,3 +223,30 @@ async function search() {
     }
   };
 }
+
+Object.assign(actions, {
+  quizpick: function (v) {
+    var st = quizState();
+    quizNext(st);
+    if (st.step >= QUIZ.length) return;
+    st.a[QUIZ[st.step].k] = v || '';
+    st.step++;
+    render();
+  },
+  quizback: function () {
+    var st = quizState();
+    do { st.step--; } while (st.step > 0 && QUIZ[st.step].skip && QUIZ[st.step].skip(st.a));
+    st.step = Math.max(0, st.step);
+    render();
+  },
+  quizmore: function () { quizState().seed++; render(); },
+  quizseen: function () { var st = quizState(); st.a.seen = !st.a.seen; render(); },
+  quizreset: function () { cache.quiz = null; render(); },
+  voice: function () { voiceStart(); },
+  searchfor: function (text) {
+    if (!cache.searchRun) return;
+    cache.searchRun(text);
+    var first = view.querySelector('#grid .card');
+    if (first && kb) first.focus();
+  }
+});

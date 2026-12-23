@@ -249,7 +249,6 @@ setInterval(function () {
   }).catch(function () {});
 }, 3000);
 
-
 // Ogni mezzo minuto: e' andata via (o tornata) la rete? Si aggiorna il segnale «Offline»
 // e, se e' cambiato qualcosa (account collegato, password da ridare...), la pagina
 setInterval(function () {

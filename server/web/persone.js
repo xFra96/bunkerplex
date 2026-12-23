@@ -1,5 +1,3 @@
-// ---------------------------------------------------------------- Pagine
-
 // ---------------------------------------------------------------- statistiche
 // Quanto e cosa guardi, e i tuoi amici: le tiene il servizio account (su qualsiasi
 // server si guardi). Gli amici le vedono solo se mostri loro cosa guardi.
@@ -179,7 +177,7 @@ function adminStatsHtml(d) {
       }) + '</div><div class="panel"><h2>Quando si guarda</h2>' + statBars(hours, function (h) { return h % 6 ? '' : h + ':00'; }, 'Ore del giorno', 'hours') + '</div></div>');
 }
 
-var statsActions = {
+Object.assign(actions, {
   admstdays: function (arg) { ADMST.days = +arg; cache.stats.days = +arg; render(); },
   admstsort: function (arg) { ADMST.sort = arg; render(); },
   admstactive: function () { ADMST.active = !ADMST.active; render(); },
@@ -190,7 +188,7 @@ var statsActions = {
       cloud('DELETE', '/stats').then(function () { toast('Statistiche cancellate'); render(); }, function (e) { toast(e.message); });
     });
   }
-};
+});
 
 // ---- Amici (15/12/2026): tutti gli account sono amici di tutti. «Attività» = cosa
 // stanno guardando adesso e cosa hanno finito di vedere, «Persone» =
@@ -414,7 +412,7 @@ function meProfileSheet() {
   if (first) first.focus();
 }
 
-var socialActions = {
+Object.assign(actions, {
   soctab: function (arg) { SOCIAL.tab = arg === 'feed' ? 'feed' : 'people'; render(); },
   // Dalla finestrella dell'icona Utenti: la pagina Utenti già sulla scheda scelta
   soctabgo: function (arg) {
@@ -458,4 +456,4 @@ var socialActions = {
       if (v === 'watch') listToggle('watch', i, true).then(function () { toast('Aggiunto a «Da vedere»'); }, function (e) { toast(e.message); });
     });
   }
-};
+});

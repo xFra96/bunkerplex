@@ -199,4 +199,81 @@ async function item(id) {
     '</div></div></header>' + faces;
 }
 
-// ---------------------------------------------------------------- Scheda serie
+Object.assign(actions, {
+  play: function (arg) { play(arg, false); },
+  playstart: function (arg) { play(arg, true); },
+  goshow: function (id) { location.hash = '#/show/' + id; },
+  // Un sito fuori dall'app: Google, YouTube
+  gopen: function (url) {
+    if (APP && tvApp.openUrl) openOutside(url);
+    else window.open(url, '_blank', 'noopener');
+  },
+  watched: function (arg) {
+    var parts = arg.split(':');
+    post('/watched/' + parts[0], { watched: parts[1] === '1' }).then(function () {
+      popKeys = ['watched', 'seen-' + parts[0]];
+      return render();
+    }, function (e) { toast(e.message); });
+  },
+  // Iniziato per sbaglio: punto di ripresa azzerato, fuori da «Continua a guardare»
+  unseen: function (id) {
+    post('/watched/' + id, { watched: false }).then(function () {
+      toast('Segnato come non visto');
+      // Il pulsante premuto sparisce: il fuoco va sul visto dell'episodio o su Riproduci
+      if (byKey('unseen') || byKey('unseen-' + id)) focusMemory[location.hash] = byKey('seen-' + id) ? 'seen-' + id : 'play';
+      popKeys = ['watched', 'seen-' + id];
+      return render();
+    }, function (e) { toast(e.message); });
+  },
+  fav: function (arg) {
+    var parts = arg.split(':');
+    setFav(parts[0], parts[1], parts[2] === '1');
+  },
+  nameok: function () {
+    var st = modalState, f = document.getElementById('namebox');
+    if (!st || !st.onName || !f) return;
+    var v = f.value.replace(/\s+/g, ' ').trim();
+    if (!v && !st.empty) { toast('Scrivi un nome'); return; }
+    closeModal();
+    Promise.resolve(st.onName(v)).then(function () { render(); }, function (e) { toast(e.message); });
+  },
+  namecancel: function () { closeModal(); },
+  listnew: function () {
+    nameBox('Nuova lista', '', function (name) {
+      return cloud('POST', '/me/lists' + listsQ(), { name: name }).then(function (r) {
+        LISTS.at = 0;
+        location.hash = '#/lista/' + r.id;
+      });
+    });
+  },
+  listrename: function (arg) {
+    var l = (LISTS.data || []).filter(function (x) { return String(x.id) === arg; })[0];
+    nameBox('Rinomina la lista', l ? l.name : '', function (name) {
+      return cloud('PUT', '/me/lists/' + arg + listsQ(), { name: name }).then(function () { LISTS.at = 0; });
+    });
+  },
+  listdel: function (arg) {
+    var l = (LISTS.data || []).filter(function (x) { return String(x.id) === arg; })[0];
+    confirmBox('Togliere la lista «' + (l ? l.name : '') + '»? I titoli restano dove sono.', 'Togli la lista', function () {
+      cloud('DELETE', '/me/lists/' + arg + listsQ()).then(function () {
+        LISTS.at = 0;
+        location.hash = '#/mylist';
+      }, function (e) { toast(e.message); });
+    });
+  },
+  listaway: function (key) {
+    var i = cardData[key];
+    if (!i) return;
+    var listId = String(key).split('-')[0].slice(1) || 'watch';
+    openPicker('«' + i.title + '» non è su questo server', [
+      CENTRAL ? { value: 'srv', label: 'Scegli un altro server' } : null,
+      reqOn() ? { value: 'ask', label: 'Chiedilo a tutti' } : null,
+      { value: 'rm', label: 'Togli dalla lista' },
+      { value: 'no', label: 'Chiudi' }
+    ].filter(Boolean), 'srv', function (v) {
+      if (v === 'srv') location.hash = '#/server';
+      if (v === 'ask') reqAsk({ k: i.k, title: i.title, year: i.year });
+      if (v === 'rm') listToggle(listId, i, false).then(function () { toast('Tolto dalla lista'); render(); }, function (e) { toast(e.message); });
+    });
+  }
+});

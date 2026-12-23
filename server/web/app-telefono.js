@@ -314,3 +314,44 @@ document.addEventListener('click', function (e) {
   if (!(e.target.closest && e.target.closest('[data-apk]'))) return;
   setTimeout(function () { getApp.started = true; getAppRefresh(); }, 150);
 });
+
+Object.assign(actions, {
+  publicretry: function () {
+    post('/public', {}).then(function () {
+      toast('Riprovo ad accendere l\'indirizzo da fuori casa…');
+      setTimeout(render, 4000);
+    }, function (e) { toast(e.message); });
+  },
+  // Invito a installare dall'indirizzo pubblico (vedi getAppKind)
+  gaopen: function () {
+    if (getAppKind() === 'pc' && installEvt) { actions.gainstall(); return; }
+    getAppSheet();
+  },
+  gainstall: function () {
+    if (!installEvt) { getAppRefresh(); return; }
+    var e = installEvt;
+    installEvt = null;
+    e.prompt();
+    (e.userChoice || Promise.resolve()).then(getAppRefresh, getAppRefresh);
+  },
+  gashow: function () {
+    try { sessionStorage.removeItem('fpGetApp'); } catch (e) { /* niente */ }
+    getAppRefresh();
+  },
+  galater: function () {
+    try { sessionStorage.setItem('fpGetApp', 'later'); } catch (e) { /* niente */ }
+    getAppRefresh();
+  },
+  gadone: function () {
+    getAppStore({ done: Date.now() });
+    toast('Va bene: per un mese non te lo ricordo più');
+    getAppRefresh();
+  },
+  pwainstall: function () {
+    if (!installEvt) return;
+    var e = installEvt;
+    installEvt = null;
+    e.prompt();
+    (e.userChoice || Promise.resolve()).then(function () { render(); });
+  }
+});

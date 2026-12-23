@@ -1,8 +1,3 @@
-if (CENTRAL) Object.assign(actions, cActions(), cAuthActions());
-Object.assign(actions, secActions());
-Object.assign(actions, statsActions);
-Object.assign(actions, socialActions);
-Object.assign(actions, reqActions);
 // Dall'indirizzo pubblico del server (*.ts.net) in un browser: c'e' un solo BunkerPlex,
 // la PWA centrale, che si apre con questo server gia' scelto (Francesco 09/12). Le app
 // (Android, Samsung) restano dove sono; senza servizio account si resta qui.

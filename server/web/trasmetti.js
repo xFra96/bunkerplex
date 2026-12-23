@@ -1108,3 +1108,8 @@ async function acctLoad(c) {
   play.at = 0;
   play(c.item, false, c.at);
 }
+
+Object.assign(actions, {
+  cast: function (id) { castPick(id, null); },
+  castmenu: function () { castMenu(); }
+});

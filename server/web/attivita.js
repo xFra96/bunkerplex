@@ -167,7 +167,7 @@ async function noticeGo(link) {
   if (!sid && CENTRAL && C.token) {
     if (activityOpen()) closeModal(true);
     cardData.notice = { k: km[1], title: 'Questo titolo', kind: km[1][0] === 's' ? 'show' : 'movie' };
-    socialActions.socopen('notice');
+    actions.socopen('notice');
     return;
   }
   var hit = (await api('/bytmdb?keys=' + km[1]).catch(function () { return {}; }))[km[1]];
@@ -572,3 +572,62 @@ function pollActivity() {
   }).then(renderActivity, function () { /* server spento un attimo: si riprova */ });
 }
 document.addEventListener('visibilitychange', function () { if (!document.hidden) pollActivity(); });
+
+Object.assign(actions, {
+  activity: function () { openActivity(); },
+  friendsnow: function () { openFriendsNow(); },
+  actgo: function (href) {
+    closeModal(true);
+    if (location.hash === href) render(); else location.hash = href;
+  },
+  // Toccato un avviso: si segna letto e si apre quello che dice (il titolo, le Richieste...)
+  noticeread: function (arg) {
+    var id = +arg, list = (act.info && act.info.notices) || [];
+    var n = list.filter(function (x) { return x.id === id; })[0];
+    var shown = document.querySelector('[data-act="noticeread"][data-arg="' + id + '"].unread');
+    var go = n ? noticeTarget(n) : '';
+    if (n ? !n.read : shown) {
+      if (n) n.read = true;
+      renderActivity();
+      markShown(id);
+      post('/notices/read', { ids: [id] }).catch(function (e) { if (n) n.read = false; renderActivity(); toast(e.message); });
+    }
+    if (go) noticeGo(go);
+  },
+  noticeall: function () {
+    var list = (act.info && act.info.notices) || [];
+    var unread = list.some(function (n) { return !n.read; });
+    list.forEach(function (n) { n.read = true; });
+    var seen = markSeen(activityState().notes.map(function (n) { return n.key; }));
+    renderActivity();
+    document.querySelectorAll('.nlist .unread').forEach(function (el) { el.classList.replace('unread', 'read'); });
+    toast('Tutto segnato come letto');
+    if (unread || seen.length || !act.info) {
+      post('/notices/read', { all: true, seen: seen }).then(function () { seen.forEach(function (k) { act.seenAcct[k] = 1; }); },
+        function (e) { toast(e.message); pollActivity(); });
+    }
+  },
+  noteopen: function (key) {
+    var n = activityState().notes.filter(function (x) { return x.key === key; })[0];
+    var seen = markSeen([key]);
+    renderActivity();
+    if (seen.length && auth && auth.user && auth.user.linked) {
+      post('/notices/read', { seen: seen }).then(function () { act.seenAcct[key] = 1; }, function () {});
+    }
+    if (n) actions.actgo(n.href);
+  },
+  duptrash: function (arg) {
+    var id = +arg, x = null;
+    (cache.dups || []).forEach(function (g) { g.items.forEach(function (y) { if (y.id === id) x = y; }); });
+    if (!x) return;
+    confirmBox('Spostare nel Cestino di Windows «' + x.path + '»? L\'altra copia resta al suo posto.', 'Sposta nel Cestino', function () {
+      toast('Sposto il file nel Cestino…');
+      post('/duplicates/trash', { id: id }).then(function () { toast('File spostato nel Cestino'); render(); pollActivity(); },
+        function (e) { toast(e.message); });
+    });
+  },
+  dupignore: function (key) {
+    post('/duplicates/ignore', { key: key }).then(function () { toast('Non lo segnalo più'); render(); pollActivity(); },
+      function (e) { toast(e.message); });
+  }
+});

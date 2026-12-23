@@ -237,3 +237,26 @@ function suggestGo() {
     location.hash = '#/home';
   }, function (e) { toast(e.message); cache.suggest = null; render(); });
 }
+
+Object.assign(actions, {
+  claimprep: function () { claimPrepare(); },
+  claimpick: function (sid) {
+    var st = cache.claimPrev;
+    if (!st) return;
+    st.name = claimPickName(st.same_machine || [], st.replace, sid, fieldValue('claimname'), (auth.claim || {}).name);
+    st.replace = sid || '';
+    render();
+  },
+  claimgo: function () { claimConfirm(); },
+  claimhere: function () { cache.claimNoQr = true; clearInterval(cache.claimTimer); render(); },
+  claimqr: function () { cache.claimNoQr = false; render(); },
+  claimcancel: function () { cache.claimPrev = null; render(); },
+  suggesttoggle: function (i) {
+    var st = cache.suggest, f = st && st.folders && st.folders[+i];
+    if (!f) return;
+    st.off[f.path] = !st.off[f.path];
+    render();
+  },
+  suggestgo: function () { suggestGo(); },
+  suggestagain: function () { cache.suggest = null; render(); }
+});

@@ -96,7 +96,7 @@ function reqAsk(t) {
   }, { empty: true, max: 200, ok: 'Chiedi', placeholder: 'es. in italiano, se puoi' });
 }
 
-var reqActions = {
+Object.assign(actions, {
   reqsearch: reqSearch,
   reqpick: function (k) { var t = (cache.reqFound || {})[k]; if (t) reqAsk(t); },
   reqask: function (key) { var i = cardData[key]; if (i) reqAsk({ k: i.k, title: i.title, year: i.year }); },
@@ -117,7 +117,7 @@ var reqActions = {
     if (p[1] === 'leave') confirmBox('Lasciare la richiesta agli altri?', 'Sì, lascio', go);
     else go();
   }
-};
+});
 
 // ---------------------------------------------------------------- Saghe
 

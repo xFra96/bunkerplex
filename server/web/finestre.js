@@ -111,3 +111,27 @@ function forceRefresh(body) {
     scanWatch = true;
   }, function (e) { toast(e.message); });
 }
+
+function closeModal(silent) {
+  if (modal.hidden) return false;
+  var back = modalState && modalState.returnFocus, after = modalState && modalState.onClose;
+  modal.hidden = true;
+  modal.innerHTML = '';
+  modal.classList.remove('corner', 'friendsnow');
+  modalState = null;
+  if (!silent && back && document.body.contains(back)) back.focus();
+  if (after && !silent) after();
+  return true;
+}
+
+Object.assign(actions, {
+  opt: function (arg) {
+    var st = modalState;
+    if (!st) return;
+    var o = st.options[+arg];
+    closeModal();
+    st.onPick(o.value);
+  },
+  closemodal: function () { closeModal(); },
+  cardmenu: openCardMenu
+});

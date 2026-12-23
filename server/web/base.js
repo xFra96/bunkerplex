@@ -143,6 +143,7 @@ var currentHash = '';
 var renderToken = 0;
 var player = null;
 var modalState = null;
+var actions = {};                    // cosa fa ogni pulsante (data-act): ogni file ci mette i suoi
 var cache = { pendingPlay: null, searchQuery: '', homeScroll: 0, navLib: null };
 var scanWatch = true;
 var libs = [];                       // le raccolte: [{id, name, movies, shows, folders}]

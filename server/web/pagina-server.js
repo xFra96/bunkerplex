@@ -138,117 +138,21 @@ async function playlogPanel() {
       : '<p>' + dot(true) + ' Nessun problema registrato.</p>') + '</div>';
 }
 
-function updatesLabel() {
-  return serverUpdatesHere() ? 'Aggiorna server' : 'Server e aggiornamenti';
-}
-
-function updatePanel(u, title) {
-  if (!u || !u.enabled) return '';
-  var state;
-  if (u.access === false) state = dot(false) + ' Questo PC non ha ancora l\'accesso al repository privato degli aggiornamenti (<b>' + esc(u.repo) + '</b>).';
-  else if (u.error) state = dot(false) + ' ' + esc(u.error);
-  else if (u.phase === 'pc') state = dot(false) + ' Aggiornamento in corso sul PC: scarico le novità e riallineo Docker…';
-  else if (u.phase === 'host') state = dot(false) + ' Aggiornamento scaricato: per completarlo rilancia <b>Installa BunkerPlex</b> sul computer.';
-  else if (u.available) state = dot(false) + ' È disponibile un aggiornamento del server' + updateWhat(u) + '.';
-  else if (u.checked_at) state = dot(true) + ' Il server è aggiornato.';
-  else state = 'Il primo controllo parte un paio di minuti dopo l\'avvio.';
-  var when = updateTime(u.checked_at);
-  var hours = u.push ? 'appena esce una versione nuova'
-    : u.check_hours === 24 ? 'una volta al giorno' : 'ogni ' + u.check_hours + ' ore';
-  return '<div class="panel"><h2>' + esc(title || 'Aggiornamenti del server') + '</h2>' +
-    '<p>' + state + (when ? ' Ultimo controllo: ' + esc(when) + '.' : '') + '</p>' +
-    '<p>Il server controlla da solo ' + hours + (u.auto
-      ? ' e installa le novità quando nessuno sta guardando un video.'
-      : ': ti avvisa, e decidi tu quando installare.') +
-      (u.agent
-        ? ' Sul PC è acceso l\'aiutante degli aggiornamenti: si aggiorna tutto il server, Docker e pacchetti compresi' +
-          (u.dev_copy ? ' (questa è la copia di sviluppo: il programma lo aggiorna git).' : '.')
-        : (u.dev_copy ? ' Questa è la copia di sviluppo e l\'aiutante sul PC è spento: da qui arriva solo l\'app per la TV. Rilancia «Installa BunkerPlex» sul computer per riaccenderlo.'
-                      : ' L\'aiutante sul PC è spento: le novità che toccano Docker si completano rilanciando «Installa BunkerPlex».')) + '</p>' +
-    (u.can_update === false ? '<p>' + dot(false) + ' Solo il proprietario di questo server può aggiornarlo.</p>' : '') +
-    (u.can_update !== false && !serverUpdatesHere(u)
-      ? '<p class="snote">Da qui vedi solo lo stato. ' + (u.auto ? 'Il server si aggiorna da solo; ' : '') +
-        'per controllare o installare a mano apri le impostazioni del server in casa: dal browser del PC del server ' +
-        '(<b>http://localhost:32500</b>) o di un computer nella stessa rete, Impostazioni → Aggiorna server.</p>' : '') +
-    (!serverUpdatesHere(u) ? '</div>' : '') +
-    (!serverUpdatesHere(u) ? '' : (u.access === false && u.can_update !== false
-      ? ('<p>Incolla qui un token di GitHub di sola lettura per quel repository (su GitHub: Settings → Developer settings → Fine-grained tokens, permesso Contents: Read-only). Resta salvato sul disco di BunkerPlex.</p>' +
-              '<div class="inline" style="margin-bottom:.8rem"><input class="field f" id="ghtoken" data-key="ghtoken" data-enter="updtoken" autocomplete="off" placeholder="Token di GitHub">' +
-              '<button class="btn f" data-act="updtoken" data-key="updtoken">Salva</button></div>')
-      : '') +
-    // Automatico (di base) o manuale: spento, arriva una notifica e si installa con «Aggiorna ora»
-    (u.can_update !== false ? swRow('Aggiornamento automatico', !!u.auto,
-      'data-act="updauto" data-arg="' + (u.auto ? '0' : '1') + '" data-key="updauto"',
-      u.auto ? 'Installa da solo le versioni nuove, quando nessuno guarda un video: ti avviso quando esce e quando ha finito'
-             : 'Manuale: ti avviso con una notifica e installi tu con «Aggiorna ora»') : '') +
-    '<div class="actions">' +
-      (u.available && !u.phase && u.can_update !== false ? '<button class="btn primary f" data-act="updinstall" data-key="updinstall">Aggiorna ora</button>' : '') +
-      '<button class="btn f" data-act="updcheck" data-key="updcheck">Controlla adesso</button>' +
-    '</div></div>');
-}
-
-// Segue l'installazione finche' il server non e' tornato su con la versione nuova
-function watchServerUpdate() {
-  serverUpdating = true;
-  var down = false, tries = 0;
-  openPicker('Aggiorno il server BunkerPlex sul PC… di solito basta un minuto, se c\'è da ricostruire Docker qualcuno in più. Il server si riaccende da solo.',
-    [{ value: 'bg', label: 'Continua in sottofondo' }], '-', function () {});
-  modalState.serverUpdate = true;
-  var timer = setInterval(function () {
-    tries++;
-    ask('/update', { cache: 'no-store' }).then(function (r) {
-      if (!r.ok) throw new Error('spento');
-      return r.json();
-    }).then(function (u) {
-      if (down) { clearInterval(timer); location.reload(); return; }   // e' ripartito: si ricarica l'interfaccia nuova
-      if (u.phase === 'restarting') { down = true; return; }
-      if (u.phase === 'installing' || u.phase === 'checking' || u.phase === 'pc') return;
-      clearInterval(timer);
-      serverUpdating = false;
-      if (modalState && modalState.serverUpdate) closeModal(true);
-      if (u.phase === 'host') {
-        openPicker('Aggiornamento scaricato. Per completarlo rilancia «Installa BunkerPlex» sul computer.',
-          [{ value: 'ok', label: 'Ho capito' }], 'ok', function () {});
-      } else if (u.error) {
-        openPicker('Aggiornamento non riuscito: ' + u.error, [{ value: 'ok', label: 'Chiudi' }], 'ok', function () {});
-      } else {
-        toast('Il server BunkerPlex è aggiornato');
-        if (/^#\/settings/.test(location.hash)) render();
-        if (serverPageOnly()) { cache.srvHome = null; render(); }
-      }
-    }).catch(function () {
-      down = true;
-      // Una ricostruzione di Docker da zero puo' tenere spento il server per diversi minuti
-      if (tries > 600) { clearInterval(timer); serverUpdating = false; }
-    });
-  }, 2000);
-}
-
-function startServerUpdate() {
-  post('/update/install').then(watchServerUpdate, function (e) { toast(e.message); });
-}
-
-// Solo per seguire un aggiornamento gia' partito (da un altro dispositivo, o il server si e'
-// appena riacceso a meta' lavoro). Quelli disponibili si vedono nella campanella.
-function checkServerUpdate() {
-  if (serverUpdating || guestHere()) return;
-  api('/update').then(function (u) {
-    // Aggiornamento gia' in corso (partito da un altro dispositivo, o il server si
-    // e' appena riacceso a meta' lavoro): si segue fino alla fine
-    if (!serverUpdatesHere(u) || u.can_update === false) return;     // da fuori casa no
-    if (u.phase === 'pc' && !player && modal.hidden && !/^#\/play/.test(location.hash)) { watchServerUpdate(); return; }
-    // Un aggiornamento disponibile non apre finestre: sta nella campanella
-  }).catch(function () {});
-}
-
-function closeModal(silent) {
-  if (modal.hidden) return false;
-  var back = modalState && modalState.returnFocus, after = modalState && modalState.onClose;
-  modal.hidden = true;
-  modal.innerHTML = '';
-  modal.classList.remove('corner', 'friendsnow');
-  modalState = null;
-  if (!silent && back && document.body.contains(back)) back.focus();
-  if (after && !silent) after();
-  return true;
-}
+Object.assign(actions, {
+  bknow: function () {
+    toast('Backup in corso…');
+    post('/backup/now').then(function () { toast('Backup fatto'); render(); }, function (e) { toast(e.message); });
+  },
+  bkrestore: function (arg) {
+    var kind = arg.slice(0, 1), val = arg.slice(2);
+    openPicker('Ripristinare questo backup? Visti, raccolte, profili e impostazioni tornano come erano allora; ' +
+      'com\'è adesso resta salvato in un backup a parte. Il server si riaccende e poi rientri.',
+      [{ value: 'go', label: 'Ripristina' }, { value: 'no', label: 'Annulla' }], 'no', function (v) {
+        if (v !== 'go') return;
+        toast('Ripristino… il server si riaccende');
+        post('/backup/restore', kind === 'l' ? { local: val } : { cloud: Number(val) }).then(function () {
+          setTimeout(function () { location.reload(); }, 15000);
+        }, function (e) { toast(e.message); });
+      });
+  }
+});

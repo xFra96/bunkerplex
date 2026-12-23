@@ -12,6 +12,7 @@ PARTS = (
     "base",             # gli elementi della pagina, che dispositivo e', le icone
     "account",          # chi e' entrato, le preferenze, la pagina dell'account
     "accesso",          # le pagine d'ingresso, le schede dei server, il codice in due passaggi
+    "dispositivo",      # l'aspetto su questo dispositivo: da TV, animazioni, locandine
     "centrale",         # PWA centrale: servizio account, scelta e apertura del server
     "raggiungere",      # da casa o da Internet: dove risponde un server, e ritrovarlo
     "collegare",        # la TV col codice, un server nuovo, l'aspetto dei propri server
@@ -21,12 +22,15 @@ PARTS = (
     "schede",           # le raccolte nel menu, le schede dei titoli
     "home",
     "raccolta",         # una raccolta, coi filtri
+    "cartelle",         # creare una raccolta, scegliere le sue cartelle, ritrovarle se si spostano
     "titolo",           # la pagina di un film o di un episodio, le liste
+    "serie",            # la pagina di una serie: stagioni ed episodi
+    "correggere",       # la scheda sbagliata di un titolo, la locandina
     "trasmetti",
     "insieme",          # Guardare insieme
     "richieste",        # richieste, saghe, Da vedere
     "cerca",            # ricerca, «Cosa guardo?», voce
-    "impostazioni",     # le aree delle impostazioni, correggere una scheda
+    "impostazioni",     # le aree delle impostazioni
     "app-tv",           # installare l'app sulle TV dal PC
     "app-telefono",     # l'app sul telefono, l'app giusta per ogni dispositivo
     "notifiche",        # le notifiche sui dispositivi
@@ -37,7 +41,7 @@ PARTS = (
     "finestre",         # le finestre di scelta
     "aggiornamenti",    # dell'app e del server
     "pagina-server",    # il server aperto nel browser del PC
-    "azioni",           # cosa fa ogni pulsante (data-act)
+    "azioni",           # un pulsante premuto (data-act)
     "frecce",           # il telecomando e la tastiera
     "persone",          # statistiche, utenti, profili pubblici
     "indirizzi",        # quale pagina per ogni #/indirizzo
@@ -46,6 +50,16 @@ PARTS = (
     "disegno",          # si disegna la pagina; un'interfaccia nuova
     "attivita",         # in alto a destra: campanella, utenti, server
     "avvio",
+)
+# Il player e' una funzione sola, startPlayer: questi (cartella web/player/) ci stanno dentro, dove player.js dice «//@player»
+PLAYER = (
+    "qualita",          # quale file arriva, e a che risoluzione
+    "barra",            # il tempo, la barra, i simboli
+    "sottotitoli",
+    "flusso",           # aprire il video, saltare, riaprirlo quando si ferma
+    "sigla",            # sigla, riassunto, titoli di coda, episodio dopo
+    "comandi",          # dito, mouse, tastiera, telecomando
+    "menu",             # «Opzioni»
 )
 HEAD = """/* BunkerPlex - interfaccia. Pensata per il telecomando (frecce + OK + Indietro)
    ma funziona anche con mouse e tastiera dal PC. */
@@ -56,7 +70,9 @@ HEAD = """/* BunkerPlex - interfaccia. Pensata per il telecomando (frecce + OK +
 
 
 def app_js():
-    return HEAD + "\n".join((WEB / f"{name}.js").read_text("utf-8") for name in PARTS) + "})();\n"
+    def files(names, folder=WEB):
+        return "\n".join((folder / f"{name}.js").read_text("utf-8") for name in names)
+    return HEAD + files(PARTS).replace("  //@player\n", files(PLAYER, WEB / "player")) + "})();\n"
 
 
 if __name__ == "__main__":
