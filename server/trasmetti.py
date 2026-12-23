@@ -230,7 +230,7 @@ def cast_available(request: Request):
     if not cast_here(request, u):
         return {"any": False, "here": False}
     cast_note_host(request)
-    # playing: le TV di casa che guardano qualcosa, il telefono ci si collega da solo
+    # playing: le TV di casa che guardano qualcosa, il telefono propone di collegarsi
     return {"any": cast.available(), "here": True, "playing": cast.playing()}
 
 

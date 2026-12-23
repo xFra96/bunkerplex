@@ -886,7 +886,7 @@ const castId = (raw) => String(raw || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0
 
 // Stessa casa? L'indirizzo da cui la TV e il telefono escono su Internet (IPv6: la rete
 // /64), o quello nella rete di casa che dice l'app (stessa /24). Non si mandano a nessuno:
-// il telefono sa solo se la TV e' «vicina» (near), per collegarsi da solo a cosa guarda.
+// il telefono sa solo se la TV e' «vicina» (near), per proporre di collegarsi a cosa guarda.
 function castNet(request) {
   const ip = String(request.headers.get('CF-Connecting-IP') || '');
   if (!ip) return '';
@@ -1685,8 +1685,7 @@ async function hasCredential(env, uid, sid) {
 // ---- Profili dell'account («Chi guarda?», come Netflix)
 //
 // Un account ha fino a 6 profili: il principale (id 0, l'account stesso) e fino a 5
-// aggiunti. Ognuno ha nome, avatar, colore, eventualmente un PIN e il segno «bambini»
-// (vede solo le raccolte per bambini e non cambia le impostazioni). Visti, punti di
+// aggiunti. Ognuno ha nome, avatar, colore ed eventualmente un PIN. Visti, punti di
 // ripresa e La mia lista sono del profilo e valgono su tutti i server: il principale
 // in `state` (come prima), gli altri in `pstate`.
 // Si sceglie un profilo con POST /profiles/:id/open (PIN se c'e'): torna un biglietto
