@@ -112,6 +112,8 @@ class SempreRaggiungibile(unittest.TestCase):
             self.guarda(True)
             self.assertEqual(self.guarda(None, open=True)[0], "on=1&open=0&wait=0")
             self.assertFalse(app.tailnet["stuck"])           # da questa rete non si vede piu': non si sa
+            self.assertEqual(self.guarda(False, True, since=time.time()), ("on=0&open=0&wait=0", 0))
+            self.assertFalse(app.tailnet["stuck"])           # appena acceso: forse e' solo lento
             self.assertEqual(self.guarda(False, True, open=True), ("on=0&open=0&wait=0", app.WAKE_EVERY))
             self.assertTrue(app.tailnet["stuck"])
             app.tailnet.update(stuck=False, again=time.time() - 60)
@@ -121,7 +123,8 @@ class SempreRaggiungibile(unittest.TestCase):
 
     def test_tailscale_riparte_con_la_versione_che_andava(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(app, "TS_DIR", app.Path(d)), \
-                mock.patch.dict(app.tailnet, {"stuck": True}), mock.patch.dict(app.public, {"on": True}):
+                mock.patch.dict(app.tailnet, {"stuck": True}), mock.patch.dict(app.public, {"on": True}), \
+                mock.patch.object(app, "tailnet_cli", side_effect=[mock.Mock(), OSError("non risponde")]) as cli:
             def versione(cartella, numero):
                 (app.TS_DIR / cartella).mkdir()
                 (app.TS_DIR / cartella / "tailscaled").write_text(numero)
@@ -129,6 +132,7 @@ class SempreRaggiungibile(unittest.TestCase):
             versione("bin", "nuova")
             versione("bin.prima", "di prima")
             app.tailnet_again()
+            self.assertEqual(cli.call_args.args, ("serve", "reset"))         # anche il Funnel da capo
             self.assertEqual((app.TS_DIR / "bin" / "tailscaled").read_text(), "di prima")
             self.assertGreater((app.TS_DIR / "bin" / "tailscaled").stat().st_mtime, time.time() - 60)    # non si rinnova subito
             self.assertFalse(app.tailnet["stuck"] or app.public["on"])
@@ -168,8 +172,9 @@ class SempreRaggiungibile(unittest.TestCase):
         self.assertEqual(self.giri(("Starting", ""), ("Starting", ""), va)[0], [20, 20, 60])
 
     def test_acceso_di_nuovo_si_riguarda(self):
+        out = {"funnel": '{"AllowFunnel": {"pc:443": true}}', "status": '{"Self": {"DNSName": "pc.rete.ts.net."}}'}
+
         def cli(*args, **k):
-            out = {"funnel": '{"AllowFunnel": {"pc:443": true}}', "status": '{"Self": {"DNSName": "pc.rete.ts.net."}}'}
             return mock.Mock(stdout=out[args[0]], returncode=0)
         with mock.patch.dict(app.public, {"on": False, "until": time.time() + 60, "open": False, "look": False}), \
                 self.linked([1]), mock.patch.object(app, "tailnet_cli", cli), \
@@ -179,6 +184,11 @@ class SempreRaggiungibile(unittest.TestCase):
             self.assertEqual([app.public[k] for k in ("on", "url", "open", "look")], [True, "https://pc.rete.ts.net", None, True])
             self.assertTrue(app.wake_tick.is_set())      # lo si dice subito
             app.wake_tick.clear()
+            # Una risposta mancata non toglie l'indirizzo dalla presenza, e nemmeno un riavvio
+            out["status"] = ""
+            app.public_sync()
+            self.assertEqual(app.public["url"], "https://pc.rete.ts.net")
+            self.assertEqual(app.config["public_url"], "https://pc.rete.ts.net")
 
     def test_un_riavvio_non_taglia_chi_guarda_da_fuori(self):
         fatte = []

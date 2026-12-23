@@ -11504,6 +11504,7 @@ app.add_middleware(Cors)
 # "funnel" per tag:bunkerplex e i certificati HTTPS accesi (pagina DNS).
 PUBLIC_PORT = int(os.environ.get("PUBLIC_PORT", "32502") or 0)
 public = {"on": False, "url": "", "error": "", "at": 0.0, "until": 0.0,
+          "since": 0.0,          # quando si e' acceso (o spento)
           "open": None,          # da Internet si entra? (None: non lo si sa)
           "look": False, "looked": 0.0,          # e' da guardare; quando lo si e' guardato
           "seen": 0.0}           # quando da Internet e' arrivato qualcuno
@@ -11559,8 +11560,9 @@ def wake_ask():
                                    token=cred["secret"], timeout=wait + 12).get("wake")
             if wanted:
                 public_need(10 * 60)
-            if on and enters is False and config["public_last"]["known"] and start - tailnet["again"] > 10 * 60:
-                tailnet["stuck"] = True          # le altre volte si entrava (vedi tailnet_again)
+            if (on and enters is False and config["public_last"]["known"] and start - public["since"] > 10
+                    and start - tailnet["again"] > 10 * 60):
+                tailnet["stuck"] = True          # le altre volte si entrava, e non e' appena acceso: da capo
                 tailnet_wake.set()
             elif on and wanted and (enters is False or start - max(public["seen"], public["looked"]) > WAKE_EVERY):
                 public["look"] = True            # qualcuno lo vuole e non arriva nessuno: si riguarda subito
@@ -11626,19 +11628,22 @@ def public_sync():
     elif not want and active:
         tailnet_cli("serve", "reset", timeout=30)
         active = False
-    url = ""
-    if tailnet_on():                 # l'indirizzo resta lo stesso anche a Funnel spento
-        try:
-            me = json.loads(tailnet_cli("status", "--json", "--peers=false", timeout=15).stdout or "{}")
-            name = str((me.get("Self") or {}).get("DNSName") or "").rstrip(".")
-            if re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+", name):
-                url = "https://" + name
-        except (ValueError, OSError, subprocess.SubprocessError):
-            pass
+    url = public["url"]              # l'indirizzo resta lo stesso anche a Funnel spento
+    try:
+        me = json.loads(tailnet_cli("status", "--json", "--peers=false", timeout=15).stdout or "{}")
+        name = str((me.get("Self") or {}).get("DNSName") or "").rstrip(".")
+        if re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+", name):
+            url = "https://" + name
+    except (ValueError, OSError, subprocess.SubprocessError):
+        pass
+    if url != config.get("public_url", ""):
+        with config_lock:
+            config["public_url"] = url
+            save_config()
     changed = active != public["on"]
     public.update(on=active, url=url, error="" if active or not want else public["error"], at=time.time())
     if changed:
-        public.update(open=None, look=active)
+        public.update(open=None, look=active, since=time.time())
         wake_tick.set()
 
 
@@ -11805,11 +11810,16 @@ def tailnet_stop():
 
 
 def tailnet_again():
-    """Riavvia Tailscale. Puo' restare «acceso» senza far entrare piu' nessuno, e dopo si riprende
-    (github.com/tailscale/tailscale/issues/21114). Se e' una versione nuova, con cui non si e'
-    ancora mai entrati, torna quella di prima."""
+    """Tailscale da capo, e con lui il Funnel (lo riaccende public_sync). Puo' restare «acceso» senza
+    far entrare piu' nessuno (github.com/tailscale/tailscale/issues/21114): a qualcuno e' bastato
+    riaccendere il Funnel, a qualcuno riavviare il programma. Se e' una versione nuova, con cui non
+    si e' ancora mai entrati, torna quella di prima."""
     print("Tailscale: non risponde, o da Internet non si entra piu'. Lo riavvio", flush=True)
     tailnet.update(stuck=False, again=time.time())
+    try:
+        tailnet_cli("serve", "reset", timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        pass                             # non risponde neanche a questo
     tailnet_stop()
     bindir, before = TS_DIR / "bin", TS_DIR / "bin.prima"
     if before.is_dir():
@@ -11872,8 +11882,9 @@ def tailnet_check():
 
 def tailnet_loop():
     """Tiene acceso Tailscale finche' serve. Quando cambia l'indirizzo pubblico lo
-    si manda subito nella presenza."""
+    si manda subito nella presenza (appena riavviati vale quello di prima)."""
     wait = 20
+    public["url"] = config.get("public_url", "")
     while True:
         before = public["url"]
         try:
@@ -11892,7 +11903,7 @@ def tailnet_loop():
                     public_sync()
                     if not was:
                         wake_tick.set()      # adesso si puo' ascoltare chi vuole entrare
-            elif tailnet_proc["p"]:
+            elif tailnet_proc["p"] or public["url"]:
                 tailnet_stop()
                 public["url"] = ""
         except Exception as ex:
