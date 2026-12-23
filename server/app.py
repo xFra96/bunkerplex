@@ -11524,6 +11524,9 @@ def wake_ask():
             on, enters = public["on"], public["open"]
             if on and enters is None:
                 enters = public["open"] = ingresso.wait_open(public["url"].removeprefix("https://"))
+                with config_lock:        # quanto ci ha messo: il log si azzera a ogni aggiornamento
+                    config["public_last"] = {"at": int(start), "open": enters, "seconds": round(time.time() - start, 1)}
+                    save_config()
             # A Funnel spento la risposta arriva appena qualcuno chiama; acceso lo si conferma e basta
             wait = 0 if on else WAKE_WAIT
             if accounts.call("GET", f"/server/wake?on={int(on)}&open={int(on and enters)}&wait={wait}",
