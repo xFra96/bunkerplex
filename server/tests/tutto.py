@@ -9,7 +9,7 @@ import app as acceso        # carica tutti gli altri
 
 HERE = Path(__file__).resolve().parents[1]
 # I file che non sanno niente del resto: si usano per nome (app.accounts, app.cast...)
-ALONE = {"accounts", "backup", "cast", "firme", "ingresso", "interfaccia", "migrazioni", "pgs", "registro",
+ALONE = {"accounts", "backup", "cast", "firme", "ingresso", "interfaccia", "migrazioni", "mkv", "pgs", "registro",
          "samsunginstall", "sigle", "tvinstall", "updater"}
 FILES = sorted((m for m in list(sys.modules.values())
                 if Path(getattr(m, "__file__", None) or "/").parent == HERE and m.__name__ not in ALONE),

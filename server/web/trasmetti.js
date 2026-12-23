@@ -687,17 +687,21 @@ function pcUrl(p, start, sub) {
   return castBase() + p.slice(p.indexOf('/api/cast/media/')).replace('{start}', Math.floor(start || 0)).replace('{sub}', sub);
 }
 
-// Manda alla TV il titolo 'item' da 'at' secondi (null: dalla ripresa), con lingua e sottotitoli
-async function pcStart(t, item, at, audio, sub) {
-  var m = await post('/cast/phone', { item: item, audio: audio || 0, kind: t.kind === 'dlna' ? 'dlna' : 'chromecast' });
+// Manda alla TV il titolo 'item' da 'at' secondi (null: dalla ripresa), con lingua e sottotitoli: il loro
+// numero nell'elenco, o il nome (un altro episodio). I sottotitoli dentro il file la prima volta il PC li
+// deve preparare: il video va senza, e appena ci sono pcPoll lo richiama con 'on' (il video che sta andando)
+async function pcStart(t, item, at, audio, sub, on) {
+  var m = await post('/cast/phone', { item: item, audio: audio, sub: sub, kind: t.kind === 'dlna' ? 'dlna' : 'chromecast' });
+  sub = m.sub_index === undefined ? (sub >= 0 ? sub : -1) : m.sub_index;        // (un server di prima)
+  var wait = sub >= 0 && m.sub_ready === false;
+  if (on && (castState.phone !== on || wait)) return;
   var start = at === null || at === undefined ? (m.resume || 0) : Math.max(0, +at);
   var off = m.seekable ? 0 : start;        // in conversione il video parte gia' da li'
-  sub = sub === undefined || sub === null ? -1 : +sub;
   await pcDo('load', { device: t.id, url: pcUrl(m.video, off), mime: m.mime, seekable: !!m.seekable,
     title: m.title, subtitle: m.subtitle || '', poster: /^https?:/.test(m.poster || '') ? m.poster : '',
-    sub_url: sub >= 0 ? pcUrl(m.sub, off, sub) : '', start: m.seekable ? start : 0, size: m.size || 0, duration: m.duration || 0 });
+    sub_url: sub >= 0 && !wait ? pcUrl(m.sub, off, sub) : '', start: m.seekable ? start : 0, size: m.size || 0, duration: m.duration || 0 });
   var old = castState.phone;
-  castState.phone = { device: t.id, name: t.name, kind: t.kind, media: m, offset: off, audio: m.audio || 0, sub: sub,
+  castState.phone = { device: t.id, name: t.name, kind: t.kind, media: m, offset: off, audio: m.audio || 0, sub: sub, wait: wait, asked: Date.now(),
     state: 'loading', position: start, duration: m.duration || 0, volume: old && old.device === t.id ? old.volume : null,
     saved: Date.now(), playing: false, at: Date.now() };
   castState.sessions = [pcSession()];
@@ -713,7 +717,7 @@ function pcSession() {
   return { device: p.device, device_name: p.name, kind: p.kind, item: m.item, title: m.title, subtitle: m.subtitle || '',
     poster: m.poster_path || '', state: p.state, position: p.position, duration: p.duration, seekable: true, error: '',
     next: m.next_title || '', next_item: m.next_item || 0, audios: m.audios || [], audio: p.audio, subs: m.subs || [],
-    sub: p.sub, volume: p.volume, remotes: 1 };
+    sub: p.sub, sub_wait: p.wait, volume: p.volume, remotes: 1 };
 }
 
 function pcControl(b) {
@@ -723,12 +727,24 @@ function pcControl(b) {
   // In conversione (e per lingua e sottotitoli) il video riparte da li' con un indirizzo nuovo
   if (b.action === 'seek' && !p.media.seekable) return pcStart(t, p.media.item, b.to, p.audio, p.sub);
   if (b.action === 'audio') return pcStart(t, p.media.item, p.position, b.to, p.sub);
-  if (b.action === 'sub') return pcStart(t, p.media.item, p.position, p.audio, b.to);
-  if (b.action === 'next') return p.media.next_item ? pcStart(t, p.media.next_item, 0, 0, p.sub) : Promise.resolve({});
+  if (b.action === 'sub') {
+    if (b.to === p.sub) return Promise.resolve({});
+    p.sub = b.to;
+    p.wait = b.to >= 0;
+    p.asked = Date.now();
+    return pcStart(t, p.media.item, p.position, p.audio, b.to, p);
+  }
+  if (b.action === 'next') return p.media.next_item ? pcNext(p) : Promise.resolve({});
   if (b.action === 'stop') { pcSave(p, false); castState.phone = null; castState.sessions = []; }
   if (b.action === 'volume') return pcDo('volume', { device: b.device, by: b.to });
   if (b.action === 'seek') return pcDo('seek', { device: b.device, to: b.to - p.offset });
   return pcDo(b.action, { device: b.device });
+}
+
+// L'episodio dopo, con la stessa lingua e gli stessi sottotitoli (per nome) se ci sono anche li'
+function pcNext(p) {
+  var m = p.media;
+  return pcStart({ id: p.device, name: p.name, kind: p.kind }, m.next_item, 0, p.audio ? m.audios[p.audio] : 0, m.subs[p.sub]);
 }
 
 // La ripresa la salva il telefono, come fa il player
@@ -766,9 +782,13 @@ function pcPoll() {
       castState.phone = null;
       if (last && p.media.next_item) {
         toast('Episodio successivo…');
-        pcStart({ id: p.device, name: p.name, kind: p.kind }, p.media.next_item, 0, 0, p.sub).then(function () { castPoll(); }, function (e) { toast(e.message); });
+        pcNext(p).then(function () { castPoll(); }, function (e) { toast(e.message); });
       } else toast('Trasmissione finita');
     } else if (p.playing && Date.now() - p.saved > 15000) pcSave(p, false);
+    if (p.wait && r.state === 'playing' && Date.now() - p.asked > 4000) {
+      p.asked = Date.now();
+      pcStart({ id: p.device, name: p.name, kind: p.kind }, p.media.item, p.position, p.audio, p.sub, p).then(castPoll, function () {});
+    }
     show();
     if (castState.phone) castState.timer = setTimeout(castPoll, location.hash === '#/cast' ? 1000 : 2000);
   }, function () {
@@ -782,7 +802,7 @@ function castSession() {
 }
 
 function castStateLabel(s) {
-  return s.state === 'loading' ? 'si apre sulla TV…' : s.state === 'paused' ? 'in pausa' : 'in onda';
+  return s.state === 'loading' ? 'si apre sulla TV…' : (s.state === 'paused' ? 'in pausa' : 'in onda') + (s.sub_wait ? ' · preparo i sottotitoli' : '');
 }
 
 function castBar() {
@@ -979,7 +999,7 @@ function renderCastRemote(force) {
   var playing = s.state === 'playing', dur = s.duration || 0, pos = s.position || 0;
   var pct = dur ? Math.max(0, Math.min(100, pos / dur * 100)) : 0;
   var hasTracks = (s.audios || []).length > 1 || (s.subs || []).length > 0, show = castShow(s);
-  var sig = JSON.stringify([s.title, s.subtitle, s.poster, s.state, Math.round(pos), dur, s.audio, s.sub, s.volume, s.next_item, show, t.name, s.remotes]);
+  var sig = JSON.stringify([s.title, s.subtitle, s.poster, s.state, Math.round(pos), dur, s.audio, s.sub, s.sub_wait, s.volume, s.next_item, show, t.name, s.remotes]);
   if (!force && box.getAttribute('data-sig') === sig) return;
   box.setAttribute('data-sig', sig);
   box.style.setProperty('--crbg', s.poster ? 'url("' + small(s.poster, 342).replace(/"/g, '%22') + '")' : 'none');

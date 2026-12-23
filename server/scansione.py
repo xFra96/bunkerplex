@@ -29,7 +29,7 @@ from notifiche import announce_new, remember_titles
 FRESH_FILE_SEC = 60              # un video modificato da meno di cosi' si sta ancora copiando
 state = {"scanning": False, "last_scan": 0.0, "message": ""}
 scan_lock = threading.Lock()
-esub_jobs = {}                   # id del titolo -> "in corso" / "errore"
+esub_jobs = {}                   # id del titolo -> {traccia di sottotitoli: "in corso" / "errore"}
 subs_rejected = {}                 # video -> file_id scartati perche' non combaciano con l'audio
 
 
