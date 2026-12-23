@@ -89,6 +89,18 @@ jobs:
           (cd pkg && zip -q -r -X ../out/BunkerPlex.zip BunkerPlex)
           ls -l out
 
+      # Prima di pubblicarlo si accende, come sui PC: gli aggiornamenti li installa il
+      # server stesso, e uno che non parte resterebbe spento finche' non ci mette mano qualcuno
+      - name: Prova che il server si accenda
+        run: |
+          unzip -q out/BunkerPlex.zip -d prova
+          cd prova/BunkerPlex
+          mkdir -p data && touch data/.bunkerplex     # la cartella del catalogo la prepara «Installa BunkerPlex»
+          export BUNKERPLEX_CLOUD=http://127.0.0.1:9   # il servizio account vero non deve accorgersene
+          docker compose up -d --build --quiet-pull
+          curl -fsS --retry 30 --retry-delay 2 --retry-all-errors http://127.0.0.1:32500/api/auth/state || { docker compose logs; exit 1; }
+          docker compose down
+
       # L'ultima app Android, solo per la release fissa app-tv (server e app di prima)
       - name: Ultima app Android
         run: |
