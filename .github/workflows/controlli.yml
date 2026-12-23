@@ -23,10 +23,11 @@ jobs:
         with:
           node-version: "22"
       - name: ffmpeg per i test dei video
-        # (a volte il mirror resta appeso: si riprova)
+        # (a volte il mirror resta appeso: si riprova a scaricare. L'installazione invece non si interrompe mai)
         run: |
-          metti() { sudo timeout 60 apt-get update -qq && sudo timeout 90 apt-get install -y -qq --no-install-recommends ffmpeg; }
-          metti || metti || metti
+          scarica() { sudo timeout 60 apt-get update -qq && sudo timeout 90 apt-get install -y -qq --no-install-recommends --download-only ffmpeg; }
+          scarica || scarica || scarica
+          sudo apt-get install -y -qq --no-install-recommends ffmpeg
       - name: Dipendenze
         run: pip install -q -r server/requirements.txt pytest httpx pyflakes
       - name: Controlli
