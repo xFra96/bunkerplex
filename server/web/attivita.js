@@ -42,7 +42,7 @@ function activityState() {
   if (i.update && !(u && u.phase)) {
     notes.push({ key: 'upd', title: 'Server BunkerPlex: aggiornamento disponibile', href: '#/settings/updates',
       text: 'Server' + srv + (i.update_auto ? ': si installa da solo appena nessuno guarda'
-        : serverUpdatesHere(u) ? ': installalo da Impostazioni → Aggiorna server' : ': installalo dalle impostazioni del server, aperte in casa') });
+        : serverUpdatesHere(u) ? ': installalo da Impostazioni → Server e aggiornamenti' : ': installalo dalle impostazioni del server, aperte in casa') });
   }
   if (i.updated) {
     var ch = i.updated.changes || [];
@@ -487,8 +487,8 @@ async function newsPage() {
   var u = i.updated;
   if (!u) {
     return '<div class="page"><div class="panel"><h1>Novità</h1><p>Nessun aggiornamento negli ultimi giorni. ' +
-      'La versione del server e i suoi aggiornamenti sono in Impostazioni → Aggiorna server.</p>' +
-      '<div class="actions"><a class="btn f" href="#/settings/updates" data-key="news-upd">Impostazioni → Aggiorna server</a></div></div></div>';
+      'La versione del server e i suoi aggiornamenti sono in Impostazioni → Server e aggiornamenti.</p>' +
+      '<div class="actions"><a class="btn f" href="#/settings/updates" data-key="news-upd">Impostazioni → Server e aggiornamenti</a></div></div></div>';
   }
   var when = new Date(u.at * 1000).toLocaleDateString('it-IT', { day: 'numeric', month: 'long' });
   var list = (u.changes || []).map(function (c) { return '<li>' + esc(c) + '</li>'; }).join('');

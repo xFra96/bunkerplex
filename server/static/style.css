@@ -466,6 +466,7 @@ body.scrolling #view { pointer-events: none; }
 .browse h2 { font-size: 1.2rem; margin-bottom: .8rem; }
 .panel { margin: 1.4rem var(--pad) 0; padding: 1.6rem 1.8rem; max-width: 60rem; background: var(--surface); border-radius: var(--rb); }
 .panel h2 { font-size: 1.3rem; margin-bottom: .9rem; }
+.panel > h3 { margin: 1.4rem 0 .6rem; font-size: 1.05rem; }
 .panel p { color: var(--ink2); line-height: 1.6; margin-bottom: .8rem; }
 .panel p b, .panel p code { color: var(--ink); }
 .stats { display: flex; flex-wrap: wrap; margin-bottom: .6rem; }

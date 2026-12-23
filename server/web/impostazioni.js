@@ -216,7 +216,7 @@ function settingsAreas() {
     out.push(['libraries', 'Raccolte', 'server'], ['catalog', 'Schede e sottotitoli', 'server']);
     // Con l'account (PWA centrale) la condivisione del server sta qui, non tra gli Amici dell'account
     if (CENTRAL && auth.user.linked) out.push(['sharing', 'Condivisione e accesso', 'server']);
-    out.push(['pcs', 'Rete e indirizzi', 'server'], ['updates', updatesLabel(), 'server']);
+    out.push(['pcs', 'Rete e indirizzi', 'server'], ['updates', 'Server e aggiornamenti', 'server']);
   }
   out.push(['device', 'Collegamento e visione', 'device']);
   if (APP || TIZEN_APP) out.push(['app', appLabel(), 'device']);
@@ -412,9 +412,8 @@ function settingsRows(i, u, sh) {
     catalog: { value: i.scanning ? 'Lettura…' : (i.tmdb ? 'Attive' : 'Non attive'), state: i.scanning || i.tmdb ? '' : 'warn' },
     sharing: { value: !sh ? '' : sh.sharing ? 'Attiva' : 'Spenta' },
     pcs: { value: i.devices_full ? 'Troppi dispositivi' : '', state: 'warn' },
-    updates: { value: !(u && u.enabled) ? '' : u.error || u.access === false ? 'Da controllare'
-        : u.phase ? 'In corso' : u.available ? 'Disponibile' : 'Aggiornato',
-      state: u && (u.error || u.access === false || u.available || u.phase) ? 'warn' : '' },
+    updates: { value: !(u && u.enabled) ? '' : u.error ? 'Da controllare' : u.phase ? 'In corso' : u.available ? 'Disponibile' : 'Aggiornato',
+      state: u && (u.error || u.available || u.phase) ? 'warn' : '' },
     device: { tag: reachTag(hereReach()) },
     app: { value: appOld(i) ? 'Da aggiornare' : (appLatest(i).code ? 'Aggiornata' : ''), state: appOld(i) ? 'warn' : '' }
   };
@@ -681,7 +680,7 @@ async function settingsArea(area) {
   // dispositivo ha la sua area («App Android» / «App TV»); la PWA non si aggiorna.
   if (area === 'updates') {
     var u = res[2];
-    return settingsShell('updates', updatesLabel(), (serverUpdatesHere(u) ? 'Qui si aggiorna' : 'Lo stato di') + ' BunkerPlex sul PC <b>' + esc(srvLabel()) + '</b>: ' +
+    return settingsShell('updates', 'Server e aggiornamenti', (serverUpdatesHere(u) ? 'Qui si aggiorna' : 'Lo stato di') + ' BunkerPlex sul PC <b>' + esc(srvLabel()) + '</b>: ' +
         'versione <b class="num">' + esc(serverVer(i)) + '</b>.' +
         (i.updated ? ' <a class="link f" href="#/news" data-key="upd-news">Novità dell\'ultimo aggiornamento</a>' : ''),
       (APP ? '<p class="snote">L\'' + appLabel(true) + ' di ' + (TV ? 'questa TV' : 'questo dispositivo') + ' si aggiorna a parte: ' +

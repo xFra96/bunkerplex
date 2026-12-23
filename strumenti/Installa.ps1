@@ -151,8 +151,8 @@ function Start-Server($build) {
 }
 
 # ---------------------------------------------------------------- 0. Aggiornamenti
-# Un controllo veloce su GitHub (strumenti\Aggiorna.ps1). Senza Internet o senza
-# accesso al repository si prosegue in silenzio con la versione che c'e'.
+# Un controllo veloce (strumenti\Aggiorna.ps1). Senza Internet si prosegue in silenzio
+# con la versione che c'e'.
 
 $updater = Join-Path $PSScriptRoot 'Aggiorna.ps1'
 if (-not $env:BUNKERPLEX_NO_UPDATE -and (Test-Path -LiteralPath $updater)) {
@@ -183,8 +183,6 @@ if (-not $env:BUNKERPLEX_NO_UPDATE -and (Test-Path -LiteralPath $updater)) {
             & powershell -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath
             exit $LASTEXITCODE
         }
-    } elseif ($found -eq 2) {
-        Say 'Aggiornamenti: questo PC non ha ancora l''accesso a GitHub (Impostazioni - Aggiornamenti, nell''app).' DarkGray
     }
 }
 

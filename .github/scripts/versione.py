@@ -1,13 +1,12 @@
 """Numeri di versione di BunkerPlex: 1.0, 1.1, 1.1.1, 2.0...
 
-Tre linee, ognuna con i suoi numeri:
-  - server (tag v1.2): il programma sul PC, cioe' tutto tranne app/android/ e app/ios/;
+Due linee, ognuna con i suoi numeri:
+  - server (tag v1.2): il programma sul PC, cioe' tutto tranne app/android/;
   - app (tag app-v1.2): l'app Android per telefoni e TV (app/android/), giro suo
-    (workflows/app-android.yml);
-  - ios (tag ios-v1.2): l'app per iPhone e iPad (app/ios/), giro suo (workflows/app-ios.yml).
-(La vecchia app TV nativa, tag tv-v, e' stata tolta: le TV Android usano l'app.)
+    (workflows/app-android.yml).
+(Restano i tag di due app tolte: tv-v, la TV nativa, e ios-v, quella per iPhone.)
 
-Lo usa il giro "Pubblica la release" (workflows/apk.yml) a ogni push su main.
+Lo usano i giri che pubblicano le release (workflows/apk.yml e app-android.yml).
 Si parte dall'ultima versione pubblicata di quella linea e si sale in base a
 quanto e' cambiato, per quella linea, dai commit arrivati da allora (si prende
 il passo piu' grande):
@@ -24,12 +23,12 @@ Il passo si puo' sempre decidere a mano, e allora vince:
     vanno bene anche major, minor, patch).
   - "nessuna" (etichetta "app-none", riga "Versione app: nessuna"...) = niente
     release per quella linea, es. file solo spostati: lo script stampa una riga vuota
-    (solo per le app: il server ha una release a ogni push).
+    (solo per l'app: il server ha una release a ogni giro).
 
 Le versioni di prima avevano la data (v2026.11.23.6): non contano come
 precedenti, la prima versione col numero nuovo e' la 1.0.
 
-Uso: python3 .github/scripts/versione.py [server|app|ios]   (stampa il tag, es. v1.2 o app-v1.0)
+Uso: python3 .github/scripts/versione.py [server|app]   (stampa il tag, es. v1.2 o app-v1.0)
      python3 .github/scripts/versione.py --test
 """
 import json

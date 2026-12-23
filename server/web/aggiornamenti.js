@@ -118,16 +118,16 @@ window.fpUpdate = function (state, value) {
   }
 };
 
-// ---------------------------------------------------------------- Aggiornamento di BunkerPlex (da GitHub)
-// Il server sul PC controlla da solo ogni 12 ore. Da qui (PC o TV) si vede
+// ---------------------------------------------------------------- Aggiornamento del server
+// Il server sul PC controlla da solo ogni dieci minuti. Da qui (PC o TV) si vede
 // l'avviso, si controlla a mano e si lancia l'installazione: il server scarica
 // i file nuovi e si riavvia. Le app si aggiornano per conto loro (release su GitHub).
 
 var serverUpdating = false;
 
 function updateWhat(u) {
-  if (u.docker && !u.code) return ' (il server sul PC va riallineato)';
-  return '';
+  if (!u.code) return u.docker ? ' (il server sul PC va riallineato)' : '';
+  return u.remote_version ? ' (' + esc(u.remote_version) + ')' : '';
 }
 
 function updateTime(seconds) {
@@ -184,53 +184,32 @@ function appUpdatePanel(i) {
       '<button class="btn' + (old && !can ? ' primary' : '') + ' f" data-act="checkupdate" data-key="checkupdate">Controlla aggiornamenti</button></div></div>';
 }
 
-function updatesLabel() {
-  return serverUpdatesHere() ? 'Aggiorna server' : 'Server e aggiornamenti';
-}
-
 function updatePanel(u, title) {
   if (!u || !u.enabled) return '';
-  var state;
-  if (u.access === false) state = dot(false) + ' Questo PC non ha ancora l\'accesso al repository privato degli aggiornamenti (<b>' + esc(u.repo) + '</b>).';
-  else if (u.error) state = dot(false) + ' ' + esc(u.error);
+  var here = serverUpdatesHere(u), mine = u.can_update !== false, state;
+  if (u.error) state = dot(false) + ' ' + esc(u.error);
   else if (u.phase === 'pc') state = dot(false) + ' Aggiornamento in corso sul PC: scarico le novità e riallineo Docker…';
   else if (u.phase === 'host') state = dot(false) + ' Aggiornamento scaricato: per completarlo rilancia <b>Installa BunkerPlex</b> sul computer.';
   else if (u.available) state = dot(false) + ' È disponibile un aggiornamento del server' + updateWhat(u) + '.';
   else if (u.checked_at) state = dot(true) + ' Il server è aggiornato.';
   else state = 'Il primo controllo parte un paio di minuti dopo l\'avvio.';
   var when = updateTime(u.checked_at);
-  var hours = u.push ? 'appena esce una versione nuova'
-    : u.check_hours === 24 ? 'una volta al giorno' : 'ogni ' + u.check_hours + ' ore';
   return '<div class="panel"><h2>' + esc(title || 'Aggiornamenti del server') + '</h2>' +
     '<p>' + state + (when ? ' Ultimo controllo: ' + esc(when) + '.' : '') + '</p>' +
-    '<p>Il server controlla da solo ' + hours + (u.auto
-      ? ' e installa le novità quando nessuno sta guardando un video.'
-      : ': ti avvisa, e decidi tu quando installare.') +
-      (u.agent
-        ? ' Sul PC è acceso l\'aiutante degli aggiornamenti: si aggiorna tutto il server, Docker e pacchetti compresi' +
-          (u.dev_copy ? ' (questa è la copia di sviluppo: il programma lo aggiorna git).' : '.')
-        : (u.dev_copy ? ' Questa è la copia di sviluppo e l\'aiutante sul PC è spento: da qui arriva solo l\'app per la TV. Rilancia «Installa BunkerPlex» sul computer per riaccenderlo.'
-                      : ' L\'aiutante sul PC è spento: le novità che toccano Docker si completano rilanciando «Installa BunkerPlex».')) + '</p>' +
-    (u.can_update === false ? '<p>' + dot(false) + ' Solo il proprietario di questo server può aggiornarlo.</p>' : '') +
-    (u.can_update !== false && !serverUpdatesHere(u)
-      ? '<p class="snote">Da qui vedi solo lo stato. ' + (u.auto ? 'Il server si aggiorna da solo; ' : '') +
+    (u.agent ? '' : '<p>' + dot(false) + ' L\'aiutante sul PC è spento: ' + (u.dev_copy ? 'questa copia di sviluppo si aggiorna solo con lui. Per riaccenderlo rilancia «Installa BunkerPlex» sul computer.'
+      : 'le novità che toccano Docker si completano rilanciando «Installa BunkerPlex».') + '</p>') +
+    (!mine ? '<p>' + dot(false) + ' Solo il proprietario di questo server può aggiornarlo.</p>'
+      : here ? '' : '<p class="snote">Da qui vedi solo lo stato. ' + (u.auto ? 'Il server si aggiorna da solo; ' : '') +
         'per controllare o installare a mano apri le impostazioni del server in casa: dal browser del PC del server ' +
-        '(<b>http://localhost:32500</b>) o di un computer nella stessa rete, Impostazioni → Aggiorna server.</p>' : '') +
-    (!serverUpdatesHere(u) ? '</div>' : '') +
-    (!serverUpdatesHere(u) ? '' : (u.access === false && u.can_update !== false
-      ? ('<p>Incolla qui un token di GitHub di sola lettura per quel repository (su GitHub: Settings → Developer settings → Fine-grained tokens, permesso Contents: Read-only). Resta salvato sul disco di BunkerPlex.</p>' +
-              '<div class="inline" style="margin-bottom:.8rem"><input class="field f" id="ghtoken" data-key="ghtoken" data-enter="updtoken" autocomplete="off" placeholder="Token di GitHub">' +
-              '<button class="btn f" data-act="updtoken" data-key="updtoken">Salva</button></div>')
-      : '') +
+        '(<b>http://localhost:32500</b>) o di un computer nella stessa rete, Impostazioni → Server e aggiornamenti.</p>') +
     // Automatico (di base) o manuale: spento, arriva una notifica e si installa con «Aggiorna ora»
-    (u.can_update !== false ? swRow('Aggiornamento automatico', !!u.auto,
+    (here && mine ? swRow('Aggiornamento automatico', !!u.auto,
       'data-act="updauto" data-arg="' + (u.auto ? '0' : '1') + '" data-key="updauto"',
-      u.auto ? 'Installa da solo le versioni nuove, quando nessuno guarda un video: ti avviso quando esce e quando ha finito'
+      u.auto ? 'Le versioni nuove si installano da sole, quando nessuno guarda un video: ti avviso quando escono e quando ho finito'
              : 'Manuale: ti avviso con una notifica e installi tu con «Aggiorna ora»') : '') +
-    '<div class="actions">' +
-      (u.available && !u.phase && u.can_update !== false ? '<button class="btn primary f" data-act="updinstall" data-key="updinstall">Aggiorna ora</button>' : '') +
-      '<button class="btn f" data-act="updcheck" data-key="updcheck">Controlla adesso</button>' +
-    '</div></div>');
+    (here ? '<div class="actions">' +
+      (u.available && !u.phase && mine ? '<button class="btn primary f" data-act="updinstall" data-key="updinstall">Aggiorna ora</button>' : '') +
+      '<button class="btn f" data-act="updcheck" data-key="updcheck">Controlla adesso</button></div>' : '') + '</div>';
 }
 
 // Segue l'installazione finche' il server non e' tornato su con la versione nuova
@@ -291,9 +270,9 @@ Object.assign(actions, {
   checkupdate: function () { checkUpdate(true); },
   cappupdate: function () { startUpdate(); },
   updcheck: function () {
-    toast('Controllo su GitHub…');
+    toast('Controllo…');
     post('/update/check').then(function (u) {
-      toast(u.access === false ? 'Questo PC non ha l\'accesso al repository' : (u.error || (u.available ? 'C\'è un aggiornamento' + updateWhat(u) : 'BunkerPlex è già aggiornato')));
+      toast(u.error || (u.available ? 'C\'è un aggiornamento' + updateWhat(u) : 'BunkerPlex è già aggiornato'));
       render();
     }, function (e) { toast(e.message); });
   },
@@ -302,15 +281,6 @@ Object.assign(actions, {
     post('/update/auto', { auto: arg === '1' }).then(function () {
       toast(arg === '1' ? 'Aggiornamento automatico attivo' : 'Aggiornamento manuale: ti avviso quando ce n\'è uno');
       cache.srvHome = null;
-      render();
-    }, function (e) { toast(e.message); });
-  },
-  updtoken: function () {
-    var input = document.getElementById('ghtoken');
-    if (!input || !input.value.trim()) { toast('Incolla prima il token'); return; }
-    toast('Verifico il token…');
-    post('/update/token', { token: input.value.trim() }).then(function () {
-      toast('Token salvato');
       render();
     }, function (e) { toast(e.message); });
   }

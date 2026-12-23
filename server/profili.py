@@ -16,9 +16,8 @@ from sincronia import sync_profiles
 
 
 # Un account ha fino a 6 profili: il principale (id 0, l'account stesso) e fino a 5
-# aggiunti, con nome, avatar, colore, PIN facoltativo e «bambini» (solo le raccolte
-# per bambini, niente impostazioni). Con l'account i profili stanno nel servizio
-# account e sono gli stessi su ogni server, TV e telefono: visti, ripresa e lista di
+# aggiunti, con nome, avatar, colore e PIN facoltativo. Con l'account i profili stanno
+# nel servizio account e sono gli stessi su ogni server, TV e telefono: visti, ripresa e lista di
 # ogni profilo si sincronizzano come quelli dell'account (vedi sync_profiles).
 # Qui ne resta una copia (tabella profiles, cloud_pid = id nel servizio) per i visti
 # di questo PC (user_items con user_id = -id locale). Gli id che vedono le app sono
@@ -198,7 +197,7 @@ async def profile_change(pid, body):
 
 @app.put("/api/profiles/{pid}")
 async def profiles_update(pid: int, request: Request):
-    """Nome, avatar, colore, bambini, PIN ("" lo toglie) di un profilo (0 = principale)."""
+    """Nome, avatar, colore, PIN ("" lo toglie) di un profilo (0 = principale)."""
     return await profile_change(pid, await read_json(request))
 
 

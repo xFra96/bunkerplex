@@ -992,7 +992,7 @@ def status(user_id, device_id=None):
 
 def playing():
     """Le TV di casa che stanno guardando qualcosa adesso (avviato da un telefono o dalla
-    TV stessa): chi apre l'app nella stessa rete ci si collega da solo, come col Chromecast."""
+    TV stessa): a chi apre l'app nella stessa rete si propone di collegarsi."""
     out = []
     with _lock:
         sess = list(_sessions.values())

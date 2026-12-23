@@ -24,12 +24,15 @@ class AggiornamentoIntero(unittest.TestCase):
         state = self.root / "strumenti" / "versione.json"
         state.write_text(json.dumps({"commit": "a" * 40, "files": [n.replace("/", "\\") for n in PRIMA]}))
         for p in (mock.patch.object(updater, "PROGRAM", self.root), mock.patch.object(updater, "STATE_FILE", state),
-                  mock.patch.object(updater, "_api", self.scarica)):
+                  mock.patch.object(updater, "_fetch", self.scarica),
+                  mock.patch.object(updater, "_status", dict(updater._status, remote_version="3.118")),
+                  mock.patch.object(updater, "_here", {"commit": None, "version": ""})):
             p.start()
             self.addCleanup(p.stop)
         self.addCleanup(self.tmp.cleanup)
 
-    def scarica(self, cfg, path, tok, dest, **_):
+    def scarica(self, path, dest, **_):
+        self.assertEqual(path, "/aggiornamenti/zipball/" + "b" * 40)
         with zipfile.ZipFile(dest, "w") as z:
             for name, text in DOPO.items():
                 z.writestr("repo-bbb/" + name, text)
@@ -39,10 +42,10 @@ class AggiornamentoIntero(unittest.TestCase):
                 if p.is_file() and p.name != "versione.json" and p.suffix != ".nuovo"}
 
     def test_va_a_buon_fine(self):
-        touched = updater._install_files({}, "", "b" * 40)
+        touched = updater._install_files("b" * 40)
         self.assertEqual(self.programma(), {n: t for n, t in DOPO.items() if t != "mai"})
         self.assertEqual(sorted(touched), ["server\\app.py", "server\\nuovo.py", "server\\tolto.py", "server\\video.py"])
-        self.assertEqual(updater._state()["commit"], "b" * 40)
+        self.assertEqual((updater.current_commit(), updater.release()), ("b" * 40, "3.118"))
         self.assertEqual(list(self.root.rglob("*.nuovo")), [])
 
     def test_disco_pieno_a_meta(self):
@@ -51,7 +54,7 @@ class AggiornamentoIntero(unittest.TestCase):
                 raise OSError(28, "No space left on device")
             return vera(src, dst)
         with mock.patch.object(updater.shutil, "copyfile", copia), self.assertRaises(OSError):
-            updater._install_files({}, "", "b" * 40)
+            updater._install_files("b" * 40)
         self.assertEqual(self.programma(), PRIMA)
         self.assertEqual(updater._state()["commit"], "a" * 40)
         # Liberato il disco, il giro dopo finisce il lavoro

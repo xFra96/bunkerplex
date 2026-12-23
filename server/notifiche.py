@@ -249,7 +249,7 @@ def notice_update_available():
     with config_lock:
         config["notified_update"] = remote
         save_config()
-    ver = updater.announced_version(remote)
+    ver = snap.get("remote_version")
     what = f"la versione {ver} del server" if ver else "una versione nuova del server"
     # Due sole notifiche del server: «disponibile» (qui) e «aggiornato» (notice_updated).
     # Il soggetto sempre in testa: sul telefono arrivano anche le notifiche delle app
