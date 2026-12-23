@@ -55,8 +55,7 @@ class TranscodeSync(unittest.TestCase):
 
     def convert(self, start, height=0):
         """Il comando ffmpeg del server, scritto su file invece che mandato al player."""
-        row = {"id": 1, "path": self.src, "vcodec": "h264", "pix": "yuv420p", "acodec": "aac",
-               "size": os.path.getsize(self.src), "duration": 70, "width": 160, "height": 120}
+        row = dict(app.probe(self.src), id=1, path=self.src, size=os.path.getsize(self.src))
         seen = {}
 
         def fake_popen(cmd, **kw):

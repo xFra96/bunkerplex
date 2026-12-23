@@ -158,29 +158,66 @@ class CorsEChiavi(unittest.TestCase):
             sent, _ = asyncio.run(chiama(self.gate, "GET", "/api/info", [(b"origin", b"https://cattivo.example")]))
             self.assertNotIn(b"access-control-allow-origin", dict(sent[0]["headers"]))
 
-    def test_chiave_dei_video(self):
-        tok = app.CURRENT.set({"id": app.server_owner(), "linked": True})
+    def entra(self):
+        con = app.db(raw=True)
         try:
-            k = app.access_media()
+            token = app.open_session(con, app.server_owner(), "Telefono")
+            con.commit()
+        finally:
+            con.close()
+        return token
+
+    def chiave(self, token):
+        tok = app.CURRENT.set(app.session_user(token))
+        try:
+            return app.access_media()
         finally:
             app.CURRENT.reset(tok)
-        self.assertEqual(k["param"], "bpk")
-        asyncio.run(chiama(self.gate, "GET", "/api/stream/1", query=b"bpk=" + k["key"].encode()))
-        self.assertEqual(self.seen["user"]["name"], "anna")
-        # Solo GET, niente chiavi ritoccate o scadute
+
+    def con_chiave(self, key, method="GET"):
         self.seen.clear()
-        sent, _ = asyncio.run(chiama(self.gate, "POST", "/api/stream/1", query=b"bpk=" + k["key"].encode()))
-        self.assertEqual(sent[0]["status"], 401)
-        uid, exp, sig = k["key"].split(".")
-        for bad in (f"{uid}.{exp}.{'0' * 32}", f"{uid}.{int(time.time()) - 5}.{app.media_sign(uid + '.' + str(int(time.time()) - 5))}"):
-            sent, _ = asyncio.run(chiama(self.gate, "GET", "/api/stream/1", query=b"bpk=" + bad.encode()))
-            self.assertEqual(sent[0]["status"], 401)
-        # Un ospite (amico entrato qui dalla PWA) la riceve
-        tok = app.CURRENT.set({"id": 99, "linked": True, "guest": True})
+        sent, _ = asyncio.run(chiama(self.gate, method, "/k/" + key + "/api/stream/1"))
+        return sent[0]["status"]
+
+    def test_chiave_dei_video(self):
+        token = self.entra()
+        k = self.chiave(token)
+        self.assertTrue(k["reads"])
+        self.assertEqual(self.con_chiave(k["key"]), 200)
+        self.assertEqual(self.seen["user"]["name"], "anna")
+        # Chi ha solo la chiave non ne ricava l'ingresso, ne' altre chiavi
+        self.assertEqual(self.seen["user"]["session"], "")
+        self.assertNotIn(k["key"].split(".")[0], token)
+        tok = app.CURRENT.set(self.seen["user"])
         try:
-            self.assertTrue(app.access_media()["key"].startswith("99."))
+            with self.assertRaises(app.HTTPException):
+                app.access_media()
         finally:
             app.CURRENT.reset(tok)
+        # Solo letture, niente chiavi ritoccate o scadute
+        self.assertEqual(self.con_chiave(k["key"], "POST"), 401)
+        sid, exp, _ = k["key"].split(".")
+        old = f"{sid}.{int(time.time()) - 5}"
+        for bad in (f"{sid}.{exp}.{'0' * 32}", f"{sid}.{int(exp) + 1}.{k['key'][-32:]}", f"{old}.{app.media_sign(old)}"):
+            self.assertEqual(self.con_chiave(bad), 401)
+        # Un altro dispositivo ha la sua; «Esci» spegne solo quella di chi esce
+        other = self.chiave(self.entra())["key"]
+        self.assertNotEqual(other, k["key"])
+        app.auth_logout(mock.Mock(headers={"x-bp-session": token}, cookies={}))
+        self.assertEqual(self.con_chiave(k["key"]), 401)
+        self.assertEqual(self.con_chiave(other), 200)
+
+    def test_chiave_uguale_per_una_settimana(self):
+        # Gli indirizzi delle locandine non cambiano a ogni apertura, e la chiave vale sempre almeno 6 ore
+        token, day, start = self.entra(), 86400, 2954 * app.MEDIA_STEP - app.MEDIA_TTL
+        keys = []
+        for t in (start, start + 3 * day, start + 7 * day - 1, start + 7 * day):
+            with mock.patch.object(app.time, "time", return_value=float(t)):
+                k = app.media_key(token)
+            self.assertGreaterEqual(k["ttl"], app.MEDIA_TTL)
+            keys.append(k["key"])
+        self.assertEqual(len(set(keys[:3])), 1)
+        self.assertNotEqual(keys[2], keys[3])
 
     def test_porta_https_solo_con_gli_account(self):
         async def run():

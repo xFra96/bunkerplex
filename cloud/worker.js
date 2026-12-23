@@ -5339,7 +5339,8 @@ async function deleteUserEverywhere(env, u) {
 const GH_PATHS = [
   /^commits\/[A-Za-z0-9._-]{1,100}$/,
   /^compare\/[A-Za-z0-9._-]{1,100}\.\.\.[A-Za-z0-9._-]{1,100}$/,
-  /^tags$/,
+  /^(?:tags|releases)$/,
+  /^git\/matching-refs\/tags\/[A-Za-z0-9._-]{1,60}$/,     // i tag di una linea (app-v)
   /^releases\/tags\/[A-Za-z0-9._-]{1,100}$/,
   /^releases\/assets\/\d{1,15}$/,
   /^zipball\/[0-9a-f]{40}$/
@@ -5367,7 +5368,7 @@ async function updates(request, env, url) {
   const path = url.pathname.slice('/aggiornamenti/'.length);
   if (!GH_PATHS.some((re) => re.test(path))) fail(404, 'Non trovato');
   let query = '';
-  if (path === 'tags') {
+  if (path === 'tags' || path === 'releases') {
     const q = new URLSearchParams();
     for (const k of ['per_page', 'page']) {
       const v = url.searchParams.get(k);

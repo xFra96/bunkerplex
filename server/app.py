@@ -8,6 +8,7 @@ import asyncio
 import calendar
 import collections
 import concurrent.futures
+import ctypes
 import datetime
 import difflib
 import functools
@@ -32,7 +33,9 @@ import sqlite3
 import ssl
 import struct
 import subprocess
+import sys
 import tarfile
+import tempfile
 import threading
 import time
 import unicodedata
@@ -43,8 +46,10 @@ import zlib
 import zipfile
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.routing import APIRoute
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 
@@ -66,8 +71,6 @@ import updater
 import migrazioni
 from accounts import CURRENT
 
-# Entrato offline senza account (PC dove nessun account e' mai entrato): tutto come prima degli account
-
 VERSION = "1.2"
 # Livello delle API che le app usano (/api/info "api"). Le app si aggiornano da
 # sole dalle loro release e sanno qual e' il livello minimo che serve a loro
@@ -83,6 +86,16 @@ SCAN_INTERVAL_MIN = int(os.environ.get("SCAN_INTERVAL_MIN", "30") or 30)
 WATCH_INTERVAL_SEC = int(os.environ.get("WATCH_INTERVAL_SEC", "60") or 0)
 FRESH_FILE_SEC = 60              # un video modificato da meno di cosi' si sta ancora copiando
 SERVER_NAME = os.environ.get("SERVER_NAME", "BunkerPlex")
+
+# La memoria dei lavori grossi (una raccolta intera, il catalogo da mandare) torna al sistema
+# appena finiscono. Di suo la libreria C se ne tiene una scorta per ogni thread, e dopo qualche
+# giorno il server occupava 750 MB.
+try:
+    _libc = ctypes.CDLL("libc.so.6")
+    _libc.mallopt(-8, 2)                 # M_ARENA_MAX: due scorte in tutto
+    _libc.mallopt(-3, 256 * 1024)        # M_MMAP_THRESHOLD: i blocchi grandi si restituiscono subito
+except (OSError, AttributeError):        # Windows e Mac
+    pass
 
 IMG = DATA / "images"
 # Il catalogo (questa cartella) viaggia sul disco insieme ai video: "Installa
@@ -461,32 +474,113 @@ def folder_from_input(raw):
 # Database
 # --------------------------------------------------------------------------
 
+# Le connessioni al catalogo restano aperte e si passano da una richiesta all'altra, con le
+# pagine gia' lette in memoria. Con Docker su Windows la cartella dati sta sul disco di
+# Windows: riaprire il catalogo a ogni richiesta costava 4-7 ms prima della prima riga, e
+# leggere tutti i film 150 ms ogni volta invece di 3 (misurato su un NUC con 4.200 titoli).
+DB_PAGE = 32768                  # pagine grandi: ogni pagina e' un viaggio fino al disco di Windows
+DB_IDLE = 6                      # connessioni ferme da tenere pronte
+db_idle = []                     # quelle pronte, l'ultima usata in fondo
+db_lock = threading.Lock()
+
+
+class Rows:
+    """Le righe di una lettura, gia' tutte in memoria."""
+
+    def __init__(self, rows):
+        self.rows = iter(rows)
+
+    def __iter__(self):
+        return self.rows
+
+    def fetchone(self):
+        return next(self.rows, None)
+
+    def fetchall(self):
+        return list(self.rows)
+
+
+# Prendere una riga cede ogni volta il turno di Python agli altri: otto raccolte lette insieme si
+# aspettavano a ogni riga, 16 secondi. Le righe si prendono una lettura alla volta: meno di uno.
+rows_turn = threading.Lock()
+
+
+class Catalog:
+    """Una connessione al catalogo in mano a chi l'ha chiesta: dopo close() torna tra quelle
+    pronte e da qui non si usa piu'."""
+
+    def __init__(self, con, views):
+        self.con, self.views = con, views
+        self.executemany, self.executescript, self.commit = con.executemany, con.executescript, con.commit
+
+    def execute(self, sql, args=()):
+        if self.con is None:
+            raise sqlite3.ProgrammingError("Connessione gia' chiusa")
+        cur = self.con.execute(sql, args)
+        if cur.description is None:      # una scrittura
+            return cur
+        with rows_turn:
+            return Rows(cur.fetchall())
+
+    def close(self):
+        con, self.con = self.con, None
+        if con is None:
+            return
+        self.executemany = self.executescript = self.commit = None
+        drop = []
+        if isinstance(sys.exc_info()[1], sqlite3.Error):
+            with db_lock:        # il disco ha dato errore: si riparte da connessioni nuove
+                drop, db_idle[:] = [con] + [c for c, _ in db_idle], []
+        else:
+            if con.in_transaction:
+                con.rollback()   # scritture mai confermate: si perdono, come chiudendo davvero
+            with db_lock:
+                db_idle.append((con, self.views))
+                if len(db_idle) > DB_IDLE:
+                    drop.append(db_idle.pop(0)[0])
+        for c in drop:
+            c.close()
+
+
 def db(raw=False):
     """Connessione al catalogo. Durante una richiesta di un account, 'items' e
     'shows' diventano viste che mostrano solo le sue raccolte e i suoi visti,
     punti di ripresa e lista (raw=True: le tabelle vere, per scrivere le schede)."""
-    con = sqlite3.connect(DB_PATH, timeout=30)
-    con.row_factory = sqlite3.Row
-    try:
-        con.execute("PRAGMA journal_mode=WAL")
-    except sqlite3.OperationalError:
-        # Alcuni dischi esterni non reggono la modalita' WAL: si usa quella classica
-        con.execute("PRAGMA journal_mode=DELETE")
     u = None if raw else CURRENT.get()
-    if u is not None:
-        user_views(con, u)
-    return con
+    want = None if u is None else (int(u.get("sid") or u["id"]), tuple(int(x) for x in u["libs"]))
+    with db_lock:
+        # L'ultima usata con le stesse viste, altrimenti quella ferma da piu' tempo
+        i = next((i for i in reversed(range(len(db_idle))) if db_idle[i][1] == want), 0)
+        con, views = db_idle.pop(i) if db_idle else (None, None)
+    if con is None:
+        con = sqlite3.connect(DB_PATH, timeout=30, check_same_thread=False)      # una mano alla volta: vedi Catalog
+        con.row_factory = sqlite3.Row
+        con.execute(f"PRAGMA page_size={DB_PAGE}")       # vale solo per un catalogo che nasce adesso
+        try:
+            con.execute("PRAGMA journal_mode=WAL")
+            con.execute("PRAGMA synchronous=NORMAL")
+            con.execute(f"PRAGMA wal_autocheckpoint={4 * 1024 * 1024 // DB_PAGE}")
+        except sqlite3.OperationalError:
+            # Alcuni dischi esterni non reggono la modalita' WAL: si usa quella classica
+            con.execute("PRAGMA journal_mode=DELETE")
+        con.execute("PRAGMA cache_size=-32000")
+        con.execute("PRAGMA temp_store=MEMORY")
+    if views != want:
+        user_views(con, want)
+    return Catalog(con, want)
 
 
 STATE_COLS = {"items": ("position", "watched", "last_played", "fav"), "shows": ("fav",)}
 _table_cols = {}
 
 
-def user_views(con, u):
+def user_views(con, want):
     """Viste temporanee con lo stesso nome delle tabelle: in SQLite quelle
     temporanee vincono, quindi tutte le letture del catalogo valgono per l'account."""
-    uid = int(u.get("sid") or u["id"])
-    libs = ",".join(str(int(x)) for x in u["libs"]) or "-1"
+    con.executescript("DROP VIEW IF EXISTS temp.items; DROP VIEW IF EXISTS temp.shows;")
+    if want is None:
+        return
+    uid, libs = want[0], ",".join(map(str, want[1])) or "-1"
     cols = {}
     for table in ("items", "shows"):
         if table not in _table_cols:
@@ -502,7 +596,25 @@ def user_views(con, u):
         f"WHERE m.library_id IN ({libs});")
 
 
+def big_pages():
+    """Una volta sola, all'avvio: un catalogo nato con pagine da 4 KB passa a DB_PAGE (rileggerlo
+    da capo: da 260 a 44 ms). Se non riesce resta com'e' e si riprova al prossimo avvio."""
+    if not DB_PATH.exists():
+        return
+    con = sqlite3.connect(DB_PATH, timeout=5)
+    try:
+        if con.execute("PRAGMA page_size").fetchone()[0] != DB_PAGE:
+            con.execute("PRAGMA journal_mode=DELETE")    # in WAL la misura non si cambia
+            con.execute(f"PRAGMA page_size={DB_PAGE}")
+            con.execute("VACUUM")
+    except sqlite3.Error as ex:
+        print("Catalogo non riordinato:", repr(ex), flush=True)
+    finally:
+        con.close()
+
+
 def init_db():
+    big_pages()
     con = db()
     con.executescript("""
     CREATE TABLE IF NOT EXISTS shows(
@@ -647,7 +759,9 @@ def init_db():
                           # Per i filtri delle raccolte (vedi tracks_fill): hdr = '' (niente),
                           # 'HDR10', 'HLG', 'DV' (anche 'DV,HDR10'); lingue audio e sottotitoli del
                           # file come codici ISO separati da virgole. NULL = file non ancora letto
-                          ("items", "hdr TEXT"), ("items", "alangs TEXT"), ("items", "slangs TEXT")):
+                          ("items", "hdr TEXT"), ("items", "alangs TEXT"), ("items", "slangs TEXT"),
+                          # Tracce audio e sottotitoli del file (JSON, vedi probe), NULL = da leggere
+                          ("items", "tracks TEXT")):
         if column.split()[0] not in {r[1] for r in con.execute(f"PRAGMA table_info({table})")}:
             con.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
     con.execute("CREATE INDEX IF NOT EXISTS items_collection ON items(collection_id)")
@@ -784,7 +898,7 @@ def numbered_series(folder, cache, max_minutes=55):
     for group in groups.values():
         if len(group) < 3 or len({g[2] for g in group}) < 3:
             continue
-        lengths = [probe(os.path.join(str(folder), g[0]))["duration"] for g in group[:2]]
+        lengths = [(probe(os.path.join(str(folder), g[0])) or UNREADABLE)["duration"] for g in group[:2]]
         if all(0 < d < max_minutes * 60 for d in lengths):
             for name, prefix, number, rest in group:
                 result[name] = (prefix, number, rest)
@@ -1877,49 +1991,6 @@ def frame_rate(stream):
     return 0
 
 
-def video_fps(con, r):
-    """Fps del file, misurati la prima volta che serve (i file analizzati prima non li hanno)."""
-    if r["fps"] is not None:
-        return r["fps"] or 0
-    fps = 0
-    try:
-        out = subprocess.run(
-            ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-             "stream=avg_frame_rate,r_frame_rate", "-of", "json", r["path"]],
-            capture_output=True, text=True, timeout=15).stdout
-        streams = json.loads(out).get("streams") or []
-        fps = frame_rate(streams[0]) if streams else 0
-    except Exception:
-        return 0                     # disco lento o scollegato: si riprova la prossima volta
-    con.execute("UPDATE main.items SET fps=? WHERE id=?", (fps, r["id"]))   # items qui e' la vista dell'account
-    con.commit()
-    return fps
-
-
-def probe(path):
-    """Durata, codec, risoluzione e fps del file."""
-    info = {"duration": 0, "vcodec": "", "acodec": "", "pix": "", "width": 0, "height": 0, "fps": 0}
-    try:
-        out = subprocess.run(
-            ["ffprobe", "-v", "error", "-show_entries",
-             "format=duration:stream=codec_type,codec_name,pix_fmt,width,height,avg_frame_rate,r_frame_rate",
-             "-of", "json", path],
-            capture_output=True, text=True, timeout=60).stdout
-        data = json.loads(out)
-        info["duration"] = float(data.get("format", {}).get("duration") or 0)
-        for s in data.get("streams", []):
-            if s.get("codec_type") == "video" and not info["vcodec"] \
-                    and s.get("codec_name") not in ("mjpeg", "png"):
-                info.update(vcodec=s.get("codec_name", ""), pix=s.get("pix_fmt", ""),
-                            width=s.get("width") or 0, height=s.get("height") or 0,
-                            fps=frame_rate(s))
-            elif s.get("codec_type") == "audio" and not info["acodec"]:
-                info["acodec"] = s.get("codec_name", "")
-    except Exception:
-        pass
-    return info
-
-
 SUB_EXTS = (".srt", ".ass", ".ssa", ".vtt", ".sub")
 LANG3 = {"it": "ita", "en": "eng", "es": "spa", "fr": "fre", "de": "ger", "ja": "jpn", "ko": "kor", "zh": "chi",
          "pt": "por", "ru": "rus", "nl": "dut", "sv": "swe", "da": "dan", "no": "nor", "fi": "fin", "pl": "pol",
@@ -1936,36 +2007,51 @@ def _lang(code):
     return c if c.isalpha() and 2 <= len(c) <= 3 and c != "und" else ""
 
 
-def probe_tracks(path):
-    """HDR / Dolby Vision e lingue di audio e sottotitoli (anche dei file .srt accanto al video).
-    None se il file non si legge."""
+# Di un file si legge tutto in una volta (ffprobe), quando entra in catalogo: durata, formato,
+# HDR, lingue e tracce restano nelle colonne di items, e da li' li prendono schede, filtri
+# e player. Prima ognuno rileggeva il file per conto suo: anche quattro volte per un Play.
+FILE_COLS = ("size", "duration", "vcodec", "acodec", "pix", "width", "height", "fps", "hdr", "alangs", "slangs", "tracks")
+UNREADABLE = {"duration": 0, "vcodec": "", "acodec": "", "pix": "", "width": 0, "height": 0, "fps": 0,
+              "hdr": "", "alangs": "", "slangs": "", "tracks": '{"audio":[],"subs":[]}'}
+
+
+def probe(path):
+    """I dati di un video (FILE_COLS), o None se il file non si legge."""
     try:
         out = subprocess.run(
             ["ffprobe", "-v", "error", "-show_entries",
-             "stream=codec_type,codec_tag_string,color_transfer:stream_tags=language:stream_side_data=side_data_type",
+             "format=duration:stream=codec_type,codec_name,codec_tag_string,pix_fmt,width,height,avg_frame_rate,"
+             "r_frame_rate,color_transfer,channels,channel_layout:stream_tags=language,title:"
+             "stream_disposition=forced:stream_side_data=side_data_type",
              "-of", "json", path], capture_output=True, text=True, timeout=60)
-        if out.returncode != 0:
-            return None
-        streams = json.loads(out.stdout or "{}").get("streams", [])
+        data = json.loads(out.stdout or "{}")
     except Exception:
         return None
-    hdr, audio, subs = [], [], []
-    for st in streams:
-        kind = st.get("codec_type")
-        lang = _lang((st.get("tags") or {}).get("language"))
-        if kind == "video" and not hdr:
-            side = " ".join(d.get("side_data_type", "") for d in st.get("side_data_list") or [])
+    if out.returncode != 0:
+        return None
+    info, hdr, alangs, slangs = dict(UNREADABLE), [], [], []
+    audio, subs = [], []
+    info["duration"] = float((data.get("format") or {}).get("duration") or 0)
+    for st in data.get("streams") or []:
+        kind, codec, tags = st.get("codec_type"), st.get("codec_name") or "", st.get("tags") or {}
+        lang = _lang(tags.get("language"))
+        if kind == "video" and not info["vcodec"] and codec not in ("mjpeg", "png"):     # non le copertine
+            info.update(vcodec=codec, pix=st.get("pix_fmt") or "", width=st.get("width") or 0,
+                        height=st.get("height") or 0, fps=frame_rate(st))
+            side = " ".join(x.get("side_data_type", "") for x in st.get("side_data_list") or [])
             if "DOVI" in side.upper() or st.get("codec_tag_string") in ("dvh1", "dvhe", "dva1", "dvav"):
                 hdr.append("DV")
-            tr = st.get("color_transfer") or ""
-            if tr == "smpte2084":
-                hdr.append("HDR10")
-            elif tr == "arib-std-b67":
-                hdr.append("HLG")
-        elif kind == "audio" and lang and lang not in audio:
-            audio.append(lang)
-        elif kind == "subtitle" and lang and lang not in subs:
-            subs.append(lang)
+            hdr += {"smpte2084": ["HDR10"], "arib-std-b67": ["HLG"]}.get(st.get("color_transfer"), [])
+        elif kind == "audio":
+            audio.append({"lang": (tags.get("language") or "").lower(), "codec": codec, "channels": st.get("channels") or 0,
+                          "layout": st.get("channel_layout") or "", "title": tags.get("title") or ""})
+            if lang and lang not in alangs:
+                alangs.append(lang)
+        elif kind == "subtitle":
+            subs.append({"lang": (tags.get("language") or "").lower(), "codec": codec, "title": tags.get("title") or "",
+                         "forced": bool((st.get("disposition") or {}).get("forced"))})
+            if lang and lang not in slangs:
+                slangs.append(lang)
     # Sottotitoli esterni: Film.it.srt, Film.ita.forced.srt...
     try:
         base = os.path.splitext(os.path.basename(path))[0].lower()
@@ -1974,31 +2060,75 @@ def probe_tracks(path):
             if low.endswith(SUB_EXTS) and low.startswith(base):
                 for part in low[len(base):].split(".")[:-1]:
                     lang = _lang(part) if len(part) in (2, 3) else ""
-                    if lang and lang not in subs:
-                        subs.append(lang)
+                    if lang and lang not in slangs:
+                        slangs.append(lang)
     except OSError:
         pass
-    return {"hdr": ",".join(hdr), "alangs": ",".join(audio), "slangs": ",".join(subs)}
+    info.update(acodec=audio[0]["codec"] if audio else "", hdr=",".join(hdr), alangs=",".join(alangs),
+                slangs=",".join(slangs), tracks=json.dumps({"audio": audio, "subs": subs}, separators=(",", ":")))
+    return info
+
+
+def save_probe(con, item_id, info):
+    cols = [c for c in FILE_COLS if c in info]
+    con.execute("UPDATE main.items SET " + ", ".join(f"{c}=?" for c in cols) + " WHERE id=?",
+                [info[c] for c in cols] + [item_id])
+    con.commit()
+
+
+def file_info(r):
+    """La riga di un titolo con i dati del file com'e' adesso. Di solito sono gia' giusti: si
+    rilegge se manca qualcosa (titoli entrati in catalogo prima della colonna tracks) o se il
+    file e' stato sostituito con un altro dello stesso nome."""
+    try:
+        size = os.path.getsize(r["path"])
+    except OSError:
+        return r
+    if r["tracks"] is not None and size == r["size"]:
+        return r
+    info = probe(r["path"])
+    if info is None:
+        return r                 # non si salva niente: il disco potrebbe tornare
+    info["size"] = size
+    con = db(raw=True)
+    try:
+        save_probe(con, r["id"], info)
+    finally:
+        con.close()
+    if size != r["size"]:        # quello che si era tirato fuori dal file di prima
+        (IMG / f"thumb_{r['id']}.jpg").unlink(missing_ok=True)
+        shutil.rmtree(esub_dir(r["id"]), ignore_errors=True)
+    return dict(r, **info)
+
+
+def get_video(item_id):
+    """Un titolo da far vedere: la sua riga, con i dati del file (vedi file_info)."""
+    con = db()
+    try:
+        r = get_item(con, item_id)
+    finally:
+        con.close()
+    return file_info(r)
+
+
+def file_tracks(r, kind):
+    return json.loads(r["tracks"] or "{}").get(kind) or []
 
 
 def tracks_fill(limit=400):
-    """Legge HDR e lingue dei file che ancora non li hanno (quelli gia' in catalogo
-    prima dei filtri): qualche centinaio per giro, saltando i dischi scollegati."""
+    """Legge i file in catalogo da prima che se ne tenessero HDR, lingue e tracce:
+    qualche centinaio per giro, saltando i dischi scollegati."""
     con = db(raw=True)
     try:
-        rows = con.execute("SELECT id, path FROM items WHERE hdr IS NULL AND kind IN ('movie', 'episode') "
-                           "ORDER BY added_at DESC LIMIT ?", (limit,)).fetchall()
-        for r in rows:
+        for r in con.execute("SELECT id, path FROM items WHERE tracks IS NULL AND kind IN ('movie', 'episode') "
+                             "ORDER BY added_at DESC LIMIT ?", (limit,)).fetchall():
             if is_offline(r["path"]):
                 continue
-            t = probe_tracks(r["path"])
-            if t is None:
-                if not os.path.exists(r["path"]):
-                    continue
-                t = {"hdr": "", "alangs": "", "slangs": ""}   # file che ffprobe non legge: non si riprova
-            con.execute("UPDATE items SET hdr=?, alangs=?, slangs=? WHERE id=?",
-                        (t["hdr"], t["alangs"], t["slangs"], r["id"]))
-            con.commit()
+            info = probe(r["path"])
+            if info is None and not os.path.exists(r["path"]):
+                continue
+            # Un file che ffprobe non legge non si riprova, ma resta quello che se ne sapeva
+            save_probe(con, r["id"], info or {k: UNREADABLE[k] for k in ("hdr", "alangs", "slangs", "tracks")})
     finally:
         con.close()
 
@@ -2120,13 +2250,7 @@ def scan():
 
         state["message"] = "Analizzo i file video..."
         for r in con.execute("SELECT id, path FROM items WHERE duration IS NULL").fetchall():
-            i = probe(r["path"])
-            con.execute(
-                "UPDATE items SET duration=?, vcodec=?, acodec=?, pix=?, width=?, height=?, fps=? WHERE id=?",
-                (i["duration"], i["vcodec"], i["acodec"], i["pix"], i["width"], i["height"], i["fps"], r["id"]))
-            con.commit()
-
-        con.commit()
+            save_probe(con, r["id"], probe(r["path"]) or UNREADABLE)
 
         if tmdb_key():
             state["message"] = "Scarico locandine e schede..."
@@ -2605,10 +2729,9 @@ def quality(r):
 
 def frc_json(r):
     """FRC Meter per le app: {"value": 0-100, "parts": {criterio: 0-10}} o None."""
-    v = r["frc"] if "frc" in r.keys() else None
+    v, parts = r.get("frc"), r.get("frc_parts")
     if v is None or v < 0:
         return None
-    parts = r["frc_parts"] if "frc_parts" in r.keys() else None
     try:
         parts = json.loads(parts) if parts else {}
     except ValueError:
@@ -2616,7 +2739,13 @@ def frc_json(r):
     return {"value": v, "parts": parts}
 
 
+def fields(r):
+    """La riga come dizionario: sqlite3.Row cerca ogni nome scorrendo tutte le colonne."""
+    return dict(zip(r.keys(), r)) if isinstance(r, sqlite3.Row) else r
+
+
 def item_json(r, show=None):
+    r = fields(r)
     d = {k: r[k] for k in ("id", "kind", "title", "original_title", "year", "overview",
                            "tagline", "duration", "position", "watched", "season",
                            "episode", "show_id", "added_at", "director", "rating",
@@ -2632,14 +2761,13 @@ def item_json(r, show=None):
     d["matched"] = bool(r["tmdb_id"])
     # Il titolo TMDB dei film: per le liste dell'account, uguali su ogni server
     d["tmdb"] = r["tmdb_id"] if r["kind"] == "movie" and r["tmdb_id"] else None
-    d["imdb"] = (r["imdb_id"] if "imdb_id" in r.keys() else None) or None
-    d["imdb_rating"] = (r["imdb_rating"] if "imdb_rating" in r.keys() else None) or None
+    d["imdb"] = r.get("imdb_id") or None
+    d["imdb_rating"] = r.get("imdb_rating") or None
     d["frc"] = frc_json(r)
-    keys = r.keys()
     for k in ("hdr", "alangs", "slangs"):   # None = file non ancora letto
-        d[k] = r[k] if k in keys else None
+        d[k] = r.get(k)
     # Su un disco scollegato: la scheda resta, con il posto dove dovrebbe trovarsi il file
-    path = r["path"] if "path" in r.keys() else None
+    path = r.get("path")
     if path and is_offline(path):
         d["offline"] = True
         d["where"] = display_path(path)
@@ -2655,11 +2783,12 @@ def item_json(r, show=None):
 
 
 def show_json(con, r):
+    r = fields(r)
     d = {k: r[k] for k in ("id", "title", "original_title", "year", "overview",
                            "added_at", "director", "rating", "library_id")}
     d["kind"] = "show"
-    d["imdb"] = (r["imdb_id"] if "imdb_id" in r.keys() else None) or None
-    d["imdb_rating"] = (r["imdb_rating"] if "imdb_rating" in r.keys() else None) or None
+    d["imdb"] = r.get("imdb_id") or None
+    d["imdb_rating"] = r.get("imdb_rating") or None
     d["frc"] = frc_json(r)
     d["fav"] = bool(r["fav"])
     d["genres"] = jlist(r["genres"])
@@ -2848,7 +2977,7 @@ def play_info(con, r):
             # Qualita' del file (4K, 1080p...), nel player accanto all'anno
             "quality": quality(r),
             # Fps del video: l'app TV ci accorda la frequenza dello schermo
-            "fps": video_fps(con, r),
+            "fps": r["fps"] or 0,
             # Episodio di una serie: il player ricorda la traccia audio scelta per tutta la serie
             "show_id": r["show_id"] or 0,
             "group": group,
@@ -2857,9 +2986,11 @@ def play_info(con, r):
             "abr": f"/api/abr/{r['id']}" if abr_ok(r) else "",
             "browser_direct": direct, "vcodec": vcodec, "bits": 10 if "10" in pix else 8,
             # Video HDR: il player lo scrive accanto alla qualita' quando arriva com'e' allo schermo
-            "hdr": "10" in pix and is_hdr(r["path"]),
+            "hdr": "10" in pix and is_hdr(r),
             # Audio del file: l'app Samsung (lettore della TV) legge l'originale se non e' DTS/TrueHD
             "acodec": r["acodec"] or "",
+            # Le lingue: il player parte subito con quella ricordata, senza riaprire il video
+            "audios": audio_tracks(r),
             "start": 0 if r["watched"] else (r["position"] or 0),
             "duration": r["duration"] or 0, "subs": subs,
             # Bitrate del file (kbit/s): online, se la linea regge, si guarda l'originale
@@ -3294,7 +3425,59 @@ def sigle_loop():
 # API
 # --------------------------------------------------------------------------
 
+class Json(JSONResponse):
+    """JSON scritto direttamente. FastAPI di suo ripassa prima ogni valore, uno per uno
+    (jsonable_encoder): su una raccolta di 3.000 titoli costava piu' della lettura dal
+    catalogo, e intanto fermava i video di tutti. Qui ci passano solo i valori strani."""
+
+    def render(self, content):
+        return json.dumps(content, ensure_ascii=False, allow_nan=False, separators=(",", ":"),
+                          default=jsonable_encoder).encode("utf-8")
+
+
+def compact(res, headers):
+    """Una risposta lunga: se il dispositivo ce l'ha gia' uguale basta dirglielo (304, lo fa da
+    se' il browser), altrimenti parte compressa: un elenco arriva in un quinto del tempo."""
+    tag = '"' + hashlib.blake2b(res.body, digest_size=12).hexdigest() + '"'
+    res.headers.update({"ETag": tag, "Cache-Control": "private, no-cache", "Vary": "Accept-Encoding"})
+    if tag in headers.get("if-none-match", ""):
+        return Response(status_code=304, headers={k: res.headers[k] for k in ("ETag", "Cache-Control", "Vary")})
+    if "gzip" in headers.get("accept-encoding", ""):
+        res.body = gzip.compress(res.body, 4)
+        res.headers.update({"Content-Encoding": "gzip", "Content-Length": str(len(res.body))})
+    return res
+
+
+class JsonRoute(APIRoute):
+    """Le API tornano dizionari ed elenchi: diventano JSON, e si comprimono, nei thread che li
+    hanno preparati e non nel ciclo che manda avanti i video."""
+
+    def __init__(self, path, endpoint, **kw):
+        if asyncio.iscoroutinefunction(endpoint):
+            @functools.wraps(endpoint)
+            async def run(*args, **kwargs):
+                out = await endpoint(*args, **kwargs)
+                return Json(out) if isinstance(out, (dict, list)) else out
+        else:
+            @functools.wraps(endpoint)
+            def run(*args, **kwargs):
+                out = endpoint(*args, **kwargs)
+                return Json(out) if isinstance(out, (dict, list)) else out
+        super().__init__(path, run, **kw)
+
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def run(request):
+            res = await handler(request)
+            if type(res) is Json and request.method == "GET" and len(res.body) >= 2048:
+                return await asyncio.to_thread(compact, res, request.headers)
+            return res
+        return run
+
+
 app = FastAPI(title="BunkerPlex", docs_url=None, redoc_url=None, openapi_url=None)
+app.router.route_class = JsonRoute
 
 
 class SmallAndFast:
@@ -3324,7 +3507,7 @@ class SmallAndFast:
 app.add_middleware(SmallAndFast)
 
 
-async def read_json(request):
+async def read_json(request: Request):
     """Il corpo della richiesta come dizionario (400 se non e' JSON valido)."""
     try:
         body = await request.json()
@@ -3333,6 +3516,11 @@ async def read_json(request):
     if not isinstance(body, dict):
         raise HTTPException(400, "Richiesta non valida")
     return body
+
+
+# Per gli endpoint che col corpo fanno solo lavoro normale (catalogo, TMDB, dischi): scritti
+# come «def f(body: dict = JSON_BODY)» girano in un thread e non fermano i video degli altri
+JSON_BODY = Depends(read_json)
 
 
 def migrate_catalog():
@@ -3364,16 +3552,24 @@ background:#06100b;color:#effaf4;font-family:system-ui,sans-serif;text-align:cen
 <script>setTimeout(function () { location.reload(); }, 8000);</script></body></html>"""
 
 
-@app.middleware("http")
-async def need_data(request: Request, call_next):
-    """Senza il disco del catalogo il server resta acceso solo per dirlo."""
-    if not DATA_PROBLEM:
-        return await call_next(request)
-    if request.url.path.startswith("/api/"):
-        return Response(json.dumps({"detail": DATA_PROBLEM}), status_code=503,
-                        media_type="application/json")
-    return Response(NO_DATA_PAGE % DATA_PROBLEM, status_code=503,
-                    media_type="text/html; charset=utf-8", headers={"Cache-Control": "no-store"})
+class NeedData:
+    """Senza il disco del catalogo il server resta acceso solo per dirlo. (Classe e non
+    @app.middleware: quella fa passare ogni pezzo di ogni video da una coda in piu'.)"""
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    async def __call__(self, scope, receive, send):
+        if not DATA_PROBLEM or scope["type"] != "http":
+            await self.inner(scope, receive, send)
+        elif scope["path"].startswith("/api/"):
+            await JSONResponse({"detail": DATA_PROBLEM}, status_code=503)(scope, receive, send)
+        else:
+            await Response(NO_DATA_PAGE % DATA_PROBLEM, status_code=503, media_type="text/html; charset=utf-8",
+                           headers={"Cache-Control": "no-store"})(scope, receive, send)
+
+
+app.add_middleware(NeedData)
 
 
 @app.on_event("startup")
@@ -3386,6 +3582,7 @@ def startup():
     if DATA_PROBLEM:
         print("ATTENZIONE:", DATA_PROBLEM, flush=True)
         return
+    shutil.rmtree(HLS_DIR, ignore_errors=True)        # pezzi di video rimasti da prima dell'avvio
     init_db()
     migrate_catalog()
     ensure_identity()
@@ -3599,26 +3796,34 @@ def session_token(scope):
     return cookie_value(scope, SESSION_COOKIE)
 
 
+def session_id(token):
+    """Il nome breve di un ingresso: sta nella chiave dei video e in user_cache."""
+    return token_hash(token)[:24]
+
+
 def session_user(token):
     """Il profilo di un gettone (None se non vale piu'). Un ingresso resta valido
     con o senza Internet: la rete serve solo a sincronizzare."""
     if not token or len(token) > 100:
         return None
-    key = token_hash(token)
+    return session_by_id(session_id(token), token)
+
+
+def session_by_id(key, token=""):
     known = user_cache.get(key)
     if not known or time.time() - known[1] > 30:
         con = db(raw=True)
         try:
-            r = con.execute("SELECT s.user_id, s.last_seen, s.profile, COALESCE(s.home, 0) AS home, "
+            r = con.execute("SELECT s.token, s.user_id, s.last_seen, s.profile, COALESCE(s.home, 0) AS home, "
                             "p.id AS pid, p.name AS pname, p.cloud_pid, u.p_name, "
                             "u.id, u.name, u.admin, u.must_change, u.cloud_id, COALESCE(u.guest, 0) AS guest "
                             "FROM user_sessions s JOIN users u ON u.id=s.user_id "
-                            "LEFT JOIN profiles p ON p.id=s.profile AND p.user_id=u.id WHERE s.token=? "
+                            "LEFT JOIN profiles p ON p.id=s.profile AND p.user_id=u.id WHERE s.token>=? AND s.token<? "
                             "AND COALESCE(u.disabled, 0)=0 AND (u.id=COALESCE((" + owner_sql() + "), u.id) "
                             "OR COALESCE(u.guest, 0)=1)",
-                            (key,)).fetchone()
+                            (key, key + "g")).fetchone()     # le impronte che cominciano con key ("g" viene dopo "f")
             if r and time.time() - (r["last_seen"] or 0) > 3600:
-                con.execute("UPDATE user_sessions SET last_seen=? WHERE token=?", (time.time(), key))
+                con.execute("UPDATE user_sessions SET last_seen=? WHERE token=?", (time.time(), r["token"]))
                 con.commit()
         finally:
             con.close()
@@ -3633,7 +3838,7 @@ def session_user(token):
     if r["home"] and cloud_link["online"] is True:
         con = db(raw=True)
         try:
-            con.execute("DELETE FROM user_sessions WHERE token=?", (key,))
+            con.execute("DELETE FROM user_sessions WHERE token=?", (r["token"],))
             con.commit()
         finally:
             con.close()
@@ -3706,7 +3911,7 @@ class AuthGate:
         path = scope["path"]
         keyed = KEY_PATH.fullmatch(path)
         if keyed:
-            # La PWA: video e immagini con la chiave nel percorso (vedi access_media).
+            # La PWA: letture, video e immagini con la chiave nel percorso (vedi media_key).
             # Nel percorso, e non nella domanda, resta anche ai segmenti HLS relativi.
             scope = dict(scope, path=keyed.group(2), raw_path=keyed.group(2).encode())
             path = scope["path"]
@@ -3723,9 +3928,7 @@ class AuthGate:
             if bearer:                   # gettone d'accesso del servizio account (vedi access_user)
                 user = await asyncio.to_thread(access_user, bearer)
             elif keyed and scope.get("method") in ("GET", "HEAD"):
-                user = await asyncio.to_thread(media_user, keyed.group(1))
-            elif media_key_of(scope):    # chiave dei video (vedi access_media)
-                user = await asyncio.to_thread(media_user, media_key_of(scope))
+                user = media_user(keyed.group(1))
         ctx = CURRENT.set(user)
         try:
             if path.startswith("/api/") and not path.startswith(OPEN_PATHS) and user is None:
@@ -4022,13 +4225,12 @@ async def first_login_conflicts(uid, token):
 
 
 @app.post("/api/auth/resolve")
-async def auth_resolve(request: Request):
+def auth_resolve(body: dict = JSON_BODY):
     """Risposta alla domanda del primo accesso: tenere le impostazioni di questo PC
     (e scriverle nell'account) oppure quelle dell'account."""
     u = CURRENT.get()
     if u is None:
         raise HTTPException(401, "Accedi con il tuo account per continuare")
-    body = await read_json(request)
     keep_local = body.get("keep") == "local"
     con = db(raw=True)
     try:
@@ -4335,8 +4537,11 @@ def auth_state():
     e com'e' messo il collegamento con il servizio account."""
     u = CURRENT.get()
     cloud_on = auth_on()
-    if cloud_on and (cloud_link["online"] is None or time.time() - cloud_link["at"] > 60):
+    if cloud_on and cloud_link["online"] is None:
         cloud_ping()
+    elif cloud_on and time.time() - cloud_link["at"] > 60:
+        cloud_link["at"] = time.time()       # chi apre la pagina non aspetta la risposta
+        threading.Thread(target=cloud_ping, daemon=True).start()
     offline = cloud_on and cloud_link["online"] is False
     con = db(raw=True)
     try:
@@ -4431,6 +4636,12 @@ def local_profile(con, uid, linked, pub):
     if not r:
         raise HTTPException(404, "Questo profilo non c'è più")
     return r
+
+
+def profile_locked(con, u, pub):
+    """Il profilo (id delle app) ha il PIN?"""
+    r = local_profile(con, u["id"], u.get("linked"), pub)
+    return bool(r["pin"] if r else con.execute("SELECT p_pin FROM users WHERE id=?", (u["id"],)).fetchone()["p_pin"])
 
 
 def drop_profile_state(con, pid):
@@ -4730,31 +4941,48 @@ def profile_unlock(u, pid, pin, ticket):
         raise HTTPException(ex.status if ex.status in (401, 404, 412, 429) else 502, ex.detail)
 
 
+def learn_profile(u, pub):
+    """Un profilo appena creato, che questo PC non conosce ancora: si chiede subito al servizio,
+    altrimenti chi lo sceglie guarderebbe con i visti e la ripresa del principale."""
+    con = db(raw=True)
+    try:
+        if pub <= 0 or con.execute("SELECT 1 FROM profiles WHERE user_id=? AND cloud_pid=?", (u["id"], pub)).fetchone():
+            return
+    finally:
+        con.close()
+    tok, via = account_token(u["id"])
+    if tok:
+        try:
+            sync_profiles(u["id"], tok, via)
+        except Exception as ex:
+            print("Profili non sincronizzati:", repr(ex), flush=True)
+
+
 def select_profile(con, u, session, pub):
     """Mette il profilo (id delle app) sull'ingresso di questo dispositivo."""
     r = local_profile(con, u["id"], u.get("linked"), pub)
     con.execute("UPDATE user_sessions SET profile=? WHERE token=? AND user_id=?",
                 (r["id"] if r else 0, token_hash(session), u["id"]))
     con.commit()
-    user_cache.pop(token_hash(session), None)
+    user_cache.pop(session_id(session), None)
     return r
 
 
 @app.post("/api/profiles/select")
-async def profiles_select(request: Request):
+def profiles_select(body: dict = JSON_BODY):
     """Chi guarda su questo dispositivo (resta finche' non si cambia o si esce).
     {id, pin?, ticket?}: per un profilo con il PIN serve il PIN o il biglietto."""
     u = profile_owner()
-    body = await read_json(request)
     pid = int(body.get("id") or 0)
+    if u.get("linked"):
+        learn_profile(u, pid)
     con = db(raw=True)
     try:
-        r = local_profile(con, u["id"], u.get("linked"), pid)
-        locked = bool(r["pin"]) if r else bool(con.execute("SELECT p_pin FROM users WHERE id=?", (u["id"],)).fetchone()["p_pin"])
+        locked = profile_locked(con, u, pid)
     finally:
         con.close()
     if locked and u.get("linked") and pid >= 0:
-        await asyncio.to_thread(profile_unlock, u, pid, body.get("pin"), str(body.get("ticket") or ""))
+        profile_unlock(u, pid, body.get("pin"), str(body.get("ticket") or ""))
     con = db(raw=True)
     try:
         select_profile(con, u, u["session"], pid)
@@ -4764,10 +4992,9 @@ async def profiles_select(request: Request):
 
 
 @app.post("/api/auth/profile")
-async def auth_profile(request: Request):
+def auth_profile(body: dict = JSON_BODY):
     """«Chi guarda?»: senza password solo quando non c'e' il servizio account (l'utente
     di questo PC). Con gli account ogni dispositivo entra con nome e password."""
-    body = await read_json(request)
     con = db(raw=True)
     try:
         u = con.execute("SELECT * FROM users WHERE id=?", (int(body.get("id") or 0),)).fetchone()
@@ -5007,7 +5234,7 @@ def auth_logout(request: Request):
             con.commit()
         finally:
             con.close()
-        user_cache.pop(token_hash(token), None)
+        user_cache.pop(session_id(token), None)
     resp = JSONResponse({"ok": True})
     resp.delete_cookie(SESSION_COOKIE, path="/")
     return resp
@@ -5441,9 +5668,8 @@ def me_prefs():
 
 
 @app.post("/api/me/prefs")
-async def me_prefs_save(request: Request):
+def me_prefs_save(body: dict = JSON_BODY):
     u = CURRENT.get()
-    body = await read_json(request)
     if u is None:
         return {"ok": False}
     for k in PREF_KEYS:
@@ -7248,8 +7474,7 @@ def all_library_items(lib_id):
 
 
 @app.post("/api/libraries")
-async def libraries_create(request: Request):
-    body = await read_json(request)
+def libraries_create(body: dict = JSON_BODY):
     name = _clean_name(body.get("name"))
     get_libraries()
     u = CURRENT.get()
@@ -7272,8 +7497,7 @@ async def libraries_create(request: Request):
 
 
 @app.patch("/api/libraries/{lib_id}")
-async def libraries_rename(lib_id: int, request: Request):
-    body = await read_json(request)
+def libraries_rename(lib_id: int, body: dict = JSON_BODY):
     u = CURRENT.get()
     if u is not None and u.get("guest"):
         raise HTTPException(403, "Da questo profilo le raccolte non si cambiano")
@@ -7301,8 +7525,7 @@ def libraries_delete(lib_id: int):
 
 
 @app.post("/api/libraries/{lib_id}/folders")
-async def libraries_add_folders(lib_id: int, request: Request):
-    body = await read_json(request)
+def libraries_add_folders(lib_id: int, body: dict = JSON_BODY):
     raw = body.get("paths") or ([body["path"]] if body.get("path") else [])
     if not raw:
         raise HTTPException(400, "Nessuna cartella indicata")
@@ -7319,8 +7542,7 @@ async def libraries_add_folders(lib_id: int, request: Request):
 
 
 @app.post("/api/libraries/{lib_id}/folders/remove")
-async def libraries_remove_folder(lib_id: int, request: Request):
-    body = await read_json(request)
+def libraries_remove_folder(lib_id: int, body: dict = JSON_BODY):
     get_libraries()
     with config_lock:
         lib = _library(lib_id)
@@ -7360,9 +7582,8 @@ def libraries_push_local():
 
 
 @app.post("/api/libraries/{lib_id}/missing/remove")
-async def libraries_remove_missing(lib_id: int, request: Request):
+def libraries_remove_missing(lib_id: int, body: dict = JSON_BODY):
     """Toglie dalla raccolta (su tutti i PC dell'account) una cartella che su questo PC non c'e'."""
-    body = await read_json(request)
     get_libraries()
     with config_lock:
         lib = _library(lib_id)
@@ -7376,10 +7597,9 @@ async def libraries_remove_missing(lib_id: int, request: Request):
 
 
 @app.post("/api/libraries/{lib_id}/folders/relocate")
-async def libraries_relocate_folder(lib_id: int, request: Request):
+def libraries_relocate_folder(lib_id: int, body: dict = JSON_BODY):
     """La cartella e' la stessa ma ha cambiato percorso (disco con un'altra
     lettera): si aggiorna il percorso senza perdere schede, visti e punti di ripresa."""
-    body = await read_json(request)
     old = body.get("path")
     get_libraries()
     with config_lock:
@@ -7447,9 +7667,8 @@ def start_scan():
 
 
 @app.post("/api/settings")
-async def save_settings(request: Request):
+def save_settings(body: dict = JSON_BODY):
     """Salva la chiave TMDB (dopo averla provata) e ricataloga cio' che manca."""
-    body = await read_json(request)
     key = (body.get("tmdb_key") or "").strip()
     if key:
         try:
@@ -7499,8 +7718,7 @@ def tmdb_search(kind: str, q: str, year: int = 0):
 
 
 @app.post("/api/match")
-async def match(request: Request):
-    body = await read_json(request)
+def match(body: dict = JSON_BODY):
     check = db()                  # il titolo deve essere in una raccolta che vedi
     try:
         if body.get("kind") == "movie":
@@ -7555,9 +7773,8 @@ def posters(kind: str, id: int):
 
 
 @app.post("/api/poster")
-async def set_poster(request: Request):
+def set_poster(body: dict = JSON_BODY):
     """Cambia locandina: la scelta resta anche quando la scheda si aggiorna."""
-    body = await read_json(request)
     kind, row_id, path = body.get("kind"), int(body.get("id") or 0), str(body.get("path") or "")
     if not re.fullmatch(r"/[A-Za-z0-9_\-]+\.(?:jpg|png)", path):
         raise HTTPException(400, "Locandina non valida")
@@ -7581,10 +7798,9 @@ async def set_poster(request: Request):
 
 
 @app.post("/api/refresh")
-async def refresh(request: Request):
+def refresh(body: dict = JSON_BODY):
     """Riscarica locandine e schede. Di un solo titolo: subito.
     Di una raccolta o di tutto il catalogo: in sottofondo, insieme a una nuova lettura delle cartelle."""
-    body = await read_json(request)
     if not tmdb_key():
         raise HTTPException(400, "Per le schede serve la chiave TMDB: inseriscila in Impostazioni")
     check = db()                  # il titolo deve essere in una raccolta che vedi
@@ -7641,9 +7857,8 @@ async def refresh(request: Request):
 
 
 @app.post("/api/shows/{show_id}/watched")
-async def show_watched(show_id: int, request: Request):
+def show_watched(show_id: int, body: dict = JSON_BODY):
     """Segna tutta la serie (o, con 'season', una sola stagione) come vista / da vedere."""
-    body = await read_json(request)
     season = body.get("season")
     season = season if isinstance(season, int) and not isinstance(season, bool) else None
     con = db()
@@ -8376,9 +8591,8 @@ def by_tmdb(keys: str = ""):
 
 
 @app.post("/api/fav")
-async def set_fav(request: Request):
+def set_fav(body: dict = JSON_BODY):
     """Aggiunge o toglie un film o una serie dalla lista."""
-    body = await read_json(request)
     table = {"movie": "items", "show": "shows"}.get(body.get("kind"))
     if not table:
         raise HTTPException(400, "Richiesta non valida")
@@ -8525,6 +8739,7 @@ def play(item_id: int, request: Request = None):
         gone = missing_file(r["path"])
         if gone:   # disco scollegato: si dice quale e dove dovrebbe stare il file
             return JSONResponse({"detail": gone["message"], "missing": gone}, status_code=404)
+        r = file_info(r)
         if marks_missing(r):
             sigle_now(r)
         elif r["kind"] == "episode":
@@ -8623,8 +8838,7 @@ def marks(item_id: int):
 
 
 @app.post("/api/progress/{item_id}")
-async def progress(item_id: int, request: Request):
-    body = await read_json(request)
+def progress(item_id: int, body: dict = JSON_BODY):
     pos = float(body.get("position") or 0)
     dur = float(body.get("duration") or 0)
     return save_progress(item_id, pos, dur, bool(body.get("ended")))
@@ -8762,8 +8976,7 @@ def watching_now(uid, libs=None):
 
 
 @app.post("/api/watched/{item_id}")
-async def set_watched(item_id: int, request: Request):
-    body = await read_json(request)
+def set_watched(item_id: int, body: dict = JSON_BODY):
     con = db()
     try:
         get_item(con, item_id)
@@ -8937,11 +9150,7 @@ def subs_offset(r, offset, vcopy, height=0):
 
 @app.get("/api/subs/{item_id}/{index}")
 def subs(item_id: int, index: int, offset: float = 0, vcopy: int = 0, height: int = 0):
-    con = db()
-    try:
-        r = get_item(con, item_id)
-    finally:
-        con.close()
+    r = get_video(item_id)
     files = subtitle_files(r["path"], item_id)
     if index < 0 or index >= len(files):
         raise HTTPException(404)
@@ -8973,37 +9182,18 @@ def subs(item_id: int, index: int, offset: float = 0, vcopy: int = 0, height: in
 ESUBS_DIR = DATA / "esubs"
 ESUB_TEXT = {"subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text"}
 ESUB_IMAGE = {"hdmv_pgs_subtitle"}
-esub_cache = {}                  # percorso -> tracce di sottotitoli del file
 esub_jobs = {}                   # id del titolo -> "in corso" / "errore"
 esub_lock = threading.Lock()
 esub_pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
 ocr_state = {"tried": False}
 
 
-def sub_streams(path):
+def sub_streams(r):
     """Le tracce di sottotitoli del file, nell'ordine di ffmpeg (0:s:N), con il tipo."""
-    if path in esub_cache:
-        return esub_cache[path]
-    out = []
-    try:
-        raw = subprocess.run(
-            ["ffprobe", "-v", "error", "-select_streams", "s", "-show_entries",
-             "stream=codec_name:stream_tags=language,title:stream_disposition=forced", "-of", "json", path],
-            capture_output=True, text=True, timeout=30).stdout
-        for i, st in enumerate(json.loads(raw).get("streams", [])):
-            codec = st.get("codec_name") or ""
-            kind = "text" if codec in ESUB_TEXT else "image" if codec in ESUB_IMAGE else ""
-            tags = st.get("tags") or {}
-            out.append({"n": i, "codec": codec, "kind": kind, "lang": (tags.get("language") or "").lower(),
-                        "title": tags.get("title") or "",
-                        "forced": bool((st.get("disposition") or {}).get("forced"))
-                        or "forced" in (tags.get("title") or "").lower()})
-    except Exception:
-        return out
-    if len(esub_cache) > 500:
-        esub_cache.clear()
-    esub_cache[path] = out
-    return out
+    return [{"n": i, "codec": t["codec"], "lang": t["lang"], "title": t["title"],
+             "kind": "text" if t["codec"] in ESUB_TEXT else "image" if t["codec"] in ESUB_IMAGE else "",
+             "forced": t["forced"] or "forced" in t["title"].lower()}
+            for i, t in enumerate(file_tracks(r, "subs"))]
 
 
 def esub_dir(item_id):
@@ -9055,7 +9245,7 @@ def ocr_ok():
 def esub_wanted(r):
     """Le tracce che si possono offrire come testo."""
     ocr = ocr_ok()
-    return [t for t in sub_streams(r["path"]) if t["kind"] == "text" or (t["kind"] == "image" and ocr)]
+    return [t for t in sub_streams(r) if t["kind"] == "text" or (t["kind"] == "image" and ocr)]
 
 
 def esub_prepare(r):
@@ -9134,11 +9324,7 @@ def esub_info(r):
 
 @app.get("/api/esubs/{item_id}")
 def esubs_list(item_id: int):
-    con = db()
-    try:
-        r = get_item(con, item_id)
-    finally:
-        con.close()
+    r = get_video(item_id)
     subs, pending = esub_info(r)
     if pending:
         esub_prepare(r)
@@ -9147,11 +9333,7 @@ def esubs_list(item_id: int):
 
 @app.get("/api/esubs/{item_id}/{n}")
 def esubs_file(item_id: int, n: int, offset: float = 0, vcopy: int = 0, height: int = 0):
-    con = db()
-    try:
-        r = get_item(con, item_id)
-    finally:
-        con.close()
+    r = get_video(item_id)
     f = esub_ready(r).get(n)
     if not f:
         raise HTTPException(404, "Sottotitoli non ancora pronti")
@@ -10092,72 +10274,29 @@ def stream(item_id: int, request: Request):
 
 
 CHANNELS = {1: "mono", 2: "stereo", 6: "5.1", 7: "6.1", 8: "7.1"}
-tracks_cache = {}
 
 
-def audio_tracks(path):
+def audio_tracks(r):
     """Le tracce audio del file, nell'ordine in cui le conta ffmpeg (0:a:N)."""
-    if path in tracks_cache:
-        return tracks_cache[path]
     out = []
-    try:
-        raw = subprocess.run(
-            ["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries",
-             "stream=codec_name,channels,channel_layout:stream_tags=language,title", "-of", "json", path],
-            capture_output=True, text=True, timeout=30).stdout
-        for i, s in enumerate(json.loads(raw).get("streams", [])):
-            tags = s.get("tags") or {}
-            code = (tags.get("language") or "").lower()
-            name = LANGS.get(code) or (code.upper() if code and code != "und" else f"Traccia {i + 1}")
-            detail = " ".join(x for x in ((s.get("codec_name") or "").upper(),
-                                          CHANNELS.get(s.get("channels") or 0, "")) if x)
-            out.append({"index": i, "lang": code, "codec": s.get("codec_name") or "",
-                        "channels": s.get("channels") or 0, "layout": s.get("channel_layout") or "",
-                        "label": name + (f" · {detail}" if detail else ""),
-                        "title": tags.get("title") or ""})
-    except Exception:
-        return out          # non si ricorda un errore: il disco potrebbe tornare
-    if len(tracks_cache) > 500:
-        tracks_cache.clear()
-    tracks_cache[path] = out
+    for i, t in enumerate(file_tracks(r, "audio")):
+        name = LANGS.get(t["lang"]) or (t["lang"].upper() if t["lang"] and t["lang"] != "und" else f"Traccia {i + 1}")
+        detail = " ".join(x for x in (t["codec"].upper(), CHANNELS.get(t["channels"], "")) if x)
+        out.append(dict(t, index=i, label=name + (f" · {detail}" if detail else "")))
     return out
 
 
 @app.get("/api/tracks/{item_id}")
 def tracks(item_id: int):
     """Tracce audio tra cui scegliere nel player (lingua)."""
-    con = db()
-    try:
-        r = get_item(con, item_id)
-    finally:
-        con.close()
-    return {"audio": audio_tracks(r["path"]), "vcodec": r["vcodec"] or "", "acodec": r["acodec"] or "",
+    r = get_video(item_id)
+    return {"audio": audio_tracks(r), "vcodec": r["vcodec"] or "", "acodec": r["acodec"] or "",
             "width": r["width"] or 0, "height": r["height"] or 0, "size": r["size"] or 0}
 
 
-hdr_cache = {}
-
-
-def is_hdr(path):
-    """True se il video e' HDR (HDR10, HDR10+, Dolby Vision con base HDR10, HLG).
-    Si controlla una volta sola per file: a ogni salto la conversione riparte
-    e rileggere il file ogni volta allungava l'attesa."""
-    if path not in hdr_cache:
-        if len(hdr_cache) > 500:
-            hdr_cache.clear()
-        hdr_cache[path] = _is_hdr(path)
-    return hdr_cache[path]
-
-
-def _is_hdr(path):
-    try:
-        out = subprocess.run(
-            ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-             "stream=color_transfer", "-of", "csv=p=0", path],
-            capture_output=True, text=True, timeout=30).stdout
-        return any(t in out for t in ("smpte2084", "arib-std-b67"))
-    except Exception:
-        return False
+def is_hdr(r):
+    """HDR10, HDR10+, HLG o Dolby Vision con base HDR10: convertendo servono i colori giusti."""
+    return any(x in (r["hdr"] or "") for x in ("HDR10", "HLG"))
 
 
 # Un PC con pochi processori non regge la ricodifica a 1080p: si scende a 720p
@@ -10193,7 +10332,7 @@ def transcode_plan(r, vcopy=False):
     elif vcopy and vcodec in ("h264", "av1", "vp9"):
         vargs, heavy = ["-c:v", "copy"], False
     else:
-        hdr = "10" in pix and is_hdr(r["path"])
+        hdr = "10" in pix and is_hdr(r)
         # La conversione dei colori HDR raddoppia il lavoro: a 1080p solo sui PC potenti,
         # a 720p su quelli medi; su quelli lenti si rinuncia (colori spenti ma niente scatti).
         height = 720 if SLOW_PC or (hdr and CORES < 12) else 1080
@@ -10279,7 +10418,7 @@ def uplink_plan(r, height, vcopy=False):
     if ok_codec and 0 < (r["height"] or 0) <= height + 8 and 0 < kbps <= cap * 1.25:
         vargs, heavy = ["-c:v", "copy"] + (["-tag:v", "hvc1"] if vcodec == "hevc" else []), False
     else:
-        hdr = "10" in pix and is_hdr(r["path"])
+        hdr = "10" in pix and is_hdr(r)
         chain = fit_box(height)
         if hdr and not SLOW_PC:
             chain += (",zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,"
@@ -10337,18 +10476,14 @@ def item_problem(ev, item_id, who=None, **fields):
 
 
 def run_transcode(item_id, start=0.0, vcopy=0, audio=0, height=0, aout=""):
-    con = db()
-    try:
-        r = get_item(con, item_id)
-    finally:
-        con.close()
+    r = get_video(item_id)
     path = r["path"]
     if not os.path.isfile(path):
         raise HTTPException(404, "File non trovato sul disco")
     vargs, heavy = uplink_plan(r, height, bool(vcopy)) if height else transcode_plan(r, bool(vcopy))
     audio = max(0, audio)
     # Formato e canali della lingua scelta (ogni traccia puo' essere diversa)
-    found = audio_tracks(path)
+    found = audio_tracks(r)
     track = found[audio] if audio < len(found) else {"codec": "" if audio else (r["acodec"] or "")}
     # Per un amico fuori casa (height) conta la linea: stereo leggero
     aargs = stereo_args(track, 128) if height else audio_plan(track, aout)
@@ -10440,6 +10575,17 @@ hls_sessions = {}                # (id, tok) -> sessione
 hls_janitor = None
 
 
+def pieces_dir(item_id):
+    """Una cartella nuova per i pezzi di una conversione."""
+    HLS_DIR.mkdir(parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(prefix=f"{item_id}-", dir=HLS_DIR))
+
+
+def wipe(folder):
+    """Cancella i pezzi di una conversione (anche qualche GB) senza far aspettare nessuno."""
+    threading.Thread(target=shutil.rmtree, args=(folder, True), daemon=True).start()
+
+
 def hls_stop(key):
     s = hls_sessions.pop(key, None)
     if not s:
@@ -10450,7 +10596,7 @@ def hls_stop(key):
         s["proc"].kill()
     except (ProcessLookupError, AttributeError):
         pass
-    shutil.rmtree(s["dir"], ignore_errors=True)
+    wipe(s["dir"])
 
 
 def hls_prune(s):
@@ -10482,7 +10628,6 @@ async def hls_clean_loop():
 async def hls_start(item_id, tok, start, vcopy, audio, height=0):
     global hls_janitor
     if hls_janitor is None:
-        shutil.rmtree(HLS_DIR, ignore_errors=True)        # avanzi di prima dell'avvio
         hls_janitor = asyncio.get_running_loop().create_task(hls_clean_loop())
     player = HLS_TOK.match(tok).group(1)
     for key, s in list(hls_sessions.items()):
@@ -10494,9 +10639,7 @@ async def hls_start(item_id, tok, start, vcopy, audio, height=0):
     src = await asyncio.to_thread(transcode, item_id, start, vcopy, audio, "aac", height)
     if not isinstance(src, StreamingResponse):
         raise HTTPException(502, "Il video non arriva")
-    d = HLS_DIR / f"{item_id}-{tok}"
-    shutil.rmtree(d, ignore_errors=True)
-    d.mkdir(parents=True)
+    d = pieces_dir(item_id)
     # -readrate: si taglia poco piu' veloce di quanto si guarda, cosi' il disco non si
     # riempie con tutto il film (e il PC non lavora per pezzi che nessuno vedra').
     cmd = ["ffmpeg", "-v", "error", "-nostdin", "-readrate", "1.5", "-readrate_initial_burst", "60",
@@ -10599,7 +10742,7 @@ ABR_AHEAD = 30                   # pezzi pronti oltre l'ultimo chiesto: poi la c
 ABR_IDLE = 300                   # secondi senza richieste: conversione ferma e pezzi cancellati
 ABR_VARIANT = re.compile(r"^a(\d{1,2})-v(\d{3,4})$")
 ABR_FILE = re.compile(r"^(index\.m3u8|s(\d{5})\.ts)$")
-abr_tokens = {}                  # gettone del player -> {item, user, seen}
+abr_tokens = {}                  # gettone del player -> {item, row, user, seen}
 abr_runs = {}                    # (item, gettone, audio, altezza) -> conversione in corso
 abr_janitor = None
 
@@ -10656,10 +10799,10 @@ def abr_cmd(r, d, k, h, audio):
     pix = r["pix"] or ""
     w, hh = abr_size(r, h)
     chain = f"scale={w}:{hh}:flags=bicubic"
-    if "10" in pix and is_hdr(r["path"]) and not SLOW_PC:
+    if "10" in pix and is_hdr(r) and not SLOW_PC:
         chain += (",zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,"
                   "tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv")
-    found = audio_tracks(r["path"])
+    found = audio_tracks(r)
     track = found[audio] if audio < len(found) else {"codec": r["acodec"] or ""}
     aargs = [a.replace("aresample=async=1:first_pts=0", "aresample=async=1") for a in stereo_args(track, 160)]
     kb = ABR_RUNGS[h]
@@ -10674,7 +10817,7 @@ def abr_cmd(r, d, k, h, audio):
              str(d / f"ff{k:05d}.m3u8")])
 
 
-def abr_stop(key, wipe=True):
+def abr_stop(key):
     run = abr_runs.pop(key, None)
     if not run:
         return
@@ -10682,8 +10825,7 @@ def abr_stop(key, wipe=True):
         run["proc"].kill()
     except ProcessLookupError:
         pass
-    if wipe:
-        shutil.rmtree(run["dir"], ignore_errors=True)
+    wipe(run["dir"])
 
 
 def abr_made(run):
@@ -10728,13 +10870,14 @@ async def abr_start(key, r, k):
     # Un solo lavoro per player: cambiando qualita' o lingua la conversione di prima si ferma
     for other in [x for x in abr_runs if x[1] == tok and x != key]:
         abr_stop(other)
-    d = HLS_DIR / f"abr-{item}-{tok}-a{audio}-{h}"
-    if old:
+    if old:                       # un salto: i pezzi gia' pronti restano
+        d = old["dir"]
         try:
             old["proc"].kill()
         except ProcessLookupError:
             pass
-    d.mkdir(parents=True, exist_ok=True)
+    else:
+        d = pieces_dir(item)
     errors = registro.stderr_file()
     proc = await asyncio.create_subprocess_exec(*abr_cmd(r, d, k, h, audio), stdin=subprocess.DEVNULL,
                                                 stdout=subprocess.DEVNULL, stderr=errors)
@@ -10750,14 +10893,10 @@ def abr_master_get(item_id: int, tok: str, audio: int = 0):
         raise HTTPException(401, "Scegli chi guarda per continuare")
     if not HLS_TOK.match(tok):
         raise HTTPException(404)
-    con = db()
-    try:
-        r = get_item(con, item_id)
-    finally:
-        con.close()
+    r = get_video(item_id)
     if not abr_ok(r):
         raise HTTPException(404, "Qualità automatica non disponibile per questo titolo")
-    abr_tokens[tok] = {"item": item_id, "user": u, "seen": time.monotonic()}
+    abr_tokens[tok] = {"item": item_id, "row": r, "user": u, "seen": time.monotonic()}
     video_problem("qualità automatica avviata", r, u, info=True)
     return Response(abr_master(r, max(0, audio), guest_cap_height(u)), media_type="application/vnd.apple.mpegurl",
                     headers={"Cache-Control": "no-store"})
@@ -10774,11 +10913,7 @@ async def abr_get(item_id: int, tok: str, variant: str, name: str):
     cap = guest_cap_height(t["user"])
     if h not in ABR_RUNGS or (cap and h > cap):
         raise HTTPException(403, "Qualità non disponibile")
-    con = db()
-    try:
-        r = get_item(con, item_id)
-    finally:
-        con.close()
+    r = t["row"]
     if name == "index.m3u8":
         return Response(abr_playlist(r), media_type="application/vnd.apple.mpegurl",
                         headers={"Cache-Control": "no-store"})
@@ -10874,41 +11009,24 @@ async def auth_access(request: Request):
                 cred = server_cred()
                 if not u and cred and cred["owner"] == c["own"]:
                     # Collegato con il codice, mai entrato qui con la password: la sua copia nasce ora
-                    con.close()
                     ensure_cred_owner()
-                    con2 = db(raw=True)
-                    u = con2.execute("SELECT * FROM users WHERE cloud_id=?", (c["own"],)).fetchone()
-                    return finish(con2, u)
-            return finish(con, u)
-        finally:
-            try:
-                con.close()
-            except Exception:
-                pass
-
-    def finish(con, u):
-        try:
+                    u = con.execute("SELECT * FROM users WHERE cloud_id=?", (c["own"],)).fetchone()
             if not u:
                 raise HTTPException(404, "Su questo server il tuo account non c'è: entra una volta dal server")
             token = open_session(con, u["id"], str(body.get("device") or "PWA"))
             con.execute("UPDATE users SET last_login=? WHERE id=?", (time.time(), u["id"]))
             con.commit()
-            out = {"ok": True, "session": token, "user": user_json(u)}
-            # Il profilo gia' scelto sulla PWA o sulla TV (biglietto del servizio)
+            out = {"ok": True, "session": token, "user": user_json(u), "media": media_key(token)}
+            # Il profilo gia' scelto sulla PWA o sulla TV: con il biglietto del servizio, o
+            # senza se non ha il PIN (altrimenti lo sceglie la pagina, con /api/profiles/select)
             pid, ticket = body.get("profile"), str(body.get("profile_ticket") or "")
-            if owner_tok and isinstance(pid, int) and pid >= 0 and ticket and profile_ticket_ok(ticket, c["own"], pid):
-                if pid and not con.execute("SELECT 1 FROM profiles WHERE user_id=? AND cloud_pid=?",
-                                           (u["id"], pid)).fetchone():
-                    tok, via = account_token(u["id"])
-                    if tok:
-                        try:
-                            sync_profiles(u["id"], tok, via)
-                        except Exception as ex:
-                            print("Profili non sincronizzati:", repr(ex), flush=True)
+            if owner_tok and isinstance(pid, int) and pid >= 0:
+                me, signed = {"id": u["id"], "linked": True}, profile_ticket_ok(ticket, c["own"], pid)
+                learn_profile(me, pid)
                 try:
-                    me = {"id": u["id"], "linked": True}
-                    select_profile(con, me, token, pid)
-                    out["profile"] = pid
+                    if signed or not profile_locked(con, me, pid):
+                        select_profile(con, me, token, pid)
+                        out["profile"] = pid
                 except HTTPException:
                     pass
             return out
@@ -11040,11 +11158,16 @@ def owner_user(where, value):
 
 
 # ---- Chiavi dei video ---------------------------------------------------------------
-# <video> e <img> non mandano l'intestazione Authorization: la PWA chiede qui una
-# chiave breve (6 ore, firmata con un segreto di questo PC) e la aggiunge agli
-# indirizzi dei video e delle immagini come ?bpk=... (solo richieste GET).
+# <video> e <img> non mandano intestazioni: la PWA mette negli indirizzi una chiave,
+# /k/<chiave>/api/..., firmata con un segreto di questo PC. Vale solo per leggere (GET)
+# ed e' legata all'ingresso di quel dispositivo: stesso account, stesso profilo, e «Esci»
+# la spegne. Ci passano anche le letture della pagina: senza intestazioni in piu' il
+# browser non chiede prima il permesso (OPTIONS), e da fuori casa e' mezzo tempo.
+# Resta uguale per una settimana: con una chiave nuova a ogni apertura cambiavano gli
+# indirizzi, e tutte le locandine gia' scaricate si riscaricavano.
 
-MEDIA_TTL = 6 * 3600
+MEDIA_TTL = 6 * 3600             # quanto vale almeno, da quando si chiede
+MEDIA_STEP = 7 * 86400
 
 
 def media_secret():
@@ -11059,52 +11182,31 @@ def media_sign(msg):
     return hmac.new(media_secret().encode(), msg.encode(), hashlib.sha256).hexdigest()[:32]
 
 
+def media_key(session):
+    now = int(time.time())
+    exp = ((now + MEDIA_TTL) // MEDIA_STEP + 1) * MEDIA_STEP
+    msg = f"{session_id(session)}.{exp}"
+    # ttl: la PWA conta la scadenza col suo orologio (quello della TV puo' essere sbagliato)
+    # reads: vale anche per le letture della pagina (i server vecchi non lo dicono)
+    return {"key": f"{msg}.{media_sign(msg)}", "ttl": exp - now, "reads": True}
+
+
 @app.post("/api/access/media")
 def access_media():
     u = CURRENT.get()
-    if not u or not u.get("linked"):
+    if not u or not u.get("linked") or not u.get("session"):
         raise HTTPException(403, "Chiavi dei video solo per il proprietario e chi vede i server condivisi")
-    exp = int(time.time()) + MEDIA_TTL
-    msg = f"{u['id']}.{exp}"
-    # ttl: la PWA conta la scadenza col suo orologio (quello della TV puo' essere sbagliato)
-    return {"key": f"{msg}.{media_sign(msg)}", "exp": exp, "ttl": MEDIA_TTL, "param": "bpk"}
+    return media_key(u["session"])
 
 
 def media_user(key):
-    m = re.fullmatch(r"(\d{1,12})\.(\d{10})\.([0-9a-f]{32})", key or "")
-    if not m or int(m.group(2)) < time.time():
+    sid, exp, sign = key.split(".")
+    if int(exp) < time.time() or not hmac.compare_digest(sign, media_sign(f"{sid}.{exp}")):
         return None
-    if not hmac.compare_digest(m.group(3), media_sign(f"{m.group(1)}.{m.group(2)}")):
-        return None
-    return owner_user("id=?", int(m.group(1))) or guest_user(int(m.group(1)))
+    return session_by_id(sid)
 
 
-def guest_user(uid):
-    """Un amico del proprietario entrato qui (ospite) come «utente» della richiesta,
-    per le chiavi dei video: vede solo le raccolte condivise dal proprietario."""
-    con = db(raw=True)
-    try:
-        r = con.execute("SELECT id, name FROM users WHERE id=? AND COALESCE(guest, 0)=1 "
-                        "AND COALESCE(disabled, 0)=0 AND cloud_id IS NOT NULL", (uid,)).fetchone()
-    finally:
-        con.close()
-    if not r:
-        return None
-    return {"id": r["id"], "name": r["name"], "admin": False, "linked": True, "guest": True,
-            "must_change": False, "libs": guest_libs(), "session": "",
-            "sid": r["id"], "profile": None, "pname": r["name"], "access": True}
-
-
-KEY_PATH = re.compile(r"/k/(\d{1,12}\.\d{10}\.[0-9a-f]{32})(/api/.*)")
-
-
-def media_key_of(scope):
-    if scope.get("method") not in ("GET", "HEAD"):
-        return ""
-    for k, v in urllib.parse.parse_qsl((scope.get("query_string") or b"").decode("latin-1")):
-        if k == "bpk":
-            return v
-    return ""
+KEY_PATH = re.compile(r"/k/([0-9a-f]{24}\.\d{10}\.[0-9a-f]{32})(/api/.*)")
 
 
 # ---- HTTPS valido nella rete di casa -------------------------------------------------
@@ -11276,7 +11378,7 @@ class Cors:
             headers = extra + [(b"access-control-allow-methods", b"GET, POST, PUT, PATCH, DELETE, OPTIONS"),
                                (b"access-control-allow-headers",
                                 b"Authorization, Content-Type, X-Share-Token, X-BP-Session, Range"),
-                               (b"access-control-max-age", b"600"), (b"content-length", b"0")]
+                               (b"access-control-max-age", b"7200"), (b"content-length", b"0")]
             if header_of(scope, b"access-control-request-private-network") == "true":
                 headers.append((b"access-control-allow-private-network", b"true"))
             await send({"type": "http.response.start", "status": 204, "headers": headers})
@@ -12183,9 +12285,8 @@ def sharing_status():
 
 
 @app.post("/api/sharing")
-async def sharing_set(request: Request):
+def sharing_set(body: dict = JSON_BODY):
     uid, _ = profile_token()
-    body = await read_json(request)
     if "on" in body:
         put_user_setting(uid, "friends_share", bool(body["on"]))
     if str(body.get("guest_quality") or "") in GUEST_QUALITIES:
@@ -12295,6 +12396,7 @@ def cast_media(user, item_id, kind, audio=0, hint=None):
         gone = missing_file(r["path"])
         if gone:
             raise cast.CastError(gone["message"])
+        r = file_info(r)
         show = get_show(con, r["show_id"]) if r["show_id"] else None
         title, subtitle, poster = r["title"] or "", str(r["year"] or ""), r["poster"]
         if r["kind"] == "episode":
@@ -12321,7 +12423,7 @@ def cast_media(user, item_id, kind, audio=0, hint=None):
             # Lingue e sottotitoli tra cui scegliere dal telecomando del telefono. Una
             # lingua diversa dalla prima: la TV legge solo quella predefinita del file,
             # quindi l'audio si converte (il video resta quello originale se si puo').
-            audios = [a["label"] + (f" ({a['title']})" if a.get("title") else "") for a in audio_tracks(r["path"])]
+            audios = [a["label"] + (f" ({a['title']})" if a.get("title") else "") for a in audio_tracks(r)]
             subs = [x["label"] for x in play_info(con, r)["subs"]]
             if 0 < audio < len(audios):
                 plan = ({"mode": "transcode", "vcopy": 1, "aout": "ac3"} if kind == "dlna"

@@ -269,6 +269,26 @@ test('fase 0: Tailscale senza nome rifiutato, GET /friends con piu amici', async
   }
 });
 
+test('aggiornamenti: passano solo le letture che servono ai server', async () => {
+  const t = await twoFriends();
+  const seen = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (u) => { seen.push(String(u.url || u).split('/repos/')[1]); return new Response('[]'); };
+  try {
+    for (const path of ['releases?per_page=30&page=2&token=x', 'git/matching-refs/tags/app-v', 'tags?per_page=100',
+      'releases/tags/v3.1', 'commits/main']) {
+      assert.equal((await t.call('GET', '/aggiornamenti/' + path)).status, 200, path);
+    }
+    for (const path of ['releases/1', 'git/refs', 'git/matching-refs/heads/main', 'contents/README.md']) {
+      assert.equal((await t.call('GET', '/aggiornamenti/' + path)).status, 404, path);
+    }
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  assert.deepEqual(seen.map((x) => x.replace(/^[^/]+\/[^/]+\//, '')), ['releases?per_page=30&page=2',
+    'git/matching-refs/tags/app-v', 'tags?per_page=100', 'releases/tags/v3.1', 'commits/main']);
+});
+
 // ---- Fase 2: nomi DNS e certificati (Cloudflare e Let's Encrypt finti)
 
 function fakeNet() {

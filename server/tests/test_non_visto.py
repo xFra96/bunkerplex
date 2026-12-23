@@ -1,6 +1,5 @@
 """«Segna come non visto»: un episodio o un film iniziato per sbaglio torna come mai visto.
 Avvio (da server/): python -m unittest tests.test_non_visto"""
-import asyncio
 import os
 import tempfile
 import time
@@ -11,16 +10,8 @@ os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
 import app  # noqa: E402
 
 
-class Richiesta:
-    def __init__(self, body):
-        self.body = body
-
-    async def json(self):
-        return self.body
-
-
 def segna(item_id, visto):
-    return asyncio.run(app.set_watched(item_id, Richiesta({"watched": visto})))
+    return app.set_watched(item_id, {"watched": visto})
 
 
 class NonVisto(unittest.TestCase):
