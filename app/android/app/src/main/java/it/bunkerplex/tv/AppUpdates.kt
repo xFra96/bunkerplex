@@ -14,23 +14,24 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.pm.PackageInfoCompat
 import com.google.firebase.messaging.FirebaseMessaging
+import java.util.Calendar
 import kotlin.concurrent.thread
 
 /**
  * Notifica «Aggiornamento disponibile» sul telefono e sul tablet (mai sulle TV:
  * li' l'app propone l'aggiornamento all'apertura).
  *
- * - Subito, con Firebase: ogni app si iscrive al topic FCM "app-update". Quando esce
- *   una release app-v*, il servizio account (POST /app-update, chiamato dalla
- *   pubblicazione) manda a tutti un messaggio ad alta priorita' con il numero della
- *   versione: NoticePush lo passa a pushed(), che notifica se e' piu' nuova di quella
- *   installata. Non serve aver attivato gli avvisi dell'account.
+ * - Con Firebase: ogni app si iscrive al topic FCM "app-update", dove il servizio account
+ *   scrive il numero della versione appena uscita (announceApp). NoticePush lo passa a
+ *   pushed(), che notifica se e' piu' nuova di quella installata. Non serve aver attivato
+ *   gli avvisi dell'account.
  * - Di riserva (APK senza Firebase, telefono senza Google Play): AppUpdateJob chiede
  *   a GitHub ogni 6 ore circa, quando Android lo lascia girare (con l'app poco usata
  *   anche molto meno spesso).
  *
- * Una notifica per versione; toccandola si apre BunkerPlex, che propone subito di
- * aggiornare (checkUpdate nella pagina). Aprendo l'app la notifica rimasta si toglie.
+ * Una notifica per versione, di giorno e al massimo una al giorno; toccandola si apre
+ * BunkerPlex, che propone subito di aggiornare (checkUpdate nella pagina). Aprendo l'app
+ * la notifica rimasta si toglie.
  */
 object AppUpdates {
     private const val JOB_ID = 7302
@@ -89,8 +90,11 @@ object AppUpdates {
             cancel(c)                        // gia' aggiornata: via la notifica rimasta
             return
         }
-        if (prefs(c).getLong("update_notified", 0) >= code) return
-        if (show(c, name)) prefs(c).edit().putLong("update_notified", code).apply()
+        val p = prefs(c)
+        val now = System.currentTimeMillis()
+        if (p.getLong("update_notified", 0) >= code || now - p.getLong("update_notified_at", 0) < 20 * 3600_000L) return
+        if (Calendar.getInstance().get(Calendar.HOUR_OF_DAY) !in 9..20) return      // ci ripensa AppUpdateJob
+        if (show(c, name)) p.edit().putLong("update_notified", code).putLong("update_notified_at", now).apply()
     }
 
     fun cancel(c: Context) = NotificationManagerCompat.from(c).cancel(NOTE_ID)
