@@ -20,7 +20,6 @@
   function setPick(k) {
     var at = pos();
     st.pick = k;
-    dropHls();
     st.orig = k === 'orig';
     st.abr = false;
     st.height = k === '720' ? 720 : 0;
@@ -39,7 +38,6 @@
   // Se la qualita' adattiva non va: il percorso di sempre
   function abrFallback(why) {
     playlog(why || 'elenco delle qualità non leggibile', 'percorso di sempre');
-    dropHls();
     st.abr = false;
     st.abrOff = true;
     st.transcoding = viaPc();

@@ -58,7 +58,13 @@
           if (!d || !d.fatal || player !== st || st.hls !== h) return;
           if (d.type === H.ErrorTypes.NETWORK_ERROR && !(d.response && d.response.code)) { recover(); return; }      // nessuna risposta
           if (d.type === H.ErrorTypes.NETWORK_ERROR && (st.hlsRetry = (st.hlsRetry || 0) + 1) <= 3) { h.startLoad(); return; }
-          if (d.type === H.ErrorTypes.MEDIA_ERROR && !st.hlsMedia) { st.hlsMedia = true; h.recoverMediaError(); return; }
+          if (d.type === H.ErrorTypes.MEDIA_ERROR && !st.hlsMedia) {
+            var still = halted();
+            st.hlsMedia = true;
+            h.recoverMediaError();             // (svuota il lettore, e cosi' lo mette in pausa)
+            if (!still) goOn();
+            return;
+          }
           abrFallback('hls.js ' + d.details + (d.response && d.response.code ? ' HTTP ' + d.response.code : ''));
         });
         h.on(H.Events.FRAG_LOADED, function () { st.hlsRetry = 0; if (player === st) showQuality(); });

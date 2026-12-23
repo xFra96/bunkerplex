@@ -22,7 +22,7 @@ function avplayDirect(p) {
 
 function avVideo(el, root) {
   var av = webapis.avplay, on = {}, subBox = document.createElement('div');
-  var s = { src: '', state: 'none', paused: true, ended: false, seeking: false, t: 0, dur: NaN,
+  var s = { src: '', state: 'none', ended: false, seeking: false, t: 0, dur: NaN,
     ready: 0, err: null, want: false, seekTo: -1, w: 0, h: 0, vol: 1, muted: false, cues: [], gen: 0, lastTick: 0, audio: 0, heard: true };
   subBox.className = 'avsub';
   root.appendChild(subBox);
@@ -56,7 +56,7 @@ function avVideo(el, root) {
     } catch (e) { /* niente */ }
   }
   function startPlay() {
-    try { av.play(); s.state = 'playing'; s.paused = false; emit('play'); emit('playing'); } catch (e) { fail(4, 'play ' + (e && (e.name || e.message) || e)); }
+    try { av.play(); s.state = 'playing'; emit('play'); emit('playing'); } catch (e) { fail(4, 'play ' + (e && (e.name || e.message) || e)); }
   }
   function fail(code, why) {
     s.err = { code: code, message: String(why || '') };
@@ -90,7 +90,7 @@ function avVideo(el, root) {
     var gen = s.gen;
     if (url !== s.src) s.audio = 0;
     s.heard = !s.audio;                // la prima e' quella con cui la TV parte da se'
-    s.src = url; s.err = null; s.ended = false; s.t = 0; s.dur = NaN; s.seekTo = -1;
+    s.src = url; s.err = null; s.ended = s.want = false; s.t = 0; s.dur = NaN; s.seekTo = -1;
     if (!url) return;
     avplayLog.push((/\/api\/hls\//.test(url) ? 'conversione' : 'originale') + (/vcopy=1/.test(url) ? ' (video copiato)' : ''));
     try {
@@ -100,7 +100,7 @@ function avVideo(el, root) {
       try { av.setStreamingProperty('SET_MODE_4K', 'TRUE'); } catch (e) { /* niente */ }
       av.setListener({
         onbufferingstart: function () { if (gen === s.gen) { s.ready = 2; emit('waiting'); } },
-        onbufferingcomplete: function () { if (gen === s.gen) { s.ready = 4; emit('canplay'); if (!s.paused) emit('playing'); } },
+        onbufferingcomplete: function () { if (gen === s.gen) { s.ready = 4; emit('canplay'); if (s.state === 'playing') emit('playing'); } },
         oncurrentplaytime: function (ms) {
           if (gen !== s.gen) return;
           s.t = ms / 1000;
@@ -112,7 +112,7 @@ function avVideo(el, root) {
         },
         onstreamcompleted: function () {
           if (gen !== s.gen) return;
-          s.ended = true; s.paused = true;
+          s.ended = true; s.want = false;
           try { av.stop(); } catch (e) { /* niente */ }
           emit('pause'); emit('ended');
         },
@@ -158,11 +158,13 @@ function avVideo(el, root) {
       return Promise.resolve();
     },
     pause: function () {
+      if (!s.want) return;
       s.want = false;
       if (s.state === 'playing') {
         try { av.pause(); } catch (e) { /* niente */ }
-        s.state = 'paused'; s.paused = true; emit('pause');
+        s.state = 'paused';
       }
+      emit('pause');
     },
     // Lingua audio dal file originale: l'n-esima traccia audio (come -map 0:a:n sul PC)
     selectAudio: function (n) { s.audio = n; s.heard = false; pickAudio(); },
@@ -187,12 +189,12 @@ function avVideo(el, root) {
       s.seeking = true; s.t = t; s.ended = false;
       emit('seeking'); emit('waiting');
       try {
-        av.seekTo(Math.round(t * 1000), function () { if (gen === s.gen) { s.seeking = false; emit('seeked'); if (!s.paused) emit('playing'); } },
+        av.seekTo(Math.round(t * 1000), function () { if (gen === s.gen) { s.seeking = false; emit('seeked'); if (s.state === 'playing') emit('playing'); } },
           function () { if (gen === s.gen) s.seeking = false; });
       } catch (e) { s.seeking = false; }
     }
   });
-  [['duration', function () { return s.dur; }], ['paused', function () { return s.paused; }],
+  [['duration', function () { return s.dur; }], ['paused', function () { return !s.want; }],
     ['ended', function () { return s.ended; }], ['seeking', function () { return s.seeking; }],
     ['readyState', function () { return s.ready; }], ['error', function () { return s.err; }],
     ['videoWidth', function () { return s.w; }], ['videoHeight', function () { return s.h; }],
