@@ -2179,10 +2179,13 @@ def drop_orphans(con):
     con.execute("DELETE FROM user_shows WHERE show_id NOT IN (SELECT id FROM main.shows)")
     con.execute("DELETE FROM notice_wait WHERE item_id NOT IN (SELECT id FROM main.items)")
     con.commit()
-    alive = {str(r["id"]) for r in con.execute("SELECT id FROM main.items")}
+    alive = {r["id"] for r in con.execute("SELECT id FROM main.items")}
+    for memory in (esub_jobs, subs_rejected):
+        for gone in set(memory) - alive:
+            memory.pop(gone, None)
     for folder in (SUBS_DIR, ESUBS_DIR):
         for old in folder.iterdir() if folder.is_dir() else ():
-            if old.name not in alive:
+            if old.name.isdigit() and int(old.name) not in alive:
                 shutil.rmtree(old, ignore_errors=True)
 
 

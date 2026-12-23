@@ -231,12 +231,14 @@ class TitoliTolti(unittest.TestCase):
             (app.SUBS_DIR / str(n)).mkdir(parents=True, exist_ok=True)
             (app.SUBS_DIR / str(n) / "it.srt").write_text("ciao")
         self.con.commit()
+        app.esub_jobs[vecchio] = "errore"
         (self.root / "Vecchio (2002).mkv").unlink()
         self.scan()
         nuovo = self.film("Nuovo (2003).mkv")
         self.assertEqual(nuovo, vecchio)
         self.assertEqual([r[0] for r in self.con.execute("SELECT item_id FROM user_items")], [resta])
-        self.assertEqual((app.SUBS_DIR / str(nuovo)).exists(), False)
+        self.assertFalse((app.SUBS_DIR / str(nuovo)).exists())
+        self.assertNotIn(nuovo, app.esub_jobs)
         self.assertTrue((app.SUBS_DIR / str(resta) / "it.srt").exists())
 
 

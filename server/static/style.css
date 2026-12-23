@@ -735,6 +735,9 @@ html.tv .player .phint { display: inline; }
   html:not(.tv) .pgrp .pbtn:hover .plbl, html:not(.tv) .pgrp .pbtn:focus-visible .plbl { display: none; }
   html:not(.tv) .pgrp .pbtn { min-width: 2.8rem; height: 2.8rem; padding: 0 .7rem; font-size: 1.25rem; }
   html:not(.tv) .player .ptrack .knob { transform: none; }
+  /* I tasti bassi si prendono anche toccando poco sopra o sotto */
+  .srvtool, .authlink, .settings .sup, a.chip, button.chip, .folder .btn { position: relative; }
+  .srvtool::after, .authlink::after, .settings .sup::after, a.chip::after, button.chip::after, .folder .btn::after { content: ""; position: absolute; inset: -.5rem 0; }
 }
 
 #toast { position: fixed; left: 50%; bottom: 2.5rem; transform: translate(-50%, 2rem); z-index: 60; max-width: 90vw; padding: .8rem 1.4rem; border-radius: var(--r); background: var(--ink); color: var(--bg); font-weight: 700; opacity: 0; transition: opacity .16s, transform .16s; pointer-events: none; }
@@ -2056,7 +2059,7 @@ html.tv .akpi b { font-size: 2.4rem; }
 /* «‹ Impostazioni» solo sul telefono (su TV e PC l'elenco delle aree e' sempre a sinistra) */
 .settings .sup { display: none; }
 @media (max-width: 720px) { html:not(.tv) .settings .sup { display: inline-flex; } }
-.settings .sup { align-items: center; align-items: center; gap: .35rem; margin: .2rem 0 .6rem -.3rem; padding: .35rem .5rem; border-radius: var(--r);
+.settings .sup { align-items: center; gap: .35rem; margin: .2rem 0 .6rem -.3rem; padding: .35rem .5rem; border-radius: var(--r);
   color: var(--accent-text); font-weight: 600; font-size: 1rem; }
 .settings .sup .ic { width: 1.25rem; height: 1.25rem; }
 .settings .sup:focus { background: var(--ink); color: var(--bg); }
