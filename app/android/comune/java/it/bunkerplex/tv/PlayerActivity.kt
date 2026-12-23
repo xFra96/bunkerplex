@@ -2470,7 +2470,7 @@ class PlayerActivity : AppCompatActivity() {
             .filter { it.isNotBlank() }.ifEmpty { listOf(name ?: "Traccia $number") }.toMutableList()
         if (audio) {
             val codec = (f.sampleMimeType ?: "").substringAfter('/').removePrefix("x-").removePrefix("vnd.")
-                .substringBefore(';').uppercase(Locale.ROOT)
+                .substringBefore(';').replace("mp4a-latm", "aac").uppercase(Locale.ROOT)
             val channels = when (f.channelCount) {
                 1 -> "mono"; 2 -> "stereo"; 6 -> "5.1"; 7 -> "6.1"; 8 -> "7.1"; else -> ""
             }
