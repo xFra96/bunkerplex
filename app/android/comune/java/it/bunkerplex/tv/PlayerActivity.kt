@@ -1337,6 +1337,7 @@ class PlayerActivity : AppCompatActivity() {
             audioRestored = false
             subRestored = false
             subTurn++
+            subWait = ""
             alone = JSONObject()
             audioOut = "tv"
             endedAt = -1
@@ -1359,7 +1360,7 @@ class PlayerActivity : AppCompatActivity() {
         val wantAbr = d.optBoolean("abr_on") && d.optString("abr").isNotEmpty() && !abrOff
         val id = d.optInt("id")
         if (qPickFor != id) { qPickFor = id; qPick = "" }
-        if (qPick == "orig") { origFor = id; origMode = wantAbr && !useTranscode }
+        if (qPick.isNotEmpty()) { origFor = id; origMode = qPick == "orig" }
         if (wantAbr && !useTranscode && origFor != id) {
             origFor = id
             origMode = false
@@ -1584,6 +1585,7 @@ class PlayerActivity : AppCompatActivity() {
                 origMode -> {
                     origOff = true
                     origMode = false
+                    qPick = ""
                     reopen(at, false)
                 }
                 network || missing -> quit(if (missing) "Il PC non trova il file: controlla che il disco sia collegato"
@@ -2467,8 +2469,9 @@ class PlayerActivity : AppCompatActivity() {
             if (group.type != type) continue
             for (i in 0 until group.length) {
                 if (!group.isTrackSupported(i)) continue
-                out.add(TrackRef(group, i, describe(group.getTrackFormat(i), out.size + 1, type == C.TRACK_TYPE_AUDIO),
-                    group.isTrackSelected(i)))
+                val f = group.getTrackFormat(i)
+                out.add(TrackRef(group, i, describe(f, out.size + 1, type == C.TRACK_TYPE_AUDIO),
+                    group.isTrackSelected(i) || (subWait.isNotEmpty() && subUrl(f) == subWait)))
             }
         }
         return out
@@ -2482,27 +2485,34 @@ class PlayerActivity : AppCompatActivity() {
         p.trackSelectionParameters = b.build()
     }
 
+    // I sottotitoli scelti che il PC sta ancora preparando: negli elenchi contano gia' come accesi.
+    // subTurn cambia a ogni scelta: chi aspettava quelli di prima smette
+    private var subWait = ""
     @Volatile
-    private var subTurn = 0            // cambia a ogni scelta: quella che aspettava il PC non vale piu'
+    private var subTurn = 0
 
-    private fun subOff() {
+    private fun subUrl(f: Format) = f.id.orEmpty().substringAfter(':')      // il lettore ci mette davanti il numero
+
+    private fun setSub(group: Tracks.Group?, i: Int = 0, wait: String = "") {
         subTurn++
-        useTrack(C.TRACK_TYPE_TEXT, null)
+        subWait = wait
+        useTrack(C.TRACK_TYPE_TEXT, group, i)
     }
+
+    private fun subOff() = setSub(null)
 
     /** Accende dei sottotitoli. Quelli dentro il file, col video convertito, la prima volta il PC li deve preparare
      *  (intanto risponde senza testo): il video va avanti, e si accendono appena ci sono. False: si aspettano. */
     private fun subOn(group: Tracks.Group, i: Int): Boolean {
-        val url = group.getTrackFormat(i).id.orEmpty().substringAfter(':')
+        val url = subUrl(group.getTrackFormat(i))
         val inside = data.optJSONArray("esubs_all") ?: JSONArray()
         val late = (0 until inside.length()).map { inside.getJSONObject(it) }
             .firstOrNull { it.optString("url") == url && !it.optBoolean("ready") }
         if (late == null) {
-            subTurn++
-            useTrack(C.TRACK_TYPE_TEXT, group, i)
+            setSub(group, i)
             return true
         }
-        subOff()
+        setSub(null, wait = url)
         val turn = subTurn
         thread {
             var tries = 0
@@ -2511,9 +2521,9 @@ class PlayerActivity : AppCompatActivity() {
                 if (text == "") { Thread.sleep(minOf(++tries, 15) * 1000L); continue }
                 runOnUiThread {
                     if (turn != subTurn) return@runOnUiThread
-                    if (text == null) { showOsd("Questi sottotitoli non si leggono", 3000); return@runOnUiThread }
+                    if (text == null) { subOff(); showOsd("Questi sottotitoli non si leggono", 3000); return@runOnUiThread }
                     late.put("ready", true)
-                    useTrack(C.TRACK_TYPE_TEXT, group, i)
+                    setSub(group, i)
                 }
                 return@thread
             }
@@ -3224,8 +3234,8 @@ class PlayerActivity : AppCompatActivity() {
                 if (p.playWhenReady) togglePlay()
                 showControls()
             }
-            KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_SETTINGS, KeyEvent.KEYCODE_INFO,
-            KeyEvent.KEYCODE_CAPTIONS, KeyEvent.KEYCODE_MEDIA_AUDIO_TRACK -> if (first) showOptions()
+            KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_SETTINGS, KeyEvent.KEYCODE_INFO -> if (first) showOptions()
+            KeyEvent.KEYCODE_CAPTIONS, KeyEvent.KEYCODE_MEDIA_AUDIO_TRACK -> if (first) showAudioSubs()
             KeyEvent.KEYCODE_MEDIA_NEXT -> if (first && !finished) goNext(data.optInt("next", 0), false)
             KeyEvent.KEYCODE_DPAD_UP -> when {
                 !shown -> showControls(Zone.BAR)
