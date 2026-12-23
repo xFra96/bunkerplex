@@ -179,6 +179,7 @@ class PlayerActivity : AppCompatActivity() {
     private var multiCh = false         // la traccia audio in uso ha 6 canali o piu'
     private var sleepAt = 0L
     private var sleepAtEnd = false
+    private var handAt = SystemClock.elapsedRealtime()   // l'ultima volta che qualcuno ha toccato qualcosa
     private var visible = false
 
     // Comandi a schermo (vedi "Comandi a schermo" piu' sotto)
@@ -585,7 +586,8 @@ class PlayerActivity : AppCompatActivity() {
                     .put("audio", audios.indexOfFirst { it.selected }.coerceAtLeast(0))
             }
             val texts = trackList(C.TRACK_TYPE_TEXT)
-            out.put("subs", JSONArray(texts.map { it.label })).put("sub", texts.indexOfFirst { it.selected })
+            out.put("subs", JSONArray(texts.map { it.label } + lateSubs().map { it.optString("label") }))
+                .put("sub", texts.indexOfFirst { it.selected })
             val am = getSystemService(AUDIO_SERVICE) as AudioManager
             val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
             out.put("volume", am.getStreamVolume(AudioManager.STREAM_MUSIC) * 100 / max)
@@ -623,8 +625,11 @@ class PlayerActivity : AppCompatActivity() {
             }
         } else {
             val texts = trackList(C.TRACK_TYPE_TEXT)
-            selectTrack(C.TRACK_TYPE_TEXT, texts.getOrNull(i))
-            showOsd(if (i in texts.indices) "Sottotitoli: " + texts[i].label else "Sottotitoli disattivati", 2500)
+            val late = lateSubs().getOrNull(i - texts.size)
+            if (late != null) loadLateSub(late) else {
+                selectTrack(C.TRACK_TYPE_TEXT, texts.getOrNull(i))
+                showOsd(if (i in texts.indices) "Sottotitoli: " + texts[i].label else "Sottotitoli disattivati", 2500)
+            }
         }
         castSnap = castState().toString()
     }
@@ -674,6 +679,7 @@ class PlayerActivity : AppCompatActivity() {
     private fun castCommand(c: JSONObject) {
         val p = player ?: return
         if (isFinishing) return
+        onUserInteraction()
         when (c.optString("cmd")) {
             "pause" -> { p.pause(); showControls(Zone.BAR) }
             "play" -> if (!p.playWhenReady) togglePlay()
@@ -1211,10 +1217,12 @@ class PlayerActivity : AppCompatActivity() {
         d.optJSONArray("subs")?.let { for (i in 0 until it.length()) list.put(it.get(i)) }
         // Sottotitoli dentro il file letti dal PC come testo: servono quando il video arriva
         // convertito (dal file originale ExoPlayer li legge da se')
-        if (useAbr || transcoding) d.optJSONArray("esubs")?.let { for (i in 0 until it.length()) list.put(it.get(i)) }
-        if (d.optInt("esubs_pending") > 0 && esubsFor != id) {
-            esubsFor = id
-            waitEsubs(id, 0)
+        if (useAbr || transcoding) {
+            d.optJSONArray("esubs")?.let { for (i in 0 until it.length()) list.put(it.get(i)) }
+            if (d.optInt("esubs_pending") > 0 && esubsFor != id) {
+                esubsFor = id
+                waitEsubs(id, 0)
+            }
         }
         run {
             for (i in 0 until list.length()) {
@@ -1245,7 +1253,9 @@ class PlayerActivity : AppCompatActivity() {
         p.playWhenReady = true
     }
 
-    /** I sottotitoli del file che il PC sta ancora preparando: quando sono pronti si aggiungono. */
+    /** I sottotitoli del file ancora da preparare: si chiedono al PC a video partito (rilegge tutto
+     *  il file) e quando sono pronti entrano nell'elenco. Il lettore li prende solo riaprendo il
+     *  video: lo si fa adesso se ce n'e' uno da accendere, se no quando li si sceglie. */
     private fun waitEsubs(id: Int, n: Int) {
         if (n >= 60) return
         handler.postDelayed({
@@ -1258,15 +1268,12 @@ class PlayerActivity : AppCompatActivity() {
                     val had = data.optJSONArray("esubs")?.length() ?: 0
                     if (ready != null && ready.length() > had) {
                         data.put("esubs", ready)
-                        if (abrMode || transcoding) {
-                            showOsd("Sottotitoli del file pronti", 3000)
-                            open(data, realPosition(), transcoding)
-                        }
+                        lateSubToTurnOn()?.let { loadLateSub(it) }
                     }
                     if (res == null || res.optInt("pending") > 0) waitEsubs(id, n + 1)
                 }
             }
-        }, 15000)
+        }, if (n == 0) 3000 else 15000)
     }
 
     /** In conversione le lingue non si leggono dal flusso (ne arriva una sola): le elenca il PC.
@@ -1468,7 +1475,7 @@ class PlayerActivity : AppCompatActivity() {
         val position = realPosition()
         videoCopy = keepVideo
         val at = if (position < 1000) (data.optDouble("start", 0.0) * 1000).toLong() else position
-        Toast.makeText(this, "Formato non supportato dalla TV: lo converto al volo…", Toast.LENGTH_LONG).show()
+        Toast.makeText(this, "Questo dispositivo non legge il formato: lo converto al volo…", Toast.LENGTH_LONG).show()
         open(data, at, true)
     }
 
@@ -1530,7 +1537,7 @@ class PlayerActivity : AppCompatActivity() {
                 .show()
             return
         }
-        if (next <= 0 || sleepAtEnd || !prefs.getBoolean("p_autoplay", true)) {
+        if (next <= 0 || !autoplay()) {
             finish()
             return
         }
@@ -1821,8 +1828,17 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private val COUNTDOWN = 10_000L
+    private val ALONE = 3 * 3600_000L
 
-    private fun autoplay() = prefs.getBoolean("p_autoplay", true) && !sleepAtEnd
+    /** L'episodio dopo parte da solo? Non se l'hai spento, se ti vuoi fermare a fine video o se
+     *  nessuno tocca niente da ore: chi si e' addormentato non ritrova mezza serie «vista». */
+    private fun autoplay() = prefs.getBoolean("p_autoplay", true) && !sleepAtEnd && !alone()
+    private fun alone() = SystemClock.elapsedRealtime() - handAt > ALONE
+
+    /** Android lo chiama a ogni tasto o tocco. */
+    override fun onUserInteraction() {
+        handAt = SystemClock.elapsedRealtime()
+    }
 
     private fun setVisible(b: Pill, on: Boolean) {
         val want = if (on) View.VISIBLE else View.GONE
@@ -1850,7 +1866,8 @@ class PlayerActivity : AppCompatActivity() {
         val label: String
         if (data.optInt("next", 0) > 0) {
             nextBtn.text = "Prossimo episodio"
-            label = data.optString("next_label").let { if (it.isBlank()) "" else "Prossimo episodio · $it" }
+            label = listOf(if (alone()) "Stai ancora guardando?" else "Prossimo episodio", data.optString("next_label"))
+                .filter { it.isNotBlank() }.joinToString(" · ")
         } else if (saga != null) {
             nextBtn.text = "Film successivo"
             label = "Prossimo film della collezione · ${sagaLabel(saga)}"
@@ -2145,8 +2162,11 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun describe(f: Format, number: Int, audio: Boolean): String {
-        val parts = mutableListOf(languageName(f.language) ?: f.label ?: "Traccia $number")
-        if (languageName(f.language) != null && !f.label.isNullOrBlank()) parts.add(f.label!!)
+        // «Italiano · 5.1», ma non «Italiano · Italiano 5.1» se il nome della traccia lo dice gia'
+        val name = languageName(f.language)
+        val label = f.label.orEmpty()
+        val parts = listOf(name.orEmpty().takeUnless { label.startsWith(it, true) }.orEmpty(), label)
+            .filter { it.isNotBlank() }.ifEmpty { listOf(name ?: "Traccia $number") }.toMutableList()
         if (audio) {
             val codec = (f.sampleMimeType ?: "").substringAfter('/').removePrefix("x-").removePrefix("vnd.")
                 .substringBefore(';').uppercase(Locale.ROOT)
@@ -2521,9 +2541,12 @@ class PlayerActivity : AppCompatActivity() {
         memo().optJSONObject("sub") ?: data.optJSONObject("lang_memo")?.optJSONObject("sub")
 
     private fun rememberSub(f: Format?) {
-        val l = f?.let { lang(it.language) } ?: ""
-        if (f == null || l.isEmpty() || isForced(f)) { remember("sub", null); return }
-        val label = f.label ?: ""
+        rememberSub(f?.language, f?.label ?: "", f != null && isForced(f))
+    }
+
+    private fun rememberSub(language: String?, label: String, forced: Boolean) {
+        val l = lang(language)
+        if (l.isEmpty() || forced) { remember("sub", null); return }
         remember("sub", JSONObject().put("lang", l).put("forced", false)
             .put("online", "da internet" in label).put("label", label)
             .put("name", label.substringBefore(" · ").ifBlank { languageName(l) ?: l }))
@@ -2566,6 +2589,32 @@ class PlayerActivity : AppCompatActivity() {
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
             .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, index))
             .build()
+    }
+
+    /** I sottotitoli del file arrivati a video gia' partito: nel lettore non ci sono ancora. */
+    private fun lateSubs(): List<JSONObject> {
+        val list = data.optJSONArray("esubs")
+        if (list == null || !(abrMode || transcoding)) return listOf()
+        val loaded = player?.currentTracks?.groups.orEmpty().filter { it.type == C.TRACK_TYPE_TEXT }
+            .flatMap { g -> (0 until g.length).map { g.getTrackFormat(it).label } }
+        return (0 until list.length()).map { list.getJSONObject(it) }.filter { it.optString("label") !in loaded }
+    }
+
+    /** Fra quelli arrivati tardi, quello che sarebbe acceso se ci fosse stato dall'inizio (vedi
+     *  restoreSub e applyAutoSubs): la lingua ricordata, o i forzati nella lingua che si ascolta. */
+    private fun lateSubToTurnOn(): JSONObject? {
+        if (trackList(C.TRACK_TYPE_TEXT).any { it.selected }) return null
+        val late = lateSubs()
+        val want = lang(savedSub()?.optString("lang"))
+        val heard = lang(serverTracks.getOrNull(serverAudio)?.optString("lang"))
+        return late.firstOrNull { want.isNotEmpty() && !it.optBoolean("forced") && lang(it.optString("lang")) == want }
+            ?: late.firstOrNull { it.optBoolean("forced") && (heard.isEmpty() || lang(it.optString("lang")) in listOf("", heard)) }
+    }
+
+    private fun loadLateSub(s: JSONObject) {
+        pendingSubLabel = s.optString("label")
+        showOsd("Sottotitoli: " + pendingSubLabel, 2500)
+        open(data, realPosition(), transcoding)
     }
 
     private fun applyPendingSub() {
@@ -2618,15 +2667,21 @@ class PlayerActivity : AppCompatActivity() {
         }
 
         val texts = trackList(C.TRACK_TYPE_TEXT)
-        if (texts.isNotEmpty()) {
+        val late = lateSubs()
+        if (texts.isNotEmpty() || late.isNotEmpty()) {
             val current = texts.indexOfFirst { it.selected }
             val online = data.optBoolean("subs_online") && data.optString("friend").isBlank()
             val hasOnline = texts.any { "da internet" in it.label }
             items.add("Sottotitoli:  " + (texts.getOrNull(current)?.label ?: "No") to {
-                val labels = listOf("Nessuno") + texts.map { it.label } +
+                val labels = listOf("Nessuno") + texts.map { it.label } + late.map { it.optString("label") } +
                     (if (online) listOf(if (hasOnline) "Cambia o cerca altri su internet…" else "Cerca su internet…") else listOf())
                 pick("Sottotitoli", labels, current + 1) { i ->
-                    if (i > texts.size) { findSubs(); return@pick }
+                    if (i > texts.size + late.size) { findSubs(); return@pick }
+                    late.getOrNull(i - 1 - texts.size)?.let {
+                        rememberSub(it.optString("lang"), it.optString("label"), it.optBoolean("forced"))
+                        loadLateSub(it)
+                        return@pick
+                    }
                     val t = if (i == 0) null else texts[i - 1]
                     rememberSub(t?.let { it.group.getTrackFormat(it.index) })
                     selectTrack(C.TRACK_TYPE_TEXT, t)
@@ -2753,7 +2808,7 @@ class PlayerActivity : AppCompatActivity() {
             AlertDialog.Builder(this).setTitle("Dolby Vision")
                 .setMessage(
                     "Spegnilo se l'immagine mostra strisce velate o strappate, di solito sotto le bande nere: " +
-                        "il video passa in HDR10, che quasi non si distingue. Vale per tutti i video su questa TV."
+                        "il video passa in HDR10, che quasi non si distingue. Vale per tutti i video su questo dispositivo."
                 )
                 .setPositiveButton(if (noDv) "Riaccendi" else "Spegni") { _, _ ->
                     prefs.edit().putBoolean("p_no_dv", !noDv).apply()

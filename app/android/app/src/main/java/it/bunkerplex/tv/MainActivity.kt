@@ -698,7 +698,7 @@ class MainActivity : AppCompatActivity() {
             try {
                 startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             } catch (_: Exception) {
-                js("window.toastFromApp&&toastFromApp('Nessun browser per aprire Google: usa il QR')")
+                js("window.toastFromApp&&toastFromApp('Qui non c\\'è un\\'app per aprire questa pagina')")
             }
         }
 

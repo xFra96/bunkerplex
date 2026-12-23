@@ -173,6 +173,7 @@ var IC = {
   refresh: '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4h-4"/></svg>',
   az: '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 17.5 7 6.5l3.5 11M4.8 13.5h4.4M13.5 7h6l-6 10.5h6"/></svg>',
   play: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.2v15.6L20.5 12z"/></svg>',
+  trailer: '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="4"/><path d="M10 9l5 3-5 3z"/></svg>',
   pause: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4.5h4.2v15H6zM13.8 4.5H18v15h-4.2z"/></svg>',
   check: '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>',
   plus: '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
@@ -4468,6 +4469,13 @@ function favButton(x) {
   return sheetBtn(x.fav ? IC.check : IC.plus, 'Da vedere', 'fav', x.kind + ':' + x.id + ':' + (x.fav ? 0 : 1), 'fav', x.fav);
 }
 
+// Il trailer serve a decidere: c'e' finche' il titolo non e' cominciato. Si apre YouTube (nell'app
+// Samsung non si puo')
+function trailerBtn(x, begun) {
+  return x.trailer && !begun && !TIZEN_APP
+    ? sheetBtn(IC.trailer, 'Trailer', 'gopen', 'https://www.youtube.com/watch?v=' + encodeURIComponent(x.trailer), 'trailer') : '';
+}
+
 // Le azioni che si usano di rado, in un elenco solo: e' lo stesso menu ⋯ delle locandine
 function moreBtn(x) {
   cardData.sheet = x;
@@ -4616,6 +4624,7 @@ async function item(id) {
         '<button class="btn primary f" data-act="play" data-arg="' + x.id + '" data-key="play">' + IC.play +
           (resume ? 'Riprendi da ' + fmtTime(x.position) : 'Riproduci') + '</button>' +
         (resume ? sheetBtn(IC.undo, 'Dall\'inizio', 'playstart', x.id, 'restart') : '') +
+        trailerBtn(x, x.watched || resume) +
         (isEp ? '' : favButton(x)) +
         sheetBtn(IC.eye, x.watched ? 'Visto' : 'Segna visto', 'watched', x.id + ':' + (x.watched ? 0 : 1), 'watched', x.watched) +
         (x.offline ? '' : castBtn(x.id)) +
@@ -5930,6 +5939,7 @@ async function show(id) {
       '<div class="actions sheetacts">' +
         (up ? '<button class="btn primary f" data-act="play" data-arg="' + up.id + '" data-key="play">' + IC.play +
           (up.position > 20 ? 'Riprendi' : 'Riproduci') + ' S' + up.season + ' · E' + up.episode + '</button>' : '') +
+        trailerBtn(s, s.unwatched < s.episodes || (up && up.position > 20)) +
         favButton(s) +
         (shuffleEps(s).length > 1 ? sheetBtn(IC.shuffle, 'A caso', 'randomep', s.id, 'randomep') : '') +
         (up && !up.offline ? castBtn(up.id) : '') +
@@ -8254,7 +8264,7 @@ function accountArea(i) {
       '<div class="actions">' +
         (TVLOGIN || !u.online ? '' : '<a class="btn f" href="#/password" data-key="pwchange">Cambia password</a>') +
       '</div>' + emailPanel(u) + googlePanel(u) + bioPanel() + (u.linked && !TVLOGIN ? secBox() : '') +
-      (u.manager && !u.home ? '<h2 style="margin-top:1.2rem">Senza Internet</h2>' +
+      (u.manager ? '<h2 style="margin-top:1.2rem">Senza Internet</h2>' +
         swRow('Chi è in casa entra senza password', auth.home_offline !== false,
           'data-act="homeoff" data-arg="' + (auth.home_offline !== false ? 0 : 1) + '" data-key="homeoff"',
           'Solo quando questo PC non raggiunge Internet, solo dalla rete di casa, e senza cambiare le impostazioni') : '') +
@@ -8757,7 +8767,7 @@ function serverAccessPanel(u) {
   var relogin = u.online || u.home ? '' : '<p><span class="nodot">●</span> Il server non riesce più a parlare con il tuo account ' +
     '(password cambiata su un altro dispositivo). Funziona lo stesso; per riprendere la sincronizzazione scrivi la password.</p>' +
     (TVLOGIN ? '<div class="actions"><a class="btn primary f" href="#/tvlogin" data-key="tvrelogin">Entra dal telefono</a></div>' : accountForm(u.name, true));
-  var offline = u.manager && !u.home ? swRow('Senza Internet, chi è in casa entra senza password', auth.home_offline !== false,
+  var offline = u.manager ? swRow('Senza Internet, chi è in casa entra senza password', auth.home_offline !== false,
     'data-act="homeoff" data-arg="' + (auth.home_offline !== false ? 0 : 1) + '" data-key="homeoff"',
     'Solo quando questo server non raggiunge Internet, solo dalla rete di casa: si guarda e basta, le impostazioni non si cambiano') : '';
   if (!relogin && !offline) return '';
@@ -9410,6 +9420,13 @@ function warmPlayer() {
   }, 2000);
 }
 
+// Da un episodio al prossimo restano lo schermo intero, la velocita' scelta e lo spegnimento automatico
+var sitting = null;
+// L'ultima volta che qualcuno ha toccato qualcosa: tasti, dito, mouse, comandi dal telefono
+var handAt = Date.now(), ALONE_MS = 3 * 3600e3;
+function hand() { handAt = Date.now(); }
+['keydown', 'pointerdown', 'mousemove', 'touchstart'].forEach(function (n) { document.addEventListener(n, hand, true); });
+
 function startPlayer(p) {
   var root = document.getElementById('player');
   var v = root.querySelector('video'), seek = root.querySelector('.seek'), vol = root.querySelector('.vol');
@@ -9452,11 +9469,12 @@ function startPlayer(p) {
   p.subs = p.subs.concat(newSubs(p.esubs));
   var prefs = playerPrefs();
   var LOADING = 'Caricamento…', CONVERTING = 'Conversione in corso…', RECONNECT = 'Riprendo il collegamento…';
+  var was = sitting || { rate: 1, sleepAt: 0 };
   var st = {
     id: p.id, v: v, offset: 0, transcoding: !p.browser_direct, loaded: false, dragging: false, sub: forcedSub(p.subs), done: false,
-    audio: 0, audios: [], rate: 1, at: p.start || 0, pending: null, loadId: 0,
+    audio: 0, audios: [], rate: was.rate, at: p.start || 0, pending: null, loadId: 0,
     height: 0, bw: 0, got: [], stalls: [], qcool: 0, lastLoad: 0, opening: true,
-    lastT: -1, lastMove: Date.now(), recov: 0, recovAt: 0, fatal: false, endAt: null, sleepAt: 0, sleepEnd: false,
+    lastT: -1, lastMove: Date.now(), recov: 0, recovAt: 0, fatal: false, endAt: null, sleepAt: was.sleepAt, sleepEnd: false,
     introOn: false, introOff: false, card: false, cardOff: false, cardLeft: 10
   };
   p.intro_start = p.intro_start || 0; p.intro_end = p.intro_end || 0; p.credits = p.credits || 0;
@@ -9686,6 +9704,8 @@ function startPlayer(p) {
     vol.value = v.muted ? 0 : Math.round(v.volume * 100);
     vol.style.setProperty('--v', vol.value + '%');
     muteBtn.innerHTML = v.muted || !v.volume ? IC.mute : IC.vol;
+    rateEl.hidden = st.rate === 1;
+    rateEl.textContent = st.rate + '×';
     showTime();
   }
 
@@ -9937,14 +9957,18 @@ function startPlayer(p) {
   }
   function closeIntro() { st.introOff = true; setIntro(false); wake(); }
 
+  // L'episodio dopo parte da solo? Non se l'hai spento, se ti vuoi fermare a fine video o se
+  // nessuno tocca niente da ore: chi si e' addormentato non ritrova mezza serie «vista»
+  function alone() { return Date.now() - handAt > ALONE_MS; }
+  function autoNext() { return !!p.next && prefs.autoplay !== false && !st.sleepEnd && !alone(); }
   // Scheda dei titoli di coda: «Guarda i titoli» o «Episodio successivo», che parte
-  // da solo dopo 10 s di video (solo con l'autoplay acceso)
+  // da solo dopo 10 s di video. Film e fine aspettano la scelta
   function showCard() {
     st.card = true;
     st.cardLeft = 10;
     card.hidden = false;
-    // Il conto alla rovescia solo verso il prossimo episodio: film e fine aspettano la scelta
-    card.classList.toggle('auto', !!p.next && prefs.autoplay !== false && !st.sleepEnd);
+    card.classList.toggle('auto', autoNext());
+    if (p.next && alone()) card.querySelector('small').textContent = 'Stai ancora guardando?';
     cardFill.style.transform = 'scaleX(0)';
     if (st.nav) leaveRow();
     card.querySelector('.go').focus();
@@ -10077,9 +10101,7 @@ function startPlayer(p) {
     st.rate = r;
     v.defaultPlaybackRate = r;
     v.playbackRate = r;
-    rateEl.hidden = r === 1;
-    rateEl.textContent = r + '×';
-    showTime();
+    applyLook();
     toast('Velocità ' + r + '×');
   }
 
@@ -10366,7 +10388,6 @@ function startPlayer(p) {
       })).concat([{ value: -1, label: 'Alla fine di questo video' }]), st.sleepEnd ? -1 : 0, function (m) {
         st.sleepEnd = m === -1;
         st.sleepAt = m > 0 ? Date.now() + m * 60000 : 0;
-        if (card) card.classList.toggle('auto', prefs.autoplay !== false && !st.sleepEnd);
         toast(m > 0 ? 'Pausa automatica tra ' + m + ' minuti' : (m ? 'Mi fermo alla fine di questo video' : 'Spegnimento automatico disattivato'));
       });
     });
@@ -10395,12 +10416,12 @@ function startPlayer(p) {
       }
       prefs.autoplay = prefs.autoplay === false;
       savePlayerPrefs(prefs);
-      if (card) card.classList.toggle('auto', !!p.next && prefs.autoplay && !st.sleepEnd);
       toast(prefs.autoplay ? 'A fine episodio parte il successivo' : 'A fine episodio si torna alla scheda');
     });
   }
 
   function action(name) {
+    hand();
     wake();
     if (name === 'exit') history.back();
     else if (name === 'toggle') {
@@ -10521,7 +10542,7 @@ function startPlayer(p) {
     }
     report(true);
     // Scheda dei titoli di coda ancora aperta: si va dritti al prossimo episodio
-    if (st.card && p.next && !st.sleepEnd) {
+    if (st.card && autoNext()) {
       st.done = true;
       hideCard();
       openNext(p.next).catch(function () { history.back(); });
@@ -10530,7 +10551,7 @@ function startPlayer(p) {
     st.done = true;
     setIntro(false);
     if (st.card) hideCard();
-    if (p.next && prefs.autoplay !== false && !st.sleepEnd) {
+    if (autoNext()) {
       // Conto alla rovescia: il prossimo episodio parte da solo, ma si puo' fermare
       var left = 10;
       var startNext = function () {
@@ -10646,7 +10667,8 @@ function startPlayer(p) {
       toast('Spegnimento automatico: video in pausa');
     }
     // Scheda dei titoli di coda: il riempimento conta solo mentre il video va
-    if (st.card && p.next && !st.done && !v.paused && modal.hidden && prefs.autoplay !== false && !st.sleepEnd) {
+    if (st.card) card.classList.toggle('auto', autoNext());
+    if (st.card && autoNext() && !st.done && !v.paused && modal.hidden) {
       st.cardLeft--;
       cardFill.style.transform = 'scaleX(' + (10 - st.cardLeft) / 10 + ')';
       if (st.cardLeft <= 0) goNext();
@@ -10728,7 +10750,8 @@ function startPlayer(p) {
   applyLook();
   setToggle(false);
   drawMarks();
-  // Sottotitoli del file che il PC sta ancora preparando: compaiono appena pronti
+  // Sottotitoli del file ancora da preparare: si chiedono al PC a video partito (rilegge tutto il
+  // file) e compaiono appena pronti
   if (p.esubs_pending) (function waitEsubs(n) {
     setTimeout(function () {
       if (player !== st) return;
@@ -10743,7 +10766,7 @@ function startPlayer(p) {
         }
         if (r.pending && n < 60) waitEsubs(n + 1);
       }, function () { if (n < 60) waitEsubs(n + 1); });
-    }, 15000);
+    }, n ? 15000 : 3000);
   })(0);
   // La lingua ricordata per questa serie o saga: si parte gia' con quella (il server dice le
   // tracce col video, da 3.107). Il lettore della TV la cambia da se', dopo la partenza.
@@ -10814,6 +10837,7 @@ function startPlayer(p) {
       }, function () { setTimeout(link, 3000); });
     })();
     function castCmd(c) {
+      hand();
       wake();
       if (c.cmd === 'pause') { v.pause(); flash(IC.pause); }
       else if (c.cmd === 'play') { if (v.paused) { st.lastMove = Date.now(); v.play(); flash(IC.play); } }
@@ -10893,8 +10917,9 @@ function startPlayer(p) {
 
 function stopPlayer() {
   if (!player) return;
-  var st = player;
+  var st = player, goesOn = /^#\/play\//.test(location.hash);      // un altro episodio, o si esce?
   player = null;
+  sitting = goesOn ? { rate: st.rate, sleepAt: st.sleepAt } : null;
   castMedia.sig = '';           // se c'e' una TV collegata si riprende i comandi
   mediaKeys();
   st.report();
@@ -10914,7 +10939,7 @@ function stopPlayer() {
   try { st.v.pause(); st.v.removeAttribute('src'); st.v.load(); } catch (e) { /* niente */ }
   if (st.v.destroy) st.v.destroy();
   if (document.pictureInPictureElement && document.exitPictureInPicture) document.exitPictureInPicture().catch(function () {});
-  if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen();
+  if (!goesOn && document.fullscreenElement && document.exitFullscreen) document.exitFullscreen();
   document.body.classList.remove('playing');
 }
 
@@ -11222,16 +11247,15 @@ function serverHomePage() {
     return authShell('<h1>' + esc(auth.pc || 'Server') + '</h1><p class="authsub">Un momento…</p>');
   }
   var i = d.i, u = d.u;
-  var owner = !!(u && u.can_update !== false && auth.user && !auth.user.guest);
+  var owner = !!(u && u.can_update);
   var ver = serverVer(i) || '';
   var banner = '';
-  var install = !!(u && (owner || u.can_install));
-  if (install && u.enabled && u.available && !u.phase) {
+  if (owner && u.enabled && u.available && !u.phase) {
     banner = '<div class="srvbanner"><b>È disponibile una nuova versione' + updateWhat(u) + '</b>' +
       (u.auto ? '<span>Si installa da sola appena nessuno guarda un video. Puoi anche farlo adesso.</span>' : '') +
       (serverUpdatesHere(u) ? '<button class="btn primary f" data-act="updinstall" data-key="updinstall">Aggiorna server</button>'
         : '<span>Per aggiornarlo apri questa pagina in casa: sul PC del server o nella stessa rete.</span>') + '</div>';
-  } else if (install && u.phase) {
+  } else if (owner && u.phase) {
     banner = '<div class="srvbanner"><b>Aggiornamento in corso…</b><span>Il server si riavvia da solo tra poco.</span></div>';
   }
   var sent = cache.relSent && cache.relSent.sid === 'here' ? cache.relSent : null;
@@ -11872,6 +11896,7 @@ var actions = {
     location.hash = '#/google';
   },
   gnew: function () { cache.gflow = null; render(); },
+  // Un sito fuori dall'app: Google, YouTube
   gopen: function (url) {
     if (APP && tvApp.openUrl) openOutside(url);
     else window.open(url, '_blank', 'noopener');

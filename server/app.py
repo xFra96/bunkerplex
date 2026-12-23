@@ -768,6 +768,8 @@ def init_db():
                           # frc_parts = i voti 0-10 dei singoli criteri (JSON)
                           ("items", "frc INT"), ("items", "frc_parts TEXT"),
                           ("shows", "frc INT"), ("shows", "frc_parts TEXT"),
+                          # Trailer su YouTube (vedi trailer_of): '' = non c'e', NULL = non ancora chiesto
+                          ("items", "trailer TEXT"), ("shows", "trailer TEXT"),
                           # Per i filtri delle raccolte (vedi tracks_fill): hdr = '' (niente),
                           # 'HDR10', 'HLG', 'DV' (anche 'DV,HDR10'); lingue audio e sottotitoli del
                           # file come codici ISO separati da virgole. NULL = file non ancora letto
@@ -1280,7 +1282,24 @@ def frc_from_tmdb(m, kind, imdb=None):
                      rating, votes, int(date[:4]) if date[:4].isdigit() else None)
 
 
-def frc_save(con, table, row_id, m, kind):
+def trailer_of(m):
+    """L'id YouTube del trailer: in italiano se c'e', se no in inglese; '' se TMDB non ne ha.
+    Tra piu' trailer il primo uscito: i successivi di una serie raccontano le stagioni dopo."""
+    videos = [v for v in (m.get("videos") or {}).get("results") or []
+              if v.get("site") == "YouTube" and v.get("type") in ("Trailer", "Teaser") and v.get("key")]
+    videos.sort(key=lambda v: (v.get("iso_639_1") != TMDB_LANG[:2], v["type"] != "Trailer",
+                               not v.get("official"), v.get("published_at") or ""))
+    return videos[0]["key"] if videos else ""
+
+
+# Cio' che si chiede a TMDB insieme alla scheda, per il trailer e l'FRC Meter
+EXTRAS = {"movie": "credits,keywords,release_dates,videos", "show": "credits,keywords,content_ratings,videos"}
+VIDEO_LANGS = TMDB_LANG[:2] + ",en"
+
+
+def extras_save(con, table, row_id, m, kind):
+    """Trailer e FRC Meter, da una scheda TMDB scaricata con EXTRAS."""
+    con.execute(f"UPDATE {table} SET trailer=? WHERE id=?", (trailer_of(m), row_id))
     try:
         row = con.execute(f"SELECT imdb_rating, imdb_votes FROM {table} WHERE id=?", (row_id,)).fetchone()
         val, parts = frc_from_tmdb(m, kind, (row["imdb_rating"], row["imdb_votes"]) if row else None)
@@ -1291,9 +1310,9 @@ def frc_save(con, table, row_id, m, kind):
                 (val, json.dumps(parts), row_id))
 
 
-def frc_fill(limit=600):
-    """Calcola l'FRC Meter dei titoli che ancora non l'hanno (quelli gia' in catalogo
-    prima che esistesse): qualche decina per giro di scansione, senza fretta."""
+def extras_fill(limit=600):
+    """Trailer e FRC Meter dei titoli che ancora non li hanno (quelli gia' in catalogo
+    prima che esistessero): in sottofondo, senza fretta."""
     con = db()
     try:
         if (config.get("frc_version") or 0) < FRC_VERSION:   # calcolo cambiato: si rifanno tutti
@@ -1303,20 +1322,20 @@ def frc_fill(limit=600):
             with config_lock:
                 config["frc_version"] = FRC_VERSION
                 save_config()
-        todo = [("shows", "tv", r["id"], r["tmdb_id"]) for r in con.execute(
-            "SELECT id, tmdb_id FROM shows WHERE tmdb_id IS NOT NULL AND frc IS NULL LIMIT ?", (limit,))]
-        todo += [("items", "movie", r["id"], r["tmdb_id"]) for r in con.execute(
-            "SELECT id, tmdb_id FROM items WHERE kind='movie' AND tmdb_id IS NOT NULL AND frc IS NULL "
-            "LIMIT ?", (limit,))]
+        missing = "tmdb_id IS NOT NULL AND (frc IS NULL OR trailer IS NULL) LIMIT ?"
+        todo = [("shows", "show", *r) for r in con.execute("SELECT id, tmdb_id FROM shows WHERE " + missing, (limit,))]
+        todo += [("items", "movie", *r) for r in con.execute(
+            "SELECT id, tmdb_id FROM items WHERE kind='movie' AND " + missing, (limit,))]
         for table, kind, row_id, tmdb_id in todo[:limit]:
-            extra = "release_dates" if kind == "movie" else "content_ratings"
             try:
-                m = tmdb(f"/{kind}/{tmdb_id}", append_to_response="keywords,credits," + extra)
+                m = tmdb(f"/{'movie' if kind == 'movie' else 'tv'}/{tmdb_id}", append_to_response=EXTRAS[kind],
+                         include_video_language=VIDEO_LANGS)
+                extras_save(con, table, row_id, m, kind)
             except urllib.error.HTTPError as ex:
-                if ex.code == 404:     # non piu' su TMDB: non si riprova a ogni giro
-                    con.execute(f"UPDATE {table} SET frc=-1 WHERE id=?", (row_id,))
-                continue
-            frc_save(con, table, row_id, m, "movie" if kind == "movie" else "show")
+                if ex.code != 404:
+                    continue
+                # Non piu' su TMDB: non si riprova a ogni giro
+                con.execute(f"UPDATE {table} SET frc=-1, trailer='' WHERE id=?", (row_id,))
             con.commit()
             time.sleep(0.1)
     finally:
@@ -1375,7 +1394,7 @@ def set_collection(con, item_id, movie):
 
 def apply_movie(con, item_id, tmdb_id):
     """Scarica la scheda completa di un film e la salva."""
-    m = tmdb(f"/movie/{tmdb_id}", append_to_response="credits,keywords,release_dates")
+    m = tmdb(f"/movie/{tmdb_id}", append_to_response=EXTRAS["movie"], include_video_language=VIDEO_LANGS)
     overview = m.get("overview") or ""
     if not overview:
         try:
@@ -1403,7 +1422,7 @@ def apply_movie(con, item_id, tmdb_id):
          ", ".join(directors), json.dumps(actors, ensure_ascii=False),
          round(m.get("vote_average") or 0, 1), cast_people(credits), time.time(),
          m.get("release_date") or None, m.get("imdb_id") or "", m.get("imdb_id") or "", item_id))
-    frc_save(con, "items", item_id, m, "movie")
+    extras_save(con, "items", item_id, m, "movie")
     con.commit()                  # la saga puo' voler scaricare: il database non resta bloccato intanto
     set_collection(con, item_id, m)
 
@@ -1431,8 +1450,8 @@ def show_poster(m):
 
 
 def apply_show(con, show_id, tmdb_id):
-    m = tmdb(f"/tv/{tmdb_id}", append_to_response="credits,external_ids,images,keywords,content_ratings",
-             include_image_language=TMDB_LANG[:2] + ",en,null")
+    m = tmdb(f"/tv/{tmdb_id}", append_to_response=EXTRAS["show"] + ",external_ids,images",
+             include_image_language=TMDB_LANG[:2] + ",en,null", include_video_language=VIDEO_LANGS)
     overview = m.get("overview") or ""
     if not overview:
         try:
@@ -1461,7 +1480,7 @@ def apply_show(con, show_id, tmdb_id):
          m.get("status") or None, (m.get("next_episode_to_air") or {}).get("air_date") or None,
          m.get("last_air_date") or None, (m.get("external_ids") or {}).get("imdb_id") or "",
          (m.get("external_ids") or {}).get("imdb_id") or "", show_id))
-    frc_save(con, "shows", show_id, m, "show")
+    extras_save(con, "shows", show_id, m, "show")
     con.execute("UPDATE items SET meta_done=0 WHERE show_id=?", (show_id,))
 
 
@@ -2547,7 +2566,8 @@ def reclassify_catalog():
             con.execute(
                 "UPDATE items SET kind='episode', show_id=?, season=?, episode=?, title=?, "
                 "original_title=NULL, year=NULL, overview=NULL, tagline=NULL, poster=NULL, backdrop=NULL, "
-                "tmdb_id=NULL, imdb_id=NULL, imdb_rating=NULL, frc=NULL, frc_parts=NULL, poster_pick=NULL, genres=NULL, director=NULL, actors=NULL, people=NULL, rating=NULL, "
+                "tmdb_id=NULL, imdb_id=NULL, imdb_rating=NULL, frc=NULL, frc_parts=NULL, trailer=NULL, poster_pick=NULL, "
+                "genres=NULL, director=NULL, actors=NULL, people=NULL, rating=NULL, "
                 "collection_id=NULL, meta_done=0 WHERE id=?",
                 (show_ids[key], season, number, ep_title, it["id"]))
             (IMG / f"thumb_{it['id']}.jpg").unlink(missing_ok=True)
@@ -2749,9 +2769,9 @@ def scan_loop():
         except Exception as ex:   # IMDb non raggiungibile: si riprova al prossimo giro
             print("Voti IMDb non scaricati:", repr(ex), flush=True)
         try:
-            frc_fill()
+            extras_fill()
         except Exception as ex:   # TMDB non raggiungibile: si riprova al prossimo giro
-            print("FRC Meter non calcolati:", repr(ex), flush=True)
+            print("Trailer e FRC Meter non scaricati:", repr(ex), flush=True)
         try:
             tracks_fill()
         except Exception as ex:
@@ -4609,7 +4629,7 @@ def auth_state():
         if me:
             linked = me["cloud_id"] is not None
             user = dict(user_json(me), tv_quick=bool(me["tv_quick"]), online=linked and bool(me["token"]),
-                        manager=not me["guest"] and can_manage(me["id"], linked and bool(me["admin"])),
+                        manager=is_manager(u),
                         google=me["google"] or "", email=me["email"] or "",
                         last_sync=me["last_sync"] or 0,
                         pending=pending_changes(con, me["id"]) if linked else 0,
@@ -5794,18 +5814,16 @@ async def accounts_totp_off(cloud_id: int):
 #   gli accessi di ogni PC/TV/telefono, i server pubblicati e la rete.
 # Su un singolo server le impostazioni comuni (condivisione, nome del PC, amici
 # che entrano) le cambia chi lo gestisce: il proprietario (vedi server_owner) o un
-# amministratore. L'aggiornamento resta del solo proprietario (update_owner_only).
+# amministratore. L'aggiornamento resta del solo proprietario (is_owner).
 
-def can_manage(uid, admin):
-    owner = server_owner()
-    return owner is None or bool(admin) or uid == owner
+def is_manager(u):
+    """Chi gestisce questo server: il proprietario o un amministratore, mai chi guarda soltanto."""
+    return is_owner(u) or (bool(u) and not watch_only(u) and bool(u.get("admin")))
 
 
 def manager_only():
     u = CURRENT.get()
-    if u is not None and u.get("home"):
-        raise HTTPException(403, "Senza Internet, entrati da casa, si guarda soltanto: le impostazioni si cambiano quando torna la rete")
-    if u is None or u.get("guest") or not can_manage(u["id"], u.get("admin")):
+    if not is_manager(u):
         raise HTTPException(403, "Solo un amministratore o il proprietario di questo server può cambiarlo")
     return u
 
@@ -5885,7 +5903,7 @@ def local_overview():
     with config_lock:
         nlibs = len(config.get("libraries") or [])
     upd = updater.snapshot()
-    return {"name": pc_name(), "release": upd.get("release") or "", "update": bool(upd.get("enabled") and upd.get("available")) and sees_updates(),
+    return {"name": pc_name(), "release": upd.get("release") or "", "update": bool(upd.get("enabled") and upd.get("available")) and is_owner(CURRENT.get()),
             "auto_update": auto_update(), "share": owner is not None and friends_shared(owner), "libraries": nlibs,
             "users": users, "sessions": sessions}
 
@@ -6438,7 +6456,7 @@ async def notices_get():
         notices_cloud[uid] = notices_entry(res)
     except HTTPException:
         pass
-    owner_view = sees_updates(u)
+    owner_view = is_owner(u)
     return {"linked": True, "prefs": prefs.get("prefs") or {}, "devices": devices.get("devices") or [],
             "notices": [n for n in (notices_cloud.get(uid) or {}).get("notices") or []
                         if owner_view or not isinstance(n, dict) or n.get("kind") != "update"],
@@ -6900,43 +6918,26 @@ def server_owner():
     return r["id"] if r else None
 
 
-def can_update(uid):
-    owner = server_owner()
-    return owner is None or uid == owner
+def is_owner(u):
+    """Il padrone di questo server: chiunque, finche' non ce n'e' uno; mai chi guarda soltanto.
+    Aggiornamenti (avvisi compresi), backup e registro dei video sono solo suoi."""
+    return bool(u) and not watch_only(u) and server_owner() in (None, u["id"])
 
 
-def sees_updates(u=None):
-    """Gli avvisi «aggiornamento del server» (campanella, banner, Novita') li vede
-    solo il padrone del server: non gli amici, non gli ospiti, non i profili bimbi,
-    non gli altri account di casa. Gli avvisi dell'app del dispositivo restano a tutti."""
-    u = CURRENT.get() if u is None else u
-    if u is None:
-        return server_owner() is None
-    if u.get("guest"):
-        return False
-    return can_update(u.get("id"))
-
-
-def update_json(uid=None, request=None):
+def update_json(request):
     out = updater.snapshot()
     out["auto"] = auto_update()
     out["changelog"] = updater.changelog()
-    if uid is None:
-        u = CURRENT.get()
-        uid = u["id"] if u is not None else -1
-    out["can_update"] = can_update(uid)
-    # Aggiorna solo il proprietario (Francesco 09/12: niente piu' eccezione per gli amici)
-    out["can_install"] = out["can_update"]
+    out["can_update"] = is_owner(CURRENT.get())
     # Da qui si puo' aggiornare? Solo dalla rete di casa (o dal PC del server)
-    out["local"] = bool(request is not None and home_client(request))
+    out["local"] = home_client(request)
     return out
 
 
 def update_owner_only(request):
     """Solo il proprietario, e solo dalla rete di casa (Francesco 09/12: anche
     l'aggiornamento manuale, niente piu' eccezione per gli amici)."""
-    u = CURRENT.get()
-    if u is None or u.get("guest") or not can_update(u["id"]):
+    if not is_owner(CURRENT.get()):
         raise HTTPException(403, "Solo il proprietario di questo server può aggiornarlo")
     if not home_client(request):
         raise HTTPException(403, "Il server si aggiorna dalle sue impostazioni aperte in casa, "
@@ -6945,13 +6946,13 @@ def update_owner_only(request):
 
 @app.get("/api/update")
 def update_status(request: Request):
-    return update_json(request=request)
+    return update_json(request)
 
 
 @app.post("/api/update/check")
 def update_check(request: Request):
     updater.check()
-    return update_json(request=request)
+    return update_json(request)
 
 
 @app.post("/api/update/install")
@@ -6959,7 +6960,7 @@ def update_install(request: Request):
     update_owner_only(request)
     if not updater.start_install():
         raise HTTPException(409, "C'è già un aggiornamento in corso")
-    return update_json(request=request)
+    return update_json(request)
 
 
 @app.post("/api/update/auto")
@@ -6973,7 +6974,7 @@ async def update_auto(request: Request):
         save_config()
     if auto:
         updater.wake()          # se c'e' gia' una versione nuova si installa adesso
-    return update_json(request=request)
+    return update_json(request)
 
 
 # ---- Backup del server -----------------------------------------------------------
@@ -7067,8 +7068,7 @@ def backup_loop():
 
 def backup_owner_only(request, home=True):
     """Backup e ripristino: solo il proprietario, e il ripristino solo da casa."""
-    u = CURRENT.get()
-    if u is None or u.get("guest") or not can_update(u["id"]):
+    if not is_owner(CURRENT.get()):
         raise HTTPException(403, "Solo il proprietario di questo server può gestire i backup")
     if home and not home_client(request):
         raise HTTPException(403, "Il backup si ripristina dalle impostazioni aperte in casa, "
@@ -7162,7 +7162,7 @@ async def update_token(request: Request):
     if not await asyncio.to_thread(updater.set_token, str(body.get("token") or "")):
         raise HTTPException(400, "Con questo token GitHub non dà accesso al repository degli aggiornamenti")
     await asyncio.to_thread(updater.check)
-    return update_json(request=request)
+    return update_json(request)
 
 
 _apk_seen = {}
@@ -7254,8 +7254,7 @@ def info():
     if me.get("linked"):
         refresh_notices_soon(me.get("id"))     # letti/non letti come sugli altri dispositivi
     con = db()
-    owner_view = sees_updates()
-    manager = me.get("id") is not None and can_manage(me["id"], me.get("admin"))
+    owner_view, manager = is_owner(me), is_manager(me)
     try:
         key = tmdb_key()
         return {
@@ -7279,7 +7278,7 @@ def info():
             "subs_user": os_conf()["user"],
             "libraries": len(get_libraries()), "apk": APK_PATH.is_file(),
             "apk_version": apk_code, "apk_version_name": apk_name,
-            # Aggiornamento del server: solo per il padrone (vedi sees_updates)
+            # Aggiornamento del server: solo per il padrone (vedi is_owner)
             "update": updater.available() if owner_view else False,
             "update_auto": auto_update() if owner_view else False,
             "updated": update_notice() if owner_view else None,      # appena aggiornato: le novita'
@@ -8699,6 +8698,7 @@ def show_detail(show_id: int):
             raise HTTPException(404, "Serie non trovata")
         d = show_json(con, s)
         d["cast"] = people_json(s["people"])
+        d["trailer"] = s["trailer"] or ""
         eps = [item_json(r, s) for r in con.execute(
             "SELECT * FROM items WHERE show_id=? ORDER BY season, episode, path", (show_id,))]
         seasons = {}
@@ -8723,6 +8723,7 @@ def item_detail(item_id: int):
         show = get_show(con, r["show_id"]) if r["show_id"] else None
         d = item_json(r, show)
         d["cast"] = people_json(r["people"])
+        d["trailer"] = r["trailer"] or ""
         d["collection"] = None
         if r["collection_id"]:
             saga = collection_rows(con, r["collection_id"])
@@ -8761,10 +8762,9 @@ def play(item_id: int, request: Request = None):
         out = guest_cap(play_info(con, r), r)
         video_problem("video aperto", r, info=True, quality=out["quality"],
                       device=request.headers.get("user-agent", "")[:200] if request else None)
-        # Sottotitoli dentro il file, come testo: servono quando il video arriva convertito
+        # Sottotitoli dentro il file, come testo. Quelli che mancano si preparano quando il player li
+        # chiede (/api/esubs): il PC rilegge tutto il file, e a chi guarda l'originale nell'app non servono
         out["esubs"], out["esubs_pending"] = esub_info(r)
-        if out["esubs_pending"]:
-            esub_prepare(r)
         return out
     finally:
         con.close()
@@ -8834,8 +8834,7 @@ async def playlog_add(item_id: int, request: Request):
 def playlog_list(tutto: int = 0):
     """Il registro dei problemi di riproduzione: solo per il proprietario del server.
     Con 'tutto' anche le righe di servizio (video aperti, conversioni avviate)."""
-    u = CURRENT.get()
-    if u is None or u.get("guest") or not can_update(u["id"]):
+    if not is_owner(CURRENT.get()):
         raise HTTPException(403, "Solo il proprietario di questo server può vedere il registro")
     return {"rows": registro.rows(DATA, problems=not tutto)}
 
@@ -9151,21 +9150,20 @@ keyframe_cache = {}               # (file, secondo) -> keyframe da cui parte il 
 
 
 def keyframe_before(path, t):
-    """Il keyframe da cui parte davvero il video copiato quando si salta a t:
-    ffmpeg (-noaccurate_seek) non puo' partire in mezzo, riparte dal keyframe prima
-    (anche qualche secondo prima). I sottotitoli vanno spostati da li', non da t."""
+    """Il keyframe da cui parte davvero il video copiato quando si salta a t: non si puo' partire
+    in mezzo, e ffmpeg riparte da quello prima (anche qualche secondo). I sottotitoli vanno
+    spostati da li', non da t. Si chiede a ffmpeg stesso, con lo stesso salto della conversione."""
     key = (str(path), round(t, 1))
     if key in keyframe_cache:
         return keyframe_cache[key]
     try:
         out = subprocess.run(
-            ["ffprobe", "-v", "error", "-select_streams", "v:0", "-read_intervals",
-             f"{max(0.0, t - 20):.2f}%{t + 0.05:.2f}", "-show_entries", "packet=pts_time,flags",
-             "-of", "csv=p=0", str(path)], capture_output=True, timeout=20).stdout.decode()
-        keys = [float(a) for a, _, f in (ln.partition(",") for ln in out.split())
-                if "K" in f and a not in ("", "N/A") and float(a) <= t + 0.001]
-        k = max(keys) if keys else t
-    except Exception:
+            ["ffmpeg", "-v", "error", "-nostdin", "-fflags", "+genpts", "-ss", f"{t:.2f}", "-noaccurate_seek",
+             "-i", str(path), "-map", "0:v:0", "-c", "copy", "-copyts", "-start_at_zero", "-frames:v", "1",
+             "-f", "framecrc", "-"], capture_output=True, timeout=20).stdout.decode()
+        num, den, pts = map(int, re.search(r"#tb 0: (\d+)/(\d+)\n(?:.*\n)*?0, *-?\d+, *(-?\d+),", out).groups())
+        k = pts * num / den
+    except (OSError, subprocess.SubprocessError, AttributeError):
         k = t
     if len(keyframe_cache) > 2000:
         keyframe_cache.clear()
@@ -12162,8 +12160,7 @@ async def release_request(request: Request):
     """«Cedi il server» dalla pagina del server: il servizio manda all'email del
     proprietario il link di conferma. Dopo la conferma il server esce dall'account
     (alla presenza successiva il servizio risponde 410, vedi release_local)."""
-    u = CURRENT.get()
-    if u is None or u.get("guest") or u["id"] != server_owner():
+    if not is_owner(CURRENT.get()):
         raise HTTPException(403, "Solo il proprietario può cedere il server")
     if not server_cred():
         raise HTTPException(409, "Questo server non è collegato a un account")
