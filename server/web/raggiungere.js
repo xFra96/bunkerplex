@@ -287,7 +287,7 @@ function cStill(base, run) {
 function cBack() {
   if (!CENTRAL || !C.token) return;
   cFound = {};
-  cLost(400);
+  cLost(TVLOGIN ? 3000 : 400);         // una TV non esce di casa: la rete ci mette un po' a tornare
   cRefresh().then(cPrepare).catch(function () {});
 }
 var hiddenAt = 0;
