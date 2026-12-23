@@ -1764,7 +1764,7 @@ async function profileRoutes(request, env, url, path, method, user) {
     if (rows.filter((r) => !r.main).length >= MAX_PROFILES) fail(400, `Al massimo ${MAX_PROFILES + 1} profili per account`);
     const f = await profileFields({ ...b, name: b.name === undefined ? '' : b.name, pin: undefined }, user, -1);
     await profileNameFree(env, user, f.name, -1);
-    const res = await env.DB.prepare('INSERT INTO profiles(user_id, main, name, avatar, color, created) VALUES(?,0,?,?,?,?)')
+    const res = await env.DB.prepare(`INSERT INTO profiles(id, user_id, main, name, avatar, color, created) VALUES(${newId('profiles')},?,0,?,?,?,?)`)
       .bind(user.id, f.name, f.avatar || '', f.color || '', now()).run();
     const id = res.meta.last_row_id;
     // Il PIN dipende dall'id del profilo: si scrive dopo
@@ -1801,6 +1801,7 @@ async function profileRoutes(request, env, url, path, method, user) {
       env.DB.prepare('DELETE FROM pstate WHERE user_id = ? AND pid = ?').bind(user.id, row.id),
       env.DB.prepare('DELETE FROM list_items WHERE list_id IN (SELECT id FROM lists WHERE user_id = ? AND pid = ?)').bind(user.id, row.id),
       env.DB.prepare('DELETE FROM lists WHERE user_id = ? AND pid = ?').bind(user.id, row.id),
+      retireId(env, 'profiles', row.id),
       env.DB.prepare('DELETE FROM profiles WHERE id = ?').bind(row.id)
     ]);
     return json({ ok: true, profiles: await profilesOf(env, user) });
@@ -5030,7 +5031,8 @@ async function route(request, env) {
       if (exists) fail(409, 'Esiste già un account con questo nome');
       await emailFree(env, gmail, 0);
       const admin = b.admin || b.role === 'admin';
-      await env.DB.prepare('INSERT INTO users(username, salt, hash, must_change, admin, created, google_email, email) VALUES(?,?,?,1,?,?,?,?)')
+      await env.DB.prepare('INSERT INTO users(id, username, salt, hash, must_change, admin, created, google_email, email) ' +
+        `VALUES(${newId('users')},?,?,?,1,?,?,?,?)`)
         .bind(username, pw.salt, pw.hash, admin ? 1 : 0, now(), gmail, gmail).run();
       const plain = tempPlain(b.password);
       let mailed = false;
@@ -5304,6 +5306,14 @@ async function adminUserDetail(env, u) {
 // Elimina un account e tutto quello che e' suo. I suoi server si scollegano come quando si
 // cedono: tornano alla pagina di adozione e chi e' davanti al PC li puo' adottare (i video
 // restano dove sono). I dispositivi nella rete Tailscale di BunkerPlex escono.
+// Account e profili nuovi prendono un numero mai usato, nemmeno da chi e' stato tolto: sui
+// server quel numero e' ancora legato a quello che aveva visto. (SQLite da solo ridarebbe
+// il piu' alto appena tolto: qui resta segnato in kv, last_users e last_profiles.)
+const newId = (table) => `(SELECT MAX(COALESCE((SELECT MAX(id) FROM ${table}), 0), ` +
+  `COALESCE((SELECT CAST(v AS INTEGER) FROM kv WHERE k = 'last_${table}'), 0)) + 1)`;
+const retireId = (env, table, id) => env.DB.prepare('INSERT INTO kv(k, v) VALUES(?, ?) ON CONFLICT(k) DO UPDATE ' +
+  'SET v = MAX(CAST(v AS INTEGER), CAST(excluded.v AS INTEGER))').bind('last_' + table, String(id));
+
 async function deleteUserEverywhere(env, u) {
   const id = u.id;
   const sids = (await env.DB.prepare('SELECT sid FROM server_creds WHERE owner_id = ?').bind(id).all()).results.map((r) => r.sid);
@@ -5337,13 +5347,14 @@ async function deleteUserEverywhere(env, u) {
   for (const t of ['activations', 'magic_links', 'notices', 'notice_devices', 'notice_prefs', 'notice_seen', 'sessions', 'settings',
     'state', 'pstate', 'watch_log', 'watch_alerts', 'lists', 'profiles', 'claims', 'servers', 'reset_codes', 'totp_recovery',
     'login_2fa', 'totp_trust', 'tv_links', 'google_flows', 'activity', 'user_profiles', 'cast_tvs', 'cast_cmds', 'samsung_tvs',
-    'ts_devices', 'server_releases', 'user_log']) del(t, 'user_id = ?', id);
+    'ts_devices', 'server_releases', 'user_log', 'presence', 'subs_use']) del(t, 'user_id = ?', id);
   del('request_takers', 'user_id = ? OR rid IN (SELECT id FROM requests WHERE from_id = ?)', id, id);
   del('requests', 'from_id = ? OR to_id = ?', id, id);
   del('friends', 'a = ? OR b = ?', id, id);
   del('social_likes', 'user_id = ? OR owner_id = ?', id, id);
   del('social_comments', 'user_id = ? OR owner_id = ?', id, id);
   st.push(env.DB.prepare('UPDATE notices SET from_user = NULL WHERE from_user = ?').bind(id));
+  st.push(retireId(env, 'users', id));
   st.push(env.DB.prepare('DELETE FROM users WHERE id = ?').bind(id));
   await env.DB.batch(st);
   return { servers: sids.length };

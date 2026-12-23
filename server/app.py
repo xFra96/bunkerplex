@@ -2172,6 +2172,20 @@ def read_broken(con):
             broken[r["id"]] = now
 
 
+def drop_orphans(con):
+    """Quello che era legato a titoli usciti dal catalogo se ne va con loro. Il loro numero
+    torna in uso: un film nuovo nascerebbe gia' visto, con i sottotitoli di un altro."""
+    con.execute("DELETE FROM user_items WHERE item_id NOT IN (SELECT id FROM main.items)")
+    con.execute("DELETE FROM user_shows WHERE show_id NOT IN (SELECT id FROM main.shows)")
+    con.execute("DELETE FROM notice_wait WHERE item_id NOT IN (SELECT id FROM main.items)")
+    con.commit()
+    alive = {str(r["id"]) for r in con.execute("SELECT id FROM main.items")}
+    for folder in (SUBS_DIR, ESUBS_DIR):
+        for old in folder.iterdir() if folder.is_dir() else ():
+            if old.name not in alive:
+                shutil.rmtree(old, ignore_errors=True)
+
+
 def scan():
     if not scan_lock.acquire(blocking=False):
         return
@@ -2198,6 +2212,7 @@ def scan():
     try:
         now = time.time()
         remember_titles()   # prima di togliere i file spariti: restano «gia' visti»
+        drop_orphans(con)   # prima di dare un numero ai titoli nuovi
         seen = set()
         known = {r["path"]: r["library_id"] for r in con.execute("SELECT path, library_id FROM items")}
         libs = get_libraries()
