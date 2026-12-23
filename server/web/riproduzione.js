@@ -51,11 +51,10 @@ function fromHere(p) {
 function appPlay(p) {
   if (CENTRAL) { p.server_base = C.base; p.session = C.session; }
   p.line_kbps = Math.round(lineNow() * 1000);                          // gia' misurata: non la misura lui
+  // Lingue scelte per questa serie o saga sugli altri dispositivi dell'account
   if (p.group && langMemo()[p.group]) p.lang_memo = langMemo()[p.group];
   tvApp.play(JSON.stringify(p));
 }
-// Una lingua scelta li' si ricorda qui, come quelle scelte nel player del browser
-window.fpLang = function (o) { rememberLang(o.group, o.what, o.value); };
 
 // Lui non lo trova piu' dov'era (si e' usciti di casa, la pausa e' stata lunga, il server si riavvia), o
 // torna sullo schermo dopo un po': lo si ritrova qui, e il video aperto riprende da li' (again)
