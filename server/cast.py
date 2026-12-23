@@ -60,7 +60,7 @@ class CastError(Exception):
     """Errore da mostrare cosi' com'e' (in italiano)."""
 
 
-def setup(lan_ip, media, save, next_item, launch=None):
+def setup(lan_ip, media, save, next_item, launch=None, start=lambda item_id, plan, at: at):
     """Lo chiama app.py.
     lan_ip(): indirizzo del PC nella rete di casa.
     media(user, item_id, kind, audio=0, hint=None): dati del video per quel tipo di
@@ -68,8 +68,9 @@ def setup(lan_ip, media, save, next_item, launch=None):
       lingue audio e sottotitoli tra cui scegliere).
     save(user, item_id, pos, dur): salva la ripresa; True se il titolo e' finito.
     next_item(user, item_id): l'episodio dopo (0 se non c'e').
-    launch(ip): apre l'app BunkerPlex sulla TV a quell'indirizzo (adb); True se ci riesce."""
-    _hooks.update(lan_ip=lan_ip, media=media, save=save, next=next_item, launch=launch)
+    launch(ip): apre l'app BunkerPlex sulla TV a quell'indirizzo (adb); True se ci riesce.
+    start(item_id, plan, at): da dove parte davvero la conversione chiesta da 'at'."""
+    _hooks.update(lan_ip=lan_ip, media=media, save=save, next=next_item, launch=launch, start=start)
 
 
 def _xml_text(root, name):
@@ -965,6 +966,7 @@ def _load(s, pos):
         s.offset = pos
         s.media["sub_url"] = s.sub_url()
         s.device.load(s.url(pos), s.media, 0)
+        s.offset = _hooks["start"](s.item, s.media["plan"], int(pos))      # l'orario si conta da li'
     s.position = pos
 
 
