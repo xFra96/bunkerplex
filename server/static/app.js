@@ -1335,30 +1335,26 @@ document.addEventListener('visibilitychange', function () {
 // Si chiede al servizio di svegliarlo e si aspetta che il server dica «acceso» PRIMA di
 // cercarne il nome: a Funnel spento il nome non esiste, e il telefono si ricorda
 // «inesistente» per minuti (un amico da iPhone ha aspettato 5 minuti, 20/12).
+// Il servizio risponde appena e' acceso, o dopo 20 secondi: allora si richiede.
 // Un server di prima della 3.104.1 non lo dice (on: null): si prova subito come prima.
 async function cWake(host, pub) {
-  var wake = function () { return cloud('POST', '/servers/' + host.sid + '/wake').catch(function () { return {}; }); };
+  var wake = function () { return cloud('POST', '/servers/' + host.sid + '/wake?wait=20').catch(function () { return {}; }); };
   var sleep = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
-  var tell = function () { toast('Apro ' + (host.name || 'il server') + ' da fuori casa: qualche secondo…'); };
-  var w = await wake();
-  if (w.on === false) {
-    var until = Date.now() + 90000;
+  var telling = setInterval(function () { toast('Apro ' + (host.name || 'il server') + ' da fuori casa: qualche secondo…'); }, 2500);
+  try {
+    var w = await wake(), fresh = w.fresh, until = Date.now() + 70000;
     while (w.on === false) {
       if (Date.now() > until) throw new Error('il server non accende l\'indirizzo da fuori casa');
-      tell();
-      await sleep(3000);
       w = await wake();
     }
-    await sleep(4000);       // il nome appena acceso fa il giro di Internet
-  }
-  var end = Date.now() + 60000;
-  for (;;) {
-    try { return await cProbe(pub, host.sid, 5000); } catch (e) {
-      if (Date.now() > end) throw e;
+    if (fresh) await sleep(4000);       // il nome appena acceso fa il giro di Internet
+    for (until = Date.now() + 60000; ;) {
+      try { return await cProbe(pub, host.sid, 5000); } catch (e) {
+        if (Date.now() > until) throw e;
+      }
+      await sleep(3000);
     }
-    tell();
-    await sleep(3000);
-  }
+  } finally { clearInterval(telling); }
 }
 
 // Un server alla volta: un secondo tocco mentre si apre non ricomincia da capo
@@ -5156,7 +5152,29 @@ function castSilence() {
   b.fill(128, 44);
   return URL.createObjectURL(new Blob([b], { type: 'audio/wav' }));
 }
-function castMediaOk() { return !APP && 'mediaSession' in navigator && canCast(); }
+// Tasti multimediali, schermata di blocco, finestrella del browser: titolo, locandina e comandi
+// di quello che si guarda qui o sulla TV. L'app Android ha i suoi, sulle TV c'e' il telecomando.
+var MEDIA = !APP && !TIZEN_APP && window.MediaMetadata && navigator.mediaSession;
+// Senza `now` si lasciano liberi
+function mediaKeys(now, keys) {
+  if (!MEDIA) return;
+  try {
+    MEDIA.metadata = now ? new MediaMetadata({ title: now.title, artist: now.artist, album: 'BunkerPlex',
+      artwork: now.poster ? [{ src: new URL(small(now.poster, 342), location.href).href, sizes: '342x513', type: 'image/jpeg' }] : [] }) : null;
+    if (!now) MEDIA.playbackState = 'none';
+  } catch (e) { /* niente */ }
+  ['play', 'pause', 'seekbackward', 'seekforward', 'seekto', 'stop', 'nexttrack'].forEach(function (a) {
+    try { MEDIA.setActionHandler(a, (keys || {})[a] || null); } catch (e) { /* non c'e' in questo browser */ }
+  });
+}
+function mediaPos(playing, duration, position, rate) {
+  if (!MEDIA) return;
+  try {
+    MEDIA.playbackState = playing ? 'playing' : 'paused';
+    if (duration > 0 && MEDIA.setPositionState) MEDIA.setPositionState({ duration: duration, position: Math.min(duration, Math.max(0, position || 0)), playbackRate: rate || 1 });
+  } catch (e) { /* niente */ }
+}
+function castMediaOk() { return MEDIA && !player && canCast(); }
 // Da chiamare dentro un tocco: il browser lascia partire l'audio solo cosi'
 function castAudioStart() {
   if (!castMediaOk()) return;
@@ -5171,40 +5189,32 @@ function castAudioStart() {
 }
 function castMedia() {
   if (!castMediaOk()) return;
-  var ms = navigator.mediaSession;
   var s = castState.target ? castSession() : null;
   if (!s) {
     if (castAudio && !castAudio.paused) castAudio.pause();
-    try { ms.metadata = null; ms.playbackState = 'none'; } catch (e) { /* niente */ }
+    if (castMedia.sig) mediaKeys();
     castMedia.sig = '';
     return;
   }
-  var sig = [s.title, s.subtitle, s.poster, s.device_name].join('|');
-  if (castMedia.sig !== sig && window.MediaMetadata) {
+  var sig = [s.title, s.subtitle, s.poster, s.device_name, s.next_item].join('|');
+  if (castMedia.sig !== sig) {
     castMedia.sig = sig;
-    var art = s.poster ? [{ src: new URL(small(s.poster, 342), location.href).href, sizes: '342x513', type: 'image/jpeg' }] : [];
-    ms.metadata = new MediaMetadata({ title: s.title, artist: (s.subtitle ? s.subtitle + ' · ' : '') + 'su ' + s.device_name, album: 'BunkerPlex', artwork: art });
-  }
-  if (!castMedia.wired) {
-    castMedia.wired = true;
-    var on = function (a, fn) { try { ms.setActionHandler(a, fn); } catch (e) { /* non c'e' in questo browser */ } };
-    on('play', function () { castAudioStart(); castControl('play'); });
-    on('pause', function () { castControl('pause'); });
-    on('seekbackward', function () { castControl('back'); });
-    on('seekforward', function () { castControl('fwd'); });
-    on('seekto', function (d) { if (d && typeof d.seekTime === 'number') castControl('seek', Math.round(d.seekTime)); });
-    on('stop', function () { castControl('stop'); });
-    on('nexttrack', function () { var x = castSession(); if (x && x.next_item) castControl('next'); });
+    mediaKeys({ title: s.title, artist: (s.subtitle ? s.subtitle + ' · ' : '') + 'su ' + s.device_name, poster: s.poster }, {
+      play: function () { castAudioStart(); castControl('play'); },
+      pause: function () { castControl('pause'); },
+      seekbackward: function () { castControl('back'); },
+      seekforward: function () { castControl('fwd'); },
+      seekto: function (d) { if (d && typeof d.seekTime === 'number') castControl('seek', Math.round(d.seekTime)); },
+      stop: function () { castControl('stop'); },
+      nexttrack: s.next_item ? function () { castControl('next'); } : null
+    });
   }
   var playing = s.state === 'playing' || s.state === 'loading';
-  try { ms.playbackState = playing ? 'playing' : 'paused'; } catch (e) { /* niente */ }
+  mediaPos(playing, s.duration, s.position);
   if (castAudio) {
     // L'audio muto segue la TV: in pausa anche lui, cosi' il sistema mostra il tasto giusto
     if (playing && castAudio.paused) castAudio.play().catch(function () {});
     else if (!playing && !castAudio.paused) castAudio.pause();
-  }
-  if (s.duration > 0 && ms.setPositionState) {
-    try { ms.setPositionState({ duration: s.duration, position: Math.min(s.duration, Math.max(0, s.position || 0)), playbackRate: playing ? 1 : 0 }); } catch (e) { /* niente */ }
   }
 }
 // Collegato da solo (aggancio, altra scheda): l'audio parte al primo tocco sulla pagina
@@ -9060,7 +9070,7 @@ async function playRoute(id) {
       '<div class="bottom">' +
         '<div class="pbar"><span class="ptime cur">0:00</span>' +
           '<div class="ptrack"><input class="seek" type="range" min="0" max="' + Math.max(1, Math.floor(p.duration)) + '" step="1" value="0" aria-label="Posizione nel video">' +
-            '<div class="rail"><i class="buf"></i><i class="fill"></i></div><i class="knob"></i><span class="ptip"></span></div>' +
+            '<div class="rail"><i class="buf"></i><i class="fill"></i></div><i class="knob"></i><span class="ptip"><img alt="" hidden><span></span></span></div>' +
           '<button class="ptime end" data-p="remain" title="Durata o tempo che manca"></button></div>' +
         '<div class="ctl">' +
           '<button class="pbtn main" data-p="toggle" data-tip="Play / Pausa (Spazio)" aria-label="Play o pausa">' + IC.pause + '</button>' +
@@ -9647,11 +9657,35 @@ function startPlayer(p) {
     return '';
   }
   function showTip(f) {
-    var w = track.clientWidth, t = f * dur(), name = partName(t);
-    tipEl.innerHTML = esc(fmtTime(t)) + (name ? '<small>' + name + '</small>' : '');
-    var half = tipEl.offsetWidth / 2;
-    tipEl.style.left = Math.max(half, Math.min(w - half, f * w)) + 'px';
+    var t = f * dur(), name = partName(t);
+    tipEl.lastChild.innerHTML = esc(fmtTime(t)) + (name ? '<small>' + name + '</small>' : '');
+    st.tip = f;
+    placeTip();
     track.classList.add('hover');
+    askFrame(Math.round(t / 10) * 10);
+  }
+  function placeTip() {
+    var w = track.clientWidth, half = tipEl.offsetWidth / 2;
+    tipEl.style.left = Math.max(half, Math.min(w - half, st.tip * w)) + 'px';
+  }
+  // Com'e' il video in quel punto: un'immagine alla volta, poi quella dell'ultimo punto chiesto
+  var frame = { el: tipEl.querySelector('img'), at: -1, want: -1, busy: false, bad: 0 };
+  function askFrame(t) {
+    frame.want = t;
+    frame.el.classList.toggle('old', t !== frame.at);
+    if (!p.frame || frame.busy || frame.bad > 1 || t === frame.at) return;
+    var im = new Image();
+    im.onload = im.onerror = function (e) {
+      var ok = e.type === 'load';
+      frame.busy = false;
+      frame.at = t;
+      frame.bad = ok ? 0 : frame.bad + 1;
+      frame.el.hidden = !ok;
+      if (ok) frame.el.src = im.src;
+      if (player === st && track.classList.contains('hover')) { placeTip(); askFrame(frame.want); }
+    };
+    frame.busy = true;
+    im.src = p.frame + '?t=' + t;
   }
 
   function applyLook() {
@@ -10641,6 +10675,7 @@ function startPlayer(p) {
       cardFill.style.transform = 'scaleX(' + (10 - st.cardLeft) / 10 + ')';
       if (st.cardLeft <= 0) goNext();
     }
+    mediaPos(!v.paused, dur(), shown(), st.rate);
     if (v.paused || v.ended || st.done || st.fatal || st.pending !== null || st.dragging) {
       if (v.paused && !st.dragging) showTime();    // in pausa l'ora di fine si sposta in avanti
       st.lastMove = now; st.lastT = v.currentTime;
@@ -10655,6 +10690,15 @@ function startPlayer(p) {
     if (now - st.lastMove > 3000 && !note.textContent) setNote(LOADING);
     if (now - st.lastMove > (st.transcoding ? 25000 : 15000)) recover();
   }, 1000);
+
+  mediaKeys({ title: p.title, artist: p.subtitle || '', poster: p.poster }, {
+    play: function () { if (v.paused) action('toggle'); },
+    pause: function () { if (!v.paused) action('toggle'); },
+    seekbackward: function () { action('back'); },
+    seekforward: function () { action('fwd'); },
+    seekto: function (d) { if (d && typeof d.seekTime === 'number') seekTo(d.seekTime); },
+    nexttrack: p.next ? goNext : null
+  });
 
   st.timer = setInterval(report, 10000);
   st.report = report;
@@ -10875,6 +10919,8 @@ function stopPlayer() {
   if (!player) return;
   var st = player;
   player = null;
+  castMedia.sig = '';           // se c'e' una TV collegata si riprende i comandi
+  mediaKeys();
   st.report();
   if (st.castStop) st.castStop();
   // Fuori dal player (non solo un altro episodio): si lascia la visione insieme

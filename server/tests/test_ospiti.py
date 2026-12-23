@@ -19,9 +19,9 @@ GUARDARE = [
     ("GET", "/api/home"), ("GET", "/api/libraries"), ("GET", "/api/libraries/3/items"), ("GET", "/api/items/12"),
     ("GET", "/api/play/12"), ("HEAD", "/api/stream/12"), ("GET", "/api/transcode/12"), ("GET", "/api/tracks/12"),
     ("GET", "/api/subs/12/0"), ("GET", "/api/esubs/12/2"), ("GET", "/api/subs-online/12"), ("POST", "/api/subs-online/12"),
-    ("GET", "/api/image/a.jpg"), ("GET", "/api/thumb/12"), ("GET", "/api/marks/12"), ("GET", "/api/bwtest"),
-    ("GET", "/api/me/prefs"), ("POST", "/api/me/prefs"), ("GET", "/api/notices"), ("POST", "/api/notices/read"),
-    ("GET", "/api/profiles"), ("POST", "/api/profiles/select"), ("POST", "/api/access/media"),
+    ("GET", "/api/image/a.jpg"), ("GET", "/api/thumb/12"), ("GET", "/api/frame/12"), ("GET", "/api/marks/12"),
+    ("GET", "/api/bwtest"), ("GET", "/api/me/prefs"), ("POST", "/api/me/prefs"), ("GET", "/api/notices"),
+    ("POST", "/api/notices/read"), ("GET", "/api/profiles"), ("POST", "/api/profiles/select"), ("POST", "/api/access/media"),
     ("POST", "/api/progress/12"), ("POST", "/api/watched/12"), ("POST", "/api/shows/4/watched"), ("POST", "/api/fav"),
     ("POST", "/api/playlog/12"), ("POST", "/api/cast/phone"), ("POST", "/api/cast/app/poll"),
 ]

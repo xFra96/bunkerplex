@@ -36,6 +36,40 @@ class SempreRaggiungibile(unittest.TestCase):
             asyncio.run(mw({"type": "http", "path": "/api/info", "headers": [], "server": ("127.0.0.1", app.PUBLIC_PORT)}, None, None))
             self.assertGreater(app.public["until"], time.time() + app.PUBLIC_IDLE - 5)
 
+    def chiedi(self, acceso, risposta):
+        """Una domanda al servizio: (indirizzo chiesto, fra quanti secondi rifarla)."""
+        chieste = []
+
+        def finto(method, path, body=None, token=None, timeout=12):
+            chieste.append((path, timeout))
+            if isinstance(risposta, Exception):
+                raise risposta
+            return risposta
+        with mock.patch.dict(app.public, {"on": acceso, "until": time.time() + 60}), \
+                mock.patch.object(app, "server_cred", return_value={"secret": "s"}), \
+                mock.patch.object(app, "public_allowed", return_value=True), \
+                mock.patch.object(app, "tailnet_on", return_value=True), \
+                mock.patch.object(app, "public_need") as serve, \
+                mock.patch.object(app.accounts, "call", finto):
+            return chieste, app.wake_ask(), serve.called
+
+    def test_spento_aspetta_che_qualcuno_chiami(self):
+        chieste, fra, acceso = self.chiedi(False, {"wake": True})
+        path, timeout = chieste[0]
+        self.assertEqual(path, f"/server/wake?on=0&wait={app.WAKE_WAIT}")
+        self.assertGreater(timeout, app.WAKE_WAIT)
+        self.assertTrue(acceso)
+        self.assertEqual(fra, app.WAKE_EVERY)
+        # Nessuno: un servizio che risponde subito non viene tempestato di domande
+        self.assertFalse(self.chiedi(False, {"wake": False})[2])
+        self.assertGreater(self.chiedi(False, {"wake": False})[1], app.WAKE_EVERY - 2)
+
+    def test_acceso_lo_conferma_senza_aspettare(self):
+        self.assertEqual(self.chiedi(True, {"wake": False})[0][0][0], "/server/wake?on=1&wait=0")
+
+    def test_senza_rete_riprova_con_calma(self):
+        self.assertEqual(self.chiedi(False, app.accounts.CloudOffline("rete"))[1], app.WAKE_EVERY)
+
     @staticmethod
     async def _noop(*a):
         return None

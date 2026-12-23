@@ -159,6 +159,29 @@ test('Funnel a richiesta: chi apre il server da fuori lo sveglia', async () => {
   assert.equal((await t.call('POST', `/servers/${SID}/wake`, {}, bob)).body.on, null);   // notizia vecchia
 });
 
+test('Funnel a richiesta: chi aspetta lo sa subito', async () => {
+  const t = await twoFriends();
+  const cred = (await t.call('POST', `/servers/${SID}/claim`, {}, await t.login('anna', 'server'))).body.credential;
+  await t.call('POST', '/server/heartbeat', { name: 'PC', friends: true }, cred);
+  const bob = await t.login('bob', 'pwa');
+  // Il server aspetta: la risposta arriva quando qualcuno chiama, non a fine attesa
+  const start = Date.now();
+  const server = t.call('GET', '/server/wake?on=0&wait=20', undefined, cred);
+  await new Promise((r) => setTimeout(r, 50));
+  // Chi apre aspetta: la risposta arriva quando il server dice «acceso»
+  const phone = t.call('POST', `/servers/${SID}/wake?wait=20`, {}, bob);
+  assert.equal((await server).body.wake, true);
+  await t.call('GET', '/server/wake?on=1&wait=0', undefined, cred);
+  const w = (await phone).body;
+  assert.equal(w.on, true);
+  assert.equal(w.fresh, true);
+  assert.ok(Date.now() - start < 6000);
+  // Gia' acceso: subito, e il nome gira gia'
+  const again = (await t.call('POST', `/servers/${SID}/wake?wait=20`, {}, bob)).body;
+  assert.equal(again.on, true);
+  assert.equal(again.fresh, false);
+});
+
 test('la credenziale non la porta via un telefono mentre il server e acceso', async () => {
   const t = await twoFriends();
   const cred = (await t.call('POST', `/servers/${SID}/claim`, {}, await t.login('anna', 'server'))).body.credential;
