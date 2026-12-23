@@ -10303,6 +10303,9 @@ def is_hdr(r):
 # con il profilo piu' leggero che esiste.
 CORES = os.cpu_count() or 4
 SLOW_PC = CORES <= 4
+# Ogni processore in piu' alla codifica trattiene un fotogramma in piu' prima di mandare il primo:
+# oltre 6 il video parte dopo senza andare piu' veloce (misurato con 12 processori, 23/12/2026)
+X264 = ["-c:v", "libx264", "-threads", str(min(6, CORES)), "-preset"]
 
 
 def fit_box(height):
@@ -10351,9 +10354,8 @@ def transcode_plan(r, vcopy=False):
     else:
         # Prima si rimpicciolisce (mai oltre 1080p), poi si lavora sul fotogramma piccolo.
         chain = fit_box(pc_height(r)) + (TO_SDR if needs_sdr(r) else "")
-        vargs, heavy = ["-c:v", "libx264", "-preset", "ultrafast" if SLOW_PC else "superfast",
-                        "-crf", "23" if SLOW_PC else "21", "-vf", chain + ",format=yuv420p",
-                        "-g", "96", "-sc_threshold", "0"], True
+        vargs, heavy = X264 + ["ultrafast" if SLOW_PC else "superfast", "-crf", "23" if SLOW_PC else "21",
+                               "-vf", chain + ",format=yuv420p", "-g", "96", "-sc_threshold", "0"], True
     return vargs, heavy
 
 
@@ -10427,9 +10429,9 @@ def uplink_plan(r, height, vcopy=False):
         vargs, heavy = ["-c:v", "copy"] + (["-tag:v", "hvc1"] if vcodec == "hevc" else []), False
     else:
         chain = fit_box(height) + (TO_SDR if needs_sdr(r) else "")
-        vargs, heavy = ["-c:v", "libx264", "-preset", "ultrafast" if SLOW_PC else "superfast",
-                        "-crf", "23", "-maxrate", f"{cap}k", "-bufsize", f"{cap * 2}k",
-                        "-vf", chain + ",format=yuv420p", "-g", "96", "-sc_threshold", "0"], True
+        vargs, heavy = X264 + ["ultrafast" if SLOW_PC else "superfast", "-crf", "23", "-maxrate", f"{cap}k",
+                               "-bufsize", f"{cap * 2}k", "-vf", chain + ",format=yuv420p",
+                               "-g", "96", "-sc_threshold", "0"], True
     return vargs, heavy
 
 
@@ -10818,7 +10820,7 @@ def abr_cmd(r, d, k, h, audio):
     kb = ABR_RUNGS[h]
     return (["nice", "-n", "10", "ffmpeg", "-v", "error", "-nostdin", "-ss", f"{t0:.3f}", "-i", r["path"],
              "-copyts", "-start_at_zero", "-avoid_negative_ts", "disabled", "-map", "0:v:0", "-map", f"0:a:{audio}?", "-sn", "-dn", "-map_chapters", "-1",
-             "-c:v", "libx264", "-preset", "ultrafast" if SLOW_PC else "veryfast", "-profile:v", "high", "-level:v", "4.0",
+             *X264, "ultrafast" if SLOW_PC else "veryfast", "-profile:v", "high", "-level:v", "4.0",
              "-crf", "23", "-maxrate", f"{kb}k", "-bufsize", f"{kb * 2}k", "-vf", chain + ",format=yuv420p",
              "-force_key_frames", f"expr:gte(t,n_forced*{ABR_SEG})", "-sc_threshold", "0"] + aargs +
             ["-f", "hls", "-hls_time", str(ABR_SEG), "-hls_list_size", "0", "-start_number", str(k),
