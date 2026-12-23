@@ -5816,7 +5816,7 @@ async function partyJoin(code) {
   partySave();
   toast('Guardi insieme a ' + room.members.filter(function (m) { return !m.me; }).map(function (m) { return m.name; }).join(', '));
   play.at = 0;
-  play(room.item, false, room.pos, true);
+  play(room.item, false, room.pos + (room.playing && !room.hold ? 3 : 0), true);      // (3: il tempo di aprirsi)
 }
 // Gli inviti arrivano qui (e come notifica): una finestra per ognuno
 var partySeen = {};
@@ -5838,13 +5838,18 @@ function partyInvites() {
 }
 setTimeout(partyInvites, 4000);
 document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') setTimeout(partyInvites, 800); });
-// Un comando di qui: vale per tutti
+// Un comando di qui: vale per tutti. Finche' la sala non ha risposto, quello che dice e' vecchio
+var partyBusy = 0;
 function partyAct(b) {
   if (!party) return;
-  party.actAt = Date.now();
+  partyBusy++;
   cloud('POST', '/party/' + party.code + '/act', b).then(function (r) {
+    partyBusy--;
     if (party && r.ver > party.ver) { party.ver = r.ver; party.item = r.item; partySave(); }
-  }).catch(function (e) { if (e.status === 403 || e.status === 404) partyEnd(); });
+  }, function (e) {
+    partyBusy--;
+    if (e.status === 403 || e.status === 404) partyEnd();
+  });
 }
 function partyVerb(r) {
   return r.act === 'pause' ? 'ha messo in pausa' : r.act === 'play' ? 'ha fatto ripartire'
@@ -9885,7 +9890,7 @@ function startPlayer(p) {
   // per arrivare al punto si scarica tutto il film che c'e' in mezzo.
   function seekTo(t, keys) {
     t = Math.max(0, Math.min(t, Math.max(0, dur() - 3)));
-    if (st.party && !st.partyQuiet) partyAct({ act: 'seek', pos: t });
+    if (st.party && !st.partyQuiet) partyAct({ act: 'seek', pos: t, playing: true });      // (load lo fa ripartire)
     clearTimeout(st.seekTimer);
     var file = !st.transcoding && !st.abr, limit = Date.now() + 6000;
     var ready = !st.opening && !st.transcoding && (file && hereReach() !== 'net' || loadedTo(t));
@@ -10098,6 +10103,7 @@ function startPlayer(p) {
   function sagaLabel() { return '«' + p.saga.title + '»' + (p.saga.year ? ' (' + p.saga.year + ')' : ''); }
 
   function setRate(r) {
+    if (st.party) { toast('Guardando insieme la velocità è uguale per tutti'); return; }
     st.rate = r;
     v.defaultPlaybackRate = r;
     v.playbackRate = r;
@@ -10378,7 +10384,7 @@ function startPlayer(p) {
       choose('Formato immagine', FITS.map(function (f) { return { value: f[0], label: f[1] }; }),
         prefs.fit || 'contain', function (f) { prefs.fit = f; savePlayerPrefs(prefs); applyLook(); });
     });
-    add('Velocità', st.rate === 1 ? 'Normale' : st.rate + '×', function () {
+    if (!st.party) add('Velocità', st.rate === 1 ? 'Normale' : st.rate + '×', function () {
       choose('Velocità', SPEEDS.map(function (s) { return { value: s, label: s === 1 ? 'Normale' : s + '×' }; }), st.rate, setRate);
     });
     var left = st.sleepAt ? Math.max(1, Math.round((st.sleepAt - Date.now()) / 60000)) + ' min' : (st.sleepEnd ? 'a fine video' : 'No');
@@ -10663,6 +10669,7 @@ function startPlayer(p) {
     var now = Date.now();
     if (st.sleepAt && now >= st.sleepAt) {
       st.sleepAt = 0;
+      partyEnd();              // insieme a qualcuno: gli altri vanno avanti
       v.pause();
       toast('Spegnimento automatico: video in pausa');
     }
@@ -10839,8 +10846,8 @@ function startPlayer(p) {
     function castCmd(c) {
       hand();
       wake();
-      if (c.cmd === 'pause') { v.pause(); flash(IC.pause); }
-      else if (c.cmd === 'play') { if (v.paused) { st.lastMove = Date.now(); v.play(); flash(IC.play); } }
+      if (c.cmd === 'pause') { if (!v.paused) action('toggle'); }
+      else if (c.cmd === 'play') { if (v.paused) action('toggle'); }
       else if (c.cmd === 'seek') seekTo(+c.to || 0);
       else if (c.cmd === 'stop') history.back();
       else if (c.cmd === 'load') { play.at = 0; play(c.item, false, c.at); }
@@ -10855,59 +10862,89 @@ function startPlayer(p) {
       }
     }
   }
-  // Guardare insieme: ogni secondo e mezzo si dice alla sala dove si e', e ci si allinea
-  // a lei (comandi degli altri, ritardi oltre 3 secondi, episodio cambiato)
+  // Guardare insieme: ogni secondo e mezzo si dice alla sala dove si e', e ci si mette come lei:
+  // stesso episodio, play o pausa, stesso punto
   if (party && String(party.item) === String(p.id)) {
     st.party = party.code;
     var pill = document.createElement('span');
     pill.className = 'pparty';
     pill.hidden = true;
     root.querySelector('.top').insertBefore(pill, endsEl);
-    var fixAt = Date.now();
-    var quietSeek = function (t) { st.partyQuiet = true; seekTo(t); st.partyQuiet = false; };
+    // room: la sala all'ultima risposta. lag: quanto ci mette qui il video a ripartire da un altro
+    // punto. Per raggiungere gli altri si mira piu' avanti di tanto; chi e' pronto prima li aspetta
+    var room = null, lag = 2, aimAt = Date.now(), aimed = false, waitT = 0, stillAt = -1, went = 0;
+    var there = function () { return room.pos + (room.runs ? (Date.now() - room.at) / 1000 : 0); };
+    v.addEventListener('playing', function () {
+      if (!aimAt || partyBusy) return;
+      if (aimed) lag = Math.min(15, (Date.now() - aimAt) / 1000);
+      aimAt = 0;
+      var early = room && room.runs ? pos() - there() : 0;
+      if (early < .2 || early > 15) return;
+      v.pause();
+      setNote('Mi metto pari con gli altri…');
+      waitT = setTimeout(function () { waitT = 0; if (player === st && v.paused) v.play(); }, early * 1000);
+    });
+    // Un filo piu' svelto o piu' piano: le piccole differenze si recuperano senza perdere una battuta
+    var pace = function (k) { if (v.playbackRate !== st.rate * k) v.playbackRate = st.rate * k; };
+    var follow = function (r) {
+      var fresh = r.ver > party.ver;
+      if (fresh) {
+        party.ver = r.ver; party.item = r.item; partySave();
+        if (r.by !== party.me) { toast(r.by_name + ' ' + partyVerb(r)); wake(); }
+        clearTimeout(waitT); waitT = 0;
+      }
+      if (r.item !== p.id) {
+        // Un altro episodio per tutti: lo si apre qui, dal punto della sala
+        if (went === r.ver) return;
+        went = r.ver;
+        report(); st.done = true;
+        api('/play/' + r.item).then(function (n) {
+          if (player !== st) return;
+          n.start = r.pos; cache.pendingPlay = n; location.replace('#/play/' + n.id);
+        }).catch(function (e) { toast(e.message); });
+        return;
+      }
+      if (waitT || st.done || st.fatal || !st.loaded || st.pending !== null) return;
+      if (!r.playing) {
+        aimAt = 0;
+        if (!v.paused) { v.pause(); if (fresh) flash(IC.pause); }
+        // Sullo stesso fotogramma. (Un video convertito andrebbe riaperto: si mette pari ripartendo)
+        if (r.pos !== stillAt && Math.abs(r.pos - pos()) > .3 && !st.transcoding) { stillAt = r.pos; v.currentTime = r.pos; }
+        return;
+      }
+      stillAt = -1;
+      if (v.paused) { st.lastMove = Date.now(); var pr = v.play(); if (pr && pr.catch) pr.catch(function () {}); if (fresh) flash(IC.play); }
+      if (r.lead) { pace(1); return; }               // l'orologio della sala segue questo video
+      if (aimAt && !fresh) return;                   // si sta ancora aprendo
+      var gap = there() - pos(), far = Math.abs(gap);
+      var here = !st.transcoding && loadedTo(there()) > there() + 1;
+      // Oltre 3 secondi un salto: subito dopo un comando o appena aperto, poi al massimo ogni 12 secondi
+      if (far > 3 && (fresh || here || !aimed || Date.now() - st.lastLoad > 12000)) {
+        if (!here) { aimAt = Date.now(); aimed = true; }
+        st.partyQuiet = true;
+        seekTo(there() + (here || !room.runs ? 0 : lag));
+        st.partyQuiet = false;
+      } else if (far < .15) pace(1);
+      else if (far > .4) pace(gap > 0 ? 1.05 : .95);
+    };
     (function tick() {
-      if (player !== st || !party || party.code !== st.party) return;
+      if (player !== st) return;
+      if (!party || party.code !== st.party) { st.party = null; pace(1); return; }
       var sent = Date.now();
-      var state = !st.loaded || st.pending !== null || v.readyState < 3 ? 'loading' : v.paused ? 'paused' : 'playing';
-      if (v.paused && st.loaded && st.pending === null) state = 'paused';
+      var state = v.paused && st.loaded && st.pending === null ? 'paused'
+        : !st.loaded || st.pending !== null || v.readyState < 3 ? 'loading' : 'playing';
       cloud('POST', '/party/' + party.code + '/tick', { item: p.id, pos: pos(), state: state, ver: party.ver }).then(function (r) {
         if (player !== st || !party) return;
         var names = partyPeople(r);
         pill.hidden = !names.length;
         pill.textContent = 'Insieme a ' + names.join(', ');
-        var want = r.pos + (r.playing ? (Date.now() - sent) / 2000 : 0);
-        // Risposte vecchie, o un comando appena dato qui che la sala non ha ancora: si aspetta
-        if (r.ver < party.ver || Date.now() - (party.actAt || 0) < 3000) { setTimeout(tick, 1500); return; }
-        var fresh = r.ver > party.ver;
-        if (fresh) { party.ver = r.ver; partySave(); }
-        if (r.item !== p.id) {
-          // Un altro episodio per tutti: lo si apre qui, dal punto della sala
-          if (!fresh) { setTimeout(tick, 1500); return; }
-          party.item = r.item; partySave();
-          if (r.by !== party.me) toast(r.by_name + ' ' + partyVerb(r));
-          report(); st.done = true;
-          api('/play/' + r.item).then(function (n) {
-            n.start = want; cache.pendingPlay = n; location.replace('#/play/' + n.id);
-          }).catch(function (e) { toast(e.message); });
-          return;
-        }
-        if (fresh && r.by !== party.me) {
-          toast(r.by_name + ' ' + partyVerb(r));
-          wake();
-        }
-        if (fresh || Date.now() - fixAt > 4000) {
-          // Stesso stato della sala: play o pausa
-          if (r.playing && v.paused && st.loaded && !st.fatal) { st.lastMove = Date.now(); var pr = v.play(); if (pr && pr.catch) pr.catch(function () {}); if (fresh) flash(IC.play); }
-          else if (!r.playing && !v.paused) { v.pause(); if (fresh) flash(IC.pause); }
-        }
-        // Stesso punto: dopo un comando subito, poi solo se si resta indietro (o avanti) di oltre 3 s
-        var gap = Math.abs(pos() - want);
-        if (st.pending === null && ((fresh && gap > 1.5) || (state !== 'loading' && gap > 3 && Date.now() - fixAt > 12000))) {
-          fixAt = Date.now();
-          quietSeek(want);
+        if (!partyBusy && r.ver >= party.ver) {
+          room = { pos: r.pos, runs: r.playing && !r.hold, at: (sent + Date.now()) / 2 };
+          follow(r);
         }
         setTimeout(tick, 1500);
       }, function (e) {
+        pace(1);
         if (e.status === 403 || e.status === 404) { pill.hidden = true; partyEnd('La visione insieme è finita'); return; }
         setTimeout(tick, 4000);
       });
@@ -14434,6 +14471,8 @@ if (!FLEX_GAP && window.MutationObserver) {
 }
 
 async function render() {
+  // Col video aperto non c'e' niente da ridisegnare: un aggiornamento in sottofondo lo chiuderebbe
+  if (player && location.hash === currentHash) return;
   var token = ++renderToken;
   ssPending();
   if (CENTRAL && C.token) pollOnline();

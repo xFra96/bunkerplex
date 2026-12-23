@@ -1643,6 +1643,52 @@ test('guardare insieme: invito, entrata, comandi condivisi e orologio della sala
   assert.equal((await t.call('GET', '/party/ZZZZZZ', undefined, anna)).status, 404);
 });
 
+test('guardare insieme: l\'orologio aspetta chi guarda davvero, e nessun comando si perde', async (ctx) => {
+  ctx.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const wait = (s) => ctx.mock.timers.tick(s * 1000);
+  const t = await twoFriends();
+  await t.call('POST', `/servers/${SID}/claim`, { name: 'PC Anna' }, await t.login('anna', 'server', 'PC di Anna'));
+  const anna = await t.login('anna', 'app'), bob = await t.login('bob', 'app');
+  const code = (await t.call('POST', '/party', { sid: SID, item: 7, title: 'Pilot', pos: 60, invite: [t.bob] }, anna)).body.code;
+  await t.call('POST', `/party/${code}/join`, {}, bob);
+  const tick = async (who, state, pos, ver) => (await t.call('POST', `/party/${code}/tick`, { item: 7, pos, state, ver }, who)).body;
+  const act = async (who, b) => (await t.call('POST', `/party/${code}/act`, b, who)).body;
+  // Finche' i video si aprono l'orologio non corre
+  wait(8);
+  let r = await tick(bob, 'loading', 0, 1);
+  assert.deepEqual([r.pos, r.playing, r.hold, r.lead], [60, true, true, false]);
+  // Il video di anna parte: da qui corre, e lo tiene lei (bob la segue)
+  r = await tick(anna, 'playing', 60.4, 1);
+  assert.deepEqual([r.pos, r.hold, r.lead], [60.4, false, true]);
+  wait(2);
+  r = await tick(bob, 'playing', 60, 1);
+  assert.deepEqual([r.pos, r.lead], [62.4, false]);
+  // Un salto in pausa: chi lo fa dice se il suo video riparte
+  await act(bob, { act: 'pause', pos: 70 });
+  assert.deepEqual([(await act(bob, { act: 'seek', pos: 300 })).playing, (await act(bob, { act: 'seek', pos: 300, playing: true })).playing], [false, true]);
+  wait(9);
+  assert.equal((await tick(anna, 'loading', 70, 4)).pos, 300);
+  r = await tick(anna, 'playing', 300.5, 4);
+  assert.deepEqual([r.pos, r.lead], [300.5, true]);
+  // Nello stesso istante in cui anna aggiorna l'orologio, bob mette in pausa: vale la pausa
+  const prepare = t.env.DB.prepare, during = (fn) => {
+    t.env.DB.prepare = function (sql) {
+      const st = prepare.call(this, sql);
+      if (!/^UPDATE parties SET data/.test(sql)) return st;
+      t.env.DB.prepare = prepare;
+      return { bind: (...a) => ({ run: async () => { await fn(); return st.bind(...a).run(); } }) };
+    };
+  };
+  wait(5);
+  during(() => act(bob, { act: 'pause', pos: 305 }));
+  r = await tick(anna, 'playing', 305.4, 4);
+  assert.deepEqual([r.playing, r.pos, r.ver, r.act, r.lead], [false, 305, 5, 'pause', false]);
+  // Due comandi insieme: contano tutti e due, uno dopo l'altro
+  during(() => act(bob, { act: 'seek', pos: 500 }));
+  r = await act(anna, { act: 'play', pos: 305 });
+  assert.deepEqual([r.playing, r.pos, r.ver, r.by_name], [true, 305, 7, 'anna']);
+});
+
 test('liste: «Da vedere» nei visti e liste personali, per account e profilo', async () => {
   const t = setup();
   t.addUser('anna'); t.addUser('bob');
