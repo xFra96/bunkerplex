@@ -41,24 +41,49 @@ object Net {
         }
     }
 
-    /** La velocita' verso il PC in kbit/s (scarica dati a vuoto per al massimo 3,5 s), 0 se non si sa. */
+    // La velocita' della linea fino al server (kbit/s), misurata dalla pagina appena lo si apre o
+    // qui al primo video. Vale mezz'ora: l'episodio dopo parte senza misurarla di nuovo.
+    private var lineServer = ""
+    private var lineKbps = 0
+    private var lineAt = 0L
+
+    /** 0 = non si sa. */
+    @Synchronized
+    fun line(server: String): Int =
+        if (server == lineServer && System.nanoTime() - lineAt < 1_800_000_000_000L) lineKbps else 0
+
+    @Synchronized
+    fun setLine(server: String, kbps: Int) {
+        lineServer = server
+        lineKbps = kbps
+        lineAt = System.nanoTime()
+    }
+
+    /** Misura la velocita' scaricando dati a vuoto, 0 se non riesce. Conta la seconda meta': all'inizio
+     *  ogni collegamento va piano. Bastano 1,5 MB in un secondo, al massimo 2,5 secondi. */
     fun speedKbps(url: String): Int {
         val c = open(url)
         c.connectTimeout = 3000
-        c.readTimeout = 3500
+        c.readTimeout = 2500
+        val times = mutableListOf<Pair<Long, Long>>()       // (quando, byte arrivati fin li')
         try {
             val buf = ByteArray(64 * 1024)
             c.inputStream.use { input ->
                 val t0 = System.nanoTime()
                 var got = 0L
-                while (System.nanoTime() - t0 < 3_500_000_000L) {
+                while (true) {
                     val n = input.read(buf)
                     if (n < 0) break
                     got += n
+                    val t = System.nanoTime()
+                    times.add(Pair(t, got))
+                    if (t - t0 > 2_500_000_000L || (got > 1_500_000 && t - t0 > 1_000_000_000L)) break
                 }
-                val sec = (System.nanoTime() - t0) / 1e9
-                return if (got > 65536 && sec > 0) (got * 8 / 1000 / sec).toInt() else 0
             }
+            val end = times.lastOrNull() ?: return 0
+            val half = times.first { it.second >= end.second / 2 }
+            val sec = (end.first - half.first) / 1e9
+            return if (sec > 0.01) ((end.second - half.second) * 8 / 1000 / sec).toInt() else 0
         } catch (_: Exception) {
             return 0
         } finally {

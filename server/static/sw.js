@@ -1,12 +1,54 @@
 /* BunkerPlex - service worker dell'app sulla schermata Home.
-   Il server e' in casa e cambia a ogni aggiornamento: l'interfaccia si prende
-   sempre dalla rete e la copia salvata serve solo quando il PC non risponde.
+   L'interfaccia salvata sul dispositivo si apre subito, senza aspettare la rete. Intanto si
+   guarda se ce n'e' una nuova: si scarica tutta intera, prende il posto della vecchia e le
+   pagine aperte si ricaricano appena possono (checkUiStamp in app.js).
    Video, locandine e /api non passano mai di qui. */
-var CACHE = 'bunkerplex-ui-1';
-var SHELL = ['/', 'index.html', 'app.js', 'style.css', 'manifest.json', 'icons/icon-192.png'];
+var CACHE = 'bunkerplex-ui-2';
+var SHELL = ['/', '/app.js', '/style.css', '/manifest.json', '/icons/icon-192.png', '/vendor/bricolage.woff2'];
+
+// La copia salvata e' ancora quella giusta?
+function same(old, now) {
+  if (!old) return false;
+  var a = old.headers.get('ETag'), b = now.headers.get('ETag');
+  if (a && b && a.replace('W/', '') === b.replace('W/', '')) return true;
+  return Promise.all([old.text(), now.clone().text()]).then(function (t) { return t[0] === t[1]; });
+}
+
+// Riguarda tutta l'interfaccia; risponde true se era cambiata (e ora quella salvata e' la nuova)
+var running = null;
+function refresh() {
+  if (running) return running;
+  function end() { running = null; }
+  running = Promise.all(SHELL.map(function (p) {
+    return fetch(p, { cache: 'no-cache', redirect: 'manual' });
+  })).then(function (now) {
+    if (!now.every(function (r) { return r.ok; })) {
+      // Rimandati altrove, o file spariti: qui BunkerPlex non c'e' piu', e la copia non deve nasconderlo
+      var gone = now.some(function (r) { return r.type === 'opaqueredirect' || r.status === 404; });
+      return (gone ? caches.delete(CACHE) : Promise.resolve()).then(function () { throw new Error('interfaccia non scaricata'); });
+    }
+    return caches.open(CACHE).then(function (c) {
+      return Promise.all(SHELL.map(function (p, i) {
+        return c.match(p).then(function (old) { return same(old, now[i]); });
+      })).then(function (ok) {
+        if (ok.every(Boolean)) return false;
+        return Promise.all(SHELL.map(function (p, i) { return c.put(p, now[i]); })).then(function () { return true; });
+      });
+    });
+  });
+  running.then(end, end);
+  return running;
+}
+
+// Alle pagine aperte: c'e' l'interfaccia nuova
+function tell(changed) {
+  return changed && self.clients.matchAll({ type: 'window' }).then(function (list) {
+    list.forEach(function (c) { c.postMessage({ bpNew: true }); });
+  });
+}
 
 self.addEventListener('install', function (e) {
-  e.waitUntil(caches.open(CACHE).then(function (c) { return c.addAll(SHELL); }).catch(function () {}));
+  e.waitUntil(refresh());          // se non riesce resta al lavoro quello di prima
   self.skipWaiting();
 });
 
@@ -17,24 +59,23 @@ self.addEventListener('activate', function (e) {
 });
 
 self.addEventListener('fetch', function (e) {
-  var req = e.request;
-  if (req.method !== 'GET') return;
-  var url = new URL(req.url);
-  if (url.origin !== location.origin) return;
-  var page = req.mode === 'navigate';
-  var path = url.pathname.replace(/^\//, '');
-  if (!page && SHELL.indexOf(path) < 0) return;          // tutto il resto va dritto al server
-  e.respondWith(fetch(req).then(function (res) {
-    if (res.ok) {
-      var copy = res.clone();
-      caches.open(CACHE).then(function (c) { c.put(page ? '/' : req, copy); });
-    }
-    return res;
+  var req = e.request, url = new URL(req.url), page = req.mode === 'navigate';
+  if (req.method !== 'GET' || url.origin !== location.origin) return;
+  var path = url.pathname === '/index.html' ? '/' : url.pathname;
+  if (SHELL.indexOf(path) < 0 || (path === '/' && !page)) return;          // tutto il resto va dritto al server
+  e.respondWith(caches.open(CACHE).then(function (c) { return c.match(path); }).then(function (hit) {
+    return hit || fetch(req);
   }).catch(function () {
-    return caches.match(page ? '/' : req).then(function (hit) {
-      return hit || new Response('BunkerPlex non raggiungibile', { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
-    });
+    return new Response('BunkerPlex non raggiungibile', { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
   }));
+  // Dopo un secondo la pagina che si sta aprendo c'e', e sente l'avviso
+  if (page) e.waitUntil(Promise.all([refresh(), new Promise(function (ok) { setTimeout(ok, 1000); })])
+    .then(function (r) { return tell(r[0]); }).catch(function () {}));
+});
+
+// La pagina, ogni tanto, chiede di riguardare
+self.addEventListener('message', function (e) {
+  if (e.data && e.data.bpCheck) e.waitUntil(refresh().then(tell).catch(function () {}));
 });
 
 // Notifiche di BunkerPlex (Web Push dal servizio account, vedi «Attiva le notifiche»
