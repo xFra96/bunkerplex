@@ -37,6 +37,9 @@
     st.got = [];
     if (st.opening) showTime();
     if (!st.abr || !st.loaded) dropHls();
+    var way = st.abr ? 'abr' : st.transcoding ? 'pc' : 'file';
+    if (way !== st.way) freePc();
+    st.way = way;
     if (st.abr && !st.loaded && !nativeHls()) {
       // Chrome, Edge, Firefox sul computer: l'HLS lo legge hls.js (sopra il lettore del browser)
       st.offset = 0;
@@ -86,7 +89,7 @@
       var q = '?start=' + at.toFixed(1) + (st.vcopy ? '&vcopy=1' : '') + (st.audio ? '&audio=' + st.audio : '') +
         (st.height ? '&height=' + st.height : '');
       // Safari (iPhone, iPad, Mac) non legge un MP4 senza lunghezza: lo stesso flusso in HLS
-      var src = HLS || v.isAvplay ? p.transcode.replace('/api/transcode/', '/api/hls/') + '/' + st.hlsId + '-' + id + '/index.m3u8' + q
+      var src = HLS || v.isAvplay ? p.transcode.replace('/api/transcode/', '/api/hls/') + pcName(id) + '/index.m3u8' + q
         : p.transcode + q;
       if (HLS && !CENTRAL && v.webkitCurrentPlaybackTargetIsWireless) {
         // Su Apple TV (AirPlay) i pezzi li chiede l'Apple TV, che non ha il cookie

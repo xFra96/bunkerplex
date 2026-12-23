@@ -153,7 +153,6 @@ function startPlayer(p) {
   // Se questo dispositivo sa decodificare il video originale (es. H.265), il PC lo
   // copia cosi' com'e' invece di ricodificarlo: quasi nessun lavoro per il processore.
   st.vcopy = v.isAvplay ? /^(h264|hevc|vp9|av1)$/.test(p.vcodec || '') : canDecode(v, p.vcodec, p.bits, p.quality === '4K');
-  st.hlsId = Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
   st.abr = false;
   document.body.classList.add('playing');
 
@@ -388,6 +387,7 @@ function startPlayer(p) {
   // (in pausa col telefono in tasca no: nessuno sta guardando)
   st.timer = setInterval(function () { if (!document.hidden || !v.paused) report(); }, 10000);
   st.report = report;
+  st.freePc = freePc;
   player = st;
   applyLook();
   setToggle(false);
@@ -576,6 +576,7 @@ function stopPlayer() {
   castMedia.sig = '';           // se c'e' una TV collegata si riprende i comandi
   mediaKeys();
   st.report();
+  st.freePc();
   if (st.castStop) st.castStop();
   // Fuori dal player (non solo un altro episodio): si lascia la visione insieme
   if (st.party) setTimeout(function () {

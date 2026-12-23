@@ -47,9 +47,19 @@
     showQuality();
     load(st.at);
   }
+  // Le conversioni a pezzi hanno un nome, che cambia a ogni modo di leggere il video. Uscendo, o passando
+  // a un altro modo, si dice al PC che non servono piu': se no va avanti per nessuno
+  function pcName(id) {
+    st.onPc = st.onPc || Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+    return '/' + st.onPc + '-' + id;
+  }
+  function freePc() {
+    if (st.onPc) post('/hls/' + st.onPc + '/stop', {}).catch(function () {});
+    st.onPc = '';
+  }
   // Il server parte a convertire gia' da qui, se sa la linea e il punto
   function abrUrl(id, at) {
-    return p.abr + '/' + st.hlsId + '-' + id + '/master.m3u8?audio=' + st.audio +
+    return p.abr + pcName(id) + '/master.m3u8?audio=' + st.audio +
       (st.bw ? '&bw=' + Math.round(st.bw * 1000) : '') + (at ? '&at=' + at : '');
   }
   function dropHls() {

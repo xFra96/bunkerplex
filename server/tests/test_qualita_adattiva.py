@@ -97,6 +97,9 @@ class Conversione(unittest.TestCase):
         p2 = mock.patch.object(app, "HLS_DIR", app.Path(self.tmp) / "hls")
         p2.start()
         self.addCleanup(p2.stop)
+        p4 = mock.patch.object(app, "abr_lock", asyncio.Lock())      # ogni prova ha il suo giro di asyncio
+        p4.start()
+        self.addCleanup(p4.stop)
 
     def tearDown(self):
         for run in list(app.abr_runs):
@@ -220,6 +223,47 @@ class Conversione(unittest.TestCase):
             await app.abr_tidy(False)                    # nessuno guarda piu': chiusa
             self.assertEqual(app.abr_runs, [])
             app.abr_janitor.cancel()
+        asyncio.run(guarda())
+
+    def test_chi_esce_ferma_la_sua_conversione(self):
+        async def guarda():
+            tok = app.CURRENT.set(MIO)
+            try:
+                for t in ("primo1234-1", "altro1234-1"):
+                    await app.abr_master_get(7, t, 0)
+            finally:
+                app.CURRENT.reset(tok)
+            prendi = lambda t, k: app.abr_get(7, t + "1234-1", "a0-v480", f"s{k:05d}.ts")
+            await asyncio.gather(prendi("primo", 0), prendi("altro", 0))
+            run, = app.abr_runs
+            await app.hls_left("primo1234")              # l'altro la usa ancora
+            self.assertEqual((app.abr_runs, list(run["who"])), ([run], ["altro1234"]))
+            for chiede in (prendi("primo", 1), app.abr_run("primo1234-1", self.r, 1, 0, 480)):
+                with self.assertRaises(app.HTTPException):       # i pezzi chiesti uscendo non la riaccendono
+                    await chiede
+            await app.hls_left("altro1234")
+            self.assertEqual((app.abr_runs, await run["proc"].wait()), ([], -9))
+            app.abr_janitor.cancel()
+        asyncio.run(guarda())
+
+    def test_se_nessuno_chiede_niente_la_conversione_aspetta(self):
+        async def guarda():
+            tok = app.CURRENT.set(MIO)
+            try:
+                await app.abr_master_get(7, "primo1234-1", 0)
+            finally:
+                app.CURRENT.reset(tok)
+            await app.abr_get(7, "primo1234-1", "a0-v480", "s00007.ts")
+            run, = app.abr_runs
+            app.abr_janitor.cancel()
+            run["proc"].kill()
+            run["proc"] = mock.Mock(returncode=None)
+            # (ultimo pezzo chiesto, da quanti secondi, si mette in pausa): i pezzi pronti sono almeno 8
+            for pezzo, fermo, pausa in ((0, 0, False), (0, app.QUIET + 1, True), (0, 0, False), (7, app.QUIET + 1, False)):
+                run["who"]["primo1234"] = (pezzo, time.monotonic() - fermo)
+                with mock.patch.object(app, "abr_made", lambda r: 7):
+                    await app.abr_tidy(False)
+                self.assertEqual(run["paused"], pausa, (pezzo, fermo))
         asyncio.run(guarda())
 
     def test_ospite_oltre_il_tetto_rifiutato(self):
