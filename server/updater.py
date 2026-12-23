@@ -616,12 +616,15 @@ def _install_files(cfg, tok, sha):
                     _keep_exec(dest, mode)
                     continue
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                # Prima accanto, poi lo scambio: niente file a meta' se il disco si stacca
                 part = dest.with_name(dest.name + ".nuovo")
                 shutil.copyfile(fresh, part)
                 _keep_exec(part, mode)
-                os.replace(part, dest)
                 touched.append(rel)
+    # Prima tutti accanto, poi lo scambio, tutto insieme: se il disco si riempie o si
+    # stacca a meta' resta il programma di prima, non meta' vecchio e meta' nuovo
+    for rel in touched:
+        dest = PROGRAM / rel.replace("\\", "/")
+        os.replace(dest.with_name(dest.name + ".nuovo"), dest)
     for gone in old.get("files") or []:
         gone = str(gone)
         if gone in files or _protected(gone):
