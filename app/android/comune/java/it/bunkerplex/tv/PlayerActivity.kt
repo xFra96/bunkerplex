@@ -257,7 +257,7 @@ class PlayerActivity : AppCompatActivity() {
         if (target >= 0) partyAct("seek", target)        // insieme: vale per tutti
         if (target >= 0 && p != null) {
             lastMoveAt = SystemClock.elapsedRealtime()
-            if (transcoding) open(data, target, true) else p.seekTo(target)
+            if (transcoding) reopen(target, true) else p.seekTo(target)
         }
     }
 
@@ -309,7 +309,7 @@ class PlayerActivity : AppCompatActivity() {
                 audioCompat = true          // solo per questa visione
                 rebuildPlayer()
             } else {
-                open(data, realPosition(), transcoding)
+                reopen(realPosition(), transcoding)
             }
         }
     }
@@ -523,8 +523,8 @@ class PlayerActivity : AppCompatActivity() {
         if (!playing) {
             partyAim = false
             if (p.playWhenReady) p.pause()
-            // Sullo stesso fotogramma (un video convertito andrebbe riaperto: si mette pari ripartendo)
-            if (!transcoding && roomPos != partyStill && kotlin.math.abs(realPosition() - roomPos) > 300) {
+            // Sullo stesso fotogramma (un video convertito va riaperto: solo se il punto e' un altro)
+            if (roomPos != partyStill && kotlin.math.abs(realPosition() - roomPos) > (if (transcoding) 3000 else 300)) {
                 partyStill = roomPos
                 partyJump(roomPos)
             }
@@ -555,7 +555,7 @@ class PlayerActivity : AppCompatActivity() {
     private fun partyJump(ms: Long) {
         val p = player ?: return
         lastMoveAt = SystemClock.elapsedRealtime()
-        if (transcoding) { open(data, ms, true); return }
+        if (transcoding) { reopen(ms, true); return }
         p.setSeekParameters(SeekParameters.EXACT)
         p.seekTo(ms)
         p.setSeekParameters(SeekParameters.PREVIOUS_SYNC)
@@ -585,8 +585,8 @@ class PlayerActivity : AppCompatActivity() {
         if (!partyOn) return
         partyBusy.incrementAndGet()
         val b = JSONObject().put("act", act).put("pos", posMs / 1000.0)
-        // Dopo un salto un video convertito riparte sempre, l'originale resta com'era
-        if (act == "seek") b.put("playing", transcoding || player?.playWhenReady == true)
+        // Dopo un salto il video resta com'era: va, o in pausa
+        if (act == "seek") b.put("playing", partyWaits || player?.playWhenReady == true)
         if (item != null) b.put("item", item.optInt("id")).put("title", item.optString("title")).put("subtitle", item.optString("subtitle"))
         val url = partyUrl
         val auth = partyAuth
@@ -682,7 +682,7 @@ class PlayerActivity : AppCompatActivity() {
                 if (i in serverAudios.indices && i != serverAudio) {
                     serverTracks.getOrNull(i)?.let { rememberAudio(it.optString("title"), it.optString("lang"), it.optInt("channels")) }
                     serverAudio = i
-                    open(data, realPosition(), transcoding)
+                    reopen(realPosition(), transcoding)
                 }
             } else {
                 val audios = trackList(C.TRACK_TYPE_AUDIO)
@@ -881,11 +881,13 @@ class PlayerActivity : AppCompatActivity() {
         val old = player ?: return
         val at = realPosition()
         val speed = old.playbackParameters.speed
+        val goes = old.playWhenReady
         dropPlayer()
         buildPlayer()
         autoSubs = true      // il lettore nuovo parte coi sottotitoli spenti: si rimettono i forzati
         player?.setPlaybackSpeed(speed)
-        open(data, at, transcoding)
+        player?.playWhenReady = goes
+        reopen(at, transcoding)
     }
 
     private fun dp(value: Int): Int =
@@ -1177,6 +1179,14 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun api(path: String) = server + path
 
+    /** Riapre lo stesso video (salto in conversione, altra lingua, collegamento caduto): se era in
+     *  pausa ci resta, e si vede il punto nuovo. */
+    private fun reopen(startMs: Long?, useTranscode: Boolean) {
+        val still = player?.playWhenReady == false && !partyWaits
+        open(data, startMs, useTranscode)
+        if (still) player?.pause()
+    }
+
     /** Avvia un video. startMs = null usa il punto salvato sul server. */
     private fun open(d: JSONObject, startMs: Long?, useTranscode: Boolean) {
         // «Voci chiare» si ricorda per film o serie: se per questo video e' diversa da
@@ -1368,7 +1378,7 @@ class PlayerActivity : AppCompatActivity() {
                     val k = useServerAudios(list)
                     if (k > 0 && serverAudio == 0 && (transcoding || abrMode)) {
                         serverAudio = k
-                        open(data, realPosition(), transcoding)
+                        reopen(realPosition(), transcoding)
                     }
                 }
             } catch (_: Exception) {
@@ -1393,7 +1403,7 @@ class PlayerActivity : AppCompatActivity() {
                     Net.setLine(server, data.optInt("kbps"))      // la linea regge meno di questo file
                     origOff = true
                     origMode = false
-                    open(data, realPosition(), false)
+                    reopen(realPosition(), false)
                 }
             }
         }
@@ -1419,19 +1429,19 @@ class PlayerActivity : AppCompatActivity() {
                     showOsd("Collegamento perso: riprovo…", 4000)
                     val id = data.optInt("id")
                     handler.postDelayed({
-                        if (player != null && !isFinishing && data.optInt("id") == id) open(data, at, transcoding)
+                        if (player != null && !isFinishing && data.optInt("id") == id) reopen(at, transcoding)
                     }, 1200L * recoveries)
                 }
                 // L'elenco adattivo non va (server vecchio, formato): il percorso di sempre
                 abrMode -> {
                     abrOff = true
-                    open(data, at, false)
+                    reopen(at, false)
                 }
                 // L'originale online non va: qualita' adattiva
                 origMode -> {
                     origOff = true
                     origMode = false
-                    open(data, at, false)
+                    reopen(at, false)
                 }
                 network || missing -> {
                     val message = if (missing) "Il PC non trova il file: controlla che il disco sia collegato"
@@ -1447,19 +1457,19 @@ class PlayerActivity : AppCompatActivity() {
                         audioCompat = true      // solo per questa visione
                         rebuildPlayer()
                     } else {
-                        open(data, at, transcoding)
+                        reopen(at, transcoding)
                     }
                 }
                 // In conversione l'uscita audio rifiuta l'AC3: si chiede l'AAC, che legge ogni TV
                 transcoding && code in 5000..5999 && audioOut != "aac" -> {
                     audioOut = "aac"
-                    open(data, at, true)
+                    reopen(at, true)
                 }
                 !transcoding -> fallbackToTranscode(true)
                 videoCopy -> {
                     // Nemmeno con il video copiato: conversione completa
                     videoCopy = false
-                    open(data, at, true)
+                    reopen(at, true)
                 }
                 else -> {
                     playlog("Impossibile riprodurre: provato tutto", true)
@@ -1513,11 +1523,11 @@ class PlayerActivity : AppCompatActivity() {
                 if (videoCopy && hasVideo && !videoOk) {
                     playlog("Video che il dispositivo non decodifica: conversione completa")
                     videoCopy = false
-                    open(data, realPosition(), true)
+                    reopen(realPosition(), true)
                 } else if (hasAudio && !audioOk && audioOut != "aac") {
                     // Nemmeno l'audio convertito va: si ripiega sull'AAC
                     audioOut = "aac"
-                    open(data, realPosition(), true)
+                    reopen(realPosition(), true)
                 }
                 return
             }
@@ -1549,7 +1559,7 @@ class PlayerActivity : AppCompatActivity() {
         videoCopy = keepVideo
         val at = if (position < 1000) (data.optDouble("start", 0.0) * 1000).toLong() else position
         Toast.makeText(this, "Questo dispositivo non legge il formato: lo converto al volo…", Toast.LENGTH_LONG).show()
-        open(data, at, true)
+        reopen(at, true)
     }
 
     private fun realPosition(): Long {
@@ -1587,7 +1597,7 @@ class PlayerActivity : AppCompatActivity() {
             if (endedAt < 0 || kotlin.math.abs(endedAt - position) > 3000) {
                 endedAt = position
                 showOsd("Riprendo la riproduzione…", 2500)
-                open(data, position, true)
+                reopen(position, true)
             } else {
                 report(false)
                 finish()
@@ -2434,7 +2444,7 @@ class PlayerActivity : AppCompatActivity() {
                     p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
                         .clearOverridesOfType(C.TRACK_TYPE_TEXT).setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
                 }
-                open(data, realPosition(), transcoding)
+                reopen(realPosition(), transcoding)
                 showOsd("Sottotitoli da internet tolti", 2500)
             }
         }
@@ -2469,7 +2479,7 @@ class PlayerActivity : AppCompatActivity() {
                             .put("online", true).put("label", pendingSubLabel ?: "")
                             .put("name", (pendingSubLabel ?: "").substringBefore(" · ")))
                         // Si ricarica il video dallo stesso punto, con il sottotitolo nuovo tra quelli esterni
-                        open(data, realPosition(), transcoding)
+                        reopen(realPosition(), transcoding)
                         val left = if (res.isNull("remaining")) "" else
                             " · da ${res.optString("source").ifBlank { "internet" }} ancora ${res.optInt("remaining")} oggi"
                         Toast.makeText(this, (if (auto) "Messo il sottotitolo migliore (puoi cambiarlo da Cerca su internet)"
@@ -2687,7 +2697,7 @@ class PlayerActivity : AppCompatActivity() {
     private fun loadLateSub(s: JSONObject) {
         pendingSubLabel = s.optString("label")
         showOsd("Sottotitoli: " + pendingSubLabel, 2500)
-        open(data, realPosition(), transcoding)
+        reopen(realPosition(), transcoding)
     }
 
     private fun applyPendingSub() {
@@ -2720,7 +2730,7 @@ class PlayerActivity : AppCompatActivity() {
                         }
                         if (i != serverAudio) {
                             serverAudio = i
-                            open(data, realPosition(), transcoding)
+                            reopen(realPosition(), transcoding)
                         }
                     }
                 })
@@ -2828,7 +2838,7 @@ class PlayerActivity : AppCompatActivity() {
                     origOff = false
                     origStalls.clear()
                     if (qPick == "") origFor = -1
-                    open(data, realPosition(), false)
+                    reopen(realPosition(), false)
                 }
             })
         }

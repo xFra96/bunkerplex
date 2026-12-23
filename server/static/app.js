@@ -9450,6 +9450,34 @@ function warmPlayer() {
 
 // Da un episodio al prossimo restano lo schermo intero, la velocita' scelta e lo spegnimento automatico
 var sitting = null;
+// La finestra sopra le altre resta aperta: ci sta l'ultimo fotogramma dell'episodio finito, finche' non
+// parte quello dopo. (Il suo <video> non si puo' togliere dalla pagina ne' spostare: si chiuderebbe,
+// e per riaprirla il browser vuole un tocco.)  {v, drop: lascia il collegamento col PC}
+var pipLeft = null;
+function pipPass(v) {
+  var old = pipLeft;
+  pipLeft = null;
+  if (!old) return;
+  var end = function () {
+    var box = old.v.parentNode;
+    old.drop();
+    if (box && box.parentNode) box.parentNode.removeChild(box);
+  };
+  (document.pictureInPictureElement === old.v ? v.requestPictureInPicture() : Promise.resolve()).then(end, end);
+}
+// La pagina del player nuovo si mette accanto a quel <video>, che resta li' da solo e nascosto
+function pipPage(html) {
+  if (!pipLeft) return false;
+  if (!/^#\/play\//.test(currentHash)) { pipLeft.drop(); pipLeft = null; return false; }
+  var box = pipLeft.v.parentNode;
+  function only(el, keep) { Array.prototype.slice.call(el.childNodes).forEach(function (e) { if (e !== keep) el.removeChild(e); }); }
+  only(view, box);
+  only(box, pipLeft.v);
+  box.removeAttribute('id');
+  box.style.display = 'none';
+  view.insertAdjacentHTML('beforeend', html);
+  return true;
+}
 // L'ultima volta che qualcuno ha toccato qualcosa: tasti, dito, mouse, comandi dal telefono
 var handAt = Date.now(), ALONE_MS = 3 * 3600e3;
 function hand() { handAt = Date.now(); }
@@ -9754,7 +9782,7 @@ function startPlayer(p) {
   function setNote(text) { note.textContent = text; busy(); }
   function busy() {
     var t = note.textContent;
-    root.classList.toggle('busy', !st.fatal && (st.waiting || t === LOADING || t === CONVERTING || t === RECONNECT));
+    root.classList.toggle('busy', !st.fatal && (st.waiting || v.paused && v.seeking || t === LOADING || t === CONVERTING || t === RECONNECT));
   }
 
   function showSubs() {
@@ -9800,10 +9828,24 @@ function startPlayer(p) {
     setTimeout(showSubs, 0);
   }
 
+  // In pausa, o ci andra' (st.still) appena c'e' l'immagine: un video che si sta aprendo parte
+  // muto e si ferma subito, cosi' si vede dove si e'
+  function halted() { return v.paused || !!st.still; }
+  function halt() {
+    if (st.opening) st.still = v.muted = true; else v.pause();
+  }
+  function goOn() {
+    st.still = false;
+    v.muted = !!prefs.muted;
+    st.lastMove = Date.now();
+    return v.play();
+  }
+
   // Apre (o riapre) il video al secondo 'at'. Nel file originale basta spostarsi;
-  // in conversione il flusso riparte da li'.
-  function load(at) {
+  // in conversione il flusso riparte da li'. Se era in pausa ci resta (tranne con 'go')
+  function load(at, go) {
     at = Math.max(0, Math.min(at, Math.max(0, dur() - 3)));
+    st.still = !go && !v.ended && !st.hold && (!!st.still || !st.opening && v.paused);
     // Le qualita' adattive arrivano a pezzi di 2 secondi: partendo dall'inizio del suo ne basta uno
     if (st.abr && !(st.loaded && loadedTo(at))) at = Math.floor(at / 2) * 2;
     clearTimeout(st.seekTimer);
@@ -9813,6 +9855,7 @@ function startPlayer(p) {
     var id = ++st.loadId;
     st.lastLoad = Date.now();
     st.opening = st.opening || !st.loaded || st.transcoding;
+    if (st.still && st.opening) v.muted = true;
     st.got = [];
     if (st.opening) showTime();
     if (!st.abr || !st.loaded) dropHls();
@@ -9843,7 +9886,7 @@ function startPlayer(p) {
         v.defaultPlaybackRate = st.rate;
         v.playbackRate = st.rate;
         var pr2 = v.play();
-        if (pr2 && pr2.catch) pr2.catch(function () { if (id === st.loadId && v.paused) setNote('Premi Play per avviare'); });
+        if (pr2 && pr2.catch) pr2.catch(function () { if (id === st.loadId && v.paused && st.opening) setNote('Premi Play per avviare'); });
       }).catch(function () { if (player === st && id === st.loadId) abrFallback(); });
       return;
     }
@@ -9901,9 +9944,9 @@ function startPlayer(p) {
     st.loaded = true;
     v.defaultPlaybackRate = st.rate;
     v.playbackRate = st.rate;
-    if (st.waitSrc === id) return;
+    if (st.waitSrc === id || st.still && !st.opening) return;
     var pr = v.play();
-    if (pr && pr.catch) pr.catch(function () { if (id === st.loadId && v.paused) setNote('Premi Play per avviare'); });
+    if (pr && pr.catch) pr.catch(function () { if (id === st.loadId && v.paused && st.opening) setNote('Premi Play per avviare'); });
   }
 
   // Salto: dalla barra si va subito. Coi tasti di solito se ne preme piu' d'uno: si aspetta che si
@@ -9913,7 +9956,7 @@ function startPlayer(p) {
   // per arrivare al punto si scarica tutto il film che c'e' in mezzo.
   function seekTo(t, keys) {
     t = Math.max(0, Math.min(t, Math.max(0, dur() - 3)));
-    if (st.party && !st.partyQuiet) partyAct({ act: 'seek', pos: t, playing: true });      // (load lo fa ripartire)
+    if (st.party && !st.partyQuiet) partyAct({ act: 'seek', pos: t, playing: !!st.hold || !halted() });
     clearTimeout(st.seekTimer);
     var file = !st.transcoding && !st.abr, limit = Date.now() + 6000;
     var ready = !st.opening && !st.transcoding && (file && hereReach() !== 'net' || loadedTo(t));
@@ -9927,6 +9970,12 @@ function startPlayer(p) {
     })(keys && !ready ? 450 : 0);
     showTime();
     checkMarks(t);
+  }
+
+  // «Salta intro», «Ricomincia dall'inizio»: ci si va per guardare, anche da fermo
+  function playFrom(t) {
+    if (halted()) action('toggle');
+    seekTo(t);
   }
 
   // Il problema finisce nel registro del server («Problemi di riproduzione»)
@@ -10420,7 +10469,7 @@ function startPlayer(p) {
         toast(m > 0 ? 'Pausa automatica tra ' + m + ' minuti' : (m ? 'Mi fermo alla fine di questo video' : 'Spegnimento automatico disattivato'));
       });
     });
-    add('Ricomincia dall\'inizio', undefined, function () { seekTo(0); });
+    add('Ricomincia dall\'inizio', undefined, function () { playFrom(0); });
     // Il film dopo nella collezione non ha un bottone (l'episodio successivo si')
     if (!p.next && p.saga) add('Film successivo della collezione', esc(p.saga.title), goNext);
     // La finestra sopra le altre ha il bottone solo su PC: sul telefono sta qui
@@ -10454,9 +10503,9 @@ function startPlayer(p) {
     wake();
     if (name === 'exit') history.back();
     else if (name === 'toggle') {
-      if (st.fatal) { st.fatal = false; st.recov = 0; st.loaded = false; load(st.at); flash(IC.play); }
-      else if (v.paused) { st.lastMove = Date.now(); v.play(); flash(IC.play); } else { v.pause(); flash(IC.pause); }
-      if (st.party) partyAct({ act: v.paused ? 'pause' : 'play', pos: pos() });
+      if (st.fatal) { st.fatal = false; st.recov = 0; st.loaded = false; load(st.at, true); flash(IC.play); }
+      else if (halted()) { goOn(); flash(IC.play); } else { halt(); flash(IC.pause); }
+      if (st.party) partyAct({ act: halted() ? 'pause' : 'play', pos: pos() });
     }
     else if (name === 'back') skip(-1);
     else if (name === 'fwd') skip(1);
@@ -10470,7 +10519,7 @@ function startPlayer(p) {
       v.pause();
       castPick(p.id, shown(), function () { location.replace('#/cast'); });
     }
-    else if (name === 'intro') { if (st.introOn) { setIntro(false); seekTo(st.skipEnd || p.intro_end); } }
+    else if (name === 'intro') { if (st.introOn) { setIntro(false); playFrom(st.skipEnd || p.intro_end); } }
     else if (name === 'credits') watchCredits();
     else if (name === 'cardgo') {
       if (p.next || p.saga) goNext();
@@ -10541,8 +10590,16 @@ function startPlayer(p) {
       }
     }
   });
-  v.addEventListener('seeked', function () { st.indexed = true; });
-  v.addEventListener('playing', function () { st.opening = st.waiting = false; setNote(''); setToggle(false); wake(); });
+  v.addEventListener('seeking', busy);
+  v.addEventListener('seeked', function () { st.indexed = true; if (v.paused) st.waiting = false; busy(); });
+  v.addEventListener('playing', function () {
+    st.opening = st.waiting = false;
+    setNote('');
+    pipPass(v);
+    if (st.still) { v.pause(); st.still = false; v.muted = !!prefs.muted; return; }      // c'e' l'immagine: resta in pausa
+    setToggle(false);
+    wake();
+  });
   v.addEventListener('waiting', function () { st.waiting = true; busy(); noteStall(); });
   v.addEventListener('canplay', function () {
     st.waiting = false;
@@ -10703,7 +10760,7 @@ function startPlayer(p) {
       cardFill.style.transform = 'scaleX(' + (10 - st.cardLeft) / 10 + ')';
       if (st.cardLeft <= 0) goNext();
     }
-    mediaPos(!v.paused, dur(), shown(), st.rate);
+    mediaPos(!halted(), dur(), shown(), st.rate);
     if (v.paused || v.ended || st.done || st.fatal || st.pending !== null || st.dragging) {
       if (v.paused && !st.dragging) showTime();    // in pausa l'ora di fine si sposta in avanti
       st.lastMove = now; st.lastT = v.currentTime;
@@ -10720,8 +10777,8 @@ function startPlayer(p) {
   }, 1000);
 
   mediaKeys({ title: p.title, artist: p.subtitle || '', poster: p.poster }, {
-    play: function () { if (v.paused) action('toggle'); },
-    pause: function () { if (!v.paused) action('toggle'); },
+    play: function () { if (halted()) action('toggle'); },
+    pause: function () { if (!halted()) action('toggle'); },
     seekbackward: function () { action('back'); },
     seekforward: function () { action('fwd'); },
     seekto: function (d) { if (d && typeof d.seekTime === 'number') seekTo(d.seekTime); },
@@ -10755,8 +10812,8 @@ function startPlayer(p) {
       if (k === 'Escape' || k === 'Backspace') { closeIntro(); return true; }
     }
     if (k === ' ' || k === 'k' || k === 'Enter' || k === 'MediaPlayPause') action('toggle');
-    else if (k === 'MediaPlay') { if (v.paused) action('toggle'); else wake(); }
-    else if (k === 'MediaPause') { if (!v.paused) action('toggle'); else wake(); }
+    else if (k === 'MediaPlay') { if (halted()) action('toggle'); else wake(); }
+    else if (k === 'MediaPause') { if (!halted()) action('toggle'); else wake(); }
     else if (k === 'ArrowLeft' || k === 'j' || k === 'MediaRewind') action('back');
     else if (k === 'ArrowRight' || k === 'l' || k === 'MediaFastForward') action('fwd');
     else if (k === 'ArrowDown') enterRow();
@@ -10767,7 +10824,7 @@ function startPlayer(p) {
     else if (k === 's') action('subs');
     else if (k === 'o') action('menu');
     else if (k === 'n') action('next');
-    else if (k === 'i' && (skipZone(pos()) || p.intro_end > 0)) { seekTo((skipZone(pos()) || { end: p.intro_end }).end); wake(); }
+    else if (k === 'i' && (skipZone(pos()) || p.intro_end > 0)) { playFrom((skipZone(pos()) || { end: p.intro_end }).end); wake(); }
     else if (k === '>' || k === '.') { setRate(SPEEDS[Math.min(SPEEDS.length - 1, SPEEDS.indexOf(st.rate) + 1)]); wake(); }
     else if (k === '<' || k === ',') { setRate(SPEEDS[Math.max(0, SPEEDS.indexOf(st.rate) - 1)]); wake(); }
     else if (k >= '0' && k <= '9' && k.length === 1 && dur()) { seekTo(dur() * +k / 10); wake(); }
@@ -10840,7 +10897,7 @@ function startPlayer(p) {
       var ai = 0;
       for (var i = 0; i < st.audios.length; i++) if (st.audios[i].index === st.audio) ai = i;
       return { id: castId, name: tvName(), ip: tvLanIp(), source: 'player', item: p.id, title: p.title, subtitle: p.subtitle || '',
-        state: state || (!st.loaded ? 'loading' : v.paused ? 'paused' : 'playing'),
+        state: state || (!st.loaded ? 'loading' : halted() ? 'paused' : 'playing'),
         position: pos(), duration: dur(), audio: ai, sub: st.sub, volume: Math.round((v.muted ? 0 : v.volume) * 100),
         audios: st.audios.map(function (a) { return a.label; }), subs: p.subs.map(function (x) { return x.label; }) };
     };
@@ -10869,8 +10926,8 @@ function startPlayer(p) {
     function castCmd(c) {
       hand();
       wake();
-      if (c.cmd === 'pause') { if (!v.paused) action('toggle'); }
-      else if (c.cmd === 'play') { if (v.paused) action('toggle'); }
+      if (c.cmd === 'pause') { if (!halted()) action('toggle'); }
+      else if (c.cmd === 'play') { if (halted()) action('toggle'); }
       else if (c.cmd === 'seek') seekTo(+c.to || 0);
       else if (c.cmd === 'stop') history.back();
       else if (c.cmd === 'load') { play.at = 0; play(c.item, false, c.at); }
@@ -10903,9 +10960,10 @@ function startPlayer(p) {
       aimAt = 0;
       var early = room && room.runs ? pos() - there() : 0;
       if (early < .2 || early > 15) return;
+      st.hold = true;
       v.pause();
       setNote('Mi metto pari con gli altri…');
-      waitT = setTimeout(function () { waitT = 0; if (player === st && v.paused) v.play(); }, early * 1000);
+      waitT = setTimeout(function () { waitT = 0; st.hold = false; if (player === st && v.paused) v.play(); }, early * 1000);
     });
     // Un filo piu' svelto o piu' piano: le piccole differenze si recuperano senza perdere una battuta
     var pace = function (k) { if (v.playbackRate !== st.rate * k) v.playbackRate = st.rate * k; };
@@ -10914,7 +10972,7 @@ function startPlayer(p) {
       if (fresh) {
         party.ver = r.ver; party.item = r.item; partySave();
         if (r.by !== party.me) { toast(r.by_name + ' ' + partyVerb(r)); wake(); }
-        clearTimeout(waitT); waitT = 0;
+        clearTimeout(waitT); waitT = 0; st.hold = false;
       }
       if (r.item !== p.id) {
         // Un altro episodio per tutti: lo si apre qui, dal punto della sala
@@ -10930,13 +10988,16 @@ function startPlayer(p) {
       if (waitT || st.done || st.fatal || !st.loaded || st.pending !== null) return;
       if (!r.playing) {
         aimAt = 0;
-        if (!v.paused) { v.pause(); if (fresh) flash(IC.pause); }
-        // Sullo stesso fotogramma. (Un video convertito andrebbe riaperto: si mette pari ripartendo)
-        if (r.pos !== stillAt && Math.abs(r.pos - pos()) > .3 && !st.transcoding) { stillAt = r.pos; v.currentTime = r.pos; }
+        if (!halted()) { halt(); if (fresh) flash(IC.pause); }
+        // Sullo stesso fotogramma (un video convertito va riaperto: solo se il punto e' un altro)
+        if (r.pos !== stillAt && Math.abs(r.pos - pos()) > (st.transcoding ? 3 : .3)) {
+          stillAt = r.pos;
+          if (st.transcoding) load(r.pos); else v.currentTime = r.pos;
+        }
         return;
       }
       stillAt = -1;
-      if (v.paused) { st.lastMove = Date.now(); var pr = v.play(); if (pr && pr.catch) pr.catch(function () {}); if (fresh) flash(IC.play); }
+      if (halted()) { var pr = goOn(); if (pr && pr.catch) pr.catch(function () {}); if (fresh) flash(IC.play); }
       if (r.lead) { pace(1); return; }               // l'orologio della sala segue questo video
       if (aimAt && !fresh) return;                   // si sta ancora aprendo
       var gap = there() - pos(), far = Math.abs(gap);
@@ -10954,7 +11015,7 @@ function startPlayer(p) {
       if (player !== st) return;
       if (!party || party.code !== st.party) { st.party = null; pace(1); return; }
       var sent = Date.now();
-      var state = v.paused && st.loaded && st.pending === null ? 'paused'
+      var state = halted() && st.loaded && st.pending === null ? 'paused'
         : !st.loaded || st.pending !== null || v.readyState < 3 ? 'loading' : 'playing';
       cloud('POST', '/party/' + party.code + '/tick', { item: p.id, pos: pos(), state: state, ver: party.ver }).then(function (r) {
         if (player !== st || !party) return;
@@ -10995,10 +11056,18 @@ function stopPlayer() {
   clearTimeout(st.seekTimer);
   clearTimeout(st.marksTimer);
   document.removeEventListener('fullscreenchange', st.onfs);
-  if (st.hls) { try { st.hls.destroy(); } catch (e) { /* niente */ } st.hls = null; }
-  try { st.v.pause(); st.v.removeAttribute('src'); st.v.load(); } catch (e) { /* niente */ }
-  if (st.v.destroy) st.v.destroy();
-  if (document.pictureInPictureElement && document.exitPictureInPicture) document.exitPictureInPicture().catch(function () {});
+  var drop = function () {
+    if (st.hls) { try { st.hls.destroy(); } catch (e) { /* niente */ } st.hls = null; }
+    try { st.v.removeAttribute('src'); st.v.load(); } catch (e) { /* niente */ }
+    if (st.v.destroy) st.v.destroy();
+  };
+  var pip = document.pictureInPictureElement;
+  st.v.pause();
+  if (goesOn && pip && pip === st.v) {
+    pipLeft = { v: st.v, drop: drop };
+    if (st.hls) st.hls.stopLoad();
+  } else drop();
+  if (!goesOn && pip) document.exitPictureInPicture().catch(function () {});
   if (!goesOn && document.fullscreenElement && document.exitFullscreen) document.exitFullscreen();
   document.body.classList.remove('playing');
 }
@@ -14567,7 +14636,7 @@ async function render() {
   stageMap = null;
   stageKey = '';
   view.classList.remove('enter');
-  view.innerHTML = out.html;
+  if (!pipPage(out.html)) view.innerHTML = out.html;
   // Impostazioni a due colonne: la pagina sta ferma, scorrono per conto loro l'elenco
   // delle aree (resta dov'era anche cambiando area) e l'area aperta (da capo se nuova)
   var panes = settingsScroll();
