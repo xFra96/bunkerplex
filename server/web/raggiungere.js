@@ -176,11 +176,12 @@ function cFind(s, head) {
 }
 
 // Appena aperta l'app, col primo elenco dal servizio: il server che quasi di sicuro si aprira'
-// (quello gia' scelto, l'ultimo aperto da qui, o il proprio). Da fuori casa il suo indirizzo
-// pubblico si accende intanto che si sceglie (Francesco 23/12). Solo quello: gli altri a chi li tocca.
+// (quello gia' scelto, l'ultimo aperto da qui, il proprio, o l'unico che c'e'). Da fuori casa il suo
+// indirizzo pubblico si accende intanto che si sceglie (Francesco 23/12). Solo quello: gli altri a chi li tocca.
 function cPrepare(list) {
   var sid = cOpenPending() || C.sid || C.last;
-  var s = list.filter(function (x) { return x.sid === sid; })[0] || list.filter(function (x) { return x.role === 'owner'; })[0];
+  var one = function (ok) { return list.filter(ok)[0]; };
+  var s = one(function (x) { return x.sid === sid; }) || one(function (x) { return x.role === 'owner' || list.length === 1; });
   if (s && s.online !== false && !C.base) cFind(s).catch(function () {});
 }
 
