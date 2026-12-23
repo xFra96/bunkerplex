@@ -10728,7 +10728,8 @@ function startPlayer(p) {
   applyLook();
   setToggle(false);
   drawMarks();
-  // Sottotitoli del file che il PC sta ancora preparando: compaiono appena pronti
+  // Sottotitoli del file ancora da preparare: si chiedono al PC a video partito (rilegge tutto il
+  // file) e compaiono appena pronti
   if (p.esubs_pending) (function waitEsubs(n) {
     setTimeout(function () {
       if (player !== st) return;
@@ -10743,7 +10744,7 @@ function startPlayer(p) {
         }
         if (r.pending && n < 60) waitEsubs(n + 1);
       }, function () { if (n < 60) waitEsubs(n + 1); });
-    }, 15000);
+    }, n ? 15000 : 3000);
   })(0);
   // La lingua ricordata per questa serie o saga: si parte gia' con quella (il server dice le
   // tracce col video, da 3.107). Il lettore della TV la cambia da se', dopo la partenza.
