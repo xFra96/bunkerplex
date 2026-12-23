@@ -10846,8 +10846,8 @@ function startPlayer(p) {
     function castCmd(c) {
       hand();
       wake();
-      if (c.cmd === 'pause') { v.pause(); flash(IC.pause); }
-      else if (c.cmd === 'play') { if (v.paused) { st.lastMove = Date.now(); v.play(); flash(IC.play); } }
+      if (c.cmd === 'pause') { if (!v.paused) action('toggle'); }
+      else if (c.cmd === 'play') { if (v.paused) action('toggle'); }
       else if (c.cmd === 'seek') seekTo(+c.to || 0);
       else if (c.cmd === 'stop') history.back();
       else if (c.cmd === 'load') { play.at = 0; play(c.item, false, c.at); }
