@@ -331,6 +331,11 @@ def display_path(path):
     return s
 
 
+def where_is(path):
+    """Il percorso da mostrare in una scheda: a chi guarda e basta solo il nome del file."""
+    return os.path.basename(path) if watch_only(CURRENT.get()) else display_path(path)
+
+
 def disk_of(path):
     """Il disco su cui sta un percorso: ('G:', /host/g) su Windows, ('Nome', /host/Volumes/Nome)
     sul Mac; ('', None) se non e' su un disco riconoscibile."""
@@ -364,19 +369,26 @@ def is_offline(path):
     return any(path.startswith(root + "/") for root in offline_roots())
 
 
-def missing_file(path):
-    """None se il file c'e'; altrimenti dove dovrebbe trovarsi e perche' non si trova:
-    {"where": 'G:\\Film\\Matrix.mkv', "disk": 'G:', "unplugged": True/False, "message": ...}"""
-    if os.path.isfile(path):
+# I titoli il cui file c'e' ma dentro non ha un video (vedi read_broken): id -> (peso, data)
+broken = {}
+
+
+def missing_file(r):
+    """None se il titolo si puo' guardare; altrimenti dov'e' (o dovrebbe essere) il file e cosa non va:
+    {"where": 'G:\\Film\\Matrix.mkv', "disk": 'G:', "unplugged": True/False, "broken": True/False, "message": ...}"""
+    there = os.path.isfile(r["path"])
+    if there and r["id"] not in broken:
         return None
-    where = display_path(path)
-    disk, root = disk_of(path)
-    unplugged = bool(root) and not has_content(root)
-    if unplugged:
+    where = where_is(r["path"])
+    disk, root = disk_of(r["path"])
+    unplugged = not there and bool(root) and not has_content(root)
+    if there:
+        msg = f"Il file è rovinato o incompleto: serve una copia nuova di {where}"
+    elif unplugged:
         msg = f"Il disco {disk} non è collegato. Collegalo: il file dovrebbe trovarsi in {where}"
     else:
         msg = f"Il file non è al suo posto: dovrebbe trovarsi in {where}"
-    return {"where": where, "disk": disk, "unplugged": unplugged, "message": msg}
+    return {"where": where, "disk": disk, "unplugged": unplugged, "broken": there, "message": msg}
 
 
 def browse_path(raw):
@@ -2022,7 +2034,7 @@ def probe(path):
             ["ffprobe", "-v", "error", "-show_entries",
              "format=duration:stream=codec_type,codec_name,codec_tag_string,pix_fmt,width,height,avg_frame_rate,"
              "r_frame_rate,color_transfer,channels,channel_layout:stream_tags=language,title:"
-             "stream_disposition=forced:stream_side_data=side_data_type",
+             "stream_disposition=forced,attached_pic:stream_side_data=side_data_type",
              "-of", "json", path], capture_output=True, text=True, timeout=60)
         data = json.loads(out.stdout or "{}")
     except Exception:
@@ -2032,10 +2044,14 @@ def probe(path):
     info, hdr, alangs, slangs = dict(UNREADABLE), [], [], []
     audio, subs = [], []
     info["duration"] = float((data.get("format") or {}).get("duration") or 0)
-    for st in data.get("streams") or []:
+    streams = data.get("streams") or []
+    # Il video: non la copertina, ne' le immagini dei capitoli (jpeg) se c'e' altro
+    videos = [st for st in streams if st.get("codec_type") == "video" and not (st.get("disposition") or {}).get("attached_pic")]
+    video = min(videos, key=lambda st: st.get("codec_name") in ("mjpeg", "png"), default=None)
+    for st in streams:
         kind, codec, tags = st.get("codec_type"), st.get("codec_name") or "", st.get("tags") or {}
         lang = _lang(tags.get("language"))
-        if kind == "video" and not info["vcodec"] and codec not in ("mjpeg", "png"):     # non le copertine
+        if st is video:
             info.update(vcodec=codec, pix=st.get("pix_fmt") or "", width=st.get("width") or 0,
                         height=st.get("height") or 0, fps=frame_rate(st))
             side = " ".join(x.get("side_data_type", "") for x in st.get("side_data_list") or [])
@@ -2131,6 +2147,29 @@ def tracks_fill(limit=400):
             save_probe(con, r["id"], info or {k: UNREADABLE[k] for k in ("hdr", "alangs", "slangs", "tracks")})
     finally:
         con.close()
+
+
+def read_broken(con):
+    """Riprova i file in cui non si e' trovato un video: di solito una copia o uno scaricamento rimasti a
+    meta', pieni di zeri. Si rileggono solo quando cambiano, cosi' appena sono completi tornano buoni."""
+    rows = con.execute("SELECT id, path FROM items WHERE vcodec=''").fetchall()
+    for gone in broken.keys() - {r["id"] for r in rows}:
+        broken.pop(gone, None)
+    for r in rows:
+        try:
+            st = os.stat(r["path"])
+        except OSError:
+            broken.pop(r["id"], None)      # disco scollegato: del file non si sa niente
+            continue
+        now = (st.st_size, st.st_mtime)
+        if broken.get(r["id"]) == now:
+            continue
+        info = probe(r["path"])
+        if info and info["vcodec"]:
+            save_probe(con, r["id"], dict(info, size=st.st_size))
+            broken.pop(r["id"], None)
+        else:
+            broken[r["id"]] = now
 
 
 def scan():
@@ -2251,6 +2290,7 @@ def scan():
         state["message"] = "Analizzo i file video..."
         for r in con.execute("SELECT id, path FROM items WHERE duration IS NULL").fetchall():
             save_probe(con, r["id"], probe(r["path"]) or UNREADABLE)
+        read_broken(con)
 
         if tmdb_key():
             state["message"] = "Scarico locandine e schede..."
@@ -2768,9 +2808,10 @@ def item_json(r, show=None):
         d[k] = r.get(k)
     # Su un disco scollegato: la scheda resta, con il posto dove dovrebbe trovarsi il file
     path = r.get("path")
-    if path and is_offline(path):
+    if path and (is_offline(path) or r["id"] in broken):
         d["offline"] = True
-        d["where"] = display_path(path)
+        d["broken"] = r["id"] in broken
+        d["where"] = where_is(path)
         d["disk"] = disk_of(path)[0]
     if r["kind"] == "episode":
         if not d["title"]:
@@ -7196,6 +7237,7 @@ def info():
         refresh_notices_soon(me.get("id"))     # letti/non letti come sugli altri dispositivi
     con = db()
     owner_view = sees_updates()
+    manager = me.get("id") is not None and can_manage(me["id"], me.get("admin"))
     try:
         key = tmdb_key()
         return {
@@ -7223,9 +7265,10 @@ def info():
             "update": updater.available() if owner_view else False,
             "update_auto": auto_update() if owner_view else False,
             "updated": update_notice() if owner_view else None,      # appena aggiornato: le novita'
-            # Doppioni da sistemare (solo per chi gestisce il server)
-            "duplicates": duplicates_count() if (CURRENT.get() or {}).get("id") is not None
-                and can_manage(CURRENT.get()["id"], CURRENT.get().get("admin")) else 0,
+            # Doppioni da sistemare e file rovinati (solo per chi gestisce il server)
+            "duplicates": duplicates_count() if manager else 0,
+            "broken": sorted(display_path(r["path"]) for r in con.execute(
+                f"SELECT path FROM items WHERE id IN ({','.join('?' * len(broken))})", list(broken))) if manager else [],
             # Gli ultimi avvisi dell'account (nuovi titoli, amici...), anche per la campanella
             "notices": [
                 n for n in recent_notices((CURRENT.get() or {}).get("id"))
@@ -7894,7 +7937,7 @@ def home():
 
         top_movies = [j(r) for r in con.execute(
             "SELECT * FROM items WHERE kind='movie' AND rating>=7 AND watched=0 "
-            "ORDER BY rating DESC LIMIT 24")]
+            "ORDER BY rating DESC LIMIT 24") if r["id"] not in broken]
 
         # Una fila "aggiunti di recente" per ogni raccolta, nell'ordine scelto dall'utente
         libs = get_libraries()
@@ -8672,10 +8715,10 @@ def item_detail(item_id: int):
         d["size"] = r["size"]
         d["vcodec"] = r["vcodec"]
         d["acodec"] = r["acodec"]
-        gone = missing_file(r["path"])   # qui si guarda il file vero, non solo la cartella
+        gone = missing_file(r)           # qui si guarda il file vero, non solo la cartella
         d["offline"] = bool(gone)
         if gone:
-            d.update(where=gone["where"], disk=gone["disk"], unplugged=gone["unplugged"])
+            d.update({k: gone[k] for k in ("where", "disk", "unplugged", "broken")})
         else:
             d.pop("where", None)
             d.pop("disk", None)
@@ -8689,7 +8732,7 @@ def play(item_id: int, request: Request = None):
     con = db()
     try:
         r = get_item(con, item_id)
-        gone = missing_file(r["path"])
+        gone = missing_file(r)
         if gone:   # disco scollegato: si dice quale e dove dovrebbe stare il file
             return JSONResponse({"detail": gone["message"], "missing": gone}, status_code=404)
         r = file_info(r)
@@ -12404,7 +12447,7 @@ def cast_media(user, item_id, kind, audio=0, hint=None):
     con = db()
     try:
         r = get_item(con, item_id)
-        gone = missing_file(r["path"])
+        gone = missing_file(r)
         if gone:
             raise cast.CastError(gone["message"])
         r = file_info(r)

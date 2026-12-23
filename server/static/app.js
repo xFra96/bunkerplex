@@ -3639,9 +3639,14 @@ function sagaCard(x, prefix) {
     '<div class="cap"><b>' + esc(x.title) + '</b><small>' + (sub || '&nbsp;') + '</small></div></a>';
 }
 
-// Locandina di un video su un disco scollegato: piu' scura, con il nome del disco
+// Perche' un titolo adesso non si puo' guardare, e dov'e' (o dovrebbe essere) il file
+function offWhy(x) {
+  return x.broken ? 'File rovinato' : x.unplugged === false ? 'File non trovato' : 'Disco ' + (x.disk || '') + ' non collegato';
+}
+function offWhere(x) { return x.broken ? 'Dentro non c\'è un video, di solito perché la copia è rimasta a metà. Serve una copia nuova di' : 'Il file dovrebbe trovarsi in'; }
+// Sulla locandina: piu' scura, con il nome del disco da collegare
 function offBadge(x) {
-  return x.offline ? '<span class="q offb" title="Dovrebbe trovarsi in ' + esc(x.where || '') + '">' + IC.disk + esc(x.disk || 'Non collegato') + '</span>' : '';
+  return x.offline ? '<span class="q offb" title="' + esc(offWhere(x) + ' ' + (x.where || '')) + '">' + IC.disk + esc(x.broken ? 'Rovinato' : x.disk || 'Non collegato') + '</span>' : '';
 }
 
 function wideCard(x, prefix) {
@@ -5876,14 +5881,14 @@ async function show(id) {
   var eps = season ? season.episodes.map(function (e) {
     var started = e.position > 20 && !e.watched;
     return '<div class="eprow' + (up && up.id === e.id ? ' cur' : '') + (e.watched ? ' seen' : '') + (e.offline ? ' off' : '') + '"' +
-        (e.offline ? ' title="Dovrebbe trovarsi in ' + esc(e.where) + '"' : '') + '>' +
+        (e.offline ? ' title="' + esc(offWhere(e) + ' ' + e.where) + '"' : '') + '>' +
       '<button class="ep f" data-act="play" data-arg="' + e.id + '" data-key="ep-' + e.id + '">' +
         '<span class="num">' + e.episode + '</span>' +
         '<div class="art" style="--h:' + hue(s.title) + '"><img loading="lazy" decoding="async" src="' + e.thumb + '" alt="" onerror="this.style.display=\'none\'">' +
           '<span class="playico">' + IC.play + '</span>' + progressBar(e) + '</div>' +
         '<div class="head"><h3><span class="n">' + e.episode + '. </span>' + esc(e.title) + '</h3>' +
           '<span class="dur' + (e.offline ? ' gone' : started ? ' left' : '') + '">' +
-            (e.offline ? IC.disk + 'Disco ' + esc(e.disk) + ' non collegato'
+            (e.offline ? IC.disk + esc(offWhy(e))
               : started ? 'mancano ' + fmtDur(e.duration - e.position) : fmtDur(e.duration)) + '</span></div>' +
         '<p>' + esc(e.overview || '') + '</p>' +
       '</button>' +
@@ -7307,6 +7312,11 @@ async function settingsArea(area) {
       'Le voci del menu (Film, Serie TV…) con le cartelle di questo PC. BunkerPlex legge soltanto: non tocca mai i tuoi file.',
       '<div class="panel">' + (libsHtml || '<p>Ancora nessuna raccolta su questo PC.</p>') +
       '<div class="actions" style="margin-top:.6rem"><a class="btn primary f" href="#/newlib" data-key="new-lib">+ Aggiungi raccolta</a></div></div>' +
+      (i.broken && i.broken.length ? '<div class="panel"><h2>File rovinati</h2><p>' + offWhere({ broken: true }) + ' questi file. Appena li sostituisci tornano da soli tra i titoli da guardare.</p>' +
+        i.broken.map(function (p) {
+          var cut = Math.max(p.lastIndexOf('\\'), p.lastIndexOf('/'));
+          return '<div class="folder"><div class="where"><b>' + esc(p.slice(cut + 1)) + '</b><small>' + esc(p.slice(0, cut)) + '</small></div></div>';
+        }).join('') + '</div>' : '') +
       accountPanelHtml);
   }
 
@@ -10932,21 +10942,17 @@ function openPicker(title, options, current, onPick) {
   if (first) first.focus();
 }
 
-// Video su un disco scollegato (o spostato): quale disco collegare e dove dovrebbe stare il file
+// Premuto Play su un titolo che non si puo' guardare: cosa fare e dove
 function missingBox(m) {
-  openPicker(m.unplugged ? 'Il disco ' + m.disk + ' non è collegato' : 'File non trovato',
-    [{ value: 'ok', label: 'OK' }], 'ok', function () {});
+  openPicker(offWhy(m), [{ value: 'ok', label: 'OK' }], 'ok', function () {});
   var h = modal.querySelector('.sheet h3');
   if (h) h.insertAdjacentHTML('afterend', '<div class="missing"><p>' +
-    (m.unplugged ? 'Collega il disco ' + esc(m.disk) + ' e riprova. Il file dovrebbe trovarsi in:'
-                 : 'Il disco c\'è, ma il file non è più al suo posto. Dovrebbe trovarsi in:') +
-    '</p><code>' + esc(m.where) + '</code></div>');
+    (m.unplugged ? 'Collega il disco ' + esc(m.disk) + ' e riprova. ' : '') + offWhere(m) + ':</p><code>' + esc(m.where) + '</code></div>');
 }
 
 function offlineNote(x) {
   if (!x.offline) return '';
-  return '<div class="offnote">' + IC.disk + '<div><b>' + (x.unplugged === false ? 'File non trovato' : 'Disco ' + esc(x.disk || '') + ' non collegato') +
-    '</b><span>Il file dovrebbe trovarsi in <code>' + esc(x.where || '') + '</code></span></div></div>';
+  return '<div class="offnote">' + IC.disk + '<div><b>' + esc(offWhy(x)) + '</b><span>' + offWhere(x) + ' <code>' + esc(x.where || '') + '</code></span></div></div>';
 }
 
 function confirmBox(question, yesLabel, onYes) {
@@ -14686,6 +14692,10 @@ function activityState() {
   if (i.duplicates) {
     notes.push({ key: 'dup:' + i.duplicates, href: '#/doppioni', title: i.duplicates === 1 ? 'Un titolo è doppio' : i.duplicates + ' titoli doppi',
       text: 'Lo stesso film o episodio in più file: scegli quale copia tenere' });
+  }
+  if (i.broken && i.broken.length) {
+    notes.push({ key: 'broken:' + i.broken.join('|'), href: '#/settings/libraries', title: i.broken.length === 1 ? 'Un file è rovinato' : i.broken.length + ' file rovinati',
+      text: 'Non si possono guardare: serve una copia nuova' });
   }
   if (i.devices_full) {
     notes.push({ key: 'devfull', href: '#/settings/pcs', title: 'Troppi dispositivi nell\'account',
