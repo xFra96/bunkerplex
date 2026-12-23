@@ -132,8 +132,8 @@ function startPlayer(p) {
   var LOADING = 'Caricamento…', CONVERTING = 'Conversione in corso…', RECONNECT = 'Riprendo il collegamento…';
   var was = sitting || { rate: 1, sleepAt: 0 };
   var st = {
-    id: p.id, v: v, offset: 0, late: 0, transcoding: !p.browser_direct, loaded: false, dragging: false, sub: forcedSub(p.subs), done: false,
-    audio: 0, audios: [], rate: was.rate, at: p.start || 0, pending: null, loadId: 0,
+    id: p.id, v: v, offset: 0, late: 0, transcoding: !p.browser_direct, loaded: false, dragging: false, sub: -1, done: false,
+    audio: 0, audios: p.audios || [], rate: was.rate, at: p.start || 0, pending: null, loadId: 0,
     height: 0, bw: 0, got: [], stalls: [], qcool: 0, lastLoad: 0, opening: true,
     lastT: -1, lastMove: Date.now(), recov: 0, recovAt: 0, fatal: false, endAt: null, sleepAt: was.sleepAt, sleepEnd: false,
     introOn: false, introOff: false, card: false, cardOff: false, cardLeft: 10
@@ -141,21 +141,15 @@ function startPlayer(p) {
   p.intro_start = p.intro_start || 0; p.intro_end = p.intro_end || 0; p.credits = p.credits || 0;
   p.recap_start = p.recap_start || 0; p.recap_end = p.recap_end || 0;
   st.subLabel = function () { return st.sub >= 0 ? p.subs[st.sub].label : ''; };
-  // Sottotitoli scelti negli altri episodi della serie (o film della saga)
-  var memo = p.group ? langMemo()[p.group] || {} : {};
-  if (memo.sub) {
-    var ms = memoSub(p.subs, memo.sub);
-    if (ms >= 0) st.sub = ms;
-    else if (p.subs_online) {
-      setTimeout(function () {
-        if (player === st) toast('Sottotitoli in ' + (memo.sub.name || memo.sub.lang) + ' non presenti: li trovi su internet dal menu');
-      }, 2500);
-    }
+  // Lingua e sottotitoli: si parte gia' con quelli giusti. Lo stesso titolo riaperto (vedi reopen) tiene i suoi
+  var from = startTracks(p);
+  st.audio = was.id === p.id ? was.audio : from.audio;
+  st.sub = was.id === p.id ? p.subs.map(function (s) { return s.label; }).indexOf(was.sub) : from.sub;
+  if (from.missing && p.subs_online) {
+    setTimeout(function () {
+      if (player === st) toast('Sottotitoli in ' + (from.missing.name || from.missing.lang) + ' non presenti: li trovi su internet dal menu');
+    }, 2500);
   }
-  // Lo stesso titolo riaperto (vedi reopen): lingua e sottotitoli restano quelli
-  if (was.id === p.id) st.sub = p.subs.map(function (s) { return s.label; }).indexOf(was.sub);
-  // La lingua audio scelta negli altri episodi della serie (o film della saga), -1 se non c'e'
-  function rememberedAudio() { return memo.audio && st.audios.length > 1 ? memoAudio(st.audios, memo.audio) : -1; }
   // Se questo dispositivo sa decodificare il video originale (es. H.265), il PC lo
   // copia cosi' com'e' invece di ricodificarlo: quasi nessun lavoro per il processore.
   st.vcopy = v.isAvplay ? /^(h264|hevc|vp9|av1)$/.test(p.vcodec || '') : canDecode(v, p.vcodec, p.bits, p.quality === '4K');
@@ -398,12 +392,6 @@ function startPlayer(p) {
   applyLook();
   setToggle(false);
   drawMarks();
-  // La lingua ricordata per questa serie o saga: si parte gia' con quella (il server dice le
-  // tracce col video, da 3.107). Il lettore della TV la cambia da se', dopo la partenza.
-  if (p.audios && !v.isAvplay) {
-    st.audios = p.audios;
-    st.audio = was.id === p.id ? was.audio : Math.max(0, rememberedAudio());
-  }
   // Si parte subito quando la velocita' della linea non serve a decidere: in casa (tranne un file
   // molto pesante su un Wi-Fi che potrebbe non reggerlo), o se l'originale qui non si legge
   if (lineNow() || (abrOk() ? !canOrig() : hereReach() !== 'net' && p.kbps < 20000)) begin(lineNow());
@@ -413,7 +401,7 @@ function startPlayer(p) {
     fitLine(bw);
     showQuality();
     load(p.start || 0);
-    if (st.audio > 0) toast('Audio: ' + st.audios[st.audio].label);
+    if (st.audio !== (p.audio || 0)) toast('Audio: ' + st.audios[st.audio].label);
   }
   showQuality();
   // Con l'elenco HLS letto dal lettore del dispositivo (Safari, TV) la velocita' non si
@@ -424,12 +412,12 @@ function startPlayer(p) {
   }, 6000);
   wake();
   if (p.marks_pending || p.recap_pending) fetchMarks(1);
-  // Le lingue disponibili: servono solo al menu, quindi si chiedono senza far aspettare il video
-  if (!st.audios.length) api('/tracks/' + p.id).then(function (t) {
+  // Un server di prima della 3.107 le lingue non le dice col video: si chiedono, senza farlo aspettare
+  if (!p.audios) api('/tracks/' + p.id).then(function (t) {
     if (player !== st) return;
-    st.audios = t.audio || [];
-    var ai = rememberedAudio();
-    if (ai >= 0 && ai !== st.audio) { setAudio(ai); toast('Audio: ' + st.audios[ai].label); }
+    st.audios = p.audios = t.audio || [];
+    var ai = startTracks(p).audio;
+    if (ai !== st.audio) { setAudio(ai); toast('Audio: ' + st.audios[ai].label); }
   }).catch(function () {});
 
   // «Trasmetti»: sulla TV Samsung con l'app (o nel browser della TV) questo player si
@@ -437,11 +425,9 @@ function startPlayer(p) {
   // sottotitoli e volume, e prende i comandi dal telefono.
   if (castId && !APP) {
     var castBody = function (state) {
-      var ai = 0;
-      for (var i = 0; i < st.audios.length; i++) if (st.audios[i].index === st.audio) ai = i;
       return { id: castId, name: tvName(), ip: tvLanIp(), source: 'player', item: p.id, title: p.title, subtitle: p.subtitle || '',
         state: state || (!st.loaded ? 'loading' : halted() ? 'paused' : 'playing'),
-        position: pos(), duration: dur(), audio: ai, sub: st.sub, volume: Math.round((v.muted ? 0 : v.volume) * 100),
+        position: pos(), duration: dur(), audio: st.audio, sub: st.sub, volume: Math.round((v.muted ? 0 : v.volume) * 100),
         audios: st.audios.map(function (a) { return a.label; }), subs: p.subs.map(function (x) { return x.label; }) };
     };
     var castSid = C.sid;
@@ -474,10 +460,11 @@ function startPlayer(p) {
       else if (c.cmd === 'seek') seekTo(+c.to || 0);
       else if (c.cmd === 'stop') history.back();
       else if (c.cmd === 'load') { play.at = 0; play(c.item, false, c.at); }
-      else if (c.cmd === 'audio' && st.audios[c.i]) { setAudio(st.audios[c.i].index); toast('Audio: ' + st.audios[c.i].label); }
+      else if (c.cmd === 'audio' && st.audios[c.i]) { keepAudio(p, c.i); setAudio(c.i); toast('Audio: ' + st.audios[c.i].label); }
       else if (c.cmd === 'sub') {
         st.sub = c.i >= 0 && c.i < p.subs.length ? c.i : -1;
         showSubs();
+        keepSub(p, st.sub);
         toast(st.sub >= 0 ? 'Sottotitoli: ' + p.subs[st.sub].label : 'Sottotitoli disattivati');
       } else if (c.cmd === 'volume') {
         setVolume((v.muted ? 0 : v.volume) + (+c.by || 0) / 100);

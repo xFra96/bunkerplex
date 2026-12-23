@@ -37,10 +37,11 @@ class FakeTv:
         pass
 
 
-def media(user, item, kind, audio=0, hint=None):
+def media(user, item, kind, audio=None):
+    audio = 1 if audio in (1, "inglese") else 0
     plan = {"mode": "direct"} if not audio else {"mode": "transcode", "vcopy": 1, "aout": "ac3", "audio": audio}
     return {"title": f"T{item}", "duration": 100, "mime": "video/mp4", "ext": ".mkv", "seekable": not audio,
-            "plan": plan, "resume": 0, "audios": ["Italiano", "English"],
+            "plan": plan, "resume": 0, "audios": ["Italiano", "English"], "audio": audio, "want": audio and "inglese",
             "subs": ["English", "Italiano"] if item == 2 else ["Italiano", "English"]}
 
 
@@ -120,9 +121,17 @@ class Telecomando(unittest.TestCase):
     def test_episodio_dopo_tiene_le_scelte(self):
         cast.start(self.user, self.tv.id, 1, at=0)
         cast.control(1, self.tv.id, "sub", 0)          # Italiano
+        cast.control(1, self.tv.id, "audio", 1)
         r = cast.control(1, self.tv.id, "next")
-        self.assertEqual(r["item"], 2)
+        self.assertEqual((r["item"], r["audio"]), (2, 1))
         self.assertEqual(r["sub"], 1)                   # Italiano, che qui e' il secondo
+
+    def test_parte_con_quello_che_dice_il_telefono(self):
+        r = cast.start(self.user, self.tv.id, 1, at=0, audio=1, sub=1)
+        self.assertEqual((r["audio"], r["sub"]), (1, 1))
+        self.assertTrue(self.tv.loads[-1][1]["sub_url"].endswith("/sub/1/0/sub.srt"))
+        r = cast.start(self.user, self.tv.id, 1, at=0, audio=0, sub=-1)
+        self.assertEqual((r["audio"], r["sub"]), (0, -1))
 
     def test_tv_con_app(self):
         tv = cast.AppTv("abc", "Salotto")

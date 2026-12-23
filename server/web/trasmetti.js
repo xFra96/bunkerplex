@@ -344,8 +344,10 @@ async function castSend(id, at, done) {
     });
     return;
   }
+  // Alla TV senza la nostra app lingua e sottotitoli li dice il telefono, come se si guardasse qui
+  var go = t.kind === 'app' ? {} : await castTracksOf(id);
   if (t.phone) {
-    pcStart(t, +id, at, 0, -1).then(function () {
+    pcStart(t, +id, at, go.audio, go.sub).then(function () {
       castState.had = true;
       renderCastBar();
       castPoll();
@@ -358,15 +360,7 @@ async function castSend(id, at, done) {
     });
     return;
   }
-  var body = { device: t.id, item: +id, at: at === null || at === undefined ? null : at };
-  if (t.kind === 'app') {
-    // La TV con l'app apre anche i titoli degli amici: titolo e locandina li dice il telefono
-    try {
-      var p = await api('/play/' + id);
-      body.hint = { title: p.title, subtitle: p.subtitle, duration: p.duration, poster: p.poster || '' };
-    } catch (e) { /* il server li trova da se' */ }
-  }
-  post('/cast/start', body).then(function (s) {
+  post('/cast/start', { device: t.id, item: +id, at: at === undefined ? null : at, audio: go.audio, sub: go.sub }).then(function (s) {
     castState.sessions = [s];
     castState.had = true;
     renderCastBar();
@@ -687,9 +681,8 @@ function pcUrl(p, start, sub) {
   return castBase() + p.slice(p.indexOf('/api/cast/media/')).replace('{start}', Math.floor(start || 0)).replace('{sub}', sub);
 }
 
-// Manda alla TV il titolo 'item' da 'at' secondi (null: dalla ripresa), con lingua e sottotitoli: il loro
-// numero nell'elenco, o il nome (un altro episodio). I sottotitoli dentro il file la prima volta il PC li
-// deve preparare: il video va senza, e appena ci sono pcPoll lo richiama con 'on' (il video che sta andando)
+// Manda alla TV il titolo 'item' da 'at' secondi (null: dalla ripresa), con lingua e sottotitoli (il loro
+// numero nell'elenco). I sottotitoli dentro il file la prima volta il PC li deve preparare: il video va senza, e appena ci sono pcPoll lo richiama con 'on' (il video che sta andando)
 async function pcStart(t, item, at, audio, sub, on) {
   var m = await post('/cast/phone', { item: item, audio: audio, sub: sub, kind: t.kind === 'dlna' ? 'dlna' : 'chromecast' });
   sub = m.sub_index === undefined ? (sub >= 0 ? sub : -1) : m.sub_index;        // (un server di prima)
@@ -741,10 +734,11 @@ function pcControl(b) {
   return pcDo(b.action, { device: b.device });
 }
 
-// L'episodio dopo, con la stessa lingua e gli stessi sottotitoli (per nome) se ci sono anche li'
 function pcNext(p) {
-  var m = p.media;
-  return pcStart({ id: p.device, name: p.name, kind: p.kind }, m.next_item, 0, p.audio ? m.audios[p.audio] : 0, m.subs[p.sub]);
+  var next = p.media.next_item;
+  return castTracksOf(next).then(function (go) {
+    return pcStart({ id: p.device, name: p.name, kind: p.kind }, next, 0, go.audio, go.sub);
+  });
 }
 
 // La ripresa la salva il telefono, come fa il player
@@ -903,19 +897,25 @@ function castControl(what, to) {
   }, function (e) { toast(e.message); castPoll(); });
 }
 
-// Lingua audio e sottotitoli della TV, dal telefono
+// Con che lingua e sottotitoli parte un titolo sulla TV: vedi startTracks (se il server non risponde, decide lui)
+function castTracksOf(id) { return playInfo(id).then(startTracks, function () { return {}; }); }
+
+// Lingua audio e sottotitoli della TV, dal telefono. Quelli scelti si ricordano come nel player
+// (la TV con l'app li ricorda da se')
 function castTracks() {
   var s = castSession();
   if (!s) return;
   var audios = s.audios || [], subs = s.subs || [];
+  function keep(how, i) { if (s.kind !== 'app' && !isAcct(s.device)) playInfo(s.item).then(function (p) { how(p, i); }, function () {}); }
   function pickAudio() {
     openPicker('Lingua audio', audios.map(function (a, i) { return { value: String(i), label: a }; }), String(s.audio || 0),
-      function (v) { castControl('audio', +v); toast('Audio: ' + audios[+v]); });
+      function (v) { castControl('audio', +v); keep(keepAudio, +v); toast('Audio: ' + audios[+v]); });
   }
   function pickSub() {
     openPicker('Sottotitoli', [{ value: '-1', label: 'Nessuno' }].concat(subs.map(function (x, i) { return { value: String(i), label: x }; })),
       String(s.sub === undefined ? -1 : s.sub), function (v) {
         castControl('sub', +v);
+        keep(keepSub, +v);
         toast(+v >= 0 ? 'Sottotitoli: ' + subs[+v] : 'Sottotitoli disattivati');
       });
   }

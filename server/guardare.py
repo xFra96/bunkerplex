@@ -20,7 +20,7 @@ from video import is_hdr, LANGS
 from schede import saga_name
 from catalogo import file_info, get_item, get_show, next_episode, quality, set_state, subtitle_files
 from sigle_giro import marks_info, marks_missing, sigle_now, sigle_recap_now
-from streaming import audio_tracks, guest_cap_height, guest_over_cap, item_problem, video_problem
+from streaming import audio_tracks, first_audio, guest_cap_height, guest_over_cap, item_problem, video_problem
 from hls import abr_ok
 from sottotitoli import esub_ahead, esub_info, esub_on
 from sottotitoli_rete import SUBDL_BASE_ID, subs_auto, subs_available, subs_download, subs_slot_files, SubsError
@@ -64,6 +64,7 @@ def play_info(con, r):
             group = "saga:" + saga_name(c["name"]).lower()
     if not group and r["kind"] == "movie":
         group = "film"            # film fuori da una saga: la scelta vale per gli altri film
+    audios = audio_tracks(r)
     vcodec, pix = r["vcodec"] or "", r["pix"] or ""
     direct = (Path(r["path"]).suffix.lower() in BROWSER_EXT
               and vcodec in BROWSER_VIDEO
@@ -89,8 +90,8 @@ def play_info(con, r):
             "hdr": "10" in pix and is_hdr(r),
             # Audio del file: l'app Samsung (lettore della TV) legge l'originale se non e' DTS/TrueHD
             "acodec": r["acodec"] or "",
-            # Le lingue: il player parte subito con quella ricordata, senza riaprire il video
-            "audios": audio_tracks(r),
+            # Le lingue: il player parte subito con quella ricordata, o con "audio"
+            "audios": audios, "audio": first_audio(audios),
             "start": 0 if r["watched"] else (r["position"] or 0),
             "duration": r["duration"] or 0, "subs": subs,
             # Bitrate del file (kbit/s): online, se la linea regge, si guarda l'originale

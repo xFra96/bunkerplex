@@ -121,6 +121,23 @@ function mergeLangMemo(remote) {
   });
   storeLangMemo(m);
 }
+// Lingua e sottotitoli con cui parte un titolo, nel player e su una TV: quelli scelti negli altri episodi.
+// Se no la lingua la dice il server (l'italiano, se c'e') e si accendono solo i sottotitoli forzati
+function startTracks(p) {
+  var memo = p.group ? langMemo()[p.group] || {} : {};
+  var audio = memoAudio(p.audios, memo.audio), sub = memoSub(p.subs, memo.sub);
+  return { audio: audio < 0 ? p.audio || 0 : audio, sub: sub < 0 ? forcedSub(p.subs) : sub, missing: sub < 0 && memo.sub };
+}
+// Scelti qui, dal menu del player o dal telecomando (il loro numero; -1: nessun sottotitolo)
+function keepAudio(p, i) {
+  var a = (p.audios || [])[i];
+  if (a && lang2(a.lang)) rememberLang(p.group, 'audio', { lang: lang2(a.lang), title: a.title || '', ch: a.channels || 0 });
+}
+function keepSub(p, i) {
+  var s = p.subs[i];
+  rememberLang(p.group, 'sub', s && s.lang && !s.forced
+    ? { lang: s.lang, forced: false, online: !!s.online, label: s.label, name: s.label.split(' · ')[0] } : null);
+}
 // Il sottotitolo che somiglia di piu' a quello ricordato (-1 se in quella lingua non c'e')
 function memoSub(subs, want) {
   if (!want || !want.lang) return -1;
@@ -184,6 +201,7 @@ function skipIcon(kind) { return '<span class="sk">' + PIC[kind] + '<b></b></spa
 // immagini, dei Blu-ray). Questi il browser non li vede: li trasforma in testo il PC, la prima volta che
 // uno li accende. (esubs: un server di prima, che dice solo quelli gia' pronti)
 function allSubs(p, list) { return list.concat(p.esubs_all || p.esubs || []); }
+function playInfo(id) { return api('/play/' + id).then(function (p) { p.subs = allSubs(p, p.subs); return p; }); }
 
 async function playRoute(id) {
   var p = cache.pendingPlay && String(cache.pendingPlay.id) === String(id) ? cache.pendingPlay : null;

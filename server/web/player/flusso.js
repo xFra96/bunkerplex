@@ -122,6 +122,7 @@
       }
     } else if (!st.loaded) {
       v.src = p.url;
+      if (v.isAvplay && st.audio > 0) v.selectAudio(st.audio);
       st.indexed = p.mkv === false;       // l'indice degli altri file si legge all'apertura
       tracks();
       v.addEventListener('loadedmetadata', function once() {
