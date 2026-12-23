@@ -117,22 +117,21 @@ function cReach(s) {
 // spento il nome non esiste, e il telefono si ricorda «inesistente» per minuti (un amico da
 // iPhone ha aspettato 5 minuti, 20/12). Il servizio risponde appena e' acceso, o dopo 20
 // secondi: allora si richiede, come quando manca Internet, finche' over() non dice basta.
-// Un server di prima della 3.104.1 non lo dice (on: null): si prova subito.
+// Un server di prima della 3.104.1 non lo dice (on: null): si prova subito. Se non risponde
+// si ricomincia dalla domanda: puo' essersi appena spento, o il server lo sta riavviando.
 async function cWake(s, over) {
-  var pub = lanUrl(s.addresses && s.addresses.public), w = null;
+  var pub = lanUrl(s.addresses && s.addresses.public);
   if (!pub) throw new Error('nessun indirizzo');
-  while (!w || w.on === false) {
-    if (over()) throw new Error('il server non accende l\'indirizzo da fuori casa');
-    w = await cloud('POST', '/servers/' + s.sid + '/wake?wait=20').catch(function (e) {
+  while (!over()) {
+    var w = await cloud('POST', '/servers/' + s.sid + '/wake?wait=20').catch(function (e) {
       if (e.status && e.status < 500) throw e;         // non e' piu' tra quelli che si possono aprire
       return pause(2000);
     });
+    if (!w || w.on === false) continue;
+    if (w.fresh) await pause(4000);     // il nome appena acceso fa il giro di Internet
+    try { return await cProbe(pub, s.sid, 5000); } catch (e) { await pause(1500); }
   }
-  if (w.fresh) await pause(4000);       // il nome appena acceso fa il giro di Internet
-  for (;;) {
-    try { return await cProbe(pub, s.sid, 5000); } catch (e) { if (over()) throw e; }
-    await pause(1500);
-  }
+  throw new Error('da fuori casa non risponde');
 }
 
 // ---- Dove risponde

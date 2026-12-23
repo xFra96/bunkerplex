@@ -6,6 +6,7 @@ qui, prima di dire a chi sta aprendo che puo' andare. Il nome lo chiede direttam
 della sua zona (ts.net): il DNS di casa si ricorderebbe «inesistente» anche lui. Poi prova la
 porta da Internet: solo la stretta di mano HTTPS, senza chiedere niente al server.
 """
+import concurrent.futures
 import random
 import socket
 import ssl
@@ -78,9 +79,23 @@ def shakes_hands(ip, name):
         return False
 
 
+def lets_in(ips, name):
+    """Almeno da uno dei punti d'ingresso si entra: ogni tanto qualcuno e' lento o fermo."""
+    pool = concurrent.futures.ThreadPoolExecutor(len(ips))
+    try:
+        tries = [pool.submit(shakes_hands, ip, name) for ip in ips]
+        return any(t.result() for t in concurrent.futures.as_completed(tries))
+    finally:
+        pool.shutdown(wait=False)
+
+
+class NotYet(Exception):
+    pass
+
+
 def wait_open(name, seconds=12):
-    """Aspetta che da Internet si entri con quel nome. Falso: entro `seconds` non si entra,
-    o da questa rete non lo si puo' vedere (allora chi apre aspetta un po' da solo)."""
+    """Aspetta che da Internet si entri con quel nome. Falso: entro `seconds` non si entra.
+    None: da questa rete non lo si puo' vedere (allora chi apre aspetta un po' da solo)."""
     start = time.monotonic()
 
     def soon(check):
@@ -89,17 +104,24 @@ def wait_open(name, seconds=12):
             if found:
                 return found
             if time.monotonic() - start > seconds:
-                raise TimeoutError("non ancora")
+                raise NotYet
             time.sleep(EVERY)
 
     try:
         # Da tutti i server della zona: chi apre puo' capitare su uno qualsiasi
-        found = [soon(lambda: ask(server, name, A)) for server in zone_servers(name)]
+        ips = set()
+        for server in zone_servers(name):
+            ips.update(soon(lambda: ask(server, name, A)))
+        if not ips:
+            raise LookupError("nessun server DNS")
         named = time.monotonic() - start
-        soon(lambda: shakes_hands(found[0][0], name))
+        soon(lambda: lets_in(ips, name))
+    except NotYet:
+        print(f"Indirizzo pubblico: acceso, ma dopo {time.monotonic() - start:.0f} s da Internet non si entra", flush=True)
+        return False
     except (OSError, ValueError, LookupError, struct.error) as ex:
         print("Indirizzo pubblico: acceso, ma da qui non si vede se da Internet si entra:", repr(ex), flush=True)
-        return False
+        return None
     print(f"Indirizzo pubblico: nome nel DNS dopo {named:.1f} s, da Internet si entra dopo "
           f"{time.monotonic() - start:.1f} s", flush=True)
     return True
