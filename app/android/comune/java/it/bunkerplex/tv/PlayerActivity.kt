@@ -85,6 +85,8 @@ import androidx.media3.ui.PlayerView
 import androidx.media3.ui.SubtitleView
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.FileNotFoundException
+import java.io.IOException
 import java.util.Locale
 import kotlin.concurrent.thread
 import kotlin.math.abs as fabs
@@ -149,7 +151,6 @@ class PlayerActivity : AppCompatActivity() {
     private var qPick = ""
     private var qPickFor = -1
     private var origStalls = mutableListOf<Long>()
-    private var esubsFor = -1
     private var settledAt = 0L         // ultimo avvio o salto: le attese subito dopo sono normali
 
     // In conversione: true = il PC copia il video cosi' com'e' (la TV lo sa decodificare,
@@ -802,7 +803,7 @@ class PlayerActivity : AppCompatActivity() {
                     .put("audio", audios.indexOfFirst { it.selected }.coerceAtLeast(0))
             }
             val texts = trackList(C.TRACK_TYPE_TEXT)
-            out.put("subs", JSONArray(texts.map { it.label } + lateSubs().map { it.optString("label") }))
+            out.put("subs", JSONArray(texts.map { it.label }))
                 .put("sub", texts.indexOfFirst { it.selected })
             val am = getSystemService(AUDIO_SERVICE) as AudioManager
             val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
@@ -1335,6 +1336,8 @@ class PlayerActivity : AppCompatActivity() {
             serverTracks = listOf()
             audioRestored = false
             subRestored = false
+            subTurn++
+            subWait = ""
             alone = JSONObject()
             audioOut = "tv"
             endedAt = -1
@@ -1357,7 +1360,7 @@ class PlayerActivity : AppCompatActivity() {
         val wantAbr = d.optBoolean("abr_on") && d.optString("abr").isNotEmpty() && !abrOff
         val id = d.optInt("id")
         if (qPickFor != id) { qPickFor = id; qPick = "" }
-        if (qPick == "orig") { origFor = id; origMode = wantAbr && !useTranscode }
+        if (qPick.isNotEmpty()) { origFor = id; origMode = qPick == "orig" }
         if (wantAbr && !useTranscode && origFor != id) {
             origFor = id
             origMode = false
@@ -1385,6 +1388,10 @@ class PlayerActivity : AppCompatActivity() {
         }
         if (useTranscode || !wantAbr) origMode = false
         val useAbr = wantAbr && !origMode
+        if ((useAbr || useTranscode) != (abrMode || transcoding)) {     // i sottotitoli arrivano da un'altra parte: si riscelgono
+            autoSubs = true
+            subRestored = false
+        }
         abrMode = useAbr
         transcoding = useTranscode && !useAbr
         handler.removeCallbacks(applySeek)
@@ -1432,14 +1439,11 @@ class PlayerActivity : AppCompatActivity() {
         val subs = mutableListOf<MediaItem.SubtitleConfiguration>()
         val list = JSONArray()
         d.optJSONArray("subs")?.let { for (i in 0 until it.length()) list.put(it.get(i)) }
-        // Sottotitoli dentro il file letti dal PC come testo: servono quando il video arriva
-        // convertito (dal file originale ExoPlayer li legge da se')
-        if (useAbr || transcoding) {
-            d.optJSONArray("esubs")?.let { for (i in 0 until it.length()) list.put(it.get(i)) }
-            if (d.optInt("esubs_pending") > 0 && esubsFor != id) {
-                esubsFor = id
-                waitEsubs(id, 0)
-            }
+        // Quelli dentro il file, letti dal PC come testo: servono quando il video arriva convertito
+        // (dal file originale ExoPlayer li legge da se'). Il lettore scarica solo quello acceso.
+        // (esubs: un server di prima della 3.115, che dice solo quelli gia' pronti)
+        if (useAbr || transcoding) (d.optJSONArray("esubs_all") ?: d.optJSONArray("esubs"))?.let {
+            for (i in 0 until it.length()) list.put(it.get(i))
         }
         run {
             for (i in 0 until list.length()) {
@@ -1449,7 +1453,7 @@ class PlayerActivity : AppCompatActivity() {
                 if (transcoding) subUrl += "?offset=" + String.format(Locale.US, "%.1f", start / 1000.0) +
                     (if (videoCopy) "&vcopy=1" else "")
                 subs.add(
-                    MediaItem.SubtitleConfiguration.Builder(Uri.parse(subUrl))
+                    MediaItem.SubtitleConfiguration.Builder(Uri.parse(subUrl)).setId(s.optString("url"))
                         .setMimeType(MimeTypes.TEXT_VTT)
                         .setLabel(s.optString("label", "Sottotitoli"))
                         .setLanguage(s.optString("lang").ifBlank { null })
@@ -1468,29 +1472,6 @@ class PlayerActivity : AppCompatActivity() {
         p.setMediaItem(item, if (transcoding) 0L else start)
         p.prepare()
         p.playWhenReady = true
-    }
-
-    /** I sottotitoli del file ancora da preparare: si chiedono al PC a video partito (rilegge tutto
-     *  il file) e quando sono pronti entrano nell'elenco. Il lettore li prende solo riaprendo il
-     *  video: lo si fa adesso se ce n'e' uno da accendere, se no quando li si sceglie. */
-    private fun waitEsubs(id: Int, n: Int) {
-        if (n >= 60) return
-        handler.postDelayed({
-            if (player == null || isFinishing || data.optInt("id") != id) return@postDelayed
-            thread {
-                val res = try { JSONObject(Net.get(api("/api/esubs/$id"))) } catch (_: Exception) { null }
-                runOnUiThread {
-                    if (player == null || isFinishing || data.optInt("id") != id) return@runOnUiThread
-                    val ready = res?.optJSONArray("subs")
-                    val had = data.optJSONArray("esubs")?.length() ?: 0
-                    if (ready != null && ready.length() > had) {
-                        data.put("esubs", ready)
-                        lateSubToTurnOn()?.let { loadLateSub(it) }
-                    }
-                    if (res == null || res.optInt("pending") > 0) waitEsubs(id, n + 1)
-                }
-            }
-        }, if (n == 0) 3000 else 15000)
     }
 
     /** In conversione le lingue non si leggono dal flusso (ne arriva una sola): le elenca il PC.
@@ -1604,6 +1585,7 @@ class PlayerActivity : AppCompatActivity() {
                 origMode -> {
                     origOff = true
                     origMode = false
+                    qPick = ""
                     reopen(at, false)
                 }
                 network || missing -> quit(if (missing) "Il PC non trova il file: controlla che il disco sia collegato"
@@ -2332,12 +2314,7 @@ class PlayerActivity : AppCompatActivity() {
                         // Ogni nuovo episodio riparte come la prima volta: sottotitoli spenti,
                         // salvo quelli forzati
                         autoSubs = true
-                        player?.let { p ->
-                            p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
-                                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
-                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                                .build()
-                        }
+                        subOff()
                         // Le lingue arrivate dall'account valgono anche per gli episodi dopo
                         if (info.optString("group") == data.optString("group") && data.has("lang_memo"))
                             info.put("lang_memo", data.optJSONObject("lang_memo"))
@@ -2492,19 +2469,66 @@ class PlayerActivity : AppCompatActivity() {
             if (group.type != type) continue
             for (i in 0 until group.length) {
                 if (!group.isTrackSupported(i)) continue
-                out.add(TrackRef(group, i, describe(group.getTrackFormat(i), out.size + 1, type == C.TRACK_TYPE_AUDIO),
-                    group.isTrackSelected(i)))
+                val f = group.getTrackFormat(i)
+                out.add(TrackRef(group, i, describe(f, out.size + 1, type == C.TRACK_TYPE_AUDIO),
+                    group.isTrackSelected(i) || (subWait.isNotEmpty() && subUrl(f) == subWait)))
             }
         }
         return out
     }
 
-    private fun selectTrack(type: Int, track: TrackRef?) {
+    /** La traccia da usare per quel tipo (audio o sottotitoli); null: nessuna. */
+    private fun useTrack(type: Int, group: Tracks.Group?, i: Int = 0) {
         val p = player ?: return
-        val b = p.trackSelectionParameters.buildUpon().clearOverridesOfType(type)
-        if (track == null) b.setTrackTypeDisabled(type, true)
-        else b.setTrackTypeDisabled(type, false).setOverrideForType(TrackSelectionOverride(track.group.mediaTrackGroup, track.index))
+        val b = p.trackSelectionParameters.buildUpon().clearOverridesOfType(type).setTrackTypeDisabled(type, group == null)
+        if (group != null) b.setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, i))
         p.trackSelectionParameters = b.build()
+    }
+
+    // I sottotitoli scelti che il PC sta ancora preparando: negli elenchi contano gia' come accesi.
+    // subTurn cambia a ogni scelta: chi aspettava quelli di prima smette
+    private var subWait = ""
+    @Volatile
+    private var subTurn = 0
+
+    private fun subUrl(f: Format) = f.id.orEmpty().substringAfter(':')      // il lettore ci mette davanti il numero
+
+    private fun setSub(group: Tracks.Group?, i: Int = 0, wait: String = "") {
+        subTurn++
+        subWait = wait
+        useTrack(C.TRACK_TYPE_TEXT, group, i)
+    }
+
+    private fun subOff() = setSub(null)
+
+    /** Accende dei sottotitoli. Quelli dentro il file, col video convertito, la prima volta il PC li deve preparare
+     *  (intanto risponde senza testo): il video va avanti, e si accendono appena ci sono. False: si aspettano. */
+    private fun subOn(group: Tracks.Group, i: Int): Boolean {
+        val url = subUrl(group.getTrackFormat(i))
+        val inside = data.optJSONArray("esubs_all") ?: JSONArray()
+        val late = (0 until inside.length()).map { inside.getJSONObject(it) }
+            .firstOrNull { it.optString("url") == url && !it.optBoolean("ready") }
+        if (late == null) {
+            setSub(group, i)
+            return true
+        }
+        setSub(null, wait = url)
+        val turn = subTurn
+        thread {
+            var tries = 0
+            while (turn == subTurn && !isFinishing) {
+                val text = try { Net.get(abs(url)) } catch (_: FileNotFoundException) { null } catch (_: IOException) { "" }
+                if (text == "") { Thread.sleep(minOf(++tries, 15) * 1000L); continue }
+                runOnUiThread {
+                    if (turn != subTurn) return@runOnUiThread
+                    if (text == null) { subOff(); showOsd("Questi sottotitoli non si leggono", 3000); return@runOnUiThread }
+                    late.put("ready", true)
+                    setSub(group, i)
+                }
+                return@thread
+            }
+        }
+        return false
     }
 
     /** La lingua scelta qui o dal telefono, per posto nell'elenco: vale anche per gli altri episodi. Torna cosa dire. */
@@ -2521,23 +2545,16 @@ class PlayerActivity : AppCompatActivity() {
         val t = trackList(C.TRACK_TYPE_AUDIO).getOrNull(i) ?: return null
         val f = t.group.getTrackFormat(t.index)
         rememberAudio(f.label, f.language, f.channelCount)
-        selectTrack(C.TRACK_TYPE_AUDIO, t)
+        useTrack(C.TRACK_TYPE_AUDIO, t.group, t.index)
         return "Audio: " + t.label
     }
 
     /** Lo stesso per i sottotitoli (-1: nessuno). */
     private fun chooseSub(i: Int): String? {
-        val texts = trackList(C.TRACK_TYPE_TEXT)
-        val late = lateSubs().getOrNull(i - texts.size)
-        if (late != null) {
-            rememberSub(late.optString("lang"), late.optString("label"), late.optBoolean("forced"))
-            loadLateSub(late)
-            return "Sottotitoli: " + late.optString("label")
-        }
-        val t = texts.getOrNull(i)
+        val t = trackList(C.TRACK_TYPE_TEXT).getOrNull(i)
         rememberSub(t?.let { it.group.getTrackFormat(it.index) })
-        selectTrack(C.TRACK_TYPE_TEXT, t)
-        return t?.let { "Sottotitoli: " + it.label }
+        if (t == null) { subOff(); return null }
+        return "Sottotitoli: " + t.label + (if (subOn(t.group, t.index)) "" else " (il PC li sta preparando)")
     }
 
     private fun pick(title: String, labels: List<String>, checked: Int, onPick: (Int) -> Unit) {
@@ -2698,10 +2715,7 @@ class PlayerActivity : AppCompatActivity() {
                     return@runOnUiThread
                 }
                 data.put("subs", subs)
-                player?.let { p ->
-                    p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
-                        .clearOverridesOfType(C.TRACK_TYPE_TEXT).setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
-                }
+                subOff()
                 reopen(realPosition(), transcoding)
                 showOsd("Sottotitoli da internet tolti", 2500)
             }
@@ -2763,13 +2777,13 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun applyAutoSubs(tracks: Tracks) {
         if (!autoSubs || pendingSubLabel != null || tracks.groups.isEmpty()) return
-        val p = player ?: return
         autoSubs = false
         var audio = ""
         for (g in tracks.groups) {
             if (g.type != C.TRACK_TYPE_AUDIO) continue
             for (i in 0 until g.length) if (g.isTrackSelected(i)) audio = lang(g.getTrackFormat(i).language)
         }
+        if (transcoding || abrMode) audio = lang(serverTracks.getOrNull(serverAudio)?.optString("lang"))   // il flusso non la dice
         var best: Pair<Tracks.Group, Int>? = null
         var bestScore = 0
         for (g in tracks.groups) {
@@ -2787,11 +2801,7 @@ class PlayerActivity : AppCompatActivity() {
             }
         }
         val (group, index) = best ?: return
-        p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
-            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
-            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-            .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, index))
-            .build()
+        subOn(group, index)
     }
 
     // ---- Lingua audio e sottotitoli ricordate per la serie o la saga
@@ -2857,7 +2867,6 @@ class PlayerActivity : AppCompatActivity() {
         if (audioRestored || transcoding || abrMode || tracks.groups.none { it.type == C.TRACK_TYPE_AUDIO }) return
         audioRestored = true
         val saved = savedAudio() ?: return
-        val p = player ?: return
         var best: Pair<Tracks.Group, Int>? = null
         var bestScore = 0
         for (g in tracks.groups) {
@@ -2870,12 +2879,7 @@ class PlayerActivity : AppCompatActivity() {
             }
         }
         val (group, index) = best ?: return
-        if (!group.isTrackSelected(index)) {
-            p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
-                .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
-                .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, index))
-                .build()
-        }
+        if (!group.isTrackSelected(index)) useTrack(C.TRACK_TYPE_AUDIO, group, index)
     }
 
     private fun savedSub(): JSONObject? =
@@ -2902,7 +2906,6 @@ class PlayerActivity : AppCompatActivity() {
         val saved = savedSub() ?: return
         val want = lang(saved.optString("lang"))
         if (want.isEmpty()) return
-        val p = player ?: return
         var best: Pair<Tracks.Group, Int>? = null
         var bestScore = 0
         for (g in tracks.groups) {
@@ -2925,56 +2928,14 @@ class PlayerActivity : AppCompatActivity() {
         }
         val (group, index) = best
         autoSubs = false
-        p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
-            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
-            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-            .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, index))
-            .build()
-    }
-
-    /** I sottotitoli del file arrivati a video gia' partito: nel lettore non ci sono ancora. */
-    private fun lateSubs(): List<JSONObject> {
-        val list = data.optJSONArray("esubs")
-        if (list == null || !(abrMode || transcoding)) return listOf()
-        val loaded = player?.currentTracks?.groups.orEmpty().filter { it.type == C.TRACK_TYPE_TEXT }
-            .flatMap { g -> (0 until g.length).map { g.getTrackFormat(it).label } }
-        return (0 until list.length()).map { list.getJSONObject(it) }.filter { it.optString("label") !in loaded }
-    }
-
-    /** Fra quelli arrivati tardi, quello che sarebbe acceso se ci fosse stato dall'inizio (vedi
-     *  restoreSub e applyAutoSubs): la lingua ricordata, o i forzati nella lingua che si ascolta. */
-    private fun lateSubToTurnOn(): JSONObject? {
-        if (trackList(C.TRACK_TYPE_TEXT).any { it.selected }) return null
-        val late = lateSubs()
-        val want = lang(savedSub()?.optString("lang"))
-        val heard = lang(serverTracks.getOrNull(serverAudio)?.optString("lang"))
-        return late.firstOrNull { want.isNotEmpty() && !it.optBoolean("forced") && lang(it.optString("lang")) == want }
-            ?: late.firstOrNull { it.optBoolean("forced") && (heard.isEmpty() || lang(it.optString("lang")) in listOf("", heard)) }
-    }
-
-    private fun loadLateSub(s: JSONObject) {
-        pendingSubLabel = s.optString("label")
-        showOsd("Sottotitoli: " + pendingSubLabel, 2500)
-        reopen(realPosition(), transcoding)
+        subOn(group, index)
     }
 
     private fun applyPendingSub() {
         val want = pendingSubLabel ?: return
-        val p = player ?: return
-        for (group in p.currentTracks.groups) {
-            if (group.type != C.TRACK_TYPE_TEXT) continue
-            for (i in 0 until group.length) {
-                if (group.getTrackFormat(i).label == want && group.isTrackSupported(i)) {
-                    pendingSubLabel = null
-                    p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
-                        .clearOverridesOfType(C.TRACK_TYPE_TEXT)
-                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                        .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, i))
-                        .build()
-                    return
-                }
-            }
-        }
+        val t = trackList(C.TRACK_TYPE_TEXT).firstOrNull { it.group.getTrackFormat(it.index).label == want } ?: return
+        pendingSubLabel = null
+        subOn(t.group, t.index)
     }
 
     /** Lingua audio e sottotitoli: nelle Opzioni e nel bottone «Audio e sottotitoli». */
@@ -2990,16 +2951,15 @@ class PlayerActivity : AppCompatActivity() {
         }
 
         val texts = trackList(C.TRACK_TYPE_TEXT)
-        val late = lateSubs()
-        if (texts.isNotEmpty() || late.isNotEmpty()) {
+        if (texts.isNotEmpty()) {
             val current = texts.indexOfFirst { it.selected }
             val online = data.optBoolean("subs_online") && data.optString("friend").isBlank()
             val hasOnline = texts.any { "da internet" in it.label }
             items.add("Sottotitoli:  " + (texts.getOrNull(current)?.label ?: "No") to {
-                val labels = listOf("Nessuno") + texts.map { it.label } + late.map { it.optString("label") } +
+                val labels = listOf("Nessuno") + texts.map { it.label } +
                     (if (online) listOf(if (hasOnline) "Cambia o cerca altri su internet…" else "Cerca su internet…") else listOf())
                 pick("Sottotitoli", labels, current + 1) { i ->
-                    if (i > texts.size + late.size) findSubs() else chooseSub(i - 1)
+                    if (i > texts.size) findSubs() else chooseSub(i - 1)?.let { showOsd(it, 2500) }
                 }
             })
             items.add("Stile dei sottotitoli" to { showSubStyle() })
@@ -3274,8 +3234,8 @@ class PlayerActivity : AppCompatActivity() {
                 if (p.playWhenReady) togglePlay()
                 showControls()
             }
-            KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_SETTINGS, KeyEvent.KEYCODE_INFO,
-            KeyEvent.KEYCODE_CAPTIONS, KeyEvent.KEYCODE_MEDIA_AUDIO_TRACK -> if (first) showOptions()
+            KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_SETTINGS, KeyEvent.KEYCODE_INFO -> if (first) showOptions()
+            KeyEvent.KEYCODE_CAPTIONS, KeyEvent.KEYCODE_MEDIA_AUDIO_TRACK -> if (first) showAudioSubs()
             KeyEvent.KEYCODE_MEDIA_NEXT -> if (first && !finished) goNext(data.optInt("next", 0), false)
             KeyEvent.KEYCODE_DPAD_UP -> when {
                 !shown -> showControls(Zone.BAR)

@@ -20,18 +20,13 @@
     var at = pos();
     st.pick = k;
     dropHls();
-    st.orig = false;
+    st.orig = k === 'orig';
     st.abr = false;
+    st.height = k === '720' ? 720 : 0;
+    st.transcoding = viaPc();
     st.stalls = [];
     st.ostalls = [];
-    if (k === 'orig') {
-      st.origOff = false;
-      st.height = 0;
-      st.orig = true;
-      st.transcoding = viaPc();
-    } else if (k === '720') {
-      setHeight(720);
-    } else {
+    if (!k) {
       st.abrOff = false;
       st.origOff = false;
       fitLine(st.bw);
