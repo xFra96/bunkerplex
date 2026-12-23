@@ -205,7 +205,6 @@ class MainActivity : AppCompatActivity() {
         web.addJavascriptInterface(Bridge(), "BunkerPlexTV")
 
         PlayerActivity.onLost = { runOnUiThread { awake(true); js("window.fpLost&&fpLost($it)") } }
-        PlayerActivity.onLang = { js("window.fpLang&&fpLang($it)") }
 
         Posters.init(this)
         // Accesso a Samsung fatto: dalla pagina «Installa sulla TV» si torna alla PWA, che
@@ -641,7 +640,6 @@ class MainActivity : AppCompatActivity() {
         try { unregisterReceiver(installResult) } catch (_: Exception) {}
         Notices.changed = null
         PlayerActivity.onLost = null
-        PlayerActivity.onLang = null
         CastService.onAction = null
         CastService.hide(this)
         lanPool.shutdownNow()

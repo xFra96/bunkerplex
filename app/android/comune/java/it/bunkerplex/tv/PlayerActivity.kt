@@ -107,8 +107,6 @@ class PlayerActivity : AppCompatActivity() {
         @Volatile var partyEnded = false
         /** Il server non risponde piu' dov'era: {id, at} per la pagina, che lo ritrova e risponde a found(). */
         @Volatile var onLost: ((String) -> Unit)? = null
-        /** Lingua o sottotitoli scelti nel player: {group, what, value} per la pagina, che li ricorda (rememberLang). */
-        @Volatile var onLang: ((String) -> Unit)? = null
         /** Il player che aspetta quella risposta. */
         @Volatile var searching: PlayerActivity? = null
         private const val SEARCHING = "Mi ricollego al server…"
@@ -1349,6 +1347,7 @@ class PlayerActivity : AppCompatActivity() {
             subRestored = false
             subTurn++
             subWait = ""
+            alone = JSONObject()
             audioOut = "tv"
             endedAt = -1
             recoveries = 0
@@ -1363,13 +1362,6 @@ class PlayerActivity : AppCompatActivity() {
             if (d.optBoolean("marks_pending") || d.optBoolean("recap_pending")) fetchMarks(d.optInt("id"))
         }
         data = d
-        // (fino alla 3.39 le lingue scelte qui restavano qui: si passano alla pagina. Da togliere a marzo 2027)
-        prefs.getString("lang:" + d.optString("group"), null)?.let { old ->
-            prefs.edit().remove("lang:" + d.optString("group")).apply()
-            val o = try { JSONObject(old) } catch (_: Exception) { JSONObject() }
-            o.optJSONObject("audio")?.let { rememberAudio(it.optString("label"), it.optString("lang"), it.optInt("ch")) }
-            o.optJSONObject("sub")?.let { remember("sub", it) }
-        }
         readMarks(d)
         d.optString("session").let { if (it.isNotEmpty() && it != Net.session) Net.session = it }
         finished = false
@@ -2333,7 +2325,7 @@ class PlayerActivity : AppCompatActivity() {
                         // salvo quelli forzati
                         autoSubs = true
                         subOff()
-                        // Le lingue della serie valgono anche per gli episodi dopo
+                        // Le lingue arrivate dall'account valgono anche per gli episodi dopo
                         if (info.optString("group") == data.optString("group") && data.has("lang_memo"))
                             info.put("lang_memo", data.optJSONObject("lang_memo"))
                         open(info, at, false)
@@ -2823,27 +2815,54 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     // ---- Lingua audio e sottotitoli ricordate per la serie o la saga
-    // Le tiene la pagina, che le porta anche sugli altri dispositivi dell'account: quelle di questo
-    // gruppo arrivano col video (lang_memo) e passano agli episodi dopo; una scelta fatta qui le si dice.
+    // Il gruppo lo dice il server ("show:<serie>" o "saga:<saga>", per nome: vale anche
+    // per gli amici). Si salva su questo dispositivo; se qui non c'e' niente valgono le
+    // scelte fatte con l'account sugli altri dispositivi (lang_memo, dalla pagina).
 
-    private fun memo(): JSONObject = data.optJSONObject("lang_memo") ?: JSONObject().also { data.put("lang_memo", it) }
+    private fun groupKey(): String? {
+        val g = data.optString("group")
+        if (g.isNotBlank()) return "lang:$g"
+        return if (data.optInt("show_id") > 0 && data.optString("title").isNotBlank())
+            "lang:show:" + data.optString("title").trim().lowercase(Locale.ROOT) else null
+    }
+
+    private var alone = JSONObject()       // un film senza saga: solo per questa visione
+
+    private fun memo(): JSONObject {
+        val key = groupKey() ?: return alone
+        return try { JSONObject(prefs.getString(key, null) ?: "{}") } catch (_: Exception) { JSONObject() }
+    }
 
     private fun remember(what: String, value: JSONObject?) {
-        val v = value ?: JSONObject.NULL
-        memo().put(what, v)
-        onLang?.invoke(JSONObject().put("group", data.optString("group")).put("what", what).put("value", v).toString())
+        val m = memo()
+        if (value == null) m.remove(what) else m.put(what, value)
+        // Se qui non c'era ancora niente, si tiene il resto di quanto arrivato dall'account
+        data.optJSONObject("lang_memo")?.let { web ->
+            for (k in listOf("audio", "sub")) if (k != what && !m.has(k) && web.has(k)) m.put(k, web.get(k))
+        }
+        groupKey()?.let { prefs.edit().putString(it, m.toString()).apply() }
     }
 
-    private fun rememberAudio(title: String?, language: String?, channels: Int) {
-        remember("audio", JSONObject().put("lang", lang(language)).put("title", title ?: "").put("ch", channels))
+    private fun rememberAudio(label: String?, language: String?, channels: Int) {
+        remember("audio", JSONObject().put("label", label ?: "").put("lang", lang(language)).put("ch", channels))
     }
 
-    private fun savedAudio(): JSONObject? = memo().optJSONObject("audio")
+    private fun savedAudio(): JSONObject? {
+        memo().optJSONObject("audio")?.let { return it }
+        // Scelta fatta con le versioni precedenti dell'app (solo per la serie)
+        if (data.optInt("show_id") > 0) {
+            prefs.getString("audio_show:" + data.optString("title"), null)?.let {
+                try { return JSONObject(it) } catch (_: Exception) {}
+            }
+        }
+        val web = data.optJSONObject("lang_memo")?.optJSONObject("audio") ?: return null
+        return JSONObject().put("label", web.optString("title")).put("lang", web.optString("lang")).put("ch", web.optInt("ch"))
+    }
 
     /** Quanto somiglia alla traccia ricordata: stesso nome («Italiano 2.0») vale di piu',
      *  poi stessa lingua e canali; 0 = lingua diversa (non va bene). */
     private fun audioScore(saved: JSONObject, label: String?, language: String?, channels: Int): Int {
-        val name = saved.optString("title")
+        val name = saved.optString("label")
         val want = saved.optString("lang")
         val sameName = name.isNotEmpty() && !label.isNullOrEmpty() && name == label
         if (want.isEmpty()) return if (sameName) 4 else 0
@@ -2873,7 +2892,8 @@ class PlayerActivity : AppCompatActivity() {
         if (!group.isTrackSelected(index)) useTrack(C.TRACK_TYPE_AUDIO, group, index)
     }
 
-    private fun savedSub(): JSONObject? = memo().optJSONObject("sub")
+    private fun savedSub(): JSONObject? =
+        memo().optJSONObject("sub") ?: data.optJSONObject("lang_memo")?.optJSONObject("sub")
 
     private fun rememberSub(f: Format?) {
         rememberSub(f?.language, f?.label ?: "", f != null && isForced(f))
