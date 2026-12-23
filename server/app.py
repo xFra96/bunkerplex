@@ -20,6 +20,7 @@ import amministrazione
 import cast
 import collegare
 import consigli
+import diario
 import doppioni
 import guardare
 import hls
@@ -44,7 +45,7 @@ import trasmetti
 import tvinstall
 import updater
 import uscite
-from base import APK_PATH, app, background, config, config_lock, DATA_PROBLEM, db, IMG, init_db, save_config, VERSION
+from base import APK_PATH, app, background, config, config_lock, DATA, DATA_PROBLEM, db, IMG, init_db, save_config, VERSION
 from utenti import auto_update, ensure_identity, server_cred
 from notifiche import notice_update_available
 from scansione import drives_loop, scan_loop, tmdb_shared_loop, WATCH_INTERVAL_SEC, watch_loop
@@ -149,6 +150,7 @@ def startup():
     if DATA_PROBLEM:
         print("ATTENZIONE:", DATA_PROBLEM, flush=True)
         return
+    diario.start(DATA)
     shutil.rmtree(HLS_DIR, ignore_errors=True)        # pezzi di video rimasti da prima dell'avvio
     init_db()
     migrate_catalog()
