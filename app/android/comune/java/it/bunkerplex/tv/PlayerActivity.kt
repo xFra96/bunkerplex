@@ -254,9 +254,7 @@ class PlayerActivity : AppCompatActivity() {
         val target = pendingSeek
         pendingSeek = -1
         val p = player
-        // Insieme: un salto di qui vale per tutti (non quelli per allinearsi alla sala)
-        if (target >= 0 && !partyQuiet) partyAct("seek", target)
-        partyQuiet = false
+        if (target >= 0) partyAct("seek", target)        // insieme: vale per tutti
         if (target >= 0 && p != null) {
             lastMoveAt = SystemClock.elapsedRealtime()
             if (transcoding) open(data, target, true) else p.seekTo(target)
@@ -271,6 +269,7 @@ class PlayerActivity : AppCompatActivity() {
             val now = SystemClock.elapsedRealtime()
             if (sleepAt in 1..now) {
                 sleepAt = 0
+                stopParty()              // insieme a qualcuno: gli altri vanno avanti
                 p.pause()
                 showControls(Zone.BAR)
                 Toast.makeText(this@PlayerActivity, "Spegnimento automatico: video in pausa", Toast.LENGTH_LONG).show()
@@ -396,39 +395,50 @@ class PlayerActivity : AppCompatActivity() {
         startParty(first.optJSONObject("party"))
     }
 
-    // ---- Guardare insieme: con un amico, a distanza. Ogni secondo e mezzo il player dice
-    // alla sala (servizio account) dove si trova e si allinea a lei: comandi degli altri,
-    // ritardi oltre 3 secondi, episodio cambiato. I comandi di qui valgono per tutti.
+    // ---- Guardare insieme: con un amico, a distanza. Ogni secondo e mezzo il player dice alla
+    // sala (servizio account) dove si trova e si mette come lei: stesso episodio, play o pausa,
+    // stesso punto. I comandi di qui valgono per tutti. (La stessa logica del player web.)
+
+    /** Dove si e' in un certo istante: chi lo manda ci aggiunge il tempo passato da allora. */
+    private class PartySnap(val item: Int, val pos: Long, val state: String, val at: Long)
 
     private var partyUrl = ""
     private var partyAuth = ""
     private var partyMe = 0
     @Volatile private var partyVer = 0
     @Volatile private var partyOn = false
-    @Volatile private var partySnap = "{}"
-    @Volatile private var partyActAt = 0L
-    private var partyQuiet = false
-    private var partyFixAt = 0L
+    @Volatile private var partySnap = PartySnap(0, 0L, "loading", 0L)
+    private val partyBusy = java.util.concurrent.atomic.AtomicInteger()   // comandi di qui senza ancora risposta
     private var partyNames = listOf<String>()
+    // La sala all'ultima risposta: a che punto era, quando, e se il suo orologio corre
+    private var roomPos = 0L
+    private var roomAt = 0L
+    private var roomRuns = false
+    // Per raggiungere gli altri si mira piu' avanti di quanto ci mette il video a ripartire
+    // da un altro punto (partyLag); chi e' pronto prima li aspetta (partyWaits)
+    private var partyLag = 2000L
+    private var partyJumpAt = 0L
+    private var partyAim = false
+    private var partyWaits = false
+    private var partyStill = -1L
 
     private val partyTick = object : Runnable {
         override fun run() {
-            partySnap = partyState().toString()
+            partySnap = partyState()
             handler.postDelayed(this, 1000)
         }
     }
+    private val partyGo = Runnable { partyWaits = false; if (partyOn) player?.play() }
 
-    private fun partyState(): JSONObject {
+    private fun partyState(): PartySnap {
         val p = player
         val state = when {
-            p == null -> "loading"
-            pendingSeek >= 0 || finished -> "loading"
+            p == null || pendingSeek >= 0 || finished -> "loading"
             !p.playWhenReady -> "paused"
             p.playbackState == Player.STATE_READY -> "playing"
             else -> "loading"
         }
-        return JSONObject().put("item", data.optInt("id")).put("pos", realPosition() / 1000.0)
-            .put("state", state).put("ver", partyVer)
+        return PartySnap(data.optInt("id"), realPosition(), state, SystemClock.elapsedRealtime())
     }
 
     private fun startParty(o: JSONObject?) {
@@ -439,16 +449,19 @@ class PlayerActivity : AppCompatActivity() {
         partyVer = o.optInt("ver")
         if (partyUrl.isEmpty()) return
         partyOn = true
-        partyFixAt = SystemClock.elapsedRealtime()
-        partySnap = partyState().toString()
+        partyAim = true
+        partySnap = partyState()
         handler.post(partyTick)
         thread {
             while (partyOn) {
                 try {
+                    val s = partySnap
                     val sent = SystemClock.elapsedRealtime()
-                    val res = JSONObject(Net.post("$partyUrl/tick", partySnap, 8000, partyAuth))
-                    val half = (SystemClock.elapsedRealtime() - sent) / 2000.0
-                    runOnUiThread { partyApply(res, half) }
+                    val pos = s.pos + if (s.state == "playing") sent - s.at else 0L
+                    val body = JSONObject().put("item", s.item).put("pos", pos / 1000.0).put("state", s.state).put("ver", partyVer)
+                    val res = JSONObject(Net.post("$partyUrl/tick", body.toString(), 8000, partyAuth))
+                    val at = (sent + SystemClock.elapsedRealtime()) / 2
+                    runOnUiThread { partyApply(res, at) }
                     Thread.sleep(1500)
                 } catch (e: Exception) {
                     if (e is java.io.FileNotFoundException || (e.message ?: "").contains(" 403")) {
@@ -471,7 +484,7 @@ class PlayerActivity : AppCompatActivity() {
         else -> ""
     }
 
-    private fun partyApply(r: JSONObject, half: Double) {
+    private fun partyApply(r: JSONObject, at: Long) {
         val p = player ?: return
         if (!partyOn || isFinishing || !visible) return
         // Chi entra e chi esce
@@ -480,13 +493,15 @@ class PlayerActivity : AppCompatActivity() {
         names.filter { it !in partyNames }.forEach { showOsd("$it guarda con te", 2500) }
         partyNames.filter { it !in names }.forEach { showOsd("$it ha smesso di guardare", 2500) }
         partyNames = names
+        // Una risposta di prima dell'ultimo comando dato qui non vale
         val ver = r.optInt("ver")
-        // Risposte vecchie, o un comando appena dato qui che la sala non ha ancora
-        if (ver < partyVer || SystemClock.elapsedRealtime() - partyActAt < 3000) return
+        if (ver < partyVer || partyBusy.get() > 0) return
         val fresh = ver > partyVer
-        if (fresh) partyVer = ver
+        partyVer = ver
         val playing = r.optBoolean("playing")
-        val wantMs = ((r.optDouble("pos") + if (playing) half else 0.0) * 1000).toLong()
+        roomPos = (r.optDouble("pos") * 1000).toLong()
+        roomAt = at
+        roomRuns = playing && !r.optBoolean("hold")
         val mine = r.optInt("by") == partyMe
         if (r.optInt("item") != data.optInt("id")) {
             if (!fresh) return
@@ -495,39 +510,94 @@ class PlayerActivity : AppCompatActivity() {
             finished = true
             hideCard()
             p.pause()
-            playNext(r.optInt("item"), wantMs, if (mine) "Avvio il successivo" else r.optString("by_name") + " " + partyVerb(r), true)
+            playNext(r.optInt("item"), roomPos, if (mine) "Avvio il successivo" else r.optString("by_name") + " " + partyVerb(r), true)
             return
         }
-        if (fresh && !mine) showOsd(r.optString("by_name") + " " + partyVerb(r), 2500)
+        if (fresh) {
+            handler.removeCallbacks(partyGo)
+            partyWaits = false
+            if (!mine) showOsd(r.optString("by_name") + " " + partyVerb(r), 2500)
+        }
+        if (partyWaits || finished || pendingSeek >= 0) return
         val now = SystemClock.elapsedRealtime()
-        if (fresh || now - partyFixAt > 4000) {
-            if (playing && !p.playWhenReady && !finished) { lastMoveAt = now; p.play() }
-            else if (!playing && p.playWhenReady) p.pause()
+        if (!playing) {
+            partyAim = false
+            if (p.playWhenReady) p.pause()
+            // Sullo stesso fotogramma (un video convertito andrebbe riaperto: si mette pari ripartendo)
+            if (!transcoding && roomPos != partyStill && kotlin.math.abs(realPosition() - roomPos) > 300) {
+                partyStill = roomPos
+                partyJump(roomPos)
+            }
+            return
         }
-        // Stesso punto: dopo un comando subito, poi solo se si resta indietro (o avanti) di oltre 3 s
-        val gap = kotlin.math.abs(realPosition() - wantMs)
-        val loading = p.playbackState != Player.STATE_READY
-        if (pendingSeek < 0 && ((fresh && gap > 1500) || (!loading && gap > 3000 && now - partyFixAt > 12_000))) {
-            partyFixAt = now
-            partyQuiet = true
-            jumpTo(wantMs)
+        partyStill = -1
+        if (!p.playWhenReady) { lastMoveAt = now; p.play() }
+        // «lead»: l'orologio della sala segue questo video. «partyAim»: si sta ancora aprendo
+        if (r.optBoolean("lead") || (partyAim && !fresh)) return
+        val behind = roomNow() - realPosition()
+        val far = kotlin.math.abs(behind) > 3000
+        when {
+            // Il punto e' gia' arrivato: ci si va senza interruzioni
+            !transcoding && behind > 1500 && p.bufferedPosition > roomNow() + 1000 -> partyJump(roomNow())
+            // Lontani: subito dopo un comando o appena aperto, poi al massimo ogni 12 secondi
+            far && (fresh || partyJumpAt == 0L || now - partyJumpAt > 12_000) -> {
+                partyJumpAt = now
+                partyAim = true
+                partyJump(roomNow() + if (roomRuns) partyLag else 0L)
+            }
+            !far -> partyWait()
         }
+    }
+
+    private fun roomNow() = roomPos + if (roomRuns) SystemClock.elapsedRealtime() - roomAt else 0L
+
+    /** Nel punto esatto: gli altri salti vanno al fotogramma chiave prima, anche 10 secondi indietro. */
+    private fun partyJump(ms: Long) {
+        val p = player ?: return
+        lastMoveAt = SystemClock.elapsedRealtime()
+        if (transcoding) { open(data, ms, true); return }
+        p.setSeekParameters(SeekParameters.EXACT)
+        p.seekTo(ms)
+        p.setSeekParameters(SeekParameters.PREVIOUS_SYNC)
+    }
+
+    /** Il video e' pronto, appena aperto o dopo un salto per raggiungere gli altri. */
+    private fun partyReady() {
+        if (!partyOn || !partyAim) return
+        partyAim = false
+        if (partyJumpAt > 0) partyLag = (SystemClock.elapsedRealtime() - partyJumpAt).coerceAtMost(15_000)
+        partyWait()
+    }
+
+    /** Chi e' piu' avanti degli altri li aspetta. */
+    private fun partyWait() {
+        val p = player ?: return
+        val early = if (roomRuns) realPosition() - roomNow() else 0L
+        if (early !in 500..15_000 || !p.playWhenReady || partyBusy.get() > 0) return
+        partyWaits = true
+        p.pause()
+        showOsd("Mi metto pari con gli altri…", early)
+        handler.postDelayed(partyGo, early)
     }
 
     /** Un comando di qui: vale per tutti. */
     private fun partyAct(act: String, posMs: Long, item: JSONObject? = null) {
         if (!partyOn) return
-        partyActAt = SystemClock.elapsedRealtime()
+        partyBusy.incrementAndGet()
         val b = JSONObject().put("act", act).put("pos", posMs / 1000.0)
+        // Dopo un salto un video convertito riparte sempre, l'originale resta com'era
+        if (act == "seek") b.put("playing", transcoding || player?.playWhenReady == true)
         if (item != null) b.put("item", item.optInt("id")).put("title", item.optString("title")).put("subtitle", item.optString("subtitle"))
         val url = partyUrl
         val auth = partyAuth
         thread {
             try {
-                val r = JSONObject(Net.post("$url/act", b.toString(), 8000, auth))
-                val v = r.optInt("ver")
+                val v = JSONObject(Net.post("$url/act", b.toString(), 8000, auth)).optInt("ver")
                 if (v > partyVer) partyVer = v
-            } catch (_: Exception) { }
+            } catch (_: Exception) {
+            } finally {
+                partyBusy.decrementAndGet()
+            }
         }
     }
 
@@ -681,7 +751,7 @@ class PlayerActivity : AppCompatActivity() {
         if (isFinishing) return
         onUserInteraction()
         when (c.optString("cmd")) {
-            "pause" -> { p.pause(); showControls(Zone.BAR) }
+            "pause" -> { if (p.playWhenReady) togglePlay(); showControls(Zone.BAR) }
             "play" -> if (!p.playWhenReady) togglePlay()
             "seek" -> { jumpTo((c.optDouble("to", 0.0) * 1000).toLong()); showControls(Zone.BAR) }
             "stop" -> { report(false); finish() }
@@ -1131,6 +1201,8 @@ class PlayerActivity : AppCompatActivity() {
             cardDismissed = false
             marksTries = 0
             frameBad = 0
+            partyAim = true
+            partyJumpAt = 0L
             hideCard()
             if (d.optBoolean("marks_pending") || d.optBoolean("recap_pending")) fetchMarks(d.optInt("id"))
         }
@@ -1307,6 +1379,7 @@ class PlayerActivity : AppCompatActivity() {
     private val listener = object : Player.Listener {
         override fun onPlaybackStateChanged(state: Int) {
             if (state == Player.STATE_ENDED) onEnded()
+            if (state == Player.STATE_READY) partyReady()
             // Originale online: alla seconda pausa per caricare in un minuto, qualita' adattiva
             val p = player
             if (state == Player.STATE_BUFFERING && origMode && p != null && p.playWhenReady &&
@@ -2768,8 +2841,9 @@ class PlayerActivity : AppCompatActivity() {
             }
         })
 
+        // (guardando insieme la velocita' e' uguale per tutti)
         val speed = p.playbackParameters.speed
-        items.add("Velocità:  " + speedLabel(speed) to {
+        if (!partyOn) items.add("Velocità:  " + speedLabel(speed) to {
             pick("Velocità", speeds.map { speedLabel(it) }, speeds.indexOf(speed)) { i -> player?.setPlaybackSpeed(speeds[i]) }
         })
 
