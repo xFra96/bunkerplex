@@ -154,7 +154,7 @@ async function listsPage() {
     'metterli in una lista tua (es. «Natale», «Serata film»). Le liste seguono il tuo account su ogni dispositivo, anche con i titoli dei server degli altri utenti.</p></div>' : '';
   var secs = lists.map(function (l) {
     var pre = 'l' + l.id;
-    var title = '<a class="f" href="#/lista/' + l.id + '" data-key="lt-' + l.id + '">' + esc(l.name) + '</a>';
+    var title = '<a class="link f" href="#/lista/' + l.id + '" data-key="lt-' + l.id + '">' + esc(l.name) + '</a>';
     if (!l.items.length) {
       return l.id === 'watch' ? '' : '<section class="section"><h2>' + title + '<small>vuota</small></h2></section>';
     }

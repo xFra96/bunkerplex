@@ -62,35 +62,37 @@
     <svg viewBox="0 0 64 64" aria-hidden="true"><rect x="6" y="6" width="24" height="24" rx="7" fill="#2fe39a"/><rect x="34" y="6" width="24" height="24" rx="12" fill="#b88cff"/><rect x="6" y="34" width="24" height="24" rx="7" fill="#5cc8ff"/><rect x="34" y="34" width="24" height="24" rx="7" fill="#ffd166"/><path d="M41.5 39.5v13l10.5-6.5z" fill="#06100b"/></svg>
     <span><b>Bunker</b>Plex</span>
   </a>
-  <a class="f railitem" href="#/home" data-key="nav-home">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11.5 12 4l9 7.5M5.5 10v9.5h4.8v-5.6h3.4v5.6h4.8V10"/></svg><span>Home</span>
-  </a>
-  <a class="f railitem" href="#/search" data-key="nav-search">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg><span>Cerca</span>
-  </a>
-  <a class="f railitem" href="#/stasera" data-key="nav-stasera">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l1.9 4.6 4.9.4-3.7 3.2 1.1 4.8L12 13.9l-4.2 2.6 1.1-4.8-3.7-3.2 4.9-.4z"/><path d="M5 20.5h14"/></svg><span>Cosa guardo?</span>
-  </a>
-  <a class="f railitem" href="#/mylist" data-key="nav-mylist">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 4h11v16.5L12 16.6l-5.5 3.9z"/></svg><span>Liste</span>
-  </a>
-  <a class="f railitem" href="#/utenti" data-key="nav-social" id="navsocial" hidden>
-    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8.5" r="3.2"/><path d="M3.5 19.5c.6-3.3 2.8-5.2 5.5-5.2s4.9 1.9 5.5 5.2"/><circle cx="17" cy="9.5" r="2.4"/><path d="M16 14.4c2.4-.2 4.1 1.5 4.6 4.6"/></svg><span>Utenti</span>
-  </a>
-  <a class="f railitem" href="#/richieste" data-key="nav-req" id="navreq" hidden>
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 5.5h15v10h-8l-4.5 3.5v-3.5h-2.5z"/><path d="M12 8.2v3.6M12 13.6v.1"/></svg><span>Richieste</span>
-  </a>
-  <a class="f railitem" href="#/sagas" data-key="nav-sagas">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8.5" y="3.5" width="11" height="14" rx="1.6"/><path d="M4.5 7.5v11.4c0 .9.7 1.6 1.6 1.6h9.4"/></svg><span>Collezioni</span>
-  </a>
-  <a class="f railitem" href="#/stats" data-key="nav-stats" id="navstats" hidden>
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 20h15M7 16.5v-5M12 16.5V6.5M17 16.5v-8"/></svg><span>Statistiche</span>
-  </a>
-  <div class="raillabel"><span>Raccolte</span></div>
-  <div id="navlibs"></div>
-  <a class="f railitem add" href="#/newlib" data-key="nav-newlib">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>Aggiungi raccolta</span>
-  </a>
+  <div id="railtabs">
+    <a class="f railitem" href="#/home" data-key="nav-home">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11.5 12 4l9 7.5M5.5 10v9.5h4.8v-5.6h3.4v5.6h4.8V10"/></svg><span>Home</span>
+    </a>
+    <a class="f railitem" href="#/search" data-key="nav-search">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg><span>Cerca</span>
+    </a>
+    <a class="f railitem" href="#/stasera" data-key="nav-stasera">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l1.9 4.6 4.9.4-3.7 3.2 1.1 4.8L12 13.9l-4.2 2.6 1.1-4.8-3.7-3.2 4.9-.4z"/><path d="M5 20.5h14"/></svg><span>Cosa guardo?</span>
+    </a>
+    <a class="f railitem" href="#/mylist" data-key="nav-mylist">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 4h11v16.5L12 16.6l-5.5 3.9z"/></svg><span>Liste</span>
+    </a>
+    <a class="f railitem" href="#/utenti" data-key="nav-social" id="navsocial" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8.5" r="3.2"/><path d="M3.5 19.5c.6-3.3 2.8-5.2 5.5-5.2s4.9 1.9 5.5 5.2"/><circle cx="17" cy="9.5" r="2.4"/><path d="M16 14.4c2.4-.2 4.1 1.5 4.6 4.6"/></svg><span>Utenti</span>
+    </a>
+    <a class="f railitem" href="#/richieste" data-key="nav-req" id="navreq" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 5.5h15v10h-8l-4.5 3.5v-3.5h-2.5z"/><path d="M12 8.2v3.6M12 13.6v.1"/></svg><span>Richieste</span>
+    </a>
+    <a class="f railitem" href="#/sagas" data-key="nav-sagas">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8.5" y="3.5" width="11" height="14" rx="1.6"/><path d="M4.5 7.5v11.4c0 .9.7 1.6 1.6 1.6h9.4"/></svg><span>Collezioni</span>
+    </a>
+    <a class="f railitem" href="#/stats" data-key="nav-stats" id="navstats" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 20h15M7 16.5v-5M12 16.5V6.5M17 16.5v-8"/></svg><span>Statistiche</span>
+    </a>
+    <div class="raillabel"><span>Raccolte</span></div>
+    <div id="navlibs"></div>
+    <a class="f railitem add" href="#/newlib" data-key="nav-newlib">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>Aggiungi raccolta</span>
+    </a>
+  </div>
   <span class="spacer"></span>
   <a class="f railitem me" href="#/settings/account" data-key="nav-me" id="navme" hidden></a>
   <a class="f railitem" href="#/settings" data-key="nav-settings" aria-label="Impostazioni">
