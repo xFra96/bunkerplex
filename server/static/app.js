@@ -8890,7 +8890,7 @@ async function play(id, fromStart, at, viaParty) {
     return;
   } finally { if (mark) btn.classList.remove('busy'); }
   if (fromStart) p.start = 0;
-  if (at > 0) p.start = at;
+  if (at > 0 || viaParty) p.start = at;      // (insieme: dal punto della sala, anche se e' l'inizio)
   // Il player dell'app TV si fa vivo col server con questo nome: dal telefono lo si comanda (Guarda su)
   if (TV && castId) {
     p.cast_id = castId; p.cast_name = tvName();

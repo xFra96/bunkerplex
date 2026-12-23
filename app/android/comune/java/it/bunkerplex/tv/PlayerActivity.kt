@@ -3028,7 +3028,7 @@ class PlayerActivity : AppCompatActivity() {
                 showControls()
             }
             KeyEvent.KEYCODE_MEDIA_PAUSE -> if (first) {
-                if (p.playWhenReady) p.pause()
+                if (p.playWhenReady) togglePlay()
                 showControls()
             }
             KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_SETTINGS, KeyEvent.KEYCODE_INFO,
