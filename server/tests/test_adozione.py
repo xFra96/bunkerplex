@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
-import app  # noqa: E402
+from tests.tutto import app  # noqa: E402
 
 
 def video(path, size=app.SUGGEST_MIN):

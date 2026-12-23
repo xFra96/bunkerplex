@@ -4,7 +4,7 @@ import tempfile
 import unittest
 
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
-import app  # noqa: E402
+from tests.tutto import app  # noqa: E402
 
 F, M = {"gender": 1}, {"gender": 2}
 

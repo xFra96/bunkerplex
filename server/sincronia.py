@@ -1,0 +1,543 @@
+"""Le stesse cose su ogni server dell'account: raccolte, profili, impostazioni, visti."""
+import json
+import re
+import secrets
+import sqlite3
+import time
+from pathlib import Path
+
+from fastapi import HTTPException
+
+import accounts
+from accounts import CURRENT
+from base import chunks, config, config_lock, db, save_config
+from utenti import (
+    auth_on, cloud_link, cloud_ping, drop_profile_state, mark_cloud, MAX_PROFILES, put_user_setting, server_cred,
+    settings_cache, settings_lock, sync_wake, user_cache, user_setting)
+from dischi import display_path, folder_from_input, has_content, moved_folder
+from notifiche import flush_new_titles, notice_update_available, sync_notices
+from scansione import scan_async
+from servizio import ensure_cred_owner, publish_presence
+
+
+# ---- Raccolte ----------------------------------------------------------------------
+# L'elenco delle raccolte (nome, cartelle, condivisa o no) segue l'account: su un
+# altro PC le raccolte compaiono gia' create. Le cartelle che li' esistono con lo
+# stesso percorso (anche su un disco con un'altra lettera) si collegano da sole;
+# le altre restano «su un altro PC» finche' non si sceglie dove stanno qui.
+# Ogni raccolta ha un sync_id che la riconosce su tutti i PC.
+def lib_export(uid):
+    out, changed = [], False
+    with config_lock:
+        for lib in config.get("libraries") or []:
+            if lib.get("owner") != uid:
+                continue
+            if not lib.get("sync_id"):
+                lib["sync_id"] = secrets.token_hex(8)
+                changed = True
+            folders = [{"path": p, "display": display_path(p)} for p in lib["folders"]]
+            folders += [m for m in lib.get("missing") or [] if m not in folders]
+            out.append({"id": lib["sync_id"], "name": lib["name"], "shared": bool(lib.get("shared")),
+                        "folders": folders})
+            if not lib.get("synced"):
+                lib["synced"] = True
+                changed = True
+        if changed:
+            save_config()
+    return out
+
+
+def push_libraries(uid):
+    put_user_setting(uid, "libraries", lib_export(uid))
+
+
+def lib_changed():
+    """Una raccolta e' cambiata da questo PC: l'elenco va nell'account (se il profilo ne ha uno)."""
+    u = CURRENT.get()
+    if u is not None and u.get("linked"):
+        push_libraries(u["id"])
+
+
+def resolve_folder(entry, taken):
+    """Dove sta su questo PC una cartella dell'account (None se qui non c'e')."""
+    path = entry.get("path") or ""
+    if path and path not in taken and has_content(Path(path)):
+        return path
+    try:
+        found = folder_from_input(entry.get("display") or "")
+        if found not in taken and has_content(Path(found)):
+            return found
+    except HTTPException:
+        pass
+    moved = moved_folder(path) if path else None
+    if moved and moved not in taken:
+        return moved
+    return None
+
+
+def reconcile_libraries(uid):
+    """Allinea le raccolte di questo PC all'elenco dell'account. Le raccolte nate qui
+    e mai sincronizzate restano (e poi vanno nell'account); quelle tolte su un altro PC
+    spariscono anche qui."""
+    cloud = user_setting(uid, "libraries")
+    if not isinstance(cloud, list):
+        return False
+    changed = False
+    with config_lock:
+        libs = config.setdefault("libraries", [])
+        by_sync = {l["sync_id"]: l for l in libs if l.get("owner") == uid and l.get("sync_id")}
+        seen = set()
+        for c in cloud:
+            sid = str(c.get("id") or "")
+            if not sid or not isinstance(c.get("folders"), list):
+                continue
+            seen.add(sid)
+            lib = by_sync.get(sid)
+            extra = []
+            if lib is None:
+                # Un profilo locale appena collegato: la sua raccolta con le stesse
+                # cartelle di una dell'account diventa quella (niente doppioni)
+                where = {f.get(k) for f in c["folders"] if isinstance(f, dict) for k in ("path", "display")}
+                lib = next((l for l in libs if l.get("owner") == uid and not l.get("sync_id")
+                            and any(p in where or display_path(p) in where for p in l["folders"])), None)
+                if lib is not None:
+                    extra = list(lib["folders"])      # le cartelle che l'account non ha restano
+                    lib.update(sync_id=sid, synced=False)
+                    by_sync[sid] = lib
+                    changed = True
+            if lib is None:
+                lib = {"id": max([x["id"] for x in libs] + [0]) + 1, "name": "", "folders": [],
+                       "owner": uid, "sync_id": sid, "synced": True}
+                libs.append(lib)
+                changed = True
+            name = re.sub(r"\s+", " ", str(c.get("name") or "")).strip()[:40] or "Raccolta"
+            if lib["name"] != name:
+                lib["name"] = name
+                changed = True
+            if bool(lib.get("shared")) != bool(c.get("shared")):
+                lib["shared"] = bool(c.get("shared"))
+                changed = True
+            taken = {p for other in libs if other is not lib for p in other["folders"]}
+            folders, missing = [], []
+            for f in c["folders"]:
+                if not isinstance(f, dict):
+                    continue
+                here = next((p for p in lib["folders"]
+                             if p == f.get("path") or display_path(p) == f.get("display")), None)
+                if here is None:
+                    here = resolve_folder(f, taken | set(folders))
+                if here and here not in folders:
+                    folders.append(here)
+                elif not here:
+                    missing.append({"path": f.get("path") or "", "display": f.get("display") or ""})
+            folders += [p for p in extra if p not in folders]
+            if folders != lib["folders"] or missing != (lib.get("missing") or []):
+                lib["folders"], lib["missing"] = folders, missing
+                changed = True
+        for sid, lib in by_sync.items():
+            if sid not in seen and lib.get("synced"):
+                libs.remove(lib)        # tolta su un altro PC
+                changed = True
+        if changed:
+            save_config()
+    if changed:
+        scan_async()
+    return changed
+
+
+def sync_libraries(uid):
+    """Dopo aver ricevuto le impostazioni: raccolte dell'account qui, raccolte nuove di qui nell'account."""
+    reconcile_libraries(uid)
+    with config_lock:
+        fresh = any(l.get("owner") == uid and not l.get("synced") for l in config.get("libraries") or [])
+    if fresh:
+        push_libraries(uid)
+
+
+# ---- Profili -----------------------------------------------------------------------
+
+def sync_profiles(uid, token, via_cred=False):
+    """I profili dell'account qui: quelli nuovi del servizio arrivano, quelli tolti se ne
+    vanno (con i loro visti di qui), quelli nati qui prima della sincronizzazione salgono
+    nel servizio (con i loro visti). Torna [(id locale, id nel servizio)]."""
+    res = accounts.call("GET", "/profiles", token=token)
+    cloud = [p for p in res.get("profiles") or [] if isinstance(p, dict) and isinstance(p.get("id"), int)]
+    main = next((p for p in cloud if p.get("main")), None)
+    extra = [p for p in cloud if not p.get("main")]
+    con = db(raw=True)
+    try:
+        if main:
+            con.execute("UPDATE users SET p_name=?, p_avatar=?, p_color=?, p_pin=? WHERE id=?",
+                        (str(main.get("name") or "")[:24] or None, str(main.get("avatar") or ""),
+                         str(main.get("color") or ""), int(bool(main.get("pin"))), uid))
+        rows = con.execute("SELECT * FROM profiles WHERE user_id=? ORDER BY created, id", (uid,)).fetchall()
+        linked = {r["cloud_pid"] for r in rows if r["cloud_pid"]}
+        for r in rows:
+            if r["cloud_pid"]:
+                continue
+            # Nato qui (versione di prima, o senza Internet): si unisce a quello con lo
+            # stesso nome nel servizio, altrimenti si crea li'
+            match = next((p for p in extra if p["id"] not in linked and str(p.get("name", "")).lower() == r["name"].lower()), None)
+            if not match and not via_cred and len(extra) < MAX_PROFILES:
+                try:
+                    made = accounts.call("POST", "/profiles", {"name": r["name"], "avatar": r["avatar"] or "",
+                                                               "color": r["color"] or ""}, token)
+                    match = made.get("profile")
+                    if match:
+                        extra.append(match)
+                except accounts.CloudError as ex:
+                    print("Profilo", r["name"], "non portato nell'account:", ex.detail, flush=True)
+            if match:
+                con.execute("UPDATE profiles SET cloud_pid=?, state_rev=0 WHERE id=?", (match["id"], r["id"]))
+                con.execute("UPDATE user_items SET dirty=1 WHERE user_id=?", (-r["id"],))
+                con.execute("UPDATE user_shows SET dirty=1 WHERE user_id=?", (-r["id"],))
+                linked.add(match["id"])
+        for p in extra:
+            vals = (str(p.get("name") or "Profilo")[:24], str(p.get("avatar") or ""), str(p.get("color") or ""),
+                    int(bool(p.get("pin"))))
+            if p["id"] in linked:
+                con.execute("UPDATE profiles SET name=?, avatar=?, color=?, pin=? WHERE user_id=? AND cloud_pid=?",
+                            (*vals, uid, p["id"]))
+            else:
+                con.execute("INSERT INTO profiles(user_id, name, avatar, color, pin, cloud_pid, created) "
+                            "VALUES(?,?,?,?,?,?,?)", (uid, *vals, p["id"], time.time()))
+        ids = {p["id"] for p in extra}
+        for r in con.execute("SELECT id, cloud_pid FROM profiles WHERE user_id=? AND cloud_pid IS NOT NULL",
+                             (uid,)).fetchall():
+            if r["cloud_pid"] not in ids:
+                drop_profile_state(con, r["id"])
+                con.execute("DELETE FROM profiles WHERE id=?", (r["id"],))
+        con.commit()
+        out = [(r["id"], r["cloud_pid"]) for r in con.execute(
+            "SELECT id, cloud_pid FROM profiles WHERE user_id=? AND cloud_pid IS NOT NULL", (uid,))]
+    finally:
+        con.close()
+    user_cache.clear()
+    return out
+
+
+# ---- Impostazioni, visti e liste ---------------------------------------------------
+
+def push_settings(uid, token):
+    con = db(raw=True)
+    try:
+        rows = con.execute("SELECT k, v, t FROM user_settings WHERE user_id=? AND dirty=1", (uid,)).fetchall()
+        for part in chunks(rows):
+            accounts.call("PUT", "/settings", {"data": {r["k"]: {"v": json.loads(r["v"]) if r["v"] else None,
+                                                                 "t": r["t"]} for r in part}}, token)
+            con.executemany("UPDATE user_settings SET dirty=0 WHERE user_id=? AND k=? AND t=?",
+                            [(uid, r["k"], r["t"]) for r in part])
+            con.commit()
+    finally:
+        con.close()
+
+
+def pull_settings(uid, token):
+    data = accounts.call("GET", "/settings", token=token).get("data") or {}
+    con = db(raw=True)
+    try:
+        con.executemany("INSERT INTO user_settings(user_id, k, v, t, dirty) VALUES(?,?,?,?,0) "
+                        "ON CONFLICT(user_id, k) DO UPDATE SET v=excluded.v, t=excluded.t, dirty=0 "
+                        "WHERE excluded.t > user_settings.t",
+                        [(uid, k, json.dumps(e.get("v")), float(e.get("t") or 0)) for k, e in data.items()])
+        con.commit()
+    finally:
+        con.close()
+    with settings_lock:
+        settings_cache.clear()
+
+
+STATE_KEY = re.compile(r"^(m|s)(\d+)$|^e(\d+):(\d+):(\d+)$")
+
+
+def parse_state_key(k):
+    m = STATE_KEY.match(k or "")
+    if not m:
+        return None
+    if m.group(1):
+        return m.group(1), int(m.group(2)), None, None
+    return "e", int(m.group(3)), int(m.group(4)), int(m.group(5))
+
+
+def remember_cloud(con, uid, rows):
+    """Quello che si e' mandato (o ricevuto) resta come copia del servizio."""
+    out = []
+    for r in rows:
+        parsed = parse_state_key(r["k"])
+        if parsed:
+            out.append((uid, r["k"], *parsed, r.get("pos", 0), 1 if r.get("w") else 0,
+                        r.get("fav", 0), r.get("lp", 0), r["t"]))
+    con.executemany("INSERT INTO cloud_state(user_id, k, kind, a, b, c, pos, w, fav, lp, t) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id, k) DO UPDATE SET pos=excluded.pos, "
+                    "w=excluded.w, fav=excluded.fav, lp=excluded.lp, t=excluded.t WHERE excluded.t > cloud_state.t",
+                    out)
+
+
+def state_path(profile, guest=None):
+    """guest: id nel servizio di un ospite (amico del proprietario). I suoi visti passano
+    dalla credenziale del server e vanno nel suo account (/server/state)."""
+    base = f"/server/state?user={int(guest)}" if guest else "/state"
+    if profile:
+        base += ("&" if "?" in base else "?") + f"profile={int(profile)}"
+    return base
+
+
+def push_state(uid, token, profile=None, guest=None):
+    """Visti e lista cambiati su questo PC, per titolo TMDB (i titoli senza scheda restano qui).
+    uid: di chi sono in user_items (-id locale per un profilo), profile: id nel servizio."""
+    con = db(raw=True)
+    try:
+        con.execute("UPDATE user_items SET dirty=0 WHERE user_id=? AND dirty=1 "
+                    "AND item_id NOT IN (SELECT id FROM items)", (uid,))
+        rows, done_items, done_shows = [], [], []
+        for r in con.execute(
+                "SELECT u.item_id, u.position, u.watched, u.last_played, u.fav, u.t, i.kind, i.tmdb_id, "
+                "i.season, i.episode, s.tmdb_id AS show_tmdb FROM user_items u JOIN items i ON i.id=u.item_id "
+                "LEFT JOIN shows s ON s.id=i.show_id WHERE u.user_id=? AND u.dirty=1", (uid,)).fetchall():
+            key = None
+            if r["kind"] == "movie" and r["tmdb_id"]:
+                key = f"m{r['tmdb_id']}"
+            elif r["kind"] == "episode" and r["show_tmdb"] and r["season"] is not None and r["episode"] is not None:
+                key = f"e{r['show_tmdb']}:{r['season']}:{r['episode']}"
+            done_items.append((uid, r["item_id"], r["t"]))
+            if key:
+                rows.append({"k": key, "pos": r["position"] or 0, "w": 1 if r["watched"] else 0,
+                             "fav": r["fav"] or 0 if r["kind"] == "movie" else 0,
+                             "lp": r["last_played"] or 0, "t": r["t"] or time.time()})
+        for r in con.execute("SELECT u.show_id, u.fav, u.t, s.tmdb_id FROM user_shows u JOIN shows s "
+                             "ON s.id=u.show_id WHERE u.user_id=? AND u.dirty=1", (uid,)).fetchall():
+            done_shows.append((uid, r["show_id"], r["t"]))
+            if r["tmdb_id"]:
+                rows.append({"k": f"s{r['tmdb_id']}", "pos": 0, "w": 0, "fav": r["fav"] or 0, "lp": 0,
+                             "t": r["t"] or time.time()})
+        for part in chunks(rows):
+            accounts.call("POST", state_path(profile, guest), {"rows": part}, token)
+            remember_cloud(con, uid, part)
+            con.commit()
+        con.executemany("UPDATE user_items SET dirty=0 WHERE user_id=? AND item_id=? AND t=?", done_items)
+        con.executemany("UPDATE user_shows SET dirty=0 WHERE user_id=? AND show_id=? AND t=?", done_shows)
+        con.commit()
+    finally:
+        con.close()
+
+
+def pull_state(uid, token, profile=None, guest=None):
+    # Il contatore: dell'account (users) o del profilo (profiles, uid = -id locale)
+    table, rid = ("profiles", -uid) if uid < 0 else ("users", uid)
+    con = db(raw=True)
+    try:
+        last = con.execute(f"SELECT state_rev FROM {table} WHERE id=?", (rid,)).fetchone()["state_rev"] or 0
+        # Un po' di margine: due PC possono scrivere nello stesso istante
+        since, top = max(0, last - 5000), last
+        while True:
+            path = state_path(profile, guest)
+            res = accounts.call("GET", path + ("&" if "?" in path else "?") + f"since={since}", token=token)
+            rows = res.get("rows") or []
+            remember_cloud(con, uid, rows)
+            con.commit()
+            if rows:
+                top = max(top, max(int(r["rev"]) for r in rows))
+            if not res.get("more") or not rows:
+                break
+            since = max(int(r["rev"]) for r in rows)
+        con.execute(f"UPDATE {table} SET state_rev=? WHERE id=?", (top, rid))
+        con.commit()
+    finally:
+        con.close()
+
+
+def apply_cloud_state(uid):
+    """I visti arrivati dagli altri PC valgono per i titoli che ci sono anche qui
+    (stesso film o stesso episodio secondo TMDB). Vince la modifica piu' recente."""
+    # Qui puo' esserci una versione piu' corta dello stesso film: un punto oltre la sua fine non vale
+    pos = "CASE WHEN i.duration > 0 AND c.pos > i.duration * .93 THEN 0 ELSE c.pos END"
+    con = db(raw=True)
+    try:
+        con.execute(
+            "INSERT INTO user_items(user_id, item_id, position, watched, last_played, fav, t, dirty) "
+            f"SELECT ?, i.id, {pos}, c.w, c.lp, c.fav, c.t, 0 FROM cloud_state c JOIN items i "
+            "ON i.tmdb_id=c.a AND i.kind='movie' WHERE c.user_id=? AND c.kind='m' "
+            "ON CONFLICT(user_id, item_id) DO UPDATE SET position=excluded.position, watched=excluded.watched, "
+            "last_played=excluded.last_played, fav=excluded.fav, t=excluded.t, dirty=0 "
+            "WHERE excluded.t > user_items.t", (uid, uid))
+        con.execute(
+            "INSERT INTO user_items(user_id, item_id, position, watched, last_played, fav, t, dirty) "
+            f"SELECT ?, i.id, {pos}, c.w, c.lp, 0, c.t, 0 FROM cloud_state c JOIN shows s ON s.tmdb_id=c.a "
+            "JOIN items i ON i.show_id=s.id AND i.season=c.b AND i.episode=c.c "
+            "WHERE c.user_id=? AND c.kind='e' "
+            "ON CONFLICT(user_id, item_id) DO UPDATE SET position=excluded.position, watched=excluded.watched, "
+            "last_played=excluded.last_played, t=excluded.t, dirty=0 WHERE excluded.t > user_items.t",
+            (uid, uid))
+        con.execute(
+            "INSERT INTO user_shows(user_id, show_id, fav, t, dirty) "
+            "SELECT ?, s.id, c.fav, c.t, 0 FROM cloud_state c JOIN shows s ON s.tmdb_id=c.a "
+            "WHERE c.user_id=? AND c.kind='s' "
+            "ON CONFLICT(user_id, show_id) DO UPDATE SET fav=excluded.fav, t=excluded.t, dirty=0 "
+            "WHERE excluded.t > user_shows.t", (uid, uid))
+        con.commit()
+    finally:
+        con.close()
+
+
+# ---- Il giro -----------------------------------------------------------------------
+
+def refresh_role(uid, token):
+    """Ruolo (base / amministratore) e password provvisoria come li vede adesso il
+    servizio: un cambio fatto da Amministrazione arriva qui senza dover rientrare."""
+    me = (accounts.call("GET", "/me", token=token) or {}).get("user") or {}
+    if "admin" not in me:
+        return
+    con = db(raw=True)
+    try:
+        done = con.execute("UPDATE users SET admin=?, must_change=?, disabled=0 WHERE id=? "
+                           "AND (admin<>? OR must_change<>? OR COALESCE(disabled, 0)<>0)",
+                           (int(bool(me["admin"])), int(bool(me.get("must_change"))), uid,
+                            int(bool(me["admin"])), int(bool(me.get("must_change"))))).rowcount
+        con.commit()
+    finally:
+        con.close()
+    if done:
+        user_cache.clear()
+
+
+def set_disabled(cloud_id=None, uid=None, off=True):
+    """Account disattivato (o riattivato) da Amministrazione: su questo PC non si entra
+    piu', e chi ci sta dentro torna a «Chi guarda?»."""
+    con = db(raw=True)
+    try:
+        where, arg = ("cloud_id=?", cloud_id) if cloud_id is not None else ("id=?", uid)
+        con.execute(f"UPDATE users SET disabled=? WHERE {where}", (int(off), arg))
+        if off:
+            con.execute(f"DELETE FROM user_sessions WHERE user_id IN (SELECT id FROM users WHERE {where})", (arg,))
+        con.commit()
+    finally:
+        con.close()
+    user_cache.clear()
+
+
+def drop_cloud_token(uid):
+    """Il servizio non riconosce piu' questo PC per l'account (password cambiata
+    altrove, password provvisoria nuova, account eliminato). La copia di qui resta e si
+    usa come prima; per riprendere la sincronizzazione va ridata la password."""
+    con = db(raw=True)
+    try:
+        con.execute("UPDATE users SET token=NULL WHERE id=?", (uid,))
+        con.commit()
+    finally:
+        con.close()
+    user_cache.clear()
+
+
+def sync_guest_state(uid, cloud_id, secret):
+    """Un amico guarda da ospite: i suoi visti e la ripresa sui titoli di qui vanno nel suo
+    account (e lo seguono su ogni server e dispositivo), quelli dell'account valgono qui."""
+    push_state(uid, secret, guest=cloud_id)
+    pull_state(uid, secret, guest=cloud_id)
+    apply_cloud_state(uid)
+
+
+def sync_user(uid, token, via_cred=False):
+    """via_cred: il proprietario non ha dato la password su questo PC (e' entrato dalla
+    PWA o dalla TV): si sincronizza con la credenziale del server impostazioni, visti,
+    profili e avvisi (nuovi titoli, aggiornamenti); gli amici aspettano che entri con la password."""
+    # Prima di tutto la presenza (acceso, indirizzi): un errore piu' avanti non deve
+    # far risultare spento il server
+    publish_presence(uid, token)
+    refresh_role(uid, token)
+    push_settings(uid, token)
+    pull_settings(uid, token)
+    sync_libraries(uid)               # raccolte dell'account qui, e quelle nuove di qui nell'account
+    push_settings(uid, token)
+    push_state(uid, token)
+    pull_state(uid, token)
+    apply_cloud_state(uid)
+    for lid, cpid in sync_profiles(uid, token, via_cred):     # visti, ripresa e lista di ogni profilo
+        push_state(-lid, token, cpid)
+        pull_state(-lid, token, cpid)
+        apply_cloud_state(-lid)
+    sync_notices(uid, token)          # avvisi per telefoni e tablet: partono quelli in coda, arrivano gli ultimi
+    con = db(raw=True)
+    try:
+        con.execute("UPDATE users SET last_sync=? WHERE id=?", (time.time(), uid))
+        con.commit()
+    finally:
+        con.close()
+    mark_cloud(True)
+
+
+def sync_loop():
+    """Ogni pochi minuti, e subito dopo una modifica, manda e riceve impostazioni e visti."""
+    first = True
+    while True:
+        if not first:             # offline si riprova ogni minuto, per accorgersi presto che e' tornata la rete
+            sync_wake.wait(60 if cloud_link["online"] is False else 180)
+        first = False
+        time.sleep(3)             # raccoglie le modifiche fatte una dopo l'altra
+        sync_wake.clear()
+        if not auth_on() or not cloud_ping():
+            continue
+        try:
+            ensure_cred_owner()       # collegato con il codice: il proprietario ha la sua copia qui
+        except Exception as ex:
+            print("Proprietario del server:", repr(ex), flush=True)
+        try:
+            notice_update_available()
+        except Exception as ex:
+            print("Avviso dell'aggiornamento non preparato:", repr(ex), flush=True)
+        try:
+            flush_new_titles()
+        except Exception as ex:
+            print("Avvisi dei titoli nuovi non preparati:", repr(ex), flush=True)
+        try:
+            con = db(raw=True)
+            try:
+                users = [(r["id"], r["token"], False) for r in con.execute(
+                    "SELECT id, token FROM users WHERE cloud_id IS NOT NULL AND token IS NOT NULL AND must_change=0")]
+                cred = server_cred()
+                if cred:
+                    r = con.execute("SELECT id FROM users WHERE cloud_id=? AND token IS NULL "
+                                    "AND COALESCE(guest, 0)=0", (cred["owner"],)).fetchone()
+                    if r:
+                        users.append((r["id"], cred["secret"], True))
+            finally:
+                con.close()
+        except sqlite3.Error:
+            continue
+        guests = []
+        try:
+            con = db(raw=True)
+            try:
+                if cred:
+                    # Gli ospiti passati di qui nell'ultimo mese: visti e ripresa nel loro account
+                    guests = [(r["id"], r["cloud_id"]) for r in con.execute(
+                        "SELECT id, cloud_id FROM users WHERE COALESCE(guest, 0)=1 AND cloud_id IS NOT NULL "
+                        "AND COALESCE(last_login, 0) > ?", (time.time() - 30 * 86400,))]
+            finally:
+                con.close()
+        except sqlite3.Error:
+            guests = []
+        for uid, cid in guests:
+            try:
+                sync_guest_state(uid, cid, cred["secret"])
+            except accounts.CloudOffline:
+                break
+            except Exception as ex:
+                print("Visti dell'ospite non sincronizzati:", repr(ex), flush=True)
+        for uid, token, via_cred in users:
+            u = {"id": uid}
+            try:
+                # Le modifiche fatte senza Internet partono ora e si uniscono a quelle
+                # degli altri PC voce per voce (vince la piu' recente): niente da scegliere
+                sync_user(uid, token, via_cred)
+            except accounts.CloudOffline:
+                mark_cloud(False)
+                break             # niente Internet: si riprova al prossimo giro
+            except accounts.CloudError as ex:
+                if ex.status == 401 and not via_cred:
+                    drop_cloud_token(u["id"])
+                elif ex.status == 403 and "disattivato" in str(ex.detail):
+                    set_disabled(uid=u["id"])
+                elif ex.status != 403:
+                    print("Sincronizzazione account:", ex.detail, flush=True)
+            except Exception as ex:
+                print("Sincronizzazione account:", repr(ex), flush=True)

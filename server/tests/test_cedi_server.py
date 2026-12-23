@@ -9,7 +9,7 @@ from unittest import mock
 
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
 import accounts  # noqa: E402
-import app  # noqa: E402
+from tests.tutto import app  # noqa: E402
 
 app.init_db()
 
