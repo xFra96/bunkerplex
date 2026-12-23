@@ -180,6 +180,14 @@ test('Funnel a richiesta: chi aspetta lo sa subito', async () => {
   const again = (await t.call('POST', `/servers/${SID}/wake?wait=20`, {}, bob)).body;
   assert.equal(again.on, true);
   assert.equal(again.fresh, false);
+  // Appena acceso, ma il server ha gia' visto che da Internet si entra: niente da aspettare
+  await t.call('GET', '/server/wake?on=0', undefined, cred);
+  const next = t.call('POST', `/servers/${SID}/wake?wait=20`, {}, bob);
+  await new Promise((r) => setTimeout(r, 50));
+  await t.call('GET', '/server/wake?on=1&open=1&wait=0', undefined, cred);
+  const open = (await next).body;
+  assert.equal(open.on, true);
+  assert.equal(open.fresh, false);
 });
 
 test('la credenziale non la porta via un telefono mentre il server e acceso', async () => {

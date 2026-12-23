@@ -36,7 +36,7 @@ class SempreRaggiungibile(unittest.TestCase):
             asyncio.run(mw({"type": "http", "path": "/api/info", "headers": [], "server": ("127.0.0.1", app.PUBLIC_PORT)}, None, None))
             self.assertGreater(app.public["until"], time.time() + app.PUBLIC_IDLE - 5)
 
-    def chiedi(self, acceso, risposta):
+    def chiedi(self, acceso, risposta, aperto=True):
         """Una domanda al servizio: (indirizzo chiesto, fra quanti secondi rifarla)."""
         chieste = []
 
@@ -45,7 +45,7 @@ class SempreRaggiungibile(unittest.TestCase):
             if isinstance(risposta, Exception):
                 raise risposta
             return risposta
-        with mock.patch.dict(app.public, {"on": acceso, "until": time.time() + 60}), \
+        with mock.patch.dict(app.public, {"on": acceso, "until": time.time() + 60, "open": aperto}), \
                 mock.patch.object(app, "server_cred", return_value={"secret": "s"}), \
                 mock.patch.object(app, "public_allowed", return_value=True), \
                 mock.patch.object(app, "tailnet_on", return_value=True), \
@@ -56,7 +56,7 @@ class SempreRaggiungibile(unittest.TestCase):
     def test_spento_aspetta_che_qualcuno_chiami(self):
         chieste, fra, acceso = self.chiedi(False, {"wake": True})
         path, timeout = chieste[0]
-        self.assertEqual(path, f"/server/wake?on=0&wait={app.WAKE_WAIT}")
+        self.assertEqual(path, f"/server/wake?on=0&open=0&wait={app.WAKE_WAIT}")
         self.assertGreater(timeout, app.WAKE_WAIT)
         self.assertTrue(acceso)
         self.assertEqual(fra, app.WAKE_EVERY)
@@ -65,7 +65,32 @@ class SempreRaggiungibile(unittest.TestCase):
         self.assertGreater(self.chiedi(False, {"wake": False})[1], app.WAKE_EVERY - 2)
 
     def test_acceso_lo_conferma_senza_aspettare(self):
-        self.assertEqual(self.chiedi(True, {"wake": False})[0][0][0], "/server/wake?on=1&wait=0")
+        self.assertEqual(self.chiedi(True, {"wake": False})[0][0][0], "/server/wake?on=1&open=1&wait=0")
+
+    def test_appena_acceso_guarda_se_da_internet_si_entra(self):
+        for entra in (True, False):
+            with mock.patch.dict(app.public, {"url": "https://pc.rete.ts.net"}), \
+                    mock.patch.object(app.ingresso, "wait_open", return_value=entra) as guarda:
+                chieste = self.chiedi(True, {"wake": False}, aperto=None)[0]
+            guarda.assert_called_once_with("pc.rete.ts.net")
+            self.assertEqual(chieste[0][0], f"/server/wake?on=1&open={int(entra)}&wait=0")
+        with mock.patch.object(app.ingresso, "wait_open") as guarda:
+            self.chiedi(True, {"wake": False})         # gia' guardato
+            self.chiedi(False, {"wake": False}, aperto=None)     # spento: niente da guardare
+        guarda.assert_not_called()
+
+    def test_acceso_di_nuovo_si_riguarda(self):
+        def cli(*args, **k):
+            out = {"funnel": '{"AllowFunnel": {"pc:443": true}}', "status": '{"Self": {"DNSName": "pc.rete.ts.net."}}'}
+            return mock.Mock(stdout=out[args[0]], returncode=0)
+        with mock.patch.dict(app.public, {"on": False, "until": time.time() + 60, "open": False}), \
+                self.linked([1]), mock.patch.object(app, "tailnet_cli", cli), \
+                mock.patch.object(app, "tailnet_on", return_value=True):
+            app.wake_tick.clear()
+            app.public_sync()
+            self.assertEqual((app.public["on"], app.public["url"], app.public["open"]), (True, "https://pc.rete.ts.net", None))
+            self.assertTrue(app.wake_tick.is_set())      # lo si dice subito
+            app.wake_tick.clear()
 
     def test_senza_rete_riprova_con_calma(self):
         self.assertEqual(self.chiedi(False, app.accounts.CloudOffline("rete"))[1], app.WAKE_EVERY)

@@ -66,6 +66,7 @@ import cast
 import sigle
 import samsunginstall
 import tvinstall
+import ingresso
 import registro
 import updater
 import migrazioni
@@ -11482,12 +11483,13 @@ app.add_middleware(Cors)
 # quell'indirizzo porta a una porta interna (PUBLIC_PORT, solo 127.0.0.1) con tutto
 # BunkerPlex. Il login resta obbligatorio come in casa (AuthGate).
 # Acceso SOLO quando serve: chi apre il server da fuori lo chiede al servizio account
-# (POST /servers/:sid/wake), il server lo legge ogni 15 secondi (wake_loop) e lo
-# accende; si spegne dopo un'ora senza visite da fuori.
+# (POST /servers/:sid/wake), il server che lo sta aspettando (wake_loop) lo accende e
+# dice quando da Internet si entra; si spegne dopo un'ora senza visite da fuori.
 # La rete di BunkerPlex deve permetterlo: nella policy di Tailscale l'attributo
 # "funnel" per tag:bunkerplex e i certificati HTTPS accesi (pagina DNS).
 PUBLIC_PORT = int(os.environ.get("PUBLIC_PORT", "32502") or 0)
-public = {"on": False, "url": "", "error": "", "at": 0.0, "until": 0.0}
+public = {"on": False, "url": "", "error": "", "at": 0.0, "until": 0.0,
+          "open": None}          # da Internet si entra? (None: appena acceso, ancora da guardare)
 PUBLIC_IDLE = 3600               # acceso fino a un'ora dopo l'ultima visita da fuori
 WAKE_EVERY = 15                  # ogni quanto, al massimo, si chiede al servizio se qualcuno lo vuole
 WAKE_WAIT = 25                   # il servizio tiene ferma la domanda finche' qualcuno non lo vuole
@@ -11515,8 +11517,9 @@ def public_need(seconds):
 
 def wake_loop():
     """Chiede al servizio account se qualcuno vuole aprire il server da fuori, e spegne
-    il Funnel quando non serve piu'. Ogni volta gli dice anche se il Funnel e' acceso:
-    chi apre da fuori aspetta quello prima di cercare il nome (vedi cWake nell'app)."""
+    il Funnel quando non serve piu'. Ogni volta gli dice anche se il Funnel e' acceso, e se
+    da Internet gia' si entra: chi apre da fuori aspetta quello prima di cercare il nome
+    (vedi cWake nell'app)."""
     while True:
         wake_tick.wait(wake_ask())
         wake_tick.clear()
@@ -11528,9 +11531,12 @@ def wake_ask():
     try:
         cred = server_cred()
         if cred and public_allowed() and tailnet_on():
+            on, enters = public["on"], public["open"]
+            if on and enters is None:
+                enters = public["open"] = ingresso.wait_open(public["url"].removeprefix("https://"))
             # A Funnel spento la risposta arriva appena qualcuno chiama; acceso lo si conferma e basta
-            wait = 0 if public["on"] else WAKE_WAIT
-            if accounts.call("GET", f"/server/wake?on={int(public['on'])}&wait={wait}",
+            wait = 0 if on else WAKE_WAIT
+            if accounts.call("GET", f"/server/wake?on={int(on)}&open={int(on and enters)}&wait={wait}",
                              token=cred["secret"], timeout=wait + 12).get("wake"):
                 public_need(10 * 60)
                 return WAKE_EVERY       # intanto si accende: public_sync lo fa dire subito
@@ -11587,6 +11593,7 @@ def public_sync():
     changed = active != public["on"]
     public.update(on=active, url=url, error="" if active or not want else public["error"], at=time.time())
     if changed:
+        public["open"] = None
         wake_tick.set()
 
 

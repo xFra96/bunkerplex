@@ -89,14 +89,14 @@ function fail(status, detail) {
 
 const now = () => Date.now() / 1000;
 
-// Una domanda che aspetta la risposta (?wait=secondi, al massimo 25): si guarda ogni secondo e
-// mezzo e si risponde appena `check` e' vero. Chi chiede lo sa subito, con meno richieste.
+// Una domanda che aspetta la risposta (?wait=secondi, al massimo 25): si guarda ogni secondo
+// e si risponde appena `check` e' vero. Chi chiede lo sa subito, con meno richieste.
 async function waiting(request, check) {
   const end = now() + Math.min(25, Number(new URL(request.url).searchParams.get('wait')) || 0);
   for (;;) {
     const ok = await check();
     if (ok || now() >= end) return ok;
-    await new Promise((go) => setTimeout(go, 1500));
+    await new Promise((go) => setTimeout(go, 1000));
   }
 }
 const SUBS_DAY_MAX = 10;            // download Subdl con la chiave comune, per account al giorno
@@ -140,6 +140,7 @@ function netKey(request) {
 const SESSION_KINDS = ['server', 'pwa', 'tv', 'app', 'browser'];
 const SESSION_IDLE = 180 * 86400;   // una sessione non usata per 180 giorni scade
 const FUNNEL_FRESH = 90;           // stato del Funnel detto dal server: buono per un minuto e mezzo
+const FUNNEL_OPEN = 2;             // funnel_on: 0 spento, 1 acceso, 2 acceso e da Internet si entra
 const WAKE_SECONDS = 120;           // richiesta di accendere il Funnel: vale 2 minuti
 const ONLINE_SECONDS = 600;         // presenza: acceso se si e' fatto sentire negli ultimi 10 minuti
 const ACCESS_TTL = 12 * 3600;       // durata di un gettone d'accesso a un server
@@ -1486,13 +1487,15 @@ async function serverRoutes(request, env, path, method) {
   }
 
   // Qualcuno vuole aprire questo server da fuori casa (POST /servers/:sid/wake). Il server
-  // aspetta qui (?wait=) e lo sa subito; dice anche se il Funnel e' acceso adesso (?on=1|0)
+  // aspetta qui (?wait=) e lo sa subito; dice anche se il Funnel e' acceso adesso (?on=1|0),
+  // e se ha gia' visto che da Internet si entra (?open=1)
   if (path === '/server/wake' && method === 'GET') {
-    const on = new URL(request.url).searchParams.get('on');
-    if (on === '1' || on === '0') {
+    const q = new URL(request.url).searchParams;
+    if (q.has('on')) {
+      const on = q.get('on') !== '1' ? 0 : q.get('open') === '1' ? FUNNEL_OPEN : 1;
       // Si scrive solo se cambia o sta per scadere: il server chiama di continuo
       await env.DB.prepare('UPDATE server_creds SET funnel_seen = ?, funnel_on = ? WHERE sid = ? AND (funnel_on IS NOT ? OR funnel_seen < ?)')
-        .bind(now(), on === '1' ? 1 : 0, srv.sid, on === '1' ? 1 : 0, now() - FUNNEL_FRESH / 2).run();
+        .bind(now(), on, srv.sid, on, now() - FUNNEL_FRESH / 2).run();
     }
     return json({ wake: await waiting(request, async () => {
       const r = await env.DB.prepare('SELECT wake FROM server_creds WHERE sid = ?').bind(srv.sid).first();
@@ -2418,12 +2421,13 @@ async function userServerRoutes(request, env, path, method, user) {
     await env.DB.prepare('UPDATE server_creds SET wake = ? WHERE sid = ? AND wake < ?').bind(now(), sid, now() - WAKE_SECONDS / 4).run();
     // on: il Funnel e' acceso (true), ancora spento (false), o non si sa (null: server
     // vecchio o che non si fa sentire da un po'). Con ?wait= si risponde appena e' acceso;
-    // fresh: si e' acceso adesso, il suo nome deve ancora fare il giro di Internet
+    // fresh: si e' acceso adesso, il suo nome deve ancora fare il giro di Internet (no se il
+    // server ha gia' visto che da Internet si entra)
     let on = null, fresh = false;
     await waiting(request, async () => {
       const f = await env.DB.prepare('SELECT funnel_seen, funnel_on FROM server_creds WHERE sid = ?').bind(sid).first();
       on = f && now() - f.funnel_seen < FUNNEL_FRESH ? !!f.funnel_on : null;
-      fresh = fresh || on === false;
+      fresh = on === false || (fresh && f.funnel_on !== FUNNEL_OPEN);
       return on !== false;
     });
     return json({ ok: true, on, fresh });
