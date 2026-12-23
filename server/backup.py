@@ -151,6 +151,13 @@ def prepare(data, blob):
     os.replace(part, pend / "backup.zip")
 
 
+def read_config(folder):
+    try:
+        return json.loads((folder / "config.json").read_text("utf-8"))
+    except Exception:
+        return {}
+
+
 def apply_pending(data):
     """Alla riaccensione, prima di aprire il catalogo: se c'e' un ripristino pronto,
     salva una copia di com'era e mette al suo posto quello del backup.
@@ -168,41 +175,23 @@ def apply_pending(data):
                 make(data, "prima-del-ripristino")
             except Exception as ex:
                 print("Copia prima del ripristino non riuscita:", repr(ex), flush=True)
-        try:
-            now_cfg = json.loads((data / "config.json").read_text("utf-8"))
-        except Exception:
-            now_cfg = {}
+        # Il nuovo si prepara tutto da parte: se qualcosa va storto (es. disco pieno) ci si ferma
+        # prima di toccare il catalogo di adesso
+        new = pend / "nuovo"
         with zipfile.ZipFile(io.BytesIO(blob)) as z:
-            for x in ("", "-wal", "-shm"):
-                (data / (DB_NAME + x)).unlink(missing_ok=True)
-            for d in EXTRA_DIRS:
-                if any(n.startswith(d + "/") for n in z.namelist()):
-                    shutil.rmtree(data / d, ignore_errors=True)
-            for n in z.namelist():
-                if n == "backup.json" or n.endswith("/"):
-                    continue
-                dest = data / n
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                part = dest.with_name(dest.name + ".parziale")
-                part.write_bytes(z.read(n))
-                os.replace(part, dest)
+            z.extractall(new)
+        (new / "backup.json").unlink()
         # Le impostazioni dell'installazione di adesso (chi e' il server, il suo account) restano
-        try:
-            cfg = json.loads((data / "config.json").read_text("utf-8"))
-        except Exception:
-            cfg = {}
+        now_cfg, cfg = read_config(data), read_config(new)
         for k in KEEP_CONFIG:
             if k in now_cfg:
                 cfg[k] = now_cfg[k]
             else:
                 cfg.pop(k, None)
-        cfg.setdefault("backup", {})
-        cfg["backup"] = dict(cfg["backup"], restored=time.time())
-        part = data / "config.json.parziale"
-        part.write_text(json.dumps(cfg, indent=1), "utf-8")
-        os.replace(part, data / "config.json")
+        cfg["backup"] = dict(cfg.get("backup") or {}, restored=time.time())
+        (new / "config.json").write_text(json.dumps(cfg, indent=1), "utf-8")
         # Le sessioni di prima non valgono qui: si rientra
-        con = sqlite3.connect(str(data / DB_NAME))
+        con = sqlite3.connect(str(new / DB_NAME))
         try:
             con.execute("DELETE FROM user_sessions")
             con.commit()
@@ -210,6 +199,16 @@ def apply_pending(data):
             pass
         finally:
             con.close()
+        # Poi si scambia
+        for x in ("", "-wal", "-shm"):
+            (data / (DB_NAME + x)).unlink(missing_ok=True)
+        for d in EXTRA_DIRS:
+            if (new / d).is_dir():
+                shutil.rmtree(data / d, ignore_errors=True)
+        for f in [f for f in new.rglob("*") if f.is_file()]:
+            dest = data / f.relative_to(new)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(f, dest)
         print("Backup ripristinato", flush=True)
         return True
     except Exception as ex:

@@ -7,6 +7,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import backup
 
@@ -59,6 +60,15 @@ class Backup(unittest.TestCase):
         con = sqlite3.connect(str(self.data / "bunkerplex.db"))
         self.assertEqual(con.execute("SELECT COUNT(*) FROM user_sessions").fetchone()[0], 0)
         con.close()
+
+    def test_disco_pieno_il_catalogo_resta(self):
+        path = backup.make(self.data)
+        catalogo(self.data, "Alien")
+        backup.prepare(self.data, path.read_bytes())
+        with mock.patch.object(backup.zipfile.ZipFile, "extractall", side_effect=OSError(28, "No space left on device")):
+            self.assertFalse(backup.apply_pending(self.data))
+        self.assertEqual(titolo(self.data), "Alien")
+        self.assertTrue((self.data / "subs" / "a.srt").is_file())
 
     def test_backup_rovinato_non_si_prepara(self):
         with self.assertRaises(ValueError):
