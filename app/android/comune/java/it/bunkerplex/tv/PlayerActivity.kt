@@ -2206,8 +2206,8 @@ class PlayerActivity : AppCompatActivity() {
                 if (isFinishing || data.optInt("id") != id) return@runOnUiThread
                 val seasons = rows(show.optJSONArray("seasons"))
                 val at = seasons.indexOfFirst { s -> rows(s.optJSONArray("episodes")).any { it.optInt("id") == id } }
-                if (at < 0) showOsd("Non riesco a leggere gli episodi: riprova", 3000)
-                else pickEpisode(show.optString("title"), seasons, at)
+                if (seasons.isEmpty()) showOsd("Non riesco a leggere gli episodi: riprova", 3000)
+                else pickEpisode(show.optString("title"), seasons, maxOf(0, at))
             }
         }
     }

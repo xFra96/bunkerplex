@@ -1120,7 +1120,7 @@ function startPlayer(p) {
           if (id && id !== p.id) goTo(id, true);
           if (!id) pickSeason(s, x.season, function (n) { list(s.seasons.filter(function (y) { return y.season === n; })[0]); });
         });
-      })(s.seasons.filter(function (x) { return x.episodes.some(function (e) { return e.id === p.id; }); })[0]);
+      })(s.seasons.filter(function (x) { return x.episodes.some(function (e) { return e.id === p.id; }); })[0] || s.seasons[0]);
     }).catch(function (e) { toast(e.message); });
   }
 
