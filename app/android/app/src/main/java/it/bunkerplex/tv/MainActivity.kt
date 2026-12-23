@@ -404,7 +404,7 @@ class MainActivity : AppCompatActivity() {
                     web.loadUrl("$found/#/home")
                     // App piu' nuova del server: qualcosa potrebbe non andare finche' non si aggiorna il server
                     if (api < Releases.MIN_SERVER_API) Toast.makeText(this,
-                        "Il server sul PC è più vecchio di questa app: aggiornalo da Impostazioni → Aggiorna server",
+                        "Il server sul PC è più vecchio di questa app: aggiornalo da Impostazioni → Server e aggiornamenti",
                         Toast.LENGTH_LONG).show()
                 }
             }

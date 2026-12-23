@@ -184,10 +184,6 @@ function appUpdatePanel(i) {
       '<button class="btn' + (old && !can ? ' primary' : '') + ' f" data-act="checkupdate" data-key="checkupdate">Controlla aggiornamenti</button></div></div>';
 }
 
-function updatesLabel() {
-  return serverUpdatesHere() ? 'Aggiorna server' : 'Server e aggiornamenti';
-}
-
 function updatePanel(u, title) {
   if (!u || !u.enabled) return '';
   var here = serverUpdatesHere(u), mine = u.can_update !== false, state;
@@ -205,7 +201,7 @@ function updatePanel(u, title) {
     (!mine ? '<p>' + dot(false) + ' Solo il proprietario di questo server può aggiornarlo.</p>'
       : here ? '' : '<p class="snote">Da qui vedi solo lo stato. ' + (u.auto ? 'Il server si aggiorna da solo; ' : '') +
         'per controllare o installare a mano apri le impostazioni del server in casa: dal browser del PC del server ' +
-        '(<b>http://localhost:32500</b>) o di un computer nella stessa rete, Impostazioni → Aggiorna server.</p>') +
+        '(<b>http://localhost:32500</b>) o di un computer nella stessa rete, Impostazioni → Server e aggiornamenti.</p>') +
     // Automatico (di base) o manuale: spento, arriva una notifica e si installa con «Aggiorna ora»
     (here && mine ? swRow('Aggiornamento automatico', !!u.auto,
       'data-act="updauto" data-arg="' + (u.auto ? '0' : '1') + '" data-key="updauto"',
