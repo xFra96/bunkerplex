@@ -145,7 +145,7 @@ function accountForm(name, fixed) {
       : '<input class="field f" style="margin-bottom:.6rem" id="lname" data-key="lname" autocomplete="username" autocapitalize="none" maxlength="120" placeholder="Nome utente o email" value="' + esc(name || '') + '">') +
     '<input class="field f" id="lpass" data-key="lpass" type="password" autocomplete="current-password" data-enter="login"' + (fixed ? ' data-autofocus' : '') + ' placeholder="Password">' +
     '<div class="actions"><button class="btn primary f" data-act="login" data-key="login">Entra</button>' + googleButton() + '</div>' +
-    (auth.reset ? '<p style="margin-top:.8rem"><a class="f" href="#/reset" data-key="forgot">Password dimenticata?</a></p>' : '');
+    (auth.reset ? '<p style="margin-top:.8rem"><a class="link f" href="#/reset" data-key="forgot">Password dimenticata?</a></p>' : '');
 }
 
 // «Password dimenticata?»: un codice all'email dell'account, poi la password nuova

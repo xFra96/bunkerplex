@@ -315,7 +315,7 @@ async function socialPage() {
         : '<p class="sohint">Ancora niente: qui compaiono i film e gli episodi che gli altri finiscono di guardare.</p>') + '</section>';
   }
   var priv = C.user && C.user.share_activity === false
-    ? '<p class="sohint">Hai nascosto cosa guardi: gli altri non vedono le tue visioni. <a class="f" href="#/settings/friends" data-key="soc-priv">Cambia</a></p>' : '';
+    ? '<p class="sohint">Hai nascosto cosa guardi: gli altri non vedono le tue visioni. <a class="link f" href="#/settings/friends" data-key="soc-priv">Cambia</a></p>' : '';
   return '<div class="page wstats social">' + head + priv + body + '</div>';
 }
 

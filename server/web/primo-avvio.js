@@ -215,7 +215,7 @@ function suggestPage() {
   return '<div class="page"><div class="panel" style="max-width:44rem;margin:2rem auto"><h1>Scegli i tuoi video</h1>' +
     '<p>Ho guardato nei dischi del PC: queste cartelle hanno dei video. Togli la spunta a quelle che non vuoi. ' +
     'BunkerPlex legge soltanto, non tocca mai i tuoi file; locandine e trame arrivano da sole.</p>' + body +
-    '<p class="kvnote" style="margin-top:1rem"><a class="f" href="#/home" data-key="sgskip">Lo faccio dopo</a></p></div></div>';
+    '<p class="kvnote" style="margin-top:1rem"><a class="link f" href="#/home" data-key="sgskip">Lo faccio dopo</a></p></div></div>';
 }
 
 function suggestGo() {

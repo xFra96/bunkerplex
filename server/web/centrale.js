@@ -605,7 +605,7 @@ async function cServersPage() {
     : '<p class="authnote">Con BunkerPlex guardi i film e le serie che gli altri utenti condividono. ' +
       'Quando qualcuno accende un server condiviso, compare qui da solo.</p>';
   var share = ownNone && !TVLOGIN
-    ? '<p class="authnote">Vuoi condividere i tuoi film? <a class="f" href="#/nuovo-server" data-key="cnewsrv2">Aggiungi il tuo server</a>: tre passi, fa quasi tutto da solo.</p>' : '';
+    ? '<p class="authnote">Vuoi condividere i tuoi film? <a class="link f" href="#/nuovo-server" data-key="cnewsrv2">Aggiungi il tuo server</a>: tre passi, fa quasi tutto da solo.</p>' : '';
   var friendsSec = { title: 'Altri utenti', cards: cache.cEdit ? [] : theirs, extra: '' };
   var mineSecs = [{ title: 'I tuoi server', cards: mine,
     tool: (mine.length || same.length) ? '<button class="srvtool f" data-act="cedit" data-key="cedit">' + (cache.cEdit ? 'Fatto' : 'Personalizza') + '</button>' : '' }].concat(same);
@@ -616,9 +616,9 @@ async function cServersPage() {
   // Solo se il servizio dice che sei nella stessa rete del server (fuori casa niente avviso)
   var notLocal = list.some(function (s) { return s.role === 'owner' && s.online !== false && s.netLocal && !cReach(s).match(/pc|lan/); });
   if (notLocal && cache.lna === 'prompt') {
-    lnaNote = '<p class="authnote">Sei in casa o sul PC del server? <button class="authlink inline f" data-act="clna" data-key="clna">Collegati in locale</button>: più veloce, e va anche senza Internet. Chrome ti chiede il permesso per la rete locale: tocca «Consenti».</p>';
+    lnaNote = '<p class="authnote">Sei in casa o sul PC del server? <button class="link f" data-act="clna" data-key="clna">Collegati in locale</button>: più veloce, e va anche senza Internet. Chrome ti chiede il permesso per la rete locale: tocca «Consenti».</p>';
   } else if (notLocal && cache.lna === 'denied') {
-    lnaNote = '<p class="authnote">Per collegarti in locale quando sei in casa (più veloce, e va anche senza Internet) permetti a BunkerPlex la <b>rete locale</b>: tocca l\'icona a sinistra dell\'indirizzo, poi <b>Impostazioni sito</b> e metti <b>Consenti</b> su «Accesso alla rete locale» (e su «App su questo dispositivo»). Poi <button class="authlink inline f" data-act="crefresh" data-key="clnare">aggiorna l\'elenco</button>.</p>';
+    lnaNote = '<p class="authnote">Per collegarti in locale quando sei in casa (più veloce, e va anche senza Internet) permetti a BunkerPlex la <b>rete locale</b>: tocca l\'icona a sinistra dell\'indirizzo, poi <b>Impostazioni sito</b> e metti <b>Consenti</b> su «Accesso alla rete locale» (e su «App su questo dispositivo»). Poi <button class="link f" data-act="crefresh" data-key="clnare">aggiorna l\'elenco</button>.</p>';
   }
   return { html: authShell('<h1>Cosa guardi oggi?</h1><p class="authsub">' + (ownNone ? 'I server degli altri utenti' : 'Scegli il server: i tuoi e quelli degli altri utenti') + '</p>' + reachLegend(kinds) +
     (C.error ? '<p class="authnote">' + esc(C.error) + '</p>' : '') + lnaNote + welcome +

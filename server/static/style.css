@@ -67,10 +67,14 @@ h1, h2, h3, p { margin: 0; }
 #rail {
   position: fixed; top: .8rem; left: .8rem; bottom: .8rem; z-index: 30;
   width: var(--dock); padding: 1rem .7rem 1rem;
-  display: flex; flex-direction: column; overflow: hidden;
+  display: flex; flex-direction: column; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain;
   background: var(--surface); border: 1px solid #ffffff12; border-radius: 2.4rem;
   transition: width .16s ease-out, border-radius .16s ease-out;
 }
+/* Scorre tutto il menu, con le raccolte a grandezza piena; le Impostazioni stanno in fondo.
+   Sul telefono scorrono solo le voci di #railtabs */
+#rail > * { flex-shrink: 0; }
+#railtabs, #navlibs { display: flex; flex-direction: column; }
 #rail:hover, #rail:focus-within { width: 17rem; border-radius: 1.6rem; background: var(--surface); }
 body.playing #rail, body.playing #clock { display: none; }
 .brand { display: flex; align-items: center; height: 3rem; margin-bottom: 1rem; padding-left: .5rem; white-space: nowrap; }
@@ -82,6 +86,7 @@ body.playing #rail, body.playing #clock { display: none; }
   height: 3rem; margin-bottom: .25rem; padding-left: .6rem; border-radius: 1.5rem;
   color: var(--ink2); font-weight: 600; white-space: nowrap;
 }
+.railitem[hidden] { display: none; }
 .railitem svg { width: 2rem; height: 2rem; flex: none; padding: .3rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .railitem .avatar {
   width: 2rem; height: 2rem; flex: none; border-radius: var(--r); font-style: normal;
@@ -102,24 +107,14 @@ body.playing #rail, body.playing #clock { display: none; }
 .railitem:focus .avatar { background: var(--bg); color: var(--ink); }
 .railitem.add { color: var(--ink3); }
 .raillabel { height: 2rem; margin-top: .6rem; padding-left: .7rem; display: flex; align-items: center; color: var(--ink3); font-size: .85rem; font-weight: 600; white-space: nowrap; }
-#navlibs { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; }
 .spacer { flex: 1; min-height: .5rem; }
-/* TV: con le voci nuove (Cosa guardo?, Liste, Statistiche) il menu non ci sta piu'
-   in altezza e l'elenco delle raccolte restava schiacciato a zero. Sulla TV scorre
-   tutto il menu (le raccolte a grandezza piena, il telecomando lo porta dove serve)
-   e le voci sono un po' piu' fitte, cosi' a schermo ne stanno di piu' */
+/* Sulla TV le voci sono un po' piu' fitte, cosi' a schermo ne stanno di piu' */
 html.tv #rail { padding-top: .9rem; padding-bottom: .7rem; }
-/* Anche sul PC (15/12): con Utenti e Richieste le voci fisse riempivano lo schermo e
-   l'elenco delle raccolte restava un riquadro minuscolo. Scorre tutto il menu, le
-   raccolte sempre a grandezza piena */
-#rail { overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; }
-#rail > * { flex-shrink: 0; }
-#navlibs { flex: none; overflow: visible; }
-html.tv .brand { flex: none; height: 2.4rem; margin-bottom: .5rem; }
+html.tv .brand { height: 2.4rem; margin-bottom: .5rem; }
 html.tv .railitem { height: 2.6rem; margin-bottom: .15rem; }
 html.tv .railitem svg, html.tv .railitem .avatar, html.tv .railitem .uface { width: 1.8rem; height: 1.8rem; }
 html.tv .railitem svg { padding: .25rem; }
-html.tv .raillabel { flex: none; height: 1.6rem; margin-top: .4rem; }
+html.tv .raillabel { height: 1.6rem; margin-top: .4rem; }
 
 #view { margin-left: var(--rail); min-height: 100vh; padding-bottom: 5rem; }
 body.playing #view { margin-left: 0; }
@@ -392,17 +387,17 @@ html.tv .filter { flex: none; }
    episodio con numero grande, miniatura, titolo e durata, trama. Righe divise da un filo;
    l'episodio da vedere adesso ha il fondo un po' piu' chiaro. */
 .eplist { padding: 1.6rem var(--pad) 0; max-width: 84rem; }
-.ephead { display: flex; flex-wrap: wrap; align-items: center; padding-bottom: 1rem; border-bottom: 1px solid var(--surface2); }
-.ephead h2 { font-size: 1.6rem; font-weight: 800; letter-spacing: -.015em; margin-right: 1.4rem; }
+.ephead { display: flex; flex-wrap: wrap; align-items: center; padding-bottom: .4rem; border-bottom: 1px solid var(--surface2); }
+.ephead h2 { font-size: 1.6rem; font-weight: 800; letter-spacing: -.015em; margin: 0 1.4rem .6rem 0; }
 .seasonpick {
-  display: inline-flex; align-items: center; padding: .55rem .9rem .55rem 1.1rem; margin-right: 1.2rem;
+  display: inline-flex; align-items: center; padding: .55rem .9rem .55rem 1.1rem; margin: 0 1.2rem .6rem 0;
   border-radius: var(--r); border: 1px solid var(--ink3); background: var(--surface); font-size: 1.05rem; font-weight: 700;
 }
 .seasonpick .ic { width: 1.2em; height: 1.2em; margin-left: .8rem; }
 .seasonpick:hover { background: var(--surface2); border-color: var(--ink2); }
 .seasonpick:focus { background: var(--ink); color: var(--bg); border-color: var(--ink); }
-.epcount { color: var(--ink2); font-weight: 500; }
-.ephead .btn { margin: 0 0 0 auto; }
+.epcount { flex: 1 0 auto; margin: 0 1rem .6rem 0; color: var(--ink2); font-weight: 500; }
+.ephead .btn { margin: 0 0 .6rem; }
 .btn.small { padding: .5rem 1rem; font-size: .92rem; }
 .eps { padding: 0; }
 .eprow { display: flex; align-items: center; border-bottom: 1px solid var(--surface2); border-radius: var(--r); }
@@ -837,13 +832,6 @@ body:not(.kb) .letter:focus { background: var(--surface2); color: inherit; }
 @media (max-width: 720px) {
   :root { --pad: 1.4rem; --rail: 0rem; --poster: 6.6rem; --stage: 46vh; }
   html, html.tv { font-size: 15px; }
-  #rail, #rail:hover, #rail:focus-within { top: auto; left: 0; right: 0; bottom: 0; width: auto; height: 4.2rem; padding: .3rem .4rem; flex-direction: row; align-items: stretch; overflow-x: auto; background: var(--surface); border-width: 1px 0 0; border-radius: 1.4rem 1.4rem 0 0; }
-  .brand, .raillabel, .spacer { display: none; }
-  #navlibs { flex-direction: row; overflow: visible; flex: none; }
-  .railitem { flex-direction: column; justify-content: center; height: auto; min-width: 4.4rem; margin: 0 .1rem 0 0; padding: 0 .4rem; }
-  .railitem svg, .railitem .avatar { width: 1.7rem; height: 1.7rem; padding: .15rem; font-size: .7rem; }
-  .railitem span, #rail:hover .railitem span { opacity: 1; margin: .15rem 0 0; padding: 0; font-size: .72rem; font-weight: 500; max-width: 5.4rem; }
-  .railitem.on::before { left: .8rem; right: .8rem; top: 0; bottom: auto; width: auto; height: .2rem; border-radius: 0 0 .2rem .2rem; }
   #view { padding-bottom: 6.5rem; }
   .stage { padding: .7rem .7rem 0; }
   .htile { border-radius: 1.6rem; }
@@ -879,7 +867,6 @@ body:not(.kb) .letter:focus { background: var(--surface2); color: inherit; }
   .seenbtn { width: 2.3rem; height: 2.3rem; margin: 2.2rem .2rem 0 .6rem; font-size: 1rem; }
   .seenbtn.reset { margin-right: 0; }
   .ephead h2 { font-size: 1.3rem; }
-  .ephead .btn { margin: .8rem 0 0; }
   .lib .btn { margin-left: 0; margin-right: .5rem; }
   .lib .head { row-gap: .35rem; }
   .panel { padding: 1.2rem; }
@@ -973,7 +960,6 @@ i.skel.short { width: 14rem; }
 .btn:active, .filter:active, .chip:active, .opt:active, .setting:active, .result:active, .letter:active { transform: scale(.96); }
 .railitem span { transition: opacity .16s linear, transform .2s cubic-bezier(.2, .8, .2, 1); transform: translateX(-.5rem); }
 #rail:hover .railitem span, #rail:focus-within .railitem span { transform: none; }
-.railitem.on::before { animation: pop .25s ease-out; }
 
 /* Finestre di scelta e avvisi */
 #modal { animation: fade .16s linear; }
@@ -1014,10 +1000,6 @@ body.kb .card:focus .art::after {
 #view.enter .smain > :nth-child(n+3), #view.enter .soverview > :nth-child(n+3) { animation-delay: .03s; }
 #view.enter .smain > :nth-child(n+4), #view.enter .soverview > :nth-child(n+5) { animation-delay: .06s; }
 #view.enter .smain > :nth-child(n+5) { animation-delay: .09s; }
-
-@media (max-width: 720px) { .railitem span, #rail:hover .railitem span { transform: none; } }
-html.lite *, html.lite *::before, html.lite *::after { transition: none !important; animation: none !important; }
-@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 
 /* Accesso con l'account: niente menu finche' non si e' entrati */
 body.locked #rail { display: none; }
@@ -1081,14 +1063,13 @@ body.locked #view { margin-left: 0; }
 /* ---------- Impostazioni: una vista per area, con l'elenco delle aree a sinistra ---------- */
 .sgrid { display: grid; grid-template-columns: 15rem minmax(0, 52rem); gap: 2.6rem; padding: 0 var(--pad); }
 .scol { display: flex; flex-direction: column; position: sticky; top: 3rem; align-self: start; }
-/* L'area aperta: fondo pieno, barretta verde a sinistra e icona verde, come nel menu */
+/* L'area aperta: fondo pieno e icona verde, come nel menu */
 .snav { position: relative; display: flex; align-items: center; gap: .75rem; min-height: 2.9rem; margin-bottom: .15rem; padding: .35rem .8rem; border-radius: var(--r); color: var(--ink2); font-weight: 600; white-space: nowrap; }
 .snav span { overflow: hidden; text-overflow: ellipsis; }
 .sic { width: 1.35rem; height: 1.35rem; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; color: var(--ink3); }
 .snav .uface { width: 1.6rem; height: 1.6rem; font-size: .78rem; }
 .snav.home { margin-bottom: .7rem; }
 .snav.on { background: var(--surface2); color: var(--ink); }
-.snav.on::before { content: ""; position: absolute; left: 0; top: .55rem; bottom: .55rem; width: .22rem; border-radius: 0 .2rem .2rem 0; background: var(--accent); }
 .snav.on .sic { color: var(--accent-text); }
 .snav:hover { color: var(--ink); background: var(--surface); }
 .snav:hover .sic { color: var(--ink2); }
@@ -1096,21 +1077,21 @@ body.locked #view { margin-left: 0; }
 .snav.on:hover .sic { color: var(--accent-text); }
 .snav:focus { background: var(--ink); color: var(--bg); }
 .snav:focus .sic { color: var(--bg); }
-.snav:focus::before { background: var(--bg); }
 body:not(.kb) .snav:focus { background: none; color: var(--ink2); }
 body:not(.kb) .snav:focus .sic { color: var(--ink3); }
 body:not(.kb) .snav:focus .uface { background: var(--surface2); color: var(--ink); }
 body:not(.kb) .snav.on:focus { background: var(--surface2); color: var(--ink); }
 body:not(.kb) .snav.on:focus .sic { color: var(--accent-text); }
-body:not(.kb) .snav.on:focus::before { background: var(--accent); }
 .sup { display: none; }
 .smain .panel { margin: 0 0 1.2rem; max-width: none; }
 .flabel { display: block; margin-bottom: .45rem; font-weight: 600; font-size: .95rem; }
 .joined { display: flex; }
 .joined .field { flex: 1; min-width: 0; border-radius: var(--r) 0 0 var(--r); }
 .joined .btn { margin: 0; border-radius: 0 var(--r) var(--r) 0; }
-.link { color: var(--accent-text); font-weight: 600; border-radius: 3px; }
-.link:focus { background: var(--ink); color: var(--bg); }
+/* Un rimando dentro un testo o accanto a un titolo */
+.link { margin: -.3rem -.5rem; padding: .3rem .5rem; border-radius: 99rem; color: var(--accent-text); font-weight: 600; }
+.link:hover { text-decoration: underline; }
+body.kb .link:focus, body.kb .tvguide summary:focus { background: var(--ink); color: var(--bg); }
 
 /* Account: chi sei, com'e' il collegamento, cosa ti segue */
 .panel.who { display: flex; align-items: center; gap: 1.4rem; }
@@ -1172,7 +1153,6 @@ body:not(.kb) .snav.on:focus::before { background: var(--accent); }
   .uface.big { width: 3.6rem; height: 3.6rem; font-size: 1.6rem; }
   .secretbody { flex-direction: column; align-items: flex-start; }
 }
-@media (max-width: 720px) { .railitem.me { display: none; } }
 
 /* ---------- Attivita': operazioni in corso e notifiche, in alto a destra ---------- */
 #activity { position: fixed; top: .75rem; right: var(--pad); z-index: 40; display: flex; gap: .5rem; }
@@ -1326,7 +1306,7 @@ html.tv #modal.corner { padding-right: calc(var(--pad) + 5.4rem); }
 #tvpanel .kv { margin-top: .4rem; }
 #tvpanel .kv dt small { display: block; color: var(--ink3, var(--ink2)); font-size: .85rem; }
 .tvguide { margin-top: 1.2rem; color: var(--ink2); }
-.tvguide summary { cursor: pointer; color: var(--ink); padding: .3rem 0; }
+.tvguide summary { cursor: pointer; margin: 0 -.5rem; padding: .3rem .5rem; border-radius: var(--r); color: var(--ink); }
 .tvguide ol.steps { margin-top: .7rem; }
 .tvpair { display: flex; gap: .6rem; flex-wrap: wrap; margin: .4rem 0 .6rem; }
 .tvpair .field { flex: 1 1 10rem; max-width: 16rem; }
@@ -1544,15 +1524,12 @@ html.tv .srow > .sval { max-width: none; }
   html:not(.tv) .brand span { display: none; }
   html:not(.tv) .raillabel { height: .6rem; margin: .3rem .6rem .5rem; border-top: 1px solid var(--surface2); }
   html:not(.tv) .raillabel span { display: none; }
-  html:not(.tv) #navlibs { flex: none; overflow: visible; }
   html:not(.tv) .railitem { flex-direction: column; justify-content: center; height: auto; min-height: 3.7rem; margin-bottom: .2rem; padding: .35rem .1rem; }
   html:not(.tv) .railitem svg, html:not(.tv) .railitem .avatar, html:not(.tv) .railitem .uface { width: 1.8rem; height: 1.8rem; }
   html:not(.tv) .railitem svg { padding: .2rem; }
   html:not(.tv) .railitem span, html:not(.tv) #rail:hover .railitem span, html:not(.tv) #rail:focus-within .railitem span {
     opacity: 1; transform: none; max-width: 100%; margin: .2rem 0 0; padding: 0; font-size: .68rem; font-weight: 600; text-align: center;
   }
-  html:not(.tv) .railitem.on::before { left: -.4rem; }
-  html:not(.tv) .railitem.alert::after { left: calc(50% + .35rem); top: .35rem; }
   html:not(.tv) .card:focus { transform: none; }
   html:not(.tv) .btn { padding: .8rem 1.4rem; }
   html:not(.tv) .filter { padding: .6rem 1rem; }
@@ -1576,25 +1553,31 @@ html.tv .srow > .sval { max-width: none; }
   html:not(.tv) .rows .card.wide { width: min(38vh, 40vw); }
 }
 
-/* Telefono: barra in basso a schede uguali, rispettando la barra di sistema dell'iPhone;
-   le Impostazioni vanno in alto a destra accanto alla campanella */
+/* Telefono: barra in basso che scorre col dito, rispettando la barra di sistema dell'iPhone.
+   Le Impostazioni vanno in alto a destra accanto alla campanella: sono fuori da #railtabs
+   perche' Safari non disegna un elemento fisso messo dentro uno che scorre */
 @media (max-width: 720px) {
-  #rail, #rail:hover, #rail:focus-within { height: calc(4.2rem + env(safe-area-inset-bottom)); padding-bottom: calc(.3rem + env(safe-area-inset-bottom)); }
+  #rail, #rail:hover, #rail:focus-within {
+    top: auto; left: 0; right: 0; bottom: 0; width: auto; overflow: visible; border-width: 1px 0 0; border-radius: 1.4rem 1.4rem 0 0;
+    height: 4.2rem; height: calc(4.2rem + env(safe-area-inset-bottom));
+    padding: .3rem 0; padding-bottom: calc(.3rem + env(safe-area-inset-bottom));
+  }
+  #railtabs { flex: 1; flex-direction: row; padding: 0 .4rem; overflow-x: auto; overscroll-behavior: contain; }
   #navlibs { display: contents; }
-  .railitem { flex: 1 0 3.9rem; min-width: 3.9rem; margin: 0; padding: 0 .15rem; }
-  .railitem span, #rail:hover .railitem span { max-width: 100%; text-align: center; font-weight: 600; }
+  .brand, .raillabel, .spacer, .railitem.me, .railitem.add { display: none; }
+  .railitem { flex: 1 0 auto; flex-direction: column; justify-content: center; min-width: 3.9rem; height: auto; margin: 0; padding: 0 .3rem; }
+  .railitem svg, .railitem .avatar { width: 1.7rem; height: 1.7rem; padding: .15rem; font-size: .7rem; }
+  .railitem span { max-width: 6.4rem; margin: .15rem 0 0; padding: 0; font-size: .72rem; opacity: 1; transform: none; }
   .railitem:active { background: var(--surface2); }
-  .railitem.add { display: none; }
   .railitem.on { background: none; color: var(--accent-text); }
   .railitem.on svg { color: var(--accent-text); }
-  .railitem.on::before { left: 30%; right: 30%; }
   body:not(.kb) .railitem.on:focus { background: none; color: var(--accent-text); }
   #rail .railitem[data-key="nav-settings"] {
     position: fixed; top: .55rem; right: .8rem; z-index: 41; flex: none; width: 2.5rem; min-width: 0; height: 2.5rem; padding: 0;
     border-radius: 999px; background: var(--surface2); color: var(--ink);
   }
   #rail .railitem[data-key="nav-settings"] svg { width: 1.6rem; height: 1.6rem; padding: .1rem; }
-  #rail .railitem[data-key="nav-settings"] span, #rail .railitem[data-key="nav-settings"]::before { display: none; }
+  #rail .railitem[data-key="nav-settings"] span { display: none; }
   #rail .railitem[data-key="nav-settings"].on { background: var(--accent); color: var(--accent-ink); }
   #rail .railitem[data-key="nav-settings"].on svg { color: inherit; }
   #activity { right: 3.8rem; }
@@ -1633,7 +1616,6 @@ html.tv .srow > .sval { max-width: none; }
   #view { overflow-x: clip; }
 }
 @keyframes sheetup { from { transform: translateY(100%); } }
-html.lite .sheet { animation: none !important; }
 
 /* ---- Accesso: login, scelta del server, collegamento della TV ---- */
 .auth { min-height: 100vh; min-height: 100dvh; display: flex; padding: 2rem 1rem;
@@ -1713,7 +1695,7 @@ body.kb .srv:focus .srvkind { background: #0001; color: var(--bg); }
 body.kb .srv:focus .reach { background: var(--bg); }
 .srvtxt { display: flex; flex-direction: column; min-width: 0; padding: .75rem .9rem .9rem; }
 .srvtxt b { font-size: 1.05rem; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.srvtxt small { color: var(--ink2); margin-top: .15rem; font-size: .85rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.srvtxt small { color: var(--ink2); margin-top: .15rem; font-size: .85rem; line-height: 1.35; }
 body.kb .srv:focus .srvtxt small { color: var(--bg); opacity: .75; }
 .srvdot { position: absolute; top: .65rem; right: .65rem; width: .7rem; height: .7rem; border-radius: 50%; background: var(--ink3); box-shadow: 0 0 0 .2rem #0006; }
 .srvdot.live { background: var(--ok); box-shadow: 0 0 0 .25rem #7fd1c740; }
@@ -1722,7 +1704,7 @@ body.kb .srv:focus .srvtxt small { color: var(--bg); opacity: .75; }
 .srvart.img > * { z-index: 1; }
 .srvini.ico { display: flex; }
 .srvini.ico svg { width: 2.8rem; height: 2.8rem; fill: none; stroke: #fff; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; filter: drop-shadow(0 .2rem .6rem #0006); }
-.srvpen { position: absolute; top: .6rem; left: .6rem; z-index: 2; padding: .2rem .6rem; border-radius: 1rem; background: var(--accent); color: #fff; font-size: .75rem; font-weight: 700; }
+.srvpen { position: absolute; top: .6rem; left: .6rem; z-index: 2; padding: .2rem .6rem; border-radius: 1rem; background: var(--accent); color: var(--accent-ink); font-size: .75rem; font-weight: 700; }
 .srv.edit { border-color: var(--surface2); border-style: dashed; }
 .srvtool { margin-left: auto; padding: .3rem .8rem; border-radius: 1rem; background: var(--surface2); color: var(--ink); font-size: .8rem; font-weight: 700; letter-spacing: 0; text-transform: none; }
 .srvtool:hover { background: var(--surface); }
@@ -1838,7 +1820,7 @@ body:not(.kb) .profile:focus .uface.pc, body:not(.kb) .srow:focus .uface.pc, bod
 .authcard .pinfield { max-width: 13rem; margin: 0 auto 1.1rem; text-align: center; font-size: 1.9rem; letter-spacing: .7em; padding-left: 1.6rem; }
 .pinpad { display: grid; grid-template-columns: repeat(3, 4.4rem); gap: .7rem; justify-content: center; }
 .pinpad button { height: 4.4rem; border-radius: 50%; background: var(--surface2); color: var(--ink); font-size: 1.5rem; font-weight: 700; }
-.pinpad button.pinok { font-size: 1rem; background: var(--accent); color: #fff; }
+.pinpad button.pinok { font-size: 1rem; background: var(--accent); color: var(--accent-ink); }
 .pinpad button:focus { background: var(--ink); color: var(--bg); }
 /* Modifica di un profilo */
 .pedit { display: flex; flex-direction: column; }
@@ -2248,7 +2230,6 @@ body.casting #view { padding-bottom: 9.5rem; }
   padding: 1rem 1.1rem; border-radius: var(--r); background: color-mix(in srgb, var(--accent, #2fe39a) 16%, transparent);
   border: 1px solid color-mix(in srgb, var(--accent, #2fe39a) 45%, transparent); }
 .srvbanner span { color: var(--ink2); font-size: .92rem; }
-.authnote .authlink.inline { display: inline; margin: 0; padding: 0; color: inherit; text-decoration: underline; font-size: inherit; }
 .srvauto { margin-top: 1.1rem; text-align: left; }
 
 /* App Samsung con il lettore della TV (AVPlay, vedi avVideo in app.js): il video sta
@@ -2282,10 +2263,8 @@ html.avplay .player video { visibility: hidden; }
   .quiz .quizopts .btn { min-width: 0; min-height: 3.6rem; padding: .6rem .8rem; font-size: 1rem; }
   .quiz .quizq { font-size: 1.45rem; margin-top: 1.8rem; }
 }
-@media (max-width: 720px) { #rail .railitem[data-key="nav-stasera"] { min-width: 5rem; } #rail .railitem[data-key="nav-stasera"] span { max-width: 6.4rem; } }
 
 /* Statistiche di visione: riquadri con i numeri, barre semplici (un colore, l'accento) */
-.railitem[hidden] { display: none; }
 .wstats .toolbar { align-items: center; }
 .stperiods { display: flex; flex-wrap: wrap; }
 button.chip { line-height: 2.1; font-weight: 600; }
@@ -2320,8 +2299,7 @@ button.chip { line-height: 2.1; font-weight: 600; }
   .stchart { height: 8rem; }
 }
 /* Liste dell'account: titolo della lista che porta alla sua pagina, nome nella finestra */
-.section h2 a { color: inherit; text-decoration: none; border-radius: .3rem; }
-.section h2 a:hover, .section h2 a:focus { text-decoration: underline; outline: none; }
+.section h2 .link { color: inherit; font-weight: inherit; }
 .toolbar > .btn { margin-left: .6rem; align-self: center; }
 .toolbar h1 + .btn { margin-left: auto; }
 .sheet > .field { margin: 0 1.2rem .8rem; width: auto; }
@@ -2342,7 +2320,6 @@ button.chip { line-height: 2.1; font-weight: 600; }
 .settings .stitle { font-size: 2.6rem; font-weight: 800; letter-spacing: -.04em; line-height: 1.05; }
 .sgroup { border-radius: var(--rb); }
 .snav { border-radius: 99rem; padding-left: .55rem; }
-.snav.on::before { display: none; }
 .snav.on { background: var(--surface2); color: var(--ink); }
 html.tv .settings .stitle { font-size: 2.2rem; }
 @media (max-width: 720px) { html:not(.tv) .settings .stitle { font-size: 2rem; } }
@@ -2406,7 +2383,7 @@ button.soart:focus { outline: 3px solid var(--ink); outline-offset: 2px; }
 small.sobio { display: block; font-size: .85rem; margin: .15rem 0 0; }
 /* La fila in Home: locandina con la foto di chi l'ha vista */
 .sologrow h2 { display: flex; align-items: baseline; }
-.sologrow h2 .somorelink { margin-left: auto; font-size: .95rem; font-weight: 600; color: var(--accent-text); }
+.sologrow h2 .link { margin-left: auto; font-size: .95rem; font-weight: 600; color: var(--accent-text); }
 .card.solog { background: none; border: 0; padding: 0; text-align: left; color: inherit; font: inherit; cursor: pointer; }
 .card.solog .art { position: relative; }
 .solog .soloface { position: absolute; left: .55rem; bottom: .55rem; border-radius: 50%; box-shadow: 0 0 0 3px var(--bg), 0 4px 14px rgba(0, 0, 0, .5); }

@@ -140,7 +140,7 @@ function sologHtml(d) {
     return sologCard(x, 'soln' + i, true);
   }).concat(d.events.slice(0, 20).map(function (e, i) { return sologCard(e, 'sole' + i, false); }));
   return '<section class="section sologrow"><h2>Visioni degli utenti<small>chi ha visto cosa, di recente</small>' +
-    '<a class="somorelink f" href="#/utenti" data-key="solog-all">Tutte</a></h2><div class="row">' + cards.join('') + '</div></section>';
+    '<a class="link f" href="#/utenti" data-key="solog-all">Tutte</a></h2><div class="row">' + cards.join('') + '</div></section>';
 }
 
 // ---- Consigli «Perché hai visto…» ---------------------------------------------
