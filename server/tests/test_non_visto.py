@@ -60,6 +60,21 @@ class NonVisto(unittest.TestCase):
         # Dopo E2 visto, il prossimo e' E3 (non resta appeso a E5)
         self.assertEqual(nxt, [13])
 
+    def test_punto_di_ripresa_di_una_versione_piu_lunga(self):
+        con = app.db(raw=True)
+        con.execute("DELETE FROM cloud_state")
+        con.execute("UPDATE items SET tmdb_id=77 WHERE id=20")          # qui dura 6000 secondi
+        con.execute("INSERT INTO items(id, kind, path, title, duration, library_id, tmdb_id) "
+                    "VALUES(21, 'movie', '/lunga.mkv', 'Film', 9000, 1, 77)")
+        app.remember_cloud(con, 1, [{"k": "m77", "pos": 7000, "w": 0, "lp": 5, "t": 5}])
+        con.commit()
+        app.apply_cloud_state(1)
+        got = dict(con.execute("SELECT item_id, position FROM user_items WHERE user_id=1").fetchall())
+        con.execute("DELETE FROM cloud_state")
+        con.commit()
+        con.close()
+        self.assertEqual(got, {20: 0, 21: 7000})
+
     def test_segna_visto_resta_come_prima(self):
         segna(15, True)
         con = app.db()

@@ -158,7 +158,7 @@ function startPlayer(p) {
       }, 2500);
     }
   }
-  // Lo stesso titolo riaperto (vedi playAgain): lingua e sottotitoli restano quelli
+  // Lo stesso titolo riaperto (vedi reopen): lingua e sottotitoli restano quelli
   if (was.id === p.id) st.sub = p.subs.map(function (s) { return s.label; }).indexOf(was.sub);
   function noteSub() {
     var s = st.sub >= 0 ? p.subs[st.sub] : null;
@@ -453,17 +453,19 @@ function startPlayer(p) {
     if (st.opening) st.still = v.muted = true; else v.pause();
   }
   function goOn() {
-    if (st.stale) { playAgain(st, st.at); return null; }
+    if (gone()) { reopen(); return; }
     st.still = false;
     v.muted = !!prefs.muted;
     st.lastMove = Date.now();
-    return v.play();
+    var pr = v.play();
+    if (pr && pr.catch) pr.catch(function () { /* intanto si e' rimesso in pausa, o si e' riaperto */ });
   }
 
   // Apre (o riapre) il video al secondo 'at'. Nel file originale basta spostarsi;
   // in conversione il flusso riparte da li'. Se era in pausa ci resta (tranne con 'go')
   function load(at, go) {
     at = Math.max(0, Math.min(at, Math.max(0, dur() - 3)));
+    if (gone()) { st.at = at; reopen(); return; }
     st.still = !go && !v.ended && !st.hold && (!!st.still || !st.opening && v.paused);
     // Le qualita' adattive arrivano a pezzi di 2 secondi: partendo dall'inizio del suo ne basta uno
     if (st.abr && !(st.loaded && loadedTo(at))) at = Math.floor(at / 2) * 2;
@@ -621,34 +623,65 @@ function startPlayer(p) {
     }).catch(function () {});
   }
 
+  // Il collegamento di prima non vale piu': il server risponde da un'altra parte, o e' caduto in
+  // pausa, o dopo un'ora di pausa il suo indirizzo pubblico si e' spento (PUBLIC_IDLE nel server)
+  function gone() { return st.stale || v.paused && Date.now() - st.pausedAt > 3600000; }
+
+  // Allora si riapre tutto da capo, dal punto in cui si era: indirizzo, file, qualita' e conversione
+  // si scelgono di nuovo. Guardando insieme il punto e' quello della sala (vedi playRoute)
+  function reopen() {
+    if (st.finding) return;
+    st.finding = true;
+    st.fatal = false;
+    setNote(RECONNECT);
+    (party ? Promise.resolve(null) : api('/play/' + p.id)).then(function (n) {
+      if (player !== st) return;
+      if (n) n.start = st.at;
+      cache.pendingPlay = n;
+      currentHash = '';                // la pagina e' la stessa, ma va rifatta
+      stopPlayer();
+      render();
+    }).catch(function (e) {
+      st.finding = false;
+      if (player === st) stuck(e.message + '. Premi Play per riprovare.');
+    });
+  }
+  st.moved = function () { st.stale = true; if (!halted()) reopen(); };
+
+  // Fermo con un messaggio: al Play si riapre tutto
+  function stuck(text) {
+    st.fatal = st.stale = true;
+    v.pause();
+    setNote(text);
+  }
+
   // Riapre il video dal punto in cui era: per quando si blocca o cade il collegamento.
-  function recover(message) {
+  function recover(why) {
     if (st.finding) return;            // si sta gia' cercando il server
+    if (v.paused && !v.ended && !st.opening) { st.stale = true; return; }      // in pausa: al Play
+    if (why) playlog(why, 'riprova');
     if (st.recov >= 3) {
-      st.fatal = true;
       playlog('fermo dopo 3 tentativi');
-      v.pause();
-      setNote('Il video non riparte. Controlla che il PC sia acceso e il disco collegato, poi premi Play.');
+      stuck('Il video non riparte. Controlla che il PC sia acceso e il disco collegato, poi premi Play.');
       return;
     }
     st.recov++;
     st.recovAt = Date.now();
     st.loaded = false;
-    setNote(message || RECONNECT);
-    // Prima si guarda dove risponde il server: se e' da un'altra parte il video si riapre (vedi moved)
+    setNote(RECONNECT);
+    // Prima si guarda dove risponde il server: se e' da un'altra parte si riapre tutto
     st.finding = true;
     cLost();
     cReady().then(function () {
       st.finding = false;
-      if (player === st && !st.stale) load(st.at);
+      if (player !== st) return;
+      if (st.stale) st.moved(); else load(st.at);
     }, function () {
       st.finding = false;
       st.recov = 3;
       if (player === st) recover();
     });
   }
-  // (in pausa si riapre al Play, vedi goOn)
-  st.moved = function () { st.stale = true; if (!halted()) playAgain(st, st.at); };
 
   function report(ended) {
     if (st.done || (!ended && pos() < 5)) return;
@@ -1151,9 +1184,10 @@ function startPlayer(p) {
     wake();
     if (name === 'exit') history.back();
     else if (name === 'toggle') {
-      if (st.fatal) { st.fatal = false; st.recov = 0; st.loaded = false; load(st.at, true); flash(IC.play); }
-      else if (halted()) { goOn(); flash(IC.play); } else { halt(); flash(IC.pause); }
-      if (st.party) partyAct({ act: halted() ? 'pause' : 'play', pos: pos() });
+      var on = st.fatal || halted();
+      if (on) goOn(); else halt();
+      flash(on ? IC.play : IC.pause);
+      if (st.party) partyAct({ act: on ? 'play' : 'pause', pos: pos() });
     }
     else if (name === 'back') skip(-1);
     else if (name === 'fwd') skip(1);
@@ -1195,8 +1229,7 @@ function startPlayer(p) {
     var why = 'errore ' + code + (v.error && v.error.message ? ' ' + v.error.message : '');
     if (code === 2 || (!early && st.recov < 2)) {
       // Collegamento caduto (o intoppo a meta' video): si riprova dallo stesso punto
-      playlog(why, 'riprova');
-      setTimeout(function () { if (player === st) recover(); }, 800);
+      setTimeout(function () { if (player === st) recover(why); }, 800);
     } else if (st.abr) {              // l'elenco adattivo non va: il percorso di sempre
       abrFallback(why);
     } else if (st.orig) {             // l'originale online non va: qualita' adattiva
@@ -1225,9 +1258,8 @@ function startPlayer(p) {
       try { localStorage.removeItem(TV_HLS_KEY); } catch (e) { /* niente */ }
       load(st.at);
     } else {
-      st.fatal = true;
       playlog(why);
-      setNote('Impossibile riprodurre questo video.');
+      stuck('Impossibile riprodurre questo video.');
       // Sulle smart TV: cosa si e' provato, per capire il perche' (anche da una foto)
       if (SMART_TV) {
         var tried = (v.isAvplay ? 'Lettore della TV: ' + avplayLog.slice(-8).join(' · ')
@@ -1254,7 +1286,7 @@ function startPlayer(p) {
     var t = note.textContent;
     if (t === LOADING || t === CONVERTING) setNote(''); else busy();
   });
-  v.addEventListener('pause', function () { setToggle(true); root.classList.remove('idle'); report(); });
+  v.addEventListener('pause', function () { st.pausedAt = Date.now(); setToggle(true); root.classList.remove('idle'); report(); });
   v.addEventListener('progress', showBuffer);
   v.addEventListener('loadedmetadata', drawMarks);
   v.addEventListener('timeupdate', function () {
@@ -1435,7 +1467,8 @@ function startPlayer(p) {
     nexttrack: p.next ? goNext : null
   });
 
-  st.timer = setInterval(report, 10000);
+  // (in pausa col telefono in tasca no: nessuno sta guardando)
+  st.timer = setInterval(function () { if (!document.hidden || !v.paused) report(); }, 10000);
   st.report = report;
   st.key = function (key) {
     var k = key.length === 1 ? key.toLowerCase() : key;
@@ -1649,7 +1682,7 @@ function startPlayer(p) {
         return;
       }
       stillAt = -1;
-      if (halted()) { var pr = goOn(); if (pr && pr.catch) pr.catch(function () {}); if (fresh) flash(IC.play); }
+      if (halted()) { goOn(); if (fresh) flash(IC.play); }
       if (r.lead) { pace(1); return; }               // l'orologio della sala segue questo video
       if (aimAt && !fresh) return;                   // si sta ancora aprendo
       var gap = there() - pos(), far = Math.abs(gap);

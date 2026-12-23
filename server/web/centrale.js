@@ -120,7 +120,7 @@ function cEntered(r, offer) {
 // Via dal server scelto (non dall'account)
 function cDrop() {
   C.base = ''; C.session = ''; C.mkey = ''; C.mexp = 0; C.reads = false;
-  cSure = true; cSeek = null;
+  cKnown(true); cSeek = null;
   auth = null;
   conflicts = null;
   dropCached();
@@ -211,9 +211,10 @@ async function cSyncProfile() {
 // La scadenza si conta con l'orologio di QUESTO dispositivo (quanto manca, non l'ora
 // del server): con l'orologio della TV indietro la chiave sembrava buona ma il server
 // la rifiutava, e tutte le locandine restavano vuote finche' non si riapriva l'app.
+// Ne restano sempre almeno 5 ore: un video aperto adesso arriva in fondo con la sua.
 var mkeyAsk = null;            // una richiesta alla volta (a ogni indirizzo), per tutti quelli che l'aspettano
 function cMediaKey(force) {
-  if (!C.session || (!force && C.mkey && C.mexp - Date.now() / 1000 > 1800)) return Promise.resolve();
+  if (!C.session || (!force && C.mkey && C.mexp - Date.now() / 1000 > 5 * 3600)) return Promise.resolve();
   if (!mkeyAsk || mkeyAsk.base !== C.base) {
     var session = C.session, now = mkeyAsk = { base: C.base }, done = function () { if (mkeyAsk === now) mkeyAsk = null; };
     now.run = fetch(C.base + '/api/access/media', { method: 'POST', headers: { 'X-BP-Session': session } }).then(function (r) {
@@ -243,11 +244,10 @@ function cHealMedia(src) {
   if (!CENTRAL || !C.session || mkeyHeal.busy || mkeyHeal.step >= 3 || !cSure) return;
   mkeyHeal.busy = true;
   var step = ++mkeyHeal.step;
-  var old = C.mkey;
   var done = function () { mkeyHeal.busy = false; };
   if (step === 1) {
     cMediaKey(true).then(function () {
-      if (C.mkey && C.mkey !== old) { dropCached(); if (modal.hidden && !player) render(); }
+      if (src.indexOf(C.mkey) < 0) { dropCached(); if (calm()) render(); }       // aveva quella di prima
     }, function () {             // non e' la chiave: il server non risponde piu' li' (vedi answer)
       mkeyHeal.step = 0;
       missed = true;

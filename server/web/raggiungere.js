@@ -206,6 +206,13 @@ var cSure = true;            // e' dove si sa
 var cSeek = null;            // lo si sta cercando
 var cHead = 0;               // quanto aspettare la rete di casa prima di provare anche da Internet
 
+// Finche' non lo si sa (body.lost) aspettano anche le immagini non ancora caricate: chiederle a un
+// indirizzo spento lo farebbe ricordare «inesistente» (vedi cWake)
+function cKnown(yes) {
+  cSure = yes;
+  document.body.classList.toggle('lost', !yes);
+}
+
 function noAnswer() {
   var e = new Error((CENTRAL && C.name || 'Il server') + ' non risponde: controlla la connessione, e che il PC sia acceso');
   e.net = true;
@@ -223,7 +230,8 @@ function cReady() {
 // In casa un server lento a rispondere resta quello di casa: gli si danno 3 secondi. Se si e'
 // appena tornati, o e' cambiata la rete, molto meno: probabilmente si e' fuori.
 function cLost(head) {
-  cSure = false;
+  if (!C.base) return;
+  cKnown(false);
   if (!cSeek) { cFound = {}; cHead = head || 3000; }
   cReady().catch(function () {});
 }
@@ -233,7 +241,7 @@ async function cAgain() {
   delete C.server.localMiss;           // «non in casa» valeva per dove si era prima
   var base = await cTell(C.name, cFind(C.server, hereReach() === 'net' ? 0 : cHead)).catch(function () { throw noAnswer(); });
   if (C.base !== was) return;          // intanto se n'e' scelto un altro
-  cSure = true;
+  cKnown(true);
   if (base === was) return;
   C.base = base;
   renderActivity();
@@ -277,7 +285,8 @@ function cStill(base, run) {
 // Si torna nell'app dopo un minuto o piu' (telefono in tasca, TV in standby), o cambia la rete
 function cBack() {
   if (!CENTRAL || !C.token) return;
-  if (C.base) cLost(400); else cFound = {};
+  cFound = {};
+  cLost(400);
   cRefresh().then(cPrepare).catch(function () {});
 }
 var hiddenAt = 0;

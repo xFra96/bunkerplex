@@ -48,21 +48,6 @@ async function play(id, fromStart, at, viaParty) {
   location.hash = '#/play/' + id;
 }
 
-// Il video aperto si riapre da capo, dal punto dato: il server adesso si raggiunge da un'altra
-// parte (usciti di casa col video aperto, vedi cAgain), e quale file e quale qualita' si
-// scelgono di nuovo. Guardando insieme il punto e' quello della sala (vedi playRoute)
-async function playAgain(st, at) {
-  try {
-    var p = party ? null : await api('/play/' + st.id);
-    if (player !== st) return;
-    if (p) p.start = at;
-    cache.pendingPlay = p;
-    currentHash = '';          // la pagina e' la stessa, ma va rifatta
-    stopPlayer();
-    render();
-  } catch (e) { toast(e.message); }
-}
-
 // I sottotitoli partono spenti; solo quelli forzati (cartelli e frasi in un'altra
 // lingua) si accendono da soli: prima gli italiani, poi quelli senza lingua.
 function forcedSub(subs) {
