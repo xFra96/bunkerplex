@@ -766,6 +766,7 @@ async def auth_email(request: Request):
 
 # Preferenze di visione (animazioni, locandine, sottotitoli, velocita'...): nell'account
 PREF_KEYS = ("device", "player", "langs")    # langs: lingua audio e sottotitoli per serie o saga
+prefs_lock = threading.Lock()                # due scelte di seguito: la seconda parte da quello che ha salvato la prima
 
 
 def merge_langs(old, new):
@@ -791,9 +792,10 @@ def me_prefs_save(body: dict = JSON_BODY):
     u = CURRENT.get()
     if u is None:
         return {"ok": False}
-    for k in PREF_KEYS:
-        if isinstance(body.get(k), dict) and len(json.dumps(body[k])) < (40000 if k == "langs" else 8000):
-            put_user_setting(u["id"], k, merge_langs(user_setting(u["id"], k) or {}, body[k]) if k == "langs" else body[k])
+    with prefs_lock:
+        for k in PREF_KEYS:
+            if isinstance(body.get(k), dict) and len(json.dumps(body[k])) < (40000 if k == "langs" else 8000):
+                put_user_setting(u["id"], k, merge_langs(user_setting(u["id"], k) or {}, body[k]) if k == "langs" else body[k])
     return {"ok": True}
 
 
