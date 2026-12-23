@@ -3384,10 +3384,8 @@ var keptRedraw = 0;
 function dropCached() { kept.map = {}; kept.order = []; asked = {}; }
 
 function keepCopy(path, text) {
-  if (!kept.map[path]) {
-    kept.order.push(path);
-    if (kept.order.length > 40) delete kept.map[kept.order.shift()];
-  }
+  kept.order = kept.order.filter(function (p) { return p !== path; }).concat(path);
+  if (kept.order.length > 100) delete kept.map[kept.order.shift()];        // la meno usata
   kept.map[path] = { text: text, at: Date.now() };
 }
 
@@ -3415,6 +3413,27 @@ function cached(path) {
   req.catch(function () {});
   return Promise.resolve(unpack(hit.text));
 }
+
+// Una card su cui ci si ferma (mouse, telecomando) o che si tocca: i dati della sua pagina si
+// chiedono gia' adesso, e quando si apre ci sono. Chi le passa sopra e basta non chiede niente.
+var SOON = { item: '/items/#', show: '/shows/#', saga: '/collections/#', lib: '/libraries/#/items' };
+var soonTimer = 0;
+function soon(el, wait) {
+  clearTimeout(soonTimer);
+  var link = el && el.closest ? el.closest('a[href]') : null;
+  var m = /^#\/(item|show|saga|lib)\/(\d+)$/.exec(link ? link.getAttribute('href') : '');
+  var path = m && SOON[m[1]].replace('#', m[2]);
+  if (!path || kept.map[path]) return;
+  var get = function () { cached(path).catch(function () {}); };
+  if (wait) soonTimer = setTimeout(get, wait); else get();      // (col dito giu' il browser tiene fermi i timer)
+}
+document.addEventListener('pointerover', function (e) { if (e.pointerType === 'mouse') soon(e.target, 80); });
+document.addEventListener('pointerdown', function (e) {
+  soon(e.target, 0);
+  // Il tasto Play: anche i dati del video (e' la stessa lettura di play(), vedi once)
+  var go = e.target.closest && e.target.closest('.btn[data-act=play]');
+  if (go && !castOn()) readText('/play/' + go.getAttribute('data-arg')).catch(function () {});
+});
 
 function send(method, path, body) {
   return api(path, {
@@ -5794,6 +5813,12 @@ async function partyStart(id) {
     });
   } catch (e) { toast(e.message); }
 }
+// Dove si entra: se il video va, poco piu' avanti (il tempo di aprirsi)
+function partyAt(room) { return room.pos + (room.playing && !room.hold ? 3 : 0); }
+// La sala in cui si era, com'e' adesso (null: finita, o senza Internet)
+function partyRoom() {
+  return cloud('GET', '/party/' + party.code).then(function (r) { return r.item === party.item ? r : null; }, function () { return null; });
+}
 // Entra in una sala (invito o codice): apre il server del titolo e il video al punto giusto
 async function partyJoin(code) {
   var room;
@@ -5809,7 +5834,7 @@ async function partyJoin(code) {
   partySave();
   toast('Guardi insieme a ' + room.members.filter(function (m) { return !m.me; }).map(function (m) { return m.name; }).join(', '));
   play.at = 0;
-  play(room.item, false, room.pos + (room.playing && !room.hold ? 3 : 0), true);      // (3: il tempo di aprirsi)
+  play(room.item, false, partyAt(room), true);
 }
 // Gli inviti arrivano qui (e come notifica): una finestra per ognuno
 var partySeen = {};
@@ -9022,8 +9047,14 @@ var SUBS_BTN = '<button class="pbtn lb" data-p="subs" aria-label="Sottotitoli">'
 function skipIcon(kind) { return '<span class="sk">' + PIC[kind] + '<b></b></span>'; }
 
 async function playRoute(id) {
-  var p = cache.pendingPlay && String(cache.pendingPlay.id) === String(id) ? cache.pendingPlay : await api('/play/' + id);
+  var p = cache.pendingPlay && String(cache.pendingPlay.id) === String(id) ? cache.pendingPlay : null;
   cache.pendingPlay = null;
+  if (!p) {
+    // Pagina ricaricata. Se si guardava insieme si rientra dove sono gli altri, non dal proprio punto
+    var again = await Promise.all([api('/play/' + id), party && String(party.item) === String(id) ? partyRoom() : null]);
+    p = again[0];
+    if (again[1]) p.start = partyAt(again[1]);
+  }
   var pip = !!(document.pictureInPictureEnabled && HTMLVideoElement.prototype.requestPictureInPicture);
   return {
     // Sulla TV i salti si fanno con ← → del telecomando e il volume con i suoi tasti:
@@ -13050,7 +13081,7 @@ document.addEventListener('focusin', function (e) {
       if (at >= kids.length - 16) growGrid();
     }
   }
-  if (kb) scrollToEl(el);
+  if (kb) { scrollToEl(el); soon(el, 200); }
 });
 
 view.addEventListener('mouseover', function (e) {

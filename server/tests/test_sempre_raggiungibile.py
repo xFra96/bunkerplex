@@ -74,6 +74,7 @@ class SempreRaggiungibile(unittest.TestCase):
                 chieste = self.chiedi(True, {"wake": False}, aperto=None)[0]
             guarda.assert_called_once_with("pc.rete.ts.net")
             self.assertEqual(chieste[0][0], f"/server/wake?on=1&open={int(entra)}&wait=0")
+            self.assertEqual(app.config["public_last"]["open"], entra)      # resta anche dopo un aggiornamento
         with mock.patch.object(app.ingresso, "wait_open") as guarda:
             self.chiedi(True, {"wake": False})         # gia' guardato
             self.chiedi(False, {"wake": False}, aperto=None)     # spento: niente da guardare
