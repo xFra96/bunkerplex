@@ -13,6 +13,7 @@ from fastapi.responses import FileResponse, Response
 
 from base import app, db, IMG
 from video import is_hdr, TO_SDR
+from dischi import missing_file
 from catalogo import get_item
 
 
@@ -101,7 +102,7 @@ def thumb(item_id: int):
             r = get_item(con, item_id)
         finally:
             con.close()
-        pic = frame_jpeg(r, (r["duration"] or 0) * 0.15, 640) or frame_jpeg(r, 0, 640)
+        pic = not missing_file(r) and (frame_jpeg(r, (r["duration"] or 0) * 0.15, 640) or frame_jpeg(r, 0, 640))
         if not pic:
             raise HTTPException(404)
         target.write_bytes(pic)

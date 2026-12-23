@@ -175,33 +175,36 @@ function section(title, cards, note) {
     '</h2><div class="row">' + cards.join('') + '</div></section>';
 }
 
-// Griglia lunga: si disegnano le prime locandine e le altre arrivano man mano che
-// si scende. Con mille titoli la pagina resta leggera anche sulle TV piu' lente.
-var CHUNK = document.documentElement.classList.contains('lite') ? 36 : 60;   // meno alla volta sui dispositivi lenti
-
-function cardKey(x, prefix) { return prefix + '-' + x.kind + x.id; }
+// Griglia lunga: si disegnano le prime locandine, e appena la pagina si e' vista le altre, poche
+// alla volta: sotto lo schermo ce n'e' sempre pronto almeno un altro e mezzo. Con mille titoli la
+// pagina resta leggera anche sulle TV piu' lente.
+var CHUNK = 24;
 
 function gridCard(x, n) {
   var html = x.kind === 'collection' ? sagaCard(x, chunk.prefix) : posterCard(x, chunk.prefix);
   return n === 0 ? html.replace('class="card', 'data-autofocus class="card') : html;
 }
 
-function gridHtml(list, prefix, wantKey) {
-  var first = Math.max(CHUNK, cache.keepShown || 0);
-  if (wantKey) {   // la locandina su cui si era rimasti deve esserci subito
-    for (var i = 0; i < list.length; i++) if (cardKey(list[i], prefix) === wantKey) { first = Math.max(first, i + 14); break; }
-  }
-  chunk = { list: list, prefix: prefix, shown: Math.min(first, list.length) };
-  return '<div class="grid" id="grid">' + list.slice(0, chunk.shown).map(gridCard).join('') + '</div>';
+function gridHtml(list, prefix) {
+  // Pagina che si ridisegna, o a cui si torna: ci sono subito tante locandine quante ce n'erano
+  chunk = { list: list, prefix: prefix, shown: Math.min(list.length, Math.max(CHUNK, shownMemory[location.hash] || 0)) };
+  fillSoon();
+  return '<div class="grid" id="grid">' + list.slice(0, chunk.shown).map(gridCard).join('') + '<!--altre--></div>';
 }
 
-function growGrid(upTo) {
+function fillGrid() {
   var el = document.getElementById('grid');
-  if (!chunk || !el || chunk.shown >= chunk.list.length) return;
-  var from = chunk.shown, to = Math.min(chunk.list.length, Math.max(from + CHUNK, upTo || 0));
-  el.insertAdjacentHTML('beforeend', chunk.list.slice(from, to).map(function (x, n) { return gridCard(x, from + n); }).join(''));
-  chunk.shown = to;
+  if (!chunk || !el || chunk.shown >= chunk.list.length ||
+      window.pageYOffset + window.innerHeight * 2.5 < document.documentElement.scrollHeight) return;
+  var from = chunk.shown;
+  shownMemory[currentHash] = chunk.shown = Math.min(chunk.list.length, from + CHUNK);
+  var more = chunk.list.slice(from, chunk.shown).map(function (x, n) { return gridCard(x, from + n); }).join('');
+  el.insertAdjacentHTML('beforeend', more);
+  lastHtml = lastHtml.replace('<!--altre-->', function (end) { return more + end; });   // se si ridisegna, il confronto resta giusto
+  fillSoon();
 }
+// Dopo il prossimo fotogramma: quello che c'e' gia' si vede senza aspettare il resto
+function fillSoon() { requestAnimationFrame(function () { setTimeout(fillGrid, 0); }); }
 
 function chips(list, base, key) {
   return list.map(function (name) {

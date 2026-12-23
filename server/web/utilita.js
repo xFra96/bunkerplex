@@ -1,13 +1,3 @@
-// Gli indirizzi del server nelle risposte (/api/...) diventano completi, con la chiave
-function cAbs(x) {
-  if (typeof x === 'string') return x.indexOf('/api/') === 0 ? C.base + (C.mkey ? '/k/' + C.mkey : '') + x : x;
-  if (Array.isArray(x)) { for (var i = 0; i < x.length; i++) x[i] = cAbs(x[i]); return x; }
-  if (x && typeof x === 'object') {
-    for (var k in x) if (Object.prototype.hasOwnProperty.call(x, k)) x[k] = cAbs(x[k]);
-  }
-  return x;
-}
-
 // Una richiesta al server scelto. Nella PWA le letture portano la chiave nell'indirizzo, come
 // video e locandine: senza intestazioni in piu' il browser non chiede prima il permesso
 // (OPTIONS), e da fuori casa ogni pagina arriva in mezzo tempo. (C.reads: i server di prima
@@ -55,7 +45,9 @@ function answer(path, opt) {
 function parsed(text) {
   try { return JSON.parse(text); } catch (e) { return {}; }        // vuota, o non e' JSON
 }
-function unpack(text) { return CENTRAL ? cAbs(parsed(text)) : parsed(text); }
+// Nella PWA gli indirizzi del server ("/api/...") diventano completi, con la chiave. Si fa sul
+// testo, in un colpo: voce per voce, con mille film, una TV lenta ci perdeva decimi di secondo.
+function unpack(text) { return parsed(CENTRAL ? text.replace(/"\/api\//g, '"' + C.base + (C.mkey ? '/k/' + C.mkey : '') + '/api/') : text); }
 
 // La stessa lettura chiesta da piu' parti insieme (il menu, la pagina e il riquadro in alto,
 // appena si apre un server) o a un attimo di distanza e' una sola: once() tiene la promessa
@@ -118,7 +110,9 @@ function cached(path) {
     }
     return text;
   });
-  if (!hit) return req.then(unpack);
+  // Se intanto si e' cambiata pagina, quella che aspettava questi dati si ferma qui: andando avanti
+  // scriverebbe i suoi elenchi sopra quelli della pagina aperta
+  if (!hit) return req.then(function (text) { return token === renderToken ? unpack(text) : new Promise(function () {}); });
   req.catch(function () {});
   return Promise.resolve(unpack(hit.text));
 }

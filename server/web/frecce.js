@@ -320,11 +320,6 @@ document.addEventListener('focusin', function (e) {
     var row = el.closest('.row');
     if (row) row._last = el;
     if (key) setStage(key);
-    // Verso il fondo di una griglia lunga: si preparano le locandine successive
-    if (chunk && chunk.shown < chunk.list.length && el.parentNode && el.parentNode.id === 'grid') {
-      var kids = el.parentNode.children, at = Array.prototype.indexOf.call(kids, el);
-      if (at >= kids.length - 16) growGrid();
-    }
   }
   if (kb) { scrollToEl(el); soon(el, 200); }
 });
@@ -498,8 +493,7 @@ window.addEventListener('scroll', function () {
   requestAnimationFrame(function () {
     scrollTick = false;
     if (currentHash) scrollMemory[currentHash] = window.pageYOffset;
-    if (chunk && chunk.shown < chunk.list.length &&
-        window.pageYOffset + window.innerHeight * 2.5 > document.documentElement.scrollHeight) growGrid();
+    fillGrid();
   });
 }, { passive: true });
 

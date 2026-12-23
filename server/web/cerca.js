@@ -172,9 +172,12 @@ window.bpVoiceIntent = voicePending;
 
 async function search() {
   var res = await Promise.all([cached('/movies'), cached('/shows'), cached('/collections')]);
-  var all = res[2].concat(res[0], res[1]).map(function (x) {
-    return { x: x, hay: norm([x.title, x.original_title, x.year, x.director, (x.actors || []).join(' '), (x.genres || []).join(' ')].join(' ')) };
-  });
+  var all = res[2].concat(res[0], res[1]).map(function (x) { return { x: x, hay: '' }; });
+  // Il testo in cui si cerca si prepara alla prima lettera, non all'apertura della pagina
+  function hay(e) {
+    var x = e.x;
+    return e.hay || (e.hay = norm([x.title, x.original_title, x.year, x.director, (x.actors || []).join(' '), (x.genres || []).join(' ')].join(' ')));
+  }
   return {
     html: '<div class="page"><div class="toolbar"><h1>Cerca</h1></div>' +
       '<div class="searchbox" style="margin-top:1rem"><input class="field f" id="q" data-key="search-input" autocomplete="off" aria-label="Cerca" ' +
@@ -184,6 +187,7 @@ async function search() {
     mount: function () {
       var input = document.getElementById('q'), out = document.getElementById('results');
       function run() {
+        if (cache.searchQuery !== input.value) shownMemory[location.hash] = 0;      // altri risultati: si riparte dai primi
         cache.searchQuery = input.value;
         var terms = norm(input.value).split(/\s+/).filter(Boolean);
         if (!terms.length) {
@@ -197,10 +201,10 @@ async function search() {
           return;
         }
         var found = all.filter(function (e) {
-          return terms.every(function (t) { return e.hay.indexOf(t) >= 0; });
+          return terms.every(function (t) { return hay(e).indexOf(t) >= 0; });
         }).map(function (e) { return e.x; });
         out.innerHTML = found.length
-          ? gridHtml(found, 'search', focusMemory[location.hash]).replace(' data-autofocus', '')
+          ? gridHtml(found, 'search').replace(' data-autofocus', '')
           : '<div class="empty"><p>Nessun risultato per «' + esc(input.value) + '».</p>' +
             (reqOn() ? '<div class="actions"><button class="btn f" data-act="reqfind" data-key="reqfind">Chiedilo a tutti</button></div>' : '') + '</div>';
       }

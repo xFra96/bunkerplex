@@ -156,6 +156,25 @@ class Risposte(unittest.TestCase):
         self.assertEqual(new["status"], 200)
         self.assertIn("Nuovo", [x["title"] for x in json.loads(new["body"])])      # senza gzip se non lo chiede
 
+    def test_elenco_leggero_e_per_titolo(self):
+        con = app.db(raw=True)
+        con.execute("UPDATE items SET title='alba', overview='Una trama', frc=61, frc_parts='{\"amore\": 7}' WHERE id=20")
+        con.execute("UPDATE items SET title='Zorro' WHERE id=1")
+        con.commit()
+        con.close()
+        got = json.loads(self.chiedi("/api/libraries/1/items")["body"])
+        self.assertEqual((got[0]["title"], got[-1]["title"]), ("alba", "Zorro"))
+        self.assertEqual(got[0]["frc"], {"value": 61})                       # i voti uno per uno solo nella scheda
+        self.assertEqual([k for k, v in got[0].items() if v is None or k == "overview"], [])
+        whole = json.loads(self.chiedi("/api/items/20")["body"])
+        self.assertEqual((whole["overview"], whole["frc"]), ("Una trama", {"value": 61, "parts": {"amore": 7}}))
+
+    def test_fotogramma_di_un_film_che_non_si_apre(self):
+        with mock.patch.object(app, "frame_jpeg") as made, self.assertRaises(app.HTTPException) as no:
+            app.thumb(2)                                                     # il file non c'e': non si prova nemmeno
+        self.assertEqual(no.exception.status_code, 404)
+        made.assert_not_called()
+
     def test_corpo_della_richiesta(self):
         async def receive():
             return {"type": "http.request", "body": b"[1]", "more_body": False}

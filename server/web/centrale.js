@@ -228,8 +228,9 @@ function cMediaKey(force) {
 }
 function cKey(k) { return { mkey: k.key, mexp: Date.now() / 1000 + (k.ttl || 6 * 3600), reads: !!k.reads }; }
 
-// Locandine che non arrivano dal server scelto. A passi, tre al massimo per ogni
-// apertura (se un'immagine manca davvero, nessun giro infinito):
+// Locandine che non arrivano dal server scelto. Prima si guarda cosa risponde: se l'immagine non
+// c'e' proprio (404: film rovinato, disco staccato) non c'e' niente da curare. Se no a passi, tre
+// al massimo per ogni apertura (nessun giro infinito):
 // 1. chiave nuova e si ridisegna (chiave scaduta: TV in standby, server riavviato);
 // 2. ci si ricollega da capo, buttando la sessione salvata (come «svuota i dati»);
 // 3. si dice cosa risponde il server, per capire il perche'.
@@ -243,20 +244,18 @@ function imgStatus(src) {
 function cHealMedia(src) {
   if (!CENTRAL || !C.session || mkeyHeal.busy || mkeyHeal.step >= 3 || !cSure) return;
   mkeyHeal.busy = true;
-  var step = ++mkeyHeal.step;
-  var done = function () { mkeyHeal.busy = false; };
-  if (step === 1) {
-    cMediaKey(true).then(function () {
-      if (src.indexOf(C.mkey) < 0) { dropCached(); if (calm()) render(); }       // aveva quella di prima
-    }, function () {             // non e' la chiave: il server non risponde piu' li' (vedi answer)
-      mkeyHeal.step = 0;
-      missed = true;
-      pollActivity();
-    }).then(done);
-    return;
-  }
   imgStatus(src).then(function (st) {
-    if (st === 'ok') return;           // ora arriva: era un intoppo passeggero
+    if (st === 'ok' || st === 'errore 404') return;           // ora arriva (un intoppo passeggero), o non c'e'
+    var step = ++mkeyHeal.step;
+    if (step === 1) {
+      return cMediaKey(true).then(function () {
+        if (src.indexOf(C.mkey) < 0) { dropCached(); if (calm()) render(); }       // aveva quella di prima
+      }, function () {             // non e' la chiave: il server non risponde piu' li' (vedi answer)
+        mkeyHeal.step = 0;
+        missed = true;
+        pollActivity();
+      });
+    }
     console.warn('Locandine dal server:', st, src);
     if (step === 2) {
       toast('Locandine non arrivate (' + st + '): mi ricollego al server…');
@@ -265,7 +264,7 @@ function cHealMedia(src) {
       return cResume().then(function () { render(); });
     }
     toast('Le locandine non arrivano dal server (' + st + ')');
-  }).catch(function () {}).then(done);
+  }).catch(function () {}).then(function () { mkeyHeal.busy = false; });
 }
 document.addEventListener('error', function (e) {
   var t = e.target;
