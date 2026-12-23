@@ -41,9 +41,9 @@ HLS_TOK = re.compile(r"^([A-Za-z0-9]{8,32})-\d{1,6}$")
 HLS_FILE = re.compile(r"^(index\.m3u8|init\.mp4|s(\d{5})\.m4s)$")
 HLS_MAX = 4                      # sessioni insieme sul PC (la piu' vecchia lascia il posto)
 HLS_BEHIND = 90                  # pezzi gia' visti da tenere (dietro all'ultimo chiesto)
+HLS_AHEAD = 15                   # pezzi pronti oltre l'ultimo chiesto: poi la conversione aspetta
 HLS_DISK = 3 * 1024 ** 3         # oltre questo per conversione si cancellano i pezzi vecchi
-QUIET = 20                       # secondi senza richieste (in pausa, o se n'e' andato): la conversione aspetta
-HLS_IDLE = 1800                  # ...e dopo questi si chiude, e i suoi pezzi si cancellano
+HLS_IDLE = 1800                  # secondi senza richieste: si chiude, e i suoi pezzi si cancellano
 hls_sessions = {}                # (id, tok) -> sessione
 hls_janitor = None
 
@@ -114,10 +114,7 @@ async def hls_start(item_id, tok, start, vcopy, audio, height=0):
     if not isinstance(src, StreamingResponse):
         raise HTTPException(502, "Il video non arriva")
     d = pieces_dir(item_id)
-    # -readrate: si taglia poco piu' veloce di quanto si guarda, cosi' il disco non si
-    # riempie con tutto il film (e il PC non lavora per pezzi che nessuno vedra').
-    cmd = ["ffmpeg", "-v", "error", "-nostdin", "-readrate", "1.5", "-readrate_initial_burst", "60",
-           "-i", "pipe:0", "-map", "0", "-c", "copy",
+    cmd = ["ffmpeg", "-v", "error", "-nostdin", "-i", "pipe:0", "-map", "0", "-c", "copy",
            "-f", "hls", "-hls_time", "4", "-hls_list_size", "0", "-hls_playlist_type", "event",
            "-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", "init.mp4",
            "-hls_segment_filename", str(d / "s%05d.m4s"),
@@ -131,8 +128,10 @@ async def hls_start(item_id, tok, start, vcopy, audio, height=0):
         it = src.body_iterator
         try:
             async for chunk in it:
-                while time.monotonic() - s["seen"] > QUIET:
-                    await asyncio.sleep(1)
+                # Il passo lo da' chi guarda: se e' in pausa o ha chiuso l'app non si va avanti, e il disco
+                # non si riempie con tutto il film. (Non -readrate: ffmpeg 8.0 ne ignora la partenza veloce.)
+                while (d / f"s{s['last'] + HLS_AHEAD:05d}.m4s").exists():
+                    await asyncio.sleep(0.5)
                 proc.stdin.write(chunk)
                 await proc.stdin.drain()
         except (BrokenPipeError, ConnectionResetError):
@@ -174,13 +173,18 @@ async def hls_serve(item_id, tok, name, start=0, vcopy=0, audio=0, height=0):
     s["seen"] = time.monotonic()
     path = s["dir"] / name
     if name == "index.m3u8":
-        # La prima volta si aspetta il primo pezzo (la conversione parte da zero)
+        # La prima volta si aspettano due pezzi (la conversione parte da zero): la lista il lettore la
+        # richiede solo dopo la durata di un pezzo, e con uno solo arriverebbe in fondo senza avere il
+        # secondo. Col video copiato e' un attimo; se il PC e' lento dopo un po' si va con quello che c'e'
+        late = 0
         for _ in range(600):
             try:
                 text = path.read_text()
             except OSError:
                 text = ""
-            if "#EXTINF" in text:
+            pieces = text.count("#EXTINF")
+            late += pieces > 0
+            if pieces >= 2 or late > 15 or "#EXT-X-ENDLIST" in text:
                 # Finche' la conversione va avanti la lista e' «in diretta»: senza
                 # questa riga Safari partirebbe dagli ultimi pezzi invece che dall'inizio.
                 if "#EXT-X-START" not in text:
@@ -215,6 +219,7 @@ async def hls_serve(item_id, tok, name, start=0, vcopy=0, audio=0, height=0):
 ABR_SEG = 2                      # secondi: il primo pezzo e' l'attesa di chi preme Play
 ABR_RUNGS = {1080: 8000, 720: 4000, 480: 1500}          # altezza -> kbit/s massimi del video
 ABR_AHEAD = 60                   # pezzi pronti oltre l'ultimo chiesto: poi la conversione si mette in pausa
+QUIET = 20                       # secondi senza richieste (in pausa, o se n'e' andato): allora bastano ABR_WAIT pezzi
 ABR_WAIT = 6                     # pezzi: piu' avanti di cosi' non si aspetta la conversione, si riparte da li'
 ABR_IDLE = 300                   # secondi senza richieste: conversione ferma e pezzi cancellati
 ABR_TOKEN = 6 * 3600             # ...ma al Play dopo una lunga pausa riparte da li': il gettone vale ancora

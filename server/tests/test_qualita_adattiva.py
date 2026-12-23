@@ -277,12 +277,15 @@ class Conversione(unittest.TestCase):
         async def guarda():
             tok = app.CURRENT.set(MIO)
             try:
-                with mock.patch.object(app, "QUIET", -1):
-                    s = await app.hls_start(7, "primo1234-1", 0, 1, 0)
-                    await asyncio.sleep(1)
-                    self.assertFalse((s["dir"] / "index.m3u8").exists())
                 elenco = await app.hls_serve(7, "primo1234-1", "index.m3u8")
-                self.assertIn("s00000.m4s", elenco.body.decode())
+                self.assertIn("s00001.m4s", elenco.body.decode())        # gia' due pezzi
+                s, = app.hls_sessions.values()
+                for chiesto in (0, 5):                   # il passo lo da' chi guarda
+                    await app.hls_serve(7, "primo1234-1", f"s{chiesto:05d}.m4s")
+                    for _ in range(3):
+                        await asyncio.sleep(0.6)
+                    pronti = len(list(s["dir"].glob("s*.m4s")))
+                    self.assertTrue(app.HLS_AHEAD < pronti - chiesto < app.HLS_AHEAD + 4, (chiesto, pronti))
                 await app.hls_left("altro1234")
                 self.assertEqual(list(app.hls_sessions), [(7, "primo1234-1")])
                 await app.hls_left("primo1234")
@@ -292,6 +295,17 @@ class Conversione(unittest.TestCase):
                 app.hls_janitor.cancel()
         with mock.patch.object(app, "transcode", flusso), mock.patch.object(app, "hls_janitor", None):
             asyncio.run(guarda())
+
+    def test_iphone_col_pc_lento(self):
+        """Il secondo pezzo tarda: dopo un po' si parte col primo."""
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "index.m3u8").write_text("#EXTM3U\n#EXTINF:4,\ns00000.m4s\n")
+            s = {"dir": Path(d), "seen": 0, "last": 0, "proc": mock.Mock(returncode=None)}
+            t = time.monotonic()
+            with mock.patch.dict(app.hls_sessions, {(7, "primo1234-1"): s}):
+                elenco = asyncio.run(app.hls_serve(7, "primo1234-1", "index.m3u8"))
+            self.assertIn("s00000.m4s", elenco.body.decode())
+            self.assertGreater(time.monotonic() - t, 1)
 
     def test_ospite_oltre_il_tetto_rifiutato(self):
         tok = app.CURRENT.set(OSPITE)
