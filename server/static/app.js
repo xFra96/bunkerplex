@@ -5360,6 +5360,9 @@ async function pcStart(t, item, at, audio, sub) {
     state: 'loading', position: start, duration: m.duration || 0, volume: old && old.device === t.id ? old.volume : null,
     saved: Date.now(), playing: false, at: Date.now() };
   castState.sessions = [pcSession()];
+  if (!off || !m.keyframe) return;
+  var now = castState.phone;               // l'orario si conta da dove parte davvero (vedi load nel player)
+  api(m.keyframe.replace('{start}', Math.floor(off))).then(function (r) { now.offset = r.start; }, function () {});
 }
 
 function pcSession() {
@@ -9527,7 +9530,7 @@ function startPlayer(p) {
   var LOADING = 'Caricamento…', CONVERTING = 'Conversione in corso…', RECONNECT = 'Riprendo il collegamento…';
   var was = sitting || { rate: 1, sleepAt: 0 };
   var st = {
-    id: p.id, v: v, offset: 0, transcoding: !p.browser_direct, loaded: false, dragging: false, sub: forcedSub(p.subs), done: false,
+    id: p.id, v: v, offset: 0, late: 0, transcoding: !p.browser_direct, loaded: false, dragging: false, sub: forcedSub(p.subs), done: false,
     audio: 0, audios: [], rate: was.rate, at: p.start || 0, pending: null, loadId: 0,
     height: 0, bw: 0, got: [], stalls: [], qcool: 0, lastLoad: 0, opening: true,
     lastT: -1, lastMove: Date.now(), recov: 0, recovAt: 0, fatal: false, endAt: null, sleepAt: was.sleepAt, sleepEnd: false,
@@ -9785,10 +9788,15 @@ function startPlayer(p) {
     root.classList.toggle('busy', !st.fatal && (st.waiting || v.paused && v.seeking || t === LOADING || t === CONVERTING || t === RECONNECT));
   }
 
+  // Con lo stesso punto chiesto per il video: da dove riparte davvero lo sa il server
+  function subUrl(s) {
+    return s.url + (st.transcoding ? '?offset=' + (st.offset + st.late).toFixed(1) + (st.vcopy ? '&vcopy=1' : '') +
+      (st.height ? '&height=' + st.height : '') : '');
+  }
+
   function showSubs() {
     if (v.isAvplay) {          // lettore della TV: i sottotitoli li disegna avVideo
-      var sb = p.subs[st.sub];
-      v.subs(sb ? sb.url + (st.transcoding ? '?offset=' + st.offset.toFixed(1) + (st.vcopy ? '&vcopy=1' : '') + (st.height ? '&height=' + st.height : '') : '') : '', { cache: 'no-store' });
+      v.subs(p.subs[st.sub] ? subUrl(p.subs[st.sub]) : '', { cache: 'no-store' });
       for (var j = 0; j < v.textTracks.length; j++) v.textTracks[j].mode = 'disabled';
     } else
     for (var i = 0; i < v.textTracks.length; i++) v.textTracks[i].mode = i === st.sub ? 'showing' : 'disabled';
@@ -9802,8 +9810,7 @@ function startPlayer(p) {
     p.subs.forEach(function (s, i) {
       var t = document.createElement('track');
       t.kind = 'subtitles'; t.label = s.label; if (s.lang) t.srclang = s.lang;
-      // Video copiato: riparte dal keyframe prima del punto scelto, il server lo sa
-      var src = s.url + (st.transcoding ? '?offset=' + st.offset.toFixed(1) + (st.vcopy ? '&vcopy=1' : '') + (st.height ? '&height=' + st.height : '') : '');
+      var src = subUrl(s);
       if (i === st.sub) t.default = true;
       v.appendChild(t);
       // App web: il server sta su un altro indirizzo e il browser rifiuta i sottotitoli
@@ -9851,6 +9858,7 @@ function startPlayer(p) {
     clearTimeout(st.seekTimer);
     st.pending = null;
     st.at = at;
+    st.late = 0;
     st.lastMove = Date.now();
     var id = ++st.loadId;
     st.lastLoad = Date.now();
@@ -9923,6 +9931,17 @@ function startPlayer(p) {
         });
       } else v.src = src;
       tracks();
+      // Il video copiato parte dal fotogramma chiave prima del punto chiesto, anche 10 secondi: quale
+      // lo sa il server. Da li' si conta l'orario, che se no era avanti rispetto alla scena
+      if (at > 0) {
+        api('/keyframe/' + p.id + q).then(function (r) {
+          if (player !== st || id !== st.loadId) return;
+          st.late = at - r.start;
+          st.offset = r.start;
+          seek.value = shown();
+          showTime();
+        }, function () {});           // un server di prima: resta il punto chiesto
+      }
       setNote(CONVERTING);
       // Smart TV (browser): se il flusso MP4 non parte entro 8 s si riprova in HLS (e la TV lo ricorda)
       if (TV_HLS && !HLS && !v.isAvplay) {
@@ -10062,8 +10081,9 @@ function startPlayer(p) {
   }
 
   function checkMarks(t) {
+    // Dopo «Salta intro» un video copiato riparte poco prima della fine: il pulsante non deve tornare
+    var zone = skipZone(t === undefined ? pos() + st.late : t);
     if (t === undefined) t = pos();
-    var zone = skipZone(t);
     if (!zone || zone.end !== st.skipEnd) st.introOff = false;
     setIntro(!!zone && !st.introOff && !st.done, zone);
     if (card && p.credits > 0 && !st.done) {
@@ -10141,7 +10161,9 @@ function startPlayer(p) {
     if (st.skipDir !== dir) st.skipSum = 0;
     st.skipDir = dir;
     st.skipSum = (st.skipSum || 0) + size;
-    seekTo(shown() + dir * size, true);
+    // In avanti si conta dal punto chiesto prima: un video copiato riparte da piu' indietro, e un
+    // salto corto resterebbe sempre li'
+    seekTo(shown() + dir * size + (dir > 0 && st.pending === null && !st.opening ? st.late : 0), true);
     skipEl.innerHTML = (dir < 0 ? PIC.rew : '') + '<b>' + (dir < 0 ? '−' : '+') + fmtSkip(st.skipSum) + '</b>' + (dir < 0 ? '' : PIC.fwd);
     skipEl.className = 'skipfx show ' + (dir < 0 ? 'left' : 'right');
     clearTimeout(st.skipTimer);
@@ -10954,6 +10976,8 @@ function startPlayer(p) {
     // punto. Per raggiungere gli altri si mira piu' avanti di tanto; chi e' pronto prima li aspetta
     var room = null, lag = 2, aimAt = Date.now(), aimed = false, waitT = 0, stillAt = -1, went = 0;
     var there = function () { return room.pos + (room.runs ? (Date.now() - room.at) / 1000 : 0); };
+    // Quanto si e' lontani da un punto. Un video copiato non ci arriva preciso: vale anche quello chiesto
+    var away = function (t) { return Math.min(Math.abs(t - pos()), Math.abs(t - pos() - st.late)); };
     v.addEventListener('playing', function () {
       if (!aimAt || partyBusy) return;
       if (aimed) lag = Math.min(15, (Date.now() - aimAt) / 1000);
@@ -10990,7 +11014,7 @@ function startPlayer(p) {
         aimAt = 0;
         if (!halted()) { halt(); if (fresh) flash(IC.pause); }
         // Sullo stesso fotogramma (un video convertito va riaperto: solo se il punto e' un altro)
-        if (r.pos !== stillAt && Math.abs(r.pos - pos()) > (st.transcoding ? 3 : .3)) {
+        if (r.pos !== stillAt && away(r.pos) > (st.transcoding ? 3 : .3)) {
           stillAt = r.pos;
           if (st.transcoding) load(r.pos); else v.currentTime = r.pos;
         }
@@ -11003,7 +11027,7 @@ function startPlayer(p) {
       var gap = there() - pos(), far = Math.abs(gap);
       var here = !st.transcoding && loadedTo(there()) > there() + 1;
       // Oltre 3 secondi un salto: subito dopo un comando o appena aperto, poi al massimo ogni 12 secondi
-      if (far > 3 && (fresh || here || !aimed || Date.now() - st.lastLoad > 12000)) {
+      if (away(there()) > 3 && (fresh || here || !aimed || Date.now() - st.lastLoad > 12000)) {
         if (!here) { aimAt = Date.now(); aimed = true; }
         st.partyQuiet = true;
         seekTo(there() + (here || !room.runs ? 0 : lag));

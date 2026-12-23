@@ -3973,7 +3973,7 @@ def pending_changes(con, uid):
 WATCH_GET = re.compile(
     r"/api/(?:profiles|me/prefs|notices|setup/suggest|libraries(?:/\d+/items)?|home|recs|stasera|mylist|bytmdb|movies"
     r"|(?:collections|shows)(?:/\d+)?|friend/convert|bwtest|subs-online-quota"
-    r"|(?:items|play|marks|image|thumb|frame|subs|esubs|subs-online|stream|tracks|transcode|cast)/.+)")
+    r"|(?:items|play|marks|image|thumb|frame|subs|esubs|subs-online|stream|tracks|transcode|keyframe|cast)/.+)")
 WATCH_POST = re.compile(
     r"/api/(?:profiles/(?:select|refresh)|me/prefs|notices/read|access/media|fav|shows/\d+/watched"
     r"|(?:progress|watched|playlog|subs-online|cast)/.+)")
@@ -9164,14 +9164,20 @@ def stream_limits(height, vcopy):
     return height, vcopy
 
 
-def subs_offset(r, offset, vcopy, height=0):
-    """Da dove riparte davvero il video convertito che parte da 'offset' (stessi
-    'vcopy' e 'height' chiesti per il video)."""
+def real_start(r, start, vcopy, height=0):
+    """Da dove parte davvero il video convertito chiesto dal secondo 'start' (stessi 'vcopy' e
+    'height' chiesti per il video): da li' si contano i sottotitoli e l'orario del player."""
     height, vcopy = stream_limits(height, vcopy)
     plan = uplink_plan(r, height, bool(vcopy)) if height else transcode_plan(r, bool(vcopy))
-    if offset <= 0 or plan[1]:
-        return offset                    # video ricodificato: parte dal punto esatto
-    return keyframe_before(r["path"], offset)
+    if start <= 0 or plan[1]:
+        return start                     # video ricodificato: parte dal punto esatto
+    return keyframe_before(r["path"], start)
+
+
+@app.get("/api/keyframe/{item_id}")
+def keyframe(item_id: int, start: float, vcopy: int = 0, height: int = 0):
+    """Da dove parte davvero /api/transcode (o /api/hls) con gli stessi parametri."""
+    return {"start": real_start(get_video(item_id), start, vcopy, height)}
 
 
 @app.get("/api/subs/{item_id}/{index}")
@@ -9190,7 +9196,7 @@ def subs(item_id: int, index: int, offset: float = 0, vcopy: int = 0, height: in
         text = srt_to_vtt(text)
     else:
         text = text.replace("\r\n", "\n")
-    offset = subs_offset(r, offset, vcopy, height)
+    offset = real_start(r, offset, vcopy, height)
     if offset > 0:
         text = shift_vtt(text, offset)
     # Quello da internet si puo' cambiare restando allo stesso indirizzo: niente copie vecchie
@@ -9364,7 +9370,7 @@ def esubs_file(item_id: int, n: int, offset: float = 0, vcopy: int = 0, height: 
     if not f:
         raise HTTPException(404, "Sottotitoli non ancora pronti")
     text = f.read_text(encoding="utf-8", errors="replace")
-    offset = subs_offset(r, offset, vcopy, height)
+    offset = real_start(r, offset, vcopy, height)
     if offset > 0:
         text = shift_vtt(text, offset)
     return Response(text, media_type="text/vtt; charset=utf-8", headers={"Cache-Control": "no-store"})
@@ -12547,6 +12553,10 @@ def cast_next(user, item_id):
         CURRENT.reset(tok)
 
 
+def cast_start_at(item_id, plan, at):
+    return real_start(get_video(item_id), at, plan["vcopy"], plan.get("height", 0))
+
+
 def cast_lan_ip():
     return private_ip(cast_host["h"])
 
@@ -12581,7 +12591,7 @@ def cast_launch(ip):
     return False
 
 
-cast.setup(cast_lan_ip, cast_media, cast_save, cast_next, cast_launch)
+cast.setup(cast_lan_ip, cast_media, cast_save, cast_next, cast_launch, cast_start_at)
 
 
 def cast_here(request, u):
@@ -12718,9 +12728,10 @@ async def cast_phone(request: Request):
         raise HTTPException(400, str(ex))
     t = cast._new_ticket(u, item, media["plan"])
     base = f"/api/cast/media/{t}/"
-    media.pop("plan", None)
+    plan = media.pop("plan")
     media.update(item=item, audio=audio if 0 <= audio < len(media.get("audios") or []) else 0,
                  video=base + ("video" + media["ext"] if media["seekable"] else "{start}/video.mp4"),
+                 keyframe=f"/keyframe/{item}?start={{start}}&vcopy={plan.get('vcopy', 0)}&height={plan.get('height', 0)}",
                  sub=base + "sub/{sub}/{start}/sub." + ("srt" if kind == "dlna" else "vtt"))
     return media
 
@@ -12774,7 +12785,7 @@ def cast_sub(tk, index, offset, fmt):
     """Il sottotitolo scelto dal telecomando, per la TV senza app (aperto, col biglietto)."""
     tok = CURRENT.set(tk["user"])
     try:
-        resp = subs(tk["item"], index, offset)
+        resp = subs(tk["item"], index, offset, tk["plan"].get("vcopy", 0), tk["plan"].get("height", 0))
     finally:
         CURRENT.reset(tok)
     text = bytes(resp.body).decode("utf-8")

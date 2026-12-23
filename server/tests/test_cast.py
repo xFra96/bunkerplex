@@ -75,6 +75,21 @@ class Telecomando(unittest.TestCase):
         self.assertTrue(self.tv.loads[-1][1]["sub_url"].endswith("/sub/0/42/sub.srt"))
         self.assertEqual(cast.ticket(cast._sessions[self.tv.id].ticket)["plan"]["audio"], 1)
 
+    def test_convertito_l_orario_parte_dal_punto_vero(self):
+        """Il video copiato parte dal fotogramma chiave prima (qui 5 secondi): il flusso e i
+        sottotitoli si chiedono col punto scelto, l'orario si conta da dove parte davvero."""
+        cast.setup(lambda: "192.168.1.5", media, lambda *a: False, lambda u, i: 2,
+                   start=lambda item, plan, at: at - 5 * plan["vcopy"])
+        cast.start(self.user, self.tv.id, 1, at=0)
+        s = cast._sessions[self.tv.id]
+        cast.control(1, self.tv.id, "sub", 0)
+        self.assertEqual(s.offset, 0)                   # originale: nessuna conversione
+        s.position = 42
+        cast.control(1, self.tv.id, "audio", 1)
+        self.assertEqual(s.offset, 37)
+        self.assertIn("/42/video", self.tv.loads[-1][0])
+        self.assertTrue(self.tv.loads[-1][1]["sub_url"].endswith("/sub/0/42/sub.srt"))
+
     def test_volume(self):
         cast.start(self.user, self.tv.id, 1, at=0)
         self.assertEqual(cast.control(1, self.tv.id, "volume", 10)["volume"], 40)

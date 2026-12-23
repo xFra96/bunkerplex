@@ -43,10 +43,12 @@ class VideoCopiato(unittest.TestCase):
     def test_ricodificato_parte_dal_punto_esatto(self):
         r = {"vcodec": "hevc", "pix": "yuv420p10le", "path": "/non/esiste.mkv"}
         with unittest.mock.patch.object(app, "transcode_plan", return_value=([], True)):
-            self.assertEqual(app.subs_offset(r, 66.7, 0), 66.7)
+            self.assertEqual(app.real_start(r, 66.7, 0), 66.7)
         with unittest.mock.patch.object(app, "transcode_plan", return_value=([], False)), \
                 unittest.mock.patch.object(app, "keyframe_before", return_value=64.565):
-            self.assertEqual(app.subs_offset(r, 66.7, 1), 64.565)
+            self.assertEqual(app.real_start(r, 66.7, 1), 64.565)
+            with unittest.mock.patch.object(app, "get_video", return_value=r):
+                self.assertEqual(app.keyframe(1, 66.7, 1), {"start": 64.565})
 
 
 class QualitaRidotta(unittest.TestCase):
@@ -57,7 +59,7 @@ class QualitaRidotta(unittest.TestCase):
         with unittest.mock.patch.object(app, "keyframe_before", return_value=593.3), \
                 unittest.mock.patch.object(app, "guest_cap_height", return_value=cap), \
                 unittest.mock.patch.object(app, "uplink_plan", side_effect=lambda r, h, v: ([], h < 1080)):
-            return app.subs_offset(self.R, 600.0, 0, height)
+            return app.real_start(self.R, 600.0, 0, height)
 
     def test_piena_dal_keyframe(self):
         self.assertEqual(self.offset(0), 593.3)

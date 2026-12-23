@@ -146,7 +146,9 @@ class PlayerActivity : AppCompatActivity() {
     // andava cambiato solo l'audio o il contenitore). Non impegna il processore del PC.
     private var videoCopy = false
     private var offsetMs = 0L          // in conversione: posizione reale = offset + orologio del player
+    private var lateMs = 0L            // ...e di quanto e' prima del punto chiesto (vedi askStart)
     private var pendingSeek = -1L      // salto richiesto ma non ancora eseguito
+    private var seekExact = false      // ...nel punto preciso
     private var finished = false
 
     // In conversione la lingua la sceglie il PC: elenco delle tracce e quella in uso
@@ -253,12 +255,11 @@ class PlayerActivity : AppCompatActivity() {
     private val applySeek = Runnable {
         val target = pendingSeek
         pendingSeek = -1
-        val p = player
-        if (target >= 0) partyAct("seek", target)        // insieme: vale per tutti
-        if (target >= 0 && p != null) {
-            lastMoveAt = SystemClock.elapsedRealtime()
-            if (transcoding) reopen(target, true) else p.seekTo(target)
+        if (target >= 0) {
+            partyAct("seek", target)        // insieme: vale per tutti
+            goTo(target, seekExact || partyOn)
         }
+        seekExact = false
     }
 
     /** Ogni secondo: spegnimento automatico e ripartenza se il video resta fermo. */
@@ -466,7 +467,7 @@ class PlayerActivity : AppCompatActivity() {
                 } catch (e: Exception) {
                     if (e is java.io.FileNotFoundException || (e.message ?: "").contains(" 403")) {
                         partyOn = false
-                        runOnUiThread { showOsd("La visione insieme è finita", 3000) }
+                        runOnUiThread { pace(0); showOsd("La visione insieme è finita", 3000) }
                         PlayerActivity.partyEnded = true
                         break
                     }
@@ -524,41 +525,45 @@ class PlayerActivity : AppCompatActivity() {
             partyAim = false
             if (p.playWhenReady) p.pause()
             // Sullo stesso fotogramma (un video convertito va riaperto: solo se il punto e' un altro)
-            if (roomPos != partyStill && kotlin.math.abs(realPosition() - roomPos) > (if (transcoding) 3000 else 300)) {
+            if (roomPos != partyStill && away(roomPos) > (if (transcoding) 3000 else 300)) {
                 partyStill = roomPos
-                partyJump(roomPos)
+                goTo(roomPos, true)
             }
             return
         }
         partyStill = -1
         if (!p.playWhenReady) { lastMoveAt = now; p.play() }
         // «lead»: l'orologio della sala segue questo video. «partyAim»: si sta ancora aprendo
-        if (r.optBoolean("lead") || (partyAim && !fresh)) return
+        if (r.optBoolean("lead")) { pace(0); return }
+        if (partyAim && !fresh) return
         val behind = roomNow() - realPosition()
-        val far = kotlin.math.abs(behind) > 3000
+        val far = away(roomNow()) > 3000
         when {
             // Il punto e' gia' arrivato: ci si va senza interruzioni
-            !transcoding && behind > 1500 && p.bufferedPosition > roomNow() + 1000 -> partyJump(roomNow())
+            !transcoding && behind > 1500 && p.bufferedPosition > roomNow() + 1000 -> goTo(roomNow(), true)
             // Lontani: subito dopo un comando o appena aperto, poi al massimo ogni 12 secondi
             far && (fresh || partyJumpAt == 0L || now - partyJumpAt > 12_000) -> {
                 partyJumpAt = now
                 partyAim = true
-                partyJump(roomNow() + if (roomRuns) partyLag else 0L)
+                goTo(roomNow() + if (roomRuns) partyLag else 0L, true)
             }
-            !far -> partyWait()
+            !far -> { pace(behind); partyWait() }
         }
     }
 
     private fun roomNow() = roomPos + if (roomRuns) SystemClock.elapsedRealtime() - roomAt else 0L
 
-    /** Nel punto esatto: gli altri salti vanno al fotogramma chiave prima, anche 10 secondi indietro. */
-    private fun partyJump(ms: Long) {
-        val p = player ?: return
-        lastMoveAt = SystemClock.elapsedRealtime()
-        if (transcoding) { reopen(ms, true); return }
-        p.setSeekParameters(SeekParameters.EXACT)
-        p.seekTo(ms)
-        p.setSeekParameters(SeekParameters.PREVIOUS_SYNC)
+    /** Quanto si e' lontani da un punto. Un video copiato non ci arriva preciso: vale anche quello chiesto. */
+    private fun away(ms: Long): Long {
+        val gap = ms - realPosition()
+        return minOf(kotlin.math.abs(gap), kotlin.math.abs(gap - lateMs))
+    }
+
+    /** Un video convertito non ha salti precisi: resta indietro di qualche secondo, e li recupera
+     *  andando un filo piu' svelto, senza perdere una battuta. */
+    private fun pace(behind: Long) {
+        val speed = if (transcoding && behind > 400) 1.05f else if (behind < 150) 1f else return
+        player?.let { if (it.playbackParameters.speed != speed) it.setPlaybackSpeed(speed) }
     }
 
     /** Il video e' pronto, appena aperto o dopo un salto per raggiungere gli altri. */
@@ -604,6 +609,7 @@ class PlayerActivity : AppCompatActivity() {
     private fun stopParty() {
         if (!partyOn) return
         partyOn = false
+        pace(0)
         handler.removeCallbacks(partyTick)
         Net.postAsync("$partyUrl/leave", "{}", partyAuth)
         PlayerActivity.partyEnded = true
@@ -847,9 +853,6 @@ class PlayerActivity : AppCompatActivity() {
                 .build(),
             true
         )
-        // I salti partono dal fotogramma chiave precedente: niente attese a decodificare
-        // secondi di video (pesante con i 4K) solo per arrivare al punto esatto.
-        p.setSeekParameters(SeekParameters.PREVIOUS_SYNC)
         // La frequenza dello schermo la decide matchRefresh: Media3 la chiederebbe solo
         // "se senza schermo nero", e sulle TV non succede mai
         p.videoChangeFrameRateStrategy = C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF
@@ -1259,6 +1262,7 @@ class PlayerActivity : AppCompatActivity() {
         lastMoveAt = SystemClock.elapsedRealtime()
         settledAt = SystemClock.elapsedRealtime()
         val start = (startMs ?: (d.optDouble("start", 0.0) * 1000).toLong()).coerceAtLeast(0)
+        lateMs = 0
 
         val title = d.optString("title")
         val subtitle = d.optString("subtitle")
@@ -1289,6 +1293,7 @@ class PlayerActivity : AppCompatActivity() {
             uri = abs(d.optString("transcode")) + "?start=" + String.format(Locale.US, "%.1f", start / 1000.0) +
                 (if (videoCopy) "&vcopy=1" else "") + (if (serverAudio > 0) "&audio=$serverAudio" else "") +
                 "&aout=$audioOut"
+            if (start > 0) askStart(id, uri.substringAfter('?'), start)
         } else {
             offsetMs = 0
             uri = abs(d.optString("url"))
@@ -1367,6 +1372,24 @@ class PlayerActivity : AppCompatActivity() {
         val scores = serverTracks.map { audioScore(saved, it.optString("title"), it.optString("lang"), it.optInt("channels")) }
         val best = scores.maxOrNull() ?: 0
         return if (best > 0) scores.indexOf(best) else 0
+    }
+
+    /** Il video copiato parte dal fotogramma chiave prima del punto chiesto, anche 10 secondi: quale
+     *  lo sa il server. Da li' si conta l'orario, che se no era avanti rispetto alla scena. */
+    private fun askStart(id: Int, query: String, startMs: Long) {
+        val opening = openedAt
+        thread {
+            val real = try {
+                (JSONObject(Net.get(api("/api/keyframe/$id?$query"))).getDouble("start") * 1000).toLong()
+            } catch (_: Exception) {
+                return@thread               // un server di prima: resta il punto chiesto
+            }
+            runOnUiThread {
+                if (openedAt != opening) return@runOnUiThread
+                offsetMs = real
+                lateMs = startMs - real
+            }
+        }
     }
 
     private fun loadServerAudios(id: Int) {
@@ -1897,9 +1920,11 @@ class PlayerActivity : AppCompatActivity() {
             cardTickAt = now
         }
 
-        // Riassunto e sigla iniziale: «Salta riassunto» / «Salta intro»
-        val inRecap = recapE > recapS && pos >= recapS && pos < recapE - 1.5
-        val inIntro = introE > introS && pos >= introS && pos < introE - 1.5
+        // Riassunto e sigla iniziale: «Salta riassunto» / «Salta intro». Dopo averli saltati un video
+        // copiato riparte poco prima della fine: vale il punto chiesto, se no il pulsante tornerebbe
+        val aim = pos + if (pendingSeek < 0) lateMs / 1000.0 else 0.0
+        val inRecap = recapE > recapS && aim >= recapS && aim < recapE - 1.5
+        val inIntro = introE > introS && aim >= introS && aim < introE - 1.5
         val end = if (inRecap) recapE else if (inIntro) introE else 0.0
         if (end == 0.0 || end != skipEnd) introDismissed = false
         if (end > 0.0) {
@@ -1989,6 +2014,7 @@ class PlayerActivity : AppCompatActivity() {
             skipBtn -> {
                 introDismissed = true
                 setVisible(skipBtn, false)
+                seekExact = true
                 jumpTo(((if (skipEnd > 0.0) skipEnd else introE) * 1000).toLong())
             }
             creditsBtn -> if (card == 2) finish() else {
@@ -2163,7 +2189,9 @@ class PlayerActivity : AppCompatActivity() {
     private fun stepForward() = step().second
 
     private fun seekBy(deltaMs: Long) {
-        val from = if (pendingSeek >= 0) pendingSeek else realPosition()
+        // In avanti si conta dal punto chiesto prima: un video copiato riparte da piu' indietro, e un
+        // salto corto resterebbe sempre li'
+        val from = if (pendingSeek >= 0) pendingSeek else realPosition() + if (deltaMs > 0) lateMs else 0L
         seekAbs(from + deltaMs, if (deltaMs < 0) "◀◀  " else "▶▶  ")
     }
 
@@ -2188,6 +2216,22 @@ class PlayerActivity : AppCompatActivity() {
         if (arrow != null && !shown) {
             showOsd(arrow + format(target) + (if (duration > 0) " / " + format(duration) else ""))
         }
+    }
+
+    /** Ci si va. Di solito al fotogramma chiave prima: il punto esatto farebbe aspettare, coi 4K, che si
+     *  decodifichino secondi di video. Preciso in sala, per essere pari con gli altri, e per «Salta intro»,
+     *  se no se ne rivede la fine. Un salto corto in avanti puo' restare dov'e': vale il fotogramma dopo. */
+    private fun goTo(ms: Long, exact: Boolean) {
+        val p = player ?: return
+        lastMoveAt = SystemClock.elapsedRealtime()
+        if (transcoding) { reopen(ms, true); return }
+        val step = ms - p.currentPosition
+        p.setSeekParameters(when {
+            exact -> SeekParameters.EXACT
+            step in 1..12_000 -> SeekParameters((step - 1000).coerceAtLeast(0) * 1000, Long.MAX_VALUE)
+            else -> SeekParameters.PREVIOUS_SYNC
+        })
+        p.seekTo(ms)
     }
 
     // ---- Anteprima
