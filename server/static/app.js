@@ -9831,6 +9831,7 @@ function startPlayer(p) {
       }
     } else if (!st.loaded) {
       v.src = p.url;
+      st.indexed = p.mkv === false;       // l'indice degli altri file si legge all'apertura
       tracks();
       v.addEventListener('loadedmetadata', function once() {
         v.removeEventListener('loadedmetadata', once);
@@ -9847,30 +9848,27 @@ function startPlayer(p) {
     if (pr && pr.catch) pr.catch(function () { if (id === st.loadId && v.paused) setNote('Premi Play per avviare'); });
   }
 
-  // Salto: subito dove il video e' gia' arrivato, e in casa anche nel resto del file. Altrimenti
-  // si aspetta che si smetta di premere: ogni pressione farebbe ripartire la conversione sul PC.
-  // Nel file originale un salto alla volta: Chrome, interrotto mentre legge l'indice di un MKV,
-  // lo perde, e per arrivare al punto si scarica tutto il film che c'e' in mezzo.
-  function seekTo(t) {
+  // Salto: dalla barra si va subito. Coi tasti di solito se ne preme piu' d'uno: si aspetta che si
+  // smetta e vale l'ultimo punto, se no ogni pressione farebbe ripartire la conversione sul PC
+  // (dove il video e' gia' arrivato, e in casa nel file originale, si va subito anche con quelli).
+  // Il primo salto in un MKV non va interrotto: Chrome intanto ne legge l'indice, e se lo perde,
+  // per arrivare al punto si scarica tutto il film che c'e' in mezzo.
+  function seekTo(t, keys) {
     t = Math.max(0, Math.min(t, Math.max(0, dur() - 3)));
     if (st.party && !st.partyQuiet) partyAct({ act: 'seek', pos: t });
     clearTimeout(st.seekTimer);
-    var file = !st.transcoding && !st.abr && !st.opening, limit = Date.now() + 6000;
-    if (file ? !v.seeking && (hereReach() !== 'net' || loadedTo(t)) : st.abr && !st.opening && loadedTo(t)) {
-      load(t);
-      showTime();
-      checkMarks(t);
-      return;
-    }
+    var file = !st.transcoding && !st.abr, limit = Date.now() + 6000;
+    var ready = !st.opening && !st.transcoding && (file && hereReach() !== 'net' || loadedTo(t));
     st.pending = t;
     seek.value = t;
-    showTime();
-    checkMarks(t);
-    st.seekTimer = setTimeout(function go() {
-      if (file && v.seeking && Date.now() < limit) { st.seekTimer = setTimeout(go, 100); return; }
+    (function go(wait) {
+      if (!wait && file && !st.opening && !st.indexed && v.seeking && Date.now() < limit) wait = 100;
+      if (wait) { st.seekTimer = setTimeout(go, wait); return; }
       if (st.opening) st.loaded = false;                      // si apre direttamente nel punto nuovo
       load(t);
-    }, file && hereReach() !== 'net' ? 100 : 450);
+    })(keys && !ready ? 450 : 0);
+    showTime();
+    checkMarks(t);
   }
 
   // Il problema finisce nel registro del server («Problemi di riproduzione»)
@@ -10032,7 +10030,7 @@ function startPlayer(p) {
     if (st.skipDir !== dir) st.skipSum = 0;
     st.skipDir = dir;
     st.skipSum = (st.skipSum || 0) + size;
-    seekTo(shown() + dir * size);
+    seekTo(shown() + dir * size, true);
     skipEl.innerHTML = (dir < 0 ? PIC.rew : '') + '<b>' + (dir < 0 ? '−' : '+') + fmtSkip(st.skipSum) + '</b>' + (dir < 0 ? '' : PIC.fwd);
     skipEl.className = 'skipfx show ' + (dir < 0 ? 'left' : 'right');
     clearTimeout(st.skipTimer);
@@ -10483,6 +10481,7 @@ function startPlayer(p) {
       }
     }
   });
+  v.addEventListener('seeked', function () { st.indexed = true; });
   v.addEventListener('playing', function () { st.opening = st.waiting = false; setNote(''); setToggle(false); wake(); });
   v.addEventListener('waiting', function () { st.waiting = true; busy(); noteStall(); });
   v.addEventListener('canplay', function () {

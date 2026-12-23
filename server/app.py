@@ -2985,6 +2985,8 @@ def play_info(con, r):
             # Qualita' adattiva online: + /<gettone del player>/master.m3u8?audio=N
             "abr": f"/api/abr/{r['id']}" if abr_ok(r) else "",
             "browser_direct": direct, "vcodec": vcodec, "bits": 10 if "10" in pix else 8,
+            # L'indice di un MKV sta in fondo al file: il browser lo legge solo al primo salto
+            "mkv": r["path"].lower().endswith(".mkv"),
             # Video HDR: il player lo scrive accanto alla qualita' quando arriva com'e' allo schermo
             "hdr": "10" in pix and is_hdr(r),
             # Audio del file: l'app Samsung (lettore della TV) legge l'originale se non e' DTS/TrueHD
