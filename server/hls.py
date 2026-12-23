@@ -268,7 +268,8 @@ def abr_master(r, audio, cap=0, bw=0, at=0):
         w, hh = abr_size(r, h)
         peak = (ABR_RUNGS[h] + 192) * 1000
         lines += [f'#EXT-X-STREAM-INF:BANDWIDTH={peak},AVERAGE-BANDWIDTH={peak * 6 // 10},'
-                  f'RESOLUTION={w}x{hh},CODECS="avc1.640028,mp4a.40.2"', f"a{audio}-v{h}/index.m3u8"]
+                  # (senza NONE Android e Safari mettono fra i sottotitoli una traccia che non c'e')
+                  f'RESOLUTION={w}x{hh},CODECS="avc1.640028,mp4a.40.2",CLOSED-CAPTIONS=NONE', f"a{audio}-v{h}/index.m3u8"]
     return "\n".join(lines) + "\n"
 
 
