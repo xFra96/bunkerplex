@@ -25,7 +25,7 @@ jobs:
       - name: ffmpeg per i test dei video
         # (a volte il mirror resta appeso: si riprova)
         run: |
-          metti() { timeout 90 sudo sh -c 'apt-get update -qq && apt-get install -y -qq ffmpeg'; }
+          metti() { sudo timeout 60 apt-get update -qq && sudo timeout 90 apt-get install -y -qq ffmpeg; }
           metti || metti || metti
       - name: Dipendenze
         run: pip install -q -r server/requirements.txt pytest httpx pyflakes
