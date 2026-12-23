@@ -9410,6 +9410,13 @@ function warmPlayer() {
   }, 2000);
 }
 
+// Da un episodio al prossimo restano lo schermo intero, la velocita' scelta e lo spegnimento automatico
+var sitting = null;
+// L'ultima volta che qualcuno ha toccato qualcosa: tasti, dito, mouse, comandi dal telefono
+var handAt = Date.now(), ALONE_MS = 3 * 3600e3;
+function hand() { handAt = Date.now(); }
+['keydown', 'pointerdown', 'mousemove', 'touchstart'].forEach(function (n) { document.addEventListener(n, hand, true); });
+
 function startPlayer(p) {
   var root = document.getElementById('player');
   var v = root.querySelector('video'), seek = root.querySelector('.seek'), vol = root.querySelector('.vol');
@@ -9452,11 +9459,12 @@ function startPlayer(p) {
   p.subs = p.subs.concat(newSubs(p.esubs));
   var prefs = playerPrefs();
   var LOADING = 'Caricamento…', CONVERTING = 'Conversione in corso…', RECONNECT = 'Riprendo il collegamento…';
+  var was = sitting || { rate: 1, sleepAt: 0 };
   var st = {
     id: p.id, v: v, offset: 0, transcoding: !p.browser_direct, loaded: false, dragging: false, sub: forcedSub(p.subs), done: false,
-    audio: 0, audios: [], rate: 1, at: p.start || 0, pending: null, loadId: 0,
+    audio: 0, audios: [], rate: was.rate, at: p.start || 0, pending: null, loadId: 0,
     height: 0, bw: 0, got: [], stalls: [], qcool: 0, lastLoad: 0, opening: true,
-    lastT: -1, lastMove: Date.now(), recov: 0, recovAt: 0, fatal: false, endAt: null, sleepAt: 0, sleepEnd: false,
+    lastT: -1, lastMove: Date.now(), recov: 0, recovAt: 0, fatal: false, endAt: null, sleepAt: was.sleepAt, sleepEnd: false,
     introOn: false, introOff: false, card: false, cardOff: false, cardLeft: 10
   };
   p.intro_start = p.intro_start || 0; p.intro_end = p.intro_end || 0; p.credits = p.credits || 0;
@@ -9686,6 +9694,8 @@ function startPlayer(p) {
     vol.value = v.muted ? 0 : Math.round(v.volume * 100);
     vol.style.setProperty('--v', vol.value + '%');
     muteBtn.innerHTML = v.muted || !v.volume ? IC.mute : IC.vol;
+    rateEl.hidden = st.rate === 1;
+    rateEl.textContent = st.rate + '×';
     showTime();
   }
 
@@ -9937,14 +9947,18 @@ function startPlayer(p) {
   }
   function closeIntro() { st.introOff = true; setIntro(false); wake(); }
 
+  // L'episodio dopo parte da solo? Non se l'hai spento, se ti vuoi fermare a fine video o se
+  // nessuno tocca niente da ore: chi si e' addormentato non ritrova mezza serie «vista»
+  function alone() { return Date.now() - handAt > ALONE_MS; }
+  function autoNext() { return !!p.next && prefs.autoplay !== false && !st.sleepEnd && !alone(); }
   // Scheda dei titoli di coda: «Guarda i titoli» o «Episodio successivo», che parte
-  // da solo dopo 10 s di video (solo con l'autoplay acceso)
+  // da solo dopo 10 s di video. Film e fine aspettano la scelta
   function showCard() {
     st.card = true;
     st.cardLeft = 10;
     card.hidden = false;
-    // Il conto alla rovescia solo verso il prossimo episodio: film e fine aspettano la scelta
-    card.classList.toggle('auto', !!p.next && prefs.autoplay !== false && !st.sleepEnd);
+    card.classList.toggle('auto', autoNext());
+    if (p.next && alone()) card.querySelector('small').textContent = 'Stai ancora guardando?';
     cardFill.style.transform = 'scaleX(0)';
     if (st.nav) leaveRow();
     card.querySelector('.go').focus();
@@ -10077,9 +10091,7 @@ function startPlayer(p) {
     st.rate = r;
     v.defaultPlaybackRate = r;
     v.playbackRate = r;
-    rateEl.hidden = r === 1;
-    rateEl.textContent = r + '×';
-    showTime();
+    applyLook();
     toast('Velocità ' + r + '×');
   }
 
@@ -10366,7 +10378,6 @@ function startPlayer(p) {
       })).concat([{ value: -1, label: 'Alla fine di questo video' }]), st.sleepEnd ? -1 : 0, function (m) {
         st.sleepEnd = m === -1;
         st.sleepAt = m > 0 ? Date.now() + m * 60000 : 0;
-        if (card) card.classList.toggle('auto', prefs.autoplay !== false && !st.sleepEnd);
         toast(m > 0 ? 'Pausa automatica tra ' + m + ' minuti' : (m ? 'Mi fermo alla fine di questo video' : 'Spegnimento automatico disattivato'));
       });
     });
@@ -10395,12 +10406,12 @@ function startPlayer(p) {
       }
       prefs.autoplay = prefs.autoplay === false;
       savePlayerPrefs(prefs);
-      if (card) card.classList.toggle('auto', !!p.next && prefs.autoplay && !st.sleepEnd);
       toast(prefs.autoplay ? 'A fine episodio parte il successivo' : 'A fine episodio si torna alla scheda');
     });
   }
 
   function action(name) {
+    hand();
     wake();
     if (name === 'exit') history.back();
     else if (name === 'toggle') {
@@ -10521,7 +10532,7 @@ function startPlayer(p) {
     }
     report(true);
     // Scheda dei titoli di coda ancora aperta: si va dritti al prossimo episodio
-    if (st.card && p.next && !st.sleepEnd) {
+    if (st.card && autoNext()) {
       st.done = true;
       hideCard();
       openNext(p.next).catch(function () { history.back(); });
@@ -10530,7 +10541,7 @@ function startPlayer(p) {
     st.done = true;
     setIntro(false);
     if (st.card) hideCard();
-    if (p.next && prefs.autoplay !== false && !st.sleepEnd) {
+    if (autoNext()) {
       // Conto alla rovescia: il prossimo episodio parte da solo, ma si puo' fermare
       var left = 10;
       var startNext = function () {
@@ -10646,7 +10657,8 @@ function startPlayer(p) {
       toast('Spegnimento automatico: video in pausa');
     }
     // Scheda dei titoli di coda: il riempimento conta solo mentre il video va
-    if (st.card && p.next && !st.done && !v.paused && modal.hidden && prefs.autoplay !== false && !st.sleepEnd) {
+    if (st.card) card.classList.toggle('auto', autoNext());
+    if (st.card && autoNext() && !st.done && !v.paused && modal.hidden) {
       st.cardLeft--;
       cardFill.style.transform = 'scaleX(' + (10 - st.cardLeft) / 10 + ')';
       if (st.cardLeft <= 0) goNext();
@@ -10815,6 +10827,7 @@ function startPlayer(p) {
       }, function () { setTimeout(link, 3000); });
     })();
     function castCmd(c) {
+      hand();
       wake();
       if (c.cmd === 'pause') { v.pause(); flash(IC.pause); }
       else if (c.cmd === 'play') { if (v.paused) { st.lastMove = Date.now(); v.play(); flash(IC.play); } }
@@ -10894,8 +10907,9 @@ function startPlayer(p) {
 
 function stopPlayer() {
   if (!player) return;
-  var st = player;
+  var st = player, goesOn = /^#\/play\//.test(location.hash);      // un altro episodio, o si esce?
   player = null;
+  sitting = goesOn ? { rate: st.rate, sleepAt: st.sleepAt } : null;
   castMedia.sig = '';           // se c'e' una TV collegata si riprende i comandi
   mediaKeys();
   st.report();
@@ -10915,7 +10929,7 @@ function stopPlayer() {
   try { st.v.pause(); st.v.removeAttribute('src'); st.v.load(); } catch (e) { /* niente */ }
   if (st.v.destroy) st.v.destroy();
   if (document.pictureInPictureElement && document.exitPictureInPicture) document.exitPictureInPicture().catch(function () {});
-  if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen();
+  if (!goesOn && document.fullscreenElement && document.exitFullscreen) document.exitFullscreen();
   document.body.classList.remove('playing');
 }
 

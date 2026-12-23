@@ -179,6 +179,7 @@ class PlayerActivity : AppCompatActivity() {
     private var multiCh = false         // la traccia audio in uso ha 6 canali o piu'
     private var sleepAt = 0L
     private var sleepAtEnd = false
+    private var handAt = SystemClock.elapsedRealtime()   // l'ultima volta che qualcuno ha toccato qualcosa
     private var visible = false
 
     // Comandi a schermo (vedi "Comandi a schermo" piu' sotto)
@@ -678,6 +679,7 @@ class PlayerActivity : AppCompatActivity() {
     private fun castCommand(c: JSONObject) {
         val p = player ?: return
         if (isFinishing) return
+        onUserInteraction()
         when (c.optString("cmd")) {
             "pause" -> { p.pause(); showControls(Zone.BAR) }
             "play" -> if (!p.playWhenReady) togglePlay()
@@ -1535,7 +1537,7 @@ class PlayerActivity : AppCompatActivity() {
                 .show()
             return
         }
-        if (next <= 0 || sleepAtEnd || !prefs.getBoolean("p_autoplay", true)) {
+        if (next <= 0 || !autoplay()) {
             finish()
             return
         }
@@ -1826,8 +1828,17 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private val COUNTDOWN = 10_000L
+    private val ALONE = 3 * 3600_000L
 
-    private fun autoplay() = prefs.getBoolean("p_autoplay", true) && !sleepAtEnd
+    /** L'episodio dopo parte da solo? Non se l'hai spento, se ti vuoi fermare a fine video o se
+     *  nessuno tocca niente da ore: chi si e' addormentato non ritrova mezza serie «vista». */
+    private fun autoplay() = prefs.getBoolean("p_autoplay", true) && !sleepAtEnd && !alone()
+    private fun alone() = SystemClock.elapsedRealtime() - handAt > ALONE
+
+    /** Android lo chiama a ogni tasto o tocco. */
+    override fun onUserInteraction() {
+        handAt = SystemClock.elapsedRealtime()
+    }
 
     private fun setVisible(b: Pill, on: Boolean) {
         val want = if (on) View.VISIBLE else View.GONE
@@ -1855,7 +1866,8 @@ class PlayerActivity : AppCompatActivity() {
         val label: String
         if (data.optInt("next", 0) > 0) {
             nextBtn.text = "Prossimo episodio"
-            label = data.optString("next_label").let { if (it.isBlank()) "" else "Prossimo episodio · $it" }
+            label = listOf(if (alone()) "Stai ancora guardando?" else "Prossimo episodio", data.optString("next_label"))
+                .filter { it.isNotBlank() }.joinToString(" · ")
         } else if (saga != null) {
             nextBtn.text = "Film successivo"
             label = "Prossimo film della collezione · ${sagaLabel(saga)}"
@@ -2150,8 +2162,11 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun describe(f: Format, number: Int, audio: Boolean): String {
-        val parts = mutableListOf(languageName(f.language) ?: f.label ?: "Traccia $number")
-        if (languageName(f.language) != null && !f.label.isNullOrBlank()) parts.add(f.label!!)
+        // «Italiano · 5.1», ma non «Italiano · Italiano 5.1» se il nome della traccia lo dice gia'
+        val name = languageName(f.language)
+        val label = f.label.orEmpty()
+        val parts = listOf(name.orEmpty().takeUnless { label.startsWith(it, true) }.orEmpty(), label)
+            .filter { it.isNotBlank() }.ifEmpty { listOf(name ?: "Traccia $number") }.toMutableList()
         if (audio) {
             val codec = (f.sampleMimeType ?: "").substringAfter('/').removePrefix("x-").removePrefix("vnd.")
                 .substringBefore(';').uppercase(Locale.ROOT)
