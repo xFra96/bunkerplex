@@ -94,9 +94,9 @@ def info():
 
 
 # ---- Aggiornamenti -----------------------------------------------------------------
-# Il lavoro lo fa updater.py: controllo appena esce una release (avviso dal servizio
-# account nella presenza; senza avvisi ogni 12 ore), installazione automatica
-# quando nessuno sta guardando (si puo' spegnere) oppure a richiesta, da PC o TV.
+# Il lavoro lo fa updater.py: ogni dieci minuti chiede se e' uscita una release nuova e
+# la installa da solo quando nessuno sta guardando (si puo' spegnere), oppure a
+# richiesta, da PC o TV.
 #
 # Dopo un aggiornamento: la notifica «BunkerPlex aggiornato», con le novita',
 # resta nella campanella per una settimana (ogni dispositivo la vede una volta).
@@ -120,6 +120,10 @@ def note_update():
     if not before:
         return                     # prima installazione: niente da annunciare
     print("BunkerPlex aggiornato:", before[:7], "->", now[:7], flush=True)
+    try:
+        updater.latest_release()   # da qui la copia di sviluppo sa il suo numero di versione
+    except Exception as ex:
+        print("Numero della versione non letto:", repr(ex), flush=True)
     try:
         notice_updated()
     except Exception as ex:
@@ -145,12 +149,7 @@ def notice_updated():
     owner = server_owner()
     if owner is None:
         return
-    ver = ""
-    for _ in range(10):            # il nome della versione puo' arrivare da GitHub tra poco
-        ver = updater.release()
-        if ver:
-            break
-        time.sleep(3)
+    ver = updater.release()
     what = f"alla versione {ver} del server" if ver else "all'ultima versione del server"
     queue_notice(owner, {"kind": "update", "title": "Server BunkerPlex aggiornato",
                          "body": f"«{pc_name()}» è passato {what}.", "link": notice_link("#/news")})
@@ -219,19 +218,6 @@ async def update_auto(request: Request):
         config["auto_update"] = auto
         config.pop("notified_update", None)      # tornando al manuale si riavvisa
         save_config()
-    if auto:
-        updater.wake()          # se c'e' gia' una versione nuova si installa adesso
-    return update_json(request)
-
-
-@app.post("/api/update/token")
-async def update_token(request: Request):
-    """Salva il token di sola lettura per il repository privato (dopo averlo provato)."""
-    update_owner_only(request)
-    body = await read_json(request)
-    if not await asyncio.to_thread(updater.set_token, str(body.get("token") or "")):
-        raise HTTPException(400, "Con questo token GitHub non dà accesso al repository degli aggiornamenti")
-    await asyncio.to_thread(updater.check)
     return update_json(request)
 
 

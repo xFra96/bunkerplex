@@ -412,9 +412,8 @@ function settingsRows(i, u, sh) {
     catalog: { value: i.scanning ? 'Lettura…' : (i.tmdb ? 'Attive' : 'Non attive'), state: i.scanning || i.tmdb ? '' : 'warn' },
     sharing: { value: !sh ? '' : sh.sharing ? 'Attiva' : 'Spenta' },
     pcs: { value: i.devices_full ? 'Troppi dispositivi' : '', state: 'warn' },
-    updates: { value: !(u && u.enabled) ? '' : u.error || u.access === false ? 'Da controllare'
-        : u.phase ? 'In corso' : u.available ? 'Disponibile' : 'Aggiornato',
-      state: u && (u.error || u.access === false || u.available || u.phase) ? 'warn' : '' },
+    updates: { value: !(u && u.enabled) ? '' : u.error ? 'Da controllare' : u.phase ? 'In corso' : u.available ? 'Disponibile' : 'Aggiornato',
+      state: u && (u.error || u.available || u.phase) ? 'warn' : '' },
     device: { tag: reachTag(hereReach()) },
     app: { value: appOld(i) ? 'Da aggiornare' : (appLatest(i).code ? 'Aggiornata' : ''), state: appOld(i) ? 'warn' : '' }
   };

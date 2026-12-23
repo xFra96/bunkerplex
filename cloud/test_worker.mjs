@@ -54,7 +54,7 @@ function setup() {
     const res = await worker.fetch(new Request('https://acc.test' + path,
       { method, headers, body: body === undefined ? undefined : JSON.stringify(body) }), env);
     const ct = res.headers.get('Content-Type') || '';
-    return { status: res.status, body: ct.includes('json') ? await res.json() : await res.arrayBuffer() };
+    return { status: res.status, to: res.headers.get('Location'), body: ct.includes('json') ? await res.json() : await res.arrayBuffer() };
   };
   const addUser = (name) => {
     const salt = 'ab'.repeat(8);
@@ -320,6 +320,23 @@ test('aggiornamenti: passano solo le letture che servono ai server', async () =>
   }
   assert.deepEqual(seen.map((x) => x.replace(/^[^/]+\/[^/]+\//, '')), ['releases?per_page=30&page=2',
     'git/matching-refs/tags/app-v', 'tags?per_page=100', 'releases/tags/v3.1', 'commits/main']);
+});
+
+test('aggiornamenti: con la chiave di GitHub scaduta, o le richieste finite, i server si aggiornano lo stesso', async () => {
+  const t = await twoFriends();
+  t.env.GITHUB_TOKEN = 'scaduta';
+  const seen = [];
+  let open = 200;
+  const net = { fetch: async (u, o) => {
+    seen.push(o.headers.Authorization || 'senza');
+    return new Response('[]', { status: o.headers.Authorization ? 401 : open });
+  } };
+  assert.equal((await withNet(net, () => t.call('GET', '/aggiornamenti/tags'))).status, 200);
+  assert.deepEqual(seen, ['Bearer scaduta', 'senza']);
+  open = 403;                         // anche senza chiave: il server lo chiede da se'
+  const zip = 'zipball/' + 'ab12'.repeat(10);
+  const r = await withNet(net, () => t.call('GET', '/aggiornamenti/' + zip));
+  assert.deepEqual([r.status, r.to], [302, 'https://api.github.com/repos/xFra96/bunkerplex/' + zip]);
 });
 
 // ---- Fase 2: nomi DNS e certificati (Cloudflare e Let's Encrypt finti)
@@ -1089,25 +1106,12 @@ function fakeAppReleases(net) {
       if (path === 'git/matching-refs/tags/app-v') {
         return new Response(JSON.stringify(gh.tags.filter((t) => t.startsWith('app-v')).map((t) => ({ ref: 'refs/tags/' + t }))));
       }
-      let m = path.match(/^releases\/tags\/(.+)$/);
-      if (m) {
-        const tag = m[1];
-        if (!gh.codes[tag]) return new Response('{}', { status: 404 });
-        const id = gh.codes[tag];
-        const assets = gh.noAssets.has(tag) ? [] : [{ id: id, name: 'BunkerPlex.json' }, { id: id + 1, name: 'BunkerPlex.apk' }];
-        return new Response(JSON.stringify({ tag_name: tag, draft: false, prerelease: false, assets }));
-      }
-      m = path.match(/^releases\/assets\/(\d+)$/);
-      if (m) {
-        assert.equal(init.headers.Accept, 'application/octet-stream');
-        return new Response(null, { status: 302, headers: { Location: 'https://objects.test/asset/' + m[1] } });
-      }
       return new Response('{}', { status: 404 });
     }
-    let m = url.match(/^https:\/\/objects\.test\/asset\/(\d+)$/);
+    const m = url.match(/^https:\/\/github\.com\/xFra96\/bunkerplex\/releases\/download\/(.+)\/BunkerPlex\.json$/);
     if (m) {
-      const tag = Object.keys(gh.codes).find((t) => gh.codes[t] === Number(m[1]));
-      return new Response(JSON.stringify({ version: tag.slice(5), code: gh.codes[tag], min_server_api: 1 }));
+      if (!gh.codes[m[1]] || gh.noAssets.has(m[1])) return new Response('Not Found', { status: 404 });
+      return new Response(JSON.stringify({ version: m[1].slice(5), code: gh.codes[m[1]], min_server_api: 1 }));
     }
     return net.fetch(input, init);
   };
@@ -1166,6 +1170,10 @@ test("aggiornamento dell'app: un avviso FCM al topic, una volta per versione", a
   assert.deepEqual([last.topic, last.data.code, last.data.name], ['app-update', '29950000', '3.15']);
   assert.equal(t.env.DB.raw.prepare("SELECT v FROM kv WHERE k = 'app_update'").get().v, '29950000');
 
+  // Chi non ha un server scarica da qui la stessa app
+  const get = await withNet(fake, () => t.call('GET', '/app/BunkerPlex.apk'));
+  assert.deepEqual([get.status, get.to], [302, 'https://github.com/xFra96/bunkerplex/releases/download/app-v3.15/BunkerPlex.apk']);
+
   // Il cron settimanale di Brevo non manda avvisi
   const before = net.st.sent.length;
   again();
@@ -1199,22 +1207,22 @@ test('il server collegato con il codice manda gli avvisi al telefono del proprie
   assert.equal((await t.call('POST', '/notices/devices', { kind: 'android', label: 'x' }, cred)).status, 403);
 });
 
-test('la release annunciata da GitHub arriva ai server nella presenza', async () => {
+test('la release annunciata da GitHub: la chiedono i server, e la scarica chi installa', async () => {
   const t = await twoFriends();
-  const cred = (await t.call('POST', `/servers/${SID}/claim`, { name: 'PC' }, await t.login('anna', 'server'))).body.credential;
   const C = 'ab12'.repeat(10);
+  assert.equal((await t.call('GET', '/release')).body.release, null);
+  assert.equal((await t.call('GET', '/scarica')).status, 404);
   // Senza RELEASE_KEY non si annuncia niente
   assert.equal((await t.call('POST', '/release', { commit: C, version: 'v3.43' }, 'x'.repeat(32))).status, 401);
   t.env.RELEASE_KEY = 'r'.repeat(40);
   assert.equal((await t.call('POST', '/release', { commit: C, version: 'v3.43' }, 'x'.repeat(40))).status, 401);
-  assert.equal((await t.call('POST', '/release', { commit: C, version: 'v3.43' }, cred)).status, 401);
+  assert.equal((await t.call('POST', '/release', { commit: C, version: 'v3.43' }, await t.login('anna', 'server'))).status, 401);
   assert.equal((await t.call('POST', '/release', { commit: 'zz', version: '3.43' }, t.env.RELEASE_KEY)).status, 400);
-  let hb = await t.call('POST', '/server/heartbeat', { name: 'PC' }, cred);
-  assert.equal(hb.body.release, null);
+  assert.equal((await t.call('POST', '/release', { commit: C, version: '' }, t.env.RELEASE_KEY)).status, 400);
   assert.equal((await t.call('POST', '/release', { commit: C, version: 'v3.43' }, t.env.RELEASE_KEY)).status, 200);
-  hb = await t.call('POST', '/server/heartbeat', { name: 'PC' }, cred);
-  assert.deepEqual([hb.body.release.commit, hb.body.release.version], [C, '3.43']);
-  assert.equal((await t.call('GET', '/release')).body.release.commit, C);
+  const rel = (await t.call('GET', '/release')).body.release;
+  assert.deepEqual([rel.commit, rel.version], [C, '3.43']);
+  assert.equal((await t.call('GET', '/scarica')).to, 'https://github.com/xFra96/bunkerplex/releases/download/v3.43/BunkerPlex.zip');
 });
 
 test('TV Samsung: il DUID aspetta, chi amministra entra in Samsung, GitHub fa il certificato', async () => {

@@ -28,9 +28,9 @@
 // firmati, chiave in kv): vedi «Server come risorsa».
 // Nomi e certificati dei server (SERVER_DOMAIN, CF_ZONE_ID, CF_API_TOKEN, ACME_AGREE,
 // ACME_EMAIL, ACME_DIRECTORY): vedi «Nomi e certificati dei server».
-// GITHUB_TOKEN: token di sola lettura (Contents: Read-only) sul repository degli
-// aggiornamenti, che e' privato: i PC senza token propri si aggiornano da qui
-// (vedi /aggiornamenti/ e /scarica). GITHUB_REPO se diverso da xFra96/bunkerplex.
+// GITHUB_TOKEN (facoltativo): chiave di GitHub per gli aggiornamenti dei server e delle
+// app (vedi «aggiornamenti»). Il repository e' pubblico: senza, GitHub risponde lo stesso ma
+// a poche richieste l'ora. GITHUB_REPO se diverso da xFra96/bunkerplex.
 // Con anche «Actions: Read and write» il servizio fa partire subito il giro del
 // certificato Samsung delle TV (vedi «Certificato Samsung»); senza, parte entro 5 minuti.
 
@@ -1484,7 +1484,7 @@ async function serverRoutes(request, env, path, method) {
     await serverHealth(env, srv, name, b.disks).catch(() => null);
     const names = await syncServerDns(env, srv.sid, lan ? new URL(lan).hostname : '');
     return json({ ok: true, owner: { id: srv.owner.id, username: srv.owner.username }, online_seconds: ONLINE_SECONDS,
-      domain: certOn(env) ? env.SERVER_DOMAIN : '', names, release: await latestRelease(env) });
+      domain: certOn(env) ? env.SERVER_DOMAIN : '', names });
   }
 
   // Qualcuno vuole aprire questo server da fuori casa (POST /servers/:sid/wake). Il server
@@ -4120,8 +4120,7 @@ async function samsungKick(env) {
   const last = Number(await kvGet(env, 'samsung_kick')) || 0;
   if (now() - last < 60) return;
   await kvSet(env, 'samsung_kick', now());
-  const repo = env.GITHUB_REPO || 'xFra96/bunkerplex';
-  await fetch('https://api.github.com/repos/' + repo + '/actions/workflows/' + SAMSUNG_WORKFLOW + '/dispatches', {
+  await fetch(ghUrl(env, 'actions/workflows/' + SAMSUNG_WORKFLOW + '/dispatches'), {
     method: 'POST', body: JSON.stringify({ ref: 'main' }),
     headers: { Authorization: 'Bearer ' + env.GITHUB_TOKEN, Accept: 'application/vnd.github+json',
       'User-Agent': 'bunkerplex-account', 'Content-Type': 'application/json' }
@@ -4609,9 +4608,9 @@ async function route(request, env) {
     return json({ app: 'bunkerplex-account', version: 1, ready: n > 0, google: googleOn(env), reset: resetOn(env), certs: certOn(env) });
   }
 
-  // Nuova release del server: la annuncia il giro «Pubblica la release» su GitHub
-  // (con RELEASE_KEY). I server la leggono nella risposta alla presenza e si
-  // aggiornano subito, senza controllare GitHub a intervalli.
+  // Ultima release del server: la annuncia il giro «Pubblica la release» su GitHub (con
+  // RELEASE_KEY), dopo aver acceso per prova quella versione. I server la chiedono ogni
+  // dieci minuti: e' l'unica cosa che dice loro quale versione installare.
   if (path === '/release' && method === 'POST') {
     const m = /^Bearer (.{16,200})$/.exec(request.headers.get('Authorization') || '');
     if (!env.RELEASE_KEY || !m || !sameString(m[1], env.RELEASE_KEY)) fail(401, 'Chiave non valida');
@@ -4619,7 +4618,7 @@ async function route(request, env) {
     const commit = String(b.commit || '');
     const version = String(b.version || '').replace(/^v/, '');
     if (!/^[0-9a-f]{40}$/.test(commit)) fail(400, 'Commit non valido');
-    if (version && !/^[0-9][0-9A-Za-z.-]{0,30}$/.test(version)) fail(400, 'Versione non valida');
+    if (!/^\d{1,6}(\.\d{1,6}){1,3}$/.test(version)) fail(400, 'Versione non valida');
     await env.DB.prepare("INSERT INTO kv(k, v) VALUES('release', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v")
       .bind(JSON.stringify({ commit, version, t: now() })).run();
     return json({ ok: true });
@@ -4631,12 +4630,17 @@ async function route(request, env) {
   if (path.startsWith('/aggiornamenti/') && method === 'GET') {
     return updates(request, env, url);
   }
+  // BunkerPlex.zip per chi installa un server la prima volta: la stessa release degli altri
   if (path === '/scarica' && method === 'GET') {
-    return download(env);
+    const rel = await latestRelease(env);
+    if (!rel) fail(404, 'Pacchetto non disponibile, riprova tra poco');
+    return goTo(ghFile(env, 'v' + rel.version, 'BunkerPlex.zip'));
   }
   // L'app Android per chi non ha un server: l'ultimo BunkerPlex.apk delle release app-v
   if ((path === '/app' || path === '/app/BunkerPlex.apk') && method === 'GET') {
-    return appDownload(env);
+    const app = await latestApp(env);
+    if (!app) fail(404, 'App non disponibile, riprova tra poco');
+    return goTo(ghFile(env, app.tag, 'BunkerPlex.apk'));
   }
   if (path === '/app-update' && method === 'POST') {
     return json(await announceApp(env));
@@ -5373,13 +5377,13 @@ async function deleteUserEverywhere(env, u) {
 
 // ------------------------------------------------------------ aggiornamenti
 //
-// Il repository e' privato: i server BunkerPlex che non hanno un token GitHub
-// chiedono qui le stesse cose che chiederebbero a api.github.com/repos/<repo>/.
-// Passano solo le letture che servono agli aggiornamenti. Pacchetti e allegati
-// non transitano dal Worker: si rimanda all'indirizzo firmato di GitHub.
+// I server chiedono qui le stesse cose che chiederebbero a api.github.com/repos/<repo>/:
+// cosi' non serve una chiave sui PC, e come si arriva al programma si puo' cambiare da un
+// posto solo. Passano solo le letture che servono agli aggiornamenti. Pacchetti e
+// allegati non transitano dal Worker: si rimanda all'indirizzo di GitHub.
 
 const GH_PATHS = [
-  /^commits\/[A-Za-z0-9._-]{1,100}$/,
+  /^commits\/[A-Za-z0-9._-]{1,100}$/,                      // server fino alla 3.117
   /^compare\/[A-Za-z0-9._-]{1,100}\.\.\.[A-Za-z0-9._-]{1,100}$/,
   /^(?:tags|releases)$/,
   /^git\/matching-refs\/tags\/[A-Za-z0-9._-]{1,60}$/,     // i tag di una linea (app-v)
@@ -5389,18 +5393,24 @@ const GH_PATHS = [
 ];
 const GH_ACCEPT = ['application/vnd.github+json', 'application/vnd.github.sha', 'application/octet-stream'];
 
-function ghRequest(env, path, accept) {
-  const repo = env.GITHUB_REPO || 'xFra96/bunkerplex';
+const ghRepo = (env) => env.GITHUB_REPO || 'xFra96/bunkerplex';
+const ghUrl = (env, path) => `https://api.github.com/repos/${ghRepo(env)}/${path}`;
+// L'allegato di una release ha un indirizzo fisso, che non conta tra le richieste
+const ghFile = (env, tag, name) => `https://github.com/${ghRepo(env)}/releases/download/${tag}/${name}`;
+const goTo = (where) => new Response(null, { status: 302, headers: { 'Location': where, 'Cache-Control': 'no-store' } });
+
+async function ghRequest(env, path, accept) {
   const headers = { 'Accept': accept, 'User-Agent': 'bunkerplex-account', 'X-GitHub-Api-Version': '2022-11-28' };
-  if (env.GITHUB_TOKEN) headers['Authorization'] = 'Bearer ' + env.GITHUB_TOKEN;
-  return fetch(`https://api.github.com/repos/${repo}/${path}`, { headers, redirect: 'manual' });
+  const ask = (h) => fetch(ghUrl(env, path), { headers: h, redirect: 'manual' });
+  const r = env.GITHUB_TOKEN ? await ask({ ...headers, 'Authorization': 'Bearer ' + env.GITHUB_TOKEN }) : null;
+  return r && r.status !== 401 ? r : ask(headers);       // chiave scaduta: si chiede senza
 }
 
 async function ghPass(r) {
   if ([301, 302, 303, 307, 308].includes(r.status)) {
     const where = r.headers.get('Location') || '';
     if (!/^https:\/\//.test(where)) return json({ detail: 'Risposta di GitHub non valida' }, 502);
-    return new Response(null, { status: 302, headers: { 'Location': where, 'Cache-Control': 'no-store' } });
+    return goTo(where);
   }
   const headers = { 'Content-Type': r.headers.get('Content-Type') || 'application/json', 'Cache-Control': 'no-store' };
   return new Response(r.body, { status: r.status, headers });
@@ -5420,7 +5430,11 @@ async function updates(request, env, url) {
   }
   const want = (request.headers.get('Accept') || '').split(',')[0].trim();
   const accept = GH_ACCEPT.includes(want) ? want : GH_ACCEPT[0];
-  return ghPass(await ghRequest(env, path + query, accept));
+  const r = await ghRequest(env, path + query, accept);
+  // Finite le richieste del servizio (senza chiave sono 60 l'ora, in comune con altri): il
+  // server chiede da se' a GitHub, con le sue
+  if (r.status === 403 || r.status === 429) return goTo(ghUrl(env, path + query));
+  return ghPass(r);
 }
 
 // ---- Aggiornamento dell'app Android: avviso a tutti i telefoni
@@ -5459,20 +5473,8 @@ async function latestApp(env) {
     .filter((x) => x.v)
     .sort((a, b) => versionCmp(b.v, a.v));
   for (const { tag } of tags.slice(0, 3)) {
-    const rr = await ghRequest(env, 'releases/tags/' + tag, GH_ACCEPT[0]);
-    if (!rr.ok) continue;
-    const rel = await rr.json().catch(() => ({}));
-    if (rel.draft || rel.prerelease) continue;
-    const assets = rel.assets || [];
-    const meta = assets.find((a) => a.name === 'BunkerPlex.json');
-    if (!meta || !assets.some((a) => a.name === 'BunkerPlex.apk')) continue;   // allegati non ancora caricati
-    let res = await ghRequest(env, 'releases/assets/' + meta.id, 'application/octet-stream');
-    if ([301, 302, 303, 307, 308].includes(res.status)) {
-      const where = res.headers.get('Location') || '';
-      if (!/^https:\/\//.test(where)) continue;
-      res = await fetch(where);
-    }
-    if (!res.ok) continue;
+    const res = await fetch(ghFile(env, tag, 'BunkerPlex.json'));
+    if (!res.ok) continue;                     // release o allegati non ancora pronti
     const info = await res.json().catch(() => ({}));
     const code = Number(info.code);
     if (!Number.isSafeInteger(code) || code <= 0) continue;
@@ -5620,36 +5622,4 @@ async function announceApp(env) {
     return { sent: false, reason: 'FCM ha risposto ' + status };
   }
   return { sent: true, version: latest.name, code: latest.code };
-}
-
-// Link da dare a chi installa BunkerPlex la prima volta: l'ultimo BunkerPlex.zip.
-// GET /app: l'APK piu' nuovo della linea app-v (il redirect di GitHub, come /scarica)
-async function appDownload(env) {
-  const r = await ghRequest(env, 'git/matching-refs/tags/' + APP_PREFIX, GH_ACCEPT[0]);
-  if (!r.ok) fail(502, 'App non disponibile, riprova tra poco');
-  const refs = await r.json().catch(() => []);
-  const tags = (Array.isArray(refs) ? refs : [])
-    .map((x) => String((x && x.ref) || '').replace(/^refs\/tags\//, ''))
-    .map((tag) => ({ tag, v: appVersion(tag) }))
-    .filter((x) => x.v)
-    .sort((a, b) => versionCmp(b.v, a.v));
-  for (const { tag } of tags.slice(0, 3)) {
-    const rr = await ghRequest(env, 'releases/tags/' + tag, GH_ACCEPT[0]);
-    if (!rr.ok) continue;
-    const rel = await rr.json().catch(() => ({}));
-    if (rel.draft || rel.prerelease) continue;
-    const apk = (rel.assets || []).find((x) => x.name === 'BunkerPlex.apk');
-    if (!apk) continue;   // allegati non ancora caricati
-    return ghPass(await ghRequest(env, 'releases/assets/' + apk.id, 'application/octet-stream'));
-  }
-  fail(404, 'App non disponibile, riprova tra poco');
-}
-
-async function download(env) {
-  const r = await ghRequest(env, 'releases/latest', GH_ACCEPT[0]);
-  if (!r.ok) fail(502, 'Pacchetto non disponibile, riprova tra poco');
-  const rel = await r.json();
-  const asset = (rel.assets || []).find((a) => a.name === 'BunkerPlex.zip');
-  if (!asset) fail(404, 'Pacchetto non disponibile, riprova tra poco');
-  return ghPass(await ghRequest(env, `releases/assets/${asset.id}`, 'application/octet-stream'));
 }

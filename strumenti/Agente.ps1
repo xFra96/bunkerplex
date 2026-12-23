@@ -117,8 +117,7 @@ function Run-Update($id) {
     $msg = ''
     if (-not $ok) {
         $msg = Last-Words
-        if ($code -eq 2) { $msg = 'Questo PC non ha l''accesso al repository degli aggiornamenti.' }
-        elseif ($code -eq 3) { $msg = 'C''e'' gia'' un aggiornamento in corso su questo PC.' }
+        if ($code -eq 3) { $msg = 'C''e'' gia'' un aggiornamento in corso su questo PC.' }
         if (-not $msg) { $msg = 'Aggiornamento non riuscito sul PC: leggi strumenti\aggiornamento.log.' }
     }
     Write-Json $resultFile ([ordered]@{ id = $id; phase = 'done'; ok = $ok; message = $msg; at = (Now) })

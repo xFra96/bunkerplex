@@ -11,15 +11,17 @@
 *.jks
 # L'APK compilato viaggia come allegato della release "app-tv", non nel codice
 /apk/
-# Accesso a GitHub e versione installata
-/strumenti/github-token.txt
+# Versione installata, e la chiave di GitHub che serviva fino alla 3.117
 /strumenti/versione.json
+/strumenti/github-token.txt
 # Migrazioni dell'installazione gia' fatte (server/migrazioni.py)
 /strumenti/migrazioni.json
 # Scambio tra server e aiutante degli aggiornamenti (Agente.ps1)
 /strumenti/agente.json
 /strumenti/richiesta-aggiornamento.json
 /strumenti/esito-aggiornamento.json
+/strumenti/richiesta-cestino.json
+/strumenti/esito-cestino.json
 /strumenti/aggiornamento.log
 /strumenti/*.nuovo
 
@@ -29,9 +31,10 @@ __pycache__/
 /app/android/build/
 /app/android/app/build/
 /app/android/local.properties
-.idea/
 *.iml
-.claude/
+# Cartelle nascoste dei programmi con cui si scrive il codice
+/.*/
+!/.github/
 # Configurazione Firebase dell'app (notifiche): la mette GitHub dal segreto GOOGLE_SERVICES_JSON
 /app/android/app/google-services.json
 
