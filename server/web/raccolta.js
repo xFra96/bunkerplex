@@ -71,7 +71,12 @@ function byCount(map) {
   return Object.keys(map).sort(function (a, b) { return map[b] - map[a] || norm(a).localeCompare(norm(b)); });
 }
 function fixed(obj) { return function () { return Object.keys(obj); }; }
+// Come si mette in fila un titolo: senza maiuscole, accenti e segni davanti («…E tutti risero» sta alla E)
+function titleKey(x) { return norm(x.title).replace(/^[^a-z0-9]+/, ''); }
+function letterOf(x) { var c = titleKey(x).charAt(0).toUpperCase(); return c >= 'A' ? c : '#'; }
 var FILTERS = [
+  { key: 'da', label: 'Dalla lettera', min: true, test: function (x, v) { return letterOf(x) >= v; },
+    has: function () { return false; } },      // si sceglie con «Vai alla lettera»: qui si vede solo quando c'e'
   { key: 'type', label: 'Tipo', all: 'Tutto', names: { movie: 'Film', show: 'Serie TV' },
     values: function (x) { return [x.kind]; }, opts: fixed({ movie: 1, show: 1 }),
     has: function (all, mixed) { return mixed; } },
@@ -155,22 +160,24 @@ function libraryFilter(list, q) {
 }
 
 function librarySort(list, sort) {
-  var byTitle = function (a, b) { return norm(a.title).localeCompare(norm(b.title)); };
   var when = function (x) { return x.latest || x.added_at || 0; };
   var len = function (x) { return x.kind === 'show' ? x.ep_duration : x.duration; };
-  var cmp = {
-    title: byTitle,
-    title_desc: function (a, b) { return byTitle(b, a); },
+  var by = {
     added: function (a, b) { return when(b) - when(a); },
-    year_desc: function (a, b) { return (b.year || 0) - (a.year || 0) || byTitle(a, b); },
-    year_asc: function (a, b) { return (a.year || 9999) - (b.year || 9999) || byTitle(a, b); },
-    rating: function (a, b) { return voteOf(b) - voteOf(a) || byTitle(a, b); },
-    imdb: function (a, b) { return (b.imdb_rating || 0) - (a.imdb_rating || 0) || byTitle(a, b); },
-    frc: function (a, b) { return frcOf(b) - frcOf(a) || byTitle(a, b); },
-    duration: function (a, b) { return (len(a) || 1e9) - (len(b) || 1e9) || byTitle(a, b); },
-    duration_desc: function (a, b) { return (len(b) || 0) - (len(a) || 0) || byTitle(a, b); }
-  }[sort] || byTitle;
-  return list.slice().sort(cmp);
+    year_desc: function (a, b) { return (b.year || 0) - (a.year || 0); },
+    year_asc: function (a, b) { return (a.year || 9999) - (b.year || 9999); },
+    rating: function (a, b) { return voteOf(b) - voteOf(a); },
+    imdb: function (a, b) { return (b.imdb_rating || 0) - (a.imdb_rating || 0); },
+    frc: function (a, b) { return frcOf(b) - frcOf(a); },
+    duration: function (a, b) { return (len(a) || 1e9) - (len(b) || 1e9); },
+    duration_desc: function (a, b) { return (len(b) || 0) - (len(a) || 0); }
+  }[sort];
+  var way = sort === 'title_desc' ? -1 : 1;
+  // Senza un altro ordine, o a pari merito, vale il titolo (preparato una volta: rifarlo a ogni
+  // confronto, con mille film, blocca le TV lente)
+  return list.map(function (x) { return { x: x, title: titleKey(x) }; }).sort(function (a, b) {
+    return by && by(a.x, b.x) || (a.title < b.title ? -way : a.title > b.title ? way : 0);
+  }).map(function (r) { return r.x; });
 }
 
 // Intestazione della raccolta aperta: lo stesso quadratino del menu, il nome
@@ -226,7 +233,7 @@ async function libraryPage(id) {
   else if (!nTodo) parts.push('tutto già visto');
   // Due file ben distinte: sopra le azioni (pulsanti con icona), sotto i filtri (capsule)
   var tools = (list.length > 1 ? '<button class="btn tool f" data-act="lucky" data-key="lib-lucky">' + IC.shuffle + 'Titolo a caso</button>' : '') +
-    (byTitle && list.length > 30 ? '<button class="btn tool f" data-act="letters" data-key="lib-letters">' + IC.az + 'Vai alla lettera</button>' : '') +
+    (byTitle && (list.length > 30 || q.da) ? '<button class="btn tool f" data-act="filter" data-arg="' + lib.id + ':da" data-key="lib-letters">' + IC.az + 'Vai alla lettera</button>' : '') +
     '<button class="btn tool f" data-act="refreshmenu" data-arg="' + lib.id + '" data-key="lib-refresh">' + IC.refresh + 'Aggiorna</button>';
   // I filtri attivi vengono per primi, subito dopo «Azzera filtri»: sul telefono la fila
   // scorre di lato e cosi' quello che si e' scelto resta sempre in vista
@@ -244,39 +251,9 @@ async function libraryPage(id) {
     fbtn('sort', 'Ordina', SORTS[q.sort || 'title'], !!q.sort && q.sort !== 'title') +
     '<i class="fsep" aria-hidden="true"></i>' + pills + '</div>';
   html += list.length
-    ? gridHtml(list, 'lib', focusMemory[location.hash])
+    ? gridHtml(list, 'lib')
     : '<div class="empty"><h2>Nessun risultato</h2><p>Nessun titolo corrisponde ai filtri scelti.</p></div>';
   return html + '</div>';
-}
-
-// "Vai alla lettera": con mille titoli, dal telecomando si arriva subito alla R
-function openLetters() {
-  var v = cache.libView;
-  if (!v) return;
-  var firstAt = {};
-  v.list.forEach(function (x, n) {
-    var c = norm(x.title).replace(/^[^a-z0-9]+/, '').charAt(0).toUpperCase();
-    if (c >= '0' && c <= '9') c = '#';
-    if (c && firstAt[c] === undefined) firstAt[c] = n;
-  });
-  modalState = { options: [], onPick: function () {}, returnFocus: document.activeElement };
-  modal.innerHTML = '<div class="sheet"><h3>Vai alla lettera</h3><div class="letters">' +
-    '#ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('').map(function (c) {
-      return '<button class="letter' + (firstAt[c] === undefined ? '" disabled' : ' f" data-act="letter" data-arg="' + firstAt[c] + '"') + '>' + c + '</button>';
-    }).join('') + '</div></div>';
-  modal.hidden = false;
-  var first = modal.querySelector('.f');
-  if (first) first.focus();
-}
-
-// Porta a una locandina della griglia, anche se non e' ancora stata disegnata
-function goToCard(index) {
-  if (!chunk || !chunk.list[index]) return;
-  growGrid(index + 14);
-  var el = byKey(cardKey(chunk.list[index], chunk.prefix));
-  if (!el) return;
-  setKb(true);
-  el.focus();
 }
 
 // "Scegli tu": un titolo a caso tra quelli a schermo, preferendo i non visti
@@ -289,6 +266,22 @@ function lucky() {
   location.hash = x.kind === 'show' ? '#/show/' + x.id : '#/item/' + x.id;
 }
 
+// «Vai alla lettera»: con mille titoli, dal telecomando si arriva subito alla R. L'elenco riparte
+// da li', come con un filtro: tenere in pagina anche i mille di prima ferma le TV lente per secondi
+function openLetters(pool, now, onPick) {
+  var has = {}, start = '';
+  pool.forEach(function (x) { has[letterOf(x)] = 1; });
+  modalState = { options: [], onPick: onPick, returnFocus: document.activeElement };
+  modal.innerHTML = '<div class="sheet"><h3>Vai alla lettera</h3><div class="letters">' +
+    '#ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('').map(function (c) {
+      if (has[c]) start = start || c;       // la prima che c'e' e' l'elenco intero
+      return '<button class="letter' + (has[c] ? ' f" data-act="letter" data-arg="' + (c === start ? '' : c) + '"' : '" disabled') + '>' + c + '</button>';
+    }).join('') + '</div></div>';
+  modal.hidden = false;
+  var first = modal.querySelector(now ? '.f[data-arg="' + now + '"]' : '.f');
+  if (first) first.focus();
+}
+
 function openFilter(arg) {
   var parts = arg.split(':'), libId = parts[0], key = parts[1];
   var q = parseQuery(location.hash);
@@ -296,7 +289,9 @@ function openFilter(arg) {
   function apply(value) {
     q[key] = value;
     var target = '#/lib/' + libId + buildQuery(q);
-    focusMemory[target] = 'filter-' + key;
+    // Il fuoco resta sul filtro appena cambiato; con una lettera va al primo titolo, e la pagina riparte dall'alto
+    focusMemory[target] = key === 'da' ? '' : 'filter-' + key;
+    if (key === 'da') scrollMemory[target] = shownMemory[target] = 0;
     if (target === location.hash) render(); else location.replace(target);
   }
   if (key === 'sort') {
@@ -310,6 +305,7 @@ function openFilter(arg) {
   var others = {};
   Object.keys(q).forEach(function (k) { if (k !== key) others[k] = q[k]; });
   var pool = libraryFilter(all, others);
+  if (key === 'da') { openLetters(pool, q.da, apply); return; }
   var cur = picked(q, key);
   var opts = f.opts(pool).map(function (v) {
     var n = 0;
@@ -380,7 +376,6 @@ Object.assign(actions, {
     closeModal();
   },
   mdone: function () { closeModal(); },
-  letters: openLetters,
-  letter: function (arg) { closeModal(true); goToCard(+arg); },
+  letter: function (c) { var pick = modalState.onPick; closeModal(true); pick(c); },
   lucky: lucky
 });

@@ -134,9 +134,8 @@ async function render() {
       // Il menu delle raccolte si aggiorna in sottofondo: la pagina non lo aspetta
       if (libsLoadedAt) loadLibs().then(function () { markRail(currentHash); }).catch(function () {});
       else await loadLibs();
+      if (token !== renderToken) return;       // nel frattempo si e' cambiata pagina
       cache.navLib = null;
-      // Stessa pagina che si ridisegna: restano a schermo tante locandine quante ce n'erano
-      cache.keepShown = chunk && currentHash === h ? chunk.shown : 0;
       chunk = null;
       out = await handler.apply(null, match.slice(1));
     }
@@ -161,8 +160,12 @@ async function render() {
   press = null;
   stageMap = null;
   stageKey = '';
-  view.classList.remove('enter');
   if (!pipPage(out.html)) view.innerHTML = out.html;
+  // Pagina nuova: entra con un movimento breve (solo opacita' e spostamento). La classe si mette
+  // subito, prima che qualcuno chieda misure: dopo, gli stili della pagina si rifarebbero tutti
+  view.classList.toggle('enter', !samePage);
+  clearTimeout(enterTimer);
+  if (!samePage) enterTimer = setTimeout(function () { view.classList.remove('enter'); }, 500);
   // Impostazioni a due colonne: la pagina sta ferma, scorrono per conto loro l'elenco
   // delle aree (resta dov'era anche cambiando area) e l'area aperta (da capo se nuova)
   var panes = settingsScroll();
@@ -174,12 +177,6 @@ async function render() {
   markLoadedImages(view);            // gia' pronte (dalla cache): subito, senza dissolvenza
   popKeys.forEach(function (k) { var p = byKey(k); if (p && view.contains(p)) p.classList.add('popped'); });
   popKeys = [];
-  if (!samePage) {   // pagina nuova: entra con un movimento breve (solo opacita' e spostamento)
-    void view.offsetWidth;
-    view.classList.add('enter');
-    clearTimeout(enterTimer);
-    enterTimer = setTimeout(function () { view.classList.remove('enter'); }, 500);
-  }
   if (out.mount) out.mount();
   if (h !== '#/login') setTimeout(voicePending, 0);
   setTimeout(function () { noticePending(h); }, 0);

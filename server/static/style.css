@@ -949,9 +949,9 @@ i.skel.short { width: 14rem; }
 @keyframes skel { from { opacity: .55; } to { opacity: 1; } }
 
 /* Home: il testo dell'anteprima scivola dentro a ogni cambio, lo sfondo si assesta piano */
-.stage .info.in > * { animation: slide .34s cubic-bezier(.2, .8, .2, 1) backwards; }
-.stage .info.in > *:nth-child(2) { animation-delay: .05s; }
-.stage .info.in > *:nth-child(n+3) { animation-delay: .1s; }
+.stage .info > * { animation: slide .34s cubic-bezier(.2, .8, .2, 1) backwards; }
+.stage .info > *:nth-child(2) { animation-delay: .05s; }
+.stage .info > *:nth-child(n+3) { animation-delay: .1s; }
 .stage .bg.on { animation: drift 9s cubic-bezier(.2, .6, .3, 1) both; }
 .hero .bg { transform-origin: 70% 30%; }
 
@@ -995,13 +995,10 @@ body.kb .card:focus .art::after {
 @keyframes press { 0% { transform: scale(.9); } 55% { transform: scale(1.1); } }
 @keyframes tick { 0% { opacity: 0; transform: scale(.2) rotate(-30deg); } 60% { opacity: 1; transform: scale(1.3); } }
 
-/* Impostazioni: il menu dell'area resta fermo, entrano solo titolo, righe e pannelli,
-   uno dopo l'altro (pochi elementi, attese brevissime) */
+/* Impostazioni: il menu dell'area resta fermo, entra solo il contenuto. (Mai «> *» sotto
+   #view.enter: mettere e togliere la classe rifarebbe gli stili di tutta la pagina) */
 #view.enter .page.settings { animation: none; }
-#view.enter .smain > *, #view.enter .soverview > * { animation: rise .24s cubic-bezier(.2, .8, .2, 1) backwards; }
-#view.enter .smain > :nth-child(n+3), #view.enter .soverview > :nth-child(n+3) { animation-delay: .03s; }
-#view.enter .smain > :nth-child(n+4), #view.enter .soverview > :nth-child(n+5) { animation-delay: .06s; }
-#view.enter .smain > :nth-child(n+5) { animation-delay: .09s; }
+#view.enter .smain, #view.enter .soverview { animation: rise .24s cubic-bezier(.2, .8, .2, 1) backwards; }
 
 /* Accesso con l'account: niente menu finche' non si e' entrati */
 body.locked #rail { display: none; }

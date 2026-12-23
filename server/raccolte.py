@@ -187,28 +187,23 @@ def libraries_list():
 
 
 def slim(d):
-    """Per le griglie e la ricerca: senza trama e frase di lancio, che si leggono solo
-    nella scheda. L'elenco di una raccolta pesa quasi la meta' e la TV lo legge prima."""
-    d.pop("overview", None)
-    d.pop("tagline", None)
-    return d
+    """Per le griglie e la ricerca: senza trama, frase di lancio e voti dell'FRC uno per uno, che si
+    leggono solo nella scheda, e senza le voci vuote. L'elenco pesa la meta' e la TV lo legge prima."""
+    if d["frc"]:
+        d["frc"] = {"value": d["frc"]["value"]}
+    return {k: v for k, v in d.items() if v is not None and k not in ("overview", "tagline")}
 
 
 @app.get("/api/libraries/{lib_id}/items")
 def library_items(lib_id: int):
-    """Tutto il contenuto di una raccolta: film e serie insieme."""
-    return [slim(x) for x in all_library_items(lib_id)]
-
-
-def all_library_items(lib_id):
-    """Con le trame: agli amici servono per la loro Home (l'anteprima in alto)."""
+    """Tutto il contenuto di una raccolta: film e serie insieme, gia' per titolo (l'ordine di
+    partenza della pagina: a una TV lenta resta poco da spostare)."""
     con = db()
     try:
-        out = [item_json(r) for r in con.execute(
-            "SELECT * FROM items WHERE kind='movie' AND library_id=?", (lib_id,))]
-        out += [show_json(con, r) for r in con.execute(
-            "SELECT * FROM shows WHERE library_id=?", (lib_id,)).fetchall()]
-        return out
+        out = [slim(item_json(r)) for r in con.execute(
+            "SELECT * FROM items WHERE kind='movie' AND library_id=? ORDER BY title COLLATE NOCASE", (lib_id,))]
+        return out + [slim(show_json(con, r)) for r in con.execute(
+            "SELECT * FROM shows WHERE library_id=? ORDER BY title COLLATE NOCASE", (lib_id,)).fetchall()]
     finally:
         con.close()
 

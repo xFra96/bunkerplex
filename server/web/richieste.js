@@ -136,7 +136,7 @@ async function sagasPage() {
   }
   return '<div class="page"><div class="toolbar"><h1>Collezioni</h1>' +
     '<span class="count">' + all.length + (all.length === 1 ? ' collezione' : ' collezioni') + '</span></div>' +
-    gridHtml(all, 'sagas', focusMemory[location.hash]) + '</div>';
+    gridHtml(all, 'sagas') + '</div>';
 }
 
 // ---------------------------------------------------------------- Da vedere e liste
@@ -195,7 +195,7 @@ async function myListPage() {
   }
   return '<div class="page"><div class="toolbar"><h1>Da vedere</h1>' +
     '<span class="count">' + all.length + (all.length === 1 ? ' titolo' : ' titoli') + '</span></div>' +
-    gridHtml(all, 'mine', focusMemory[location.hash]) + '</div>';
+    gridHtml(all, 'mine') + '</div>';
 }
 
 async function sagaPage(id) {

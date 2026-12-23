@@ -139,6 +139,7 @@ function openOutside(url) {
 var kb = TV;                         // l'ultimo comando e' arrivato da tasti/telecomando
 var focusMemory = {};                // pagina -> ultimo elemento selezionato
 var scrollMemory = {};
+var shownMemory = {};                // pagina -> quante locandine erano disegnate (griglie lunghe)
 var currentHash = '';
 var renderToken = 0;
 var player = null;

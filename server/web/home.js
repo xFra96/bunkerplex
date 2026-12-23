@@ -303,9 +303,6 @@ function paintStage(key) {
   if (pb) pb.textContent = isShow || isSaga ? 'Apri' : x.position > 20 && !x.watched ? 'Riprendi' : 'Guarda';
   var dots = document.getElementById('sdots');
   if (dots) Array.prototype.forEach.call(dots.children, function (d, n) { d.className = stageFeat[n] === key ? 'on' : ''; });
-  info.classList.remove('in');
-  void info.offsetWidth;               // fa ripartire l'animazione del testo
-  info.classList.add('in');
   info.innerHTML =
     '<h1>' + esc(isEp ? (x.show_title || x.title) : x.title) + '</h1>' +
     metaLine([
