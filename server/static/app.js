@@ -14695,7 +14695,7 @@ function activityState() {
   }
   if (i.broken && i.broken.length) {
     notes.push({ key: 'broken:' + i.broken.join('|'), href: '#/settings/libraries', title: i.broken.length === 1 ? 'Un file è rovinato' : i.broken.length + ' file rovinati',
-      text: 'Non si possono guardare: serve una copia nuova' });
+      text: (i.broken.length === 1 ? 'Non si può guardare' : 'Non si possono guardare') + ': serve una copia nuova' });
   }
   if (i.devices_full) {
     notes.push({ key: 'devfull', href: '#/settings/pcs', title: 'Troppi dispositivi nell\'account',
