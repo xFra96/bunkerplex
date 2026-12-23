@@ -5,12 +5,15 @@ import json
 import re
 import time
 
+from fastapi import Request
+
 from accounts import CURRENT
 from base import DATA_PROBLEM
 from utenti import auth_on, media_sign, session_by_id, session_token, session_user, watch_only
 from indirizzi import SECURE_PORT
 from pubblico import public, PUBLIC_IDLE, public_need, PUBLIC_PORT, tailnet_proc
 from servizio import access_claims, owner_user
+from accesso import home_client
 
 # /api/cast/media/: il video che apre una TV con «Guarda su» (vale solo col biglietto, vedi cast.py)
 OPEN_PATHS = ("/api/auth/", "/api/info", "/api/cast/media/", "/api/hls/", "/api/abr/")
@@ -108,6 +111,8 @@ class AuthGate:
             public["seen"] = time.time()         # da Internet si entra
             if user:
                 public_need(PUBLIC_IDLE)         # qualcuno lo usa: resta acceso (chi bussa e basta non conta)
+        if user and user.get("guest"):
+            user["lan"] = home_client(Request(scope))      # in casa niente tetto alla qualita' (vedi guest_cap_height)
         ctx = CURRENT.set(user)
         try:
             if path.startswith("/api/") and not path.startswith(OPEN_PATHS):

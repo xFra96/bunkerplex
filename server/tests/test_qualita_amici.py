@@ -1,5 +1,6 @@
 """La qualita' dei video per gli amici la decide chi condivide (Francesco 09/12).
 Avvio (da server/): python -m unittest tests.test_qualita_amici"""
+import asyncio
 import os
 import tempfile
 import unittest
@@ -29,6 +30,24 @@ class Tetto(unittest.TestCase):
         self.assertEqual(app.guest_quality(), "1080")
         self.assertEqual(app.guest_cap_height(OSPITE), 1080)
         self.assertEqual(app.guest_cap_height(MIO), 0)
+
+    def test_in_casa_niente_tetto(self):
+        """Il tetto protegge la linea di casa: sulla stessa rete del server arriva l'originale."""
+        visti = []
+
+        async def dentro(scope, receive, send):
+            visti.append(app.guest_cap_height())
+
+        def chiede(porta, da):
+            scope = {"type": "http", "method": "GET", "path": "/api/play/1", "headers": [], "server": ("x", porta), "client": (da, 5)}
+            with mock.patch("cancello.session_user", lambda t: dict(OSPITE)), mock.patch("cancello.auth_on", lambda: True), \
+                    mock.patch("cancello.DATA_PROBLEM", ""), mock.patch("cancello.public_need"):
+                asyncio.run(app.AuthGate(dentro)(scope, None, None))
+            return visti.pop()
+        self.assertEqual(chiede(32500, "192.168.1.20"), 0)
+        self.assertEqual(chiede(32500, "172.17.0.1"), 0)                # la rete di Docker sul PC
+        self.assertEqual(chiede(app.PUBLIC_PORT, "127.0.0.1"), 1080)    # l'indirizzo pubblico
+        self.assertEqual(chiede(32500, "93.40.1.2"), 1080)
 
     def test_originale_niente_tetto(self):
         app.config["guest_quality"] = "orig"

@@ -460,7 +460,7 @@ function guestQualityPanel(sh) {
   var opts = [['720', 'Fino a 720p'], ['1080', 'Fino a 1080p'], ['orig', 'Originale']];
   return '<div class="panel"><h2>Qualità per gli altri utenti</h2><div class="actions">' + opts.map(function (o) {
     return '<button class="btn f' + (sh.guest_quality === o[0] ? ' primary' : '') + '" data-act="guestq" data-arg="' + o[0] + '" data-key="guestq-' + o[0] + '">' + o[1] + '</button>';
-  }).join('') + '</div><p class="kvnote">I video per gli altri utenti passano dalla tua linea di casa. Sopra questa qualità li ricevono convertiti, da qualsiasi app guardino. «Originale» manda il file com\'è (4K compreso): serve una linea veloce in uscita.</p></div>';
+  }).join('') + '</div><p class="kvnote">Da fuori casa i video passano dalla tua linea: sopra questa qualità arrivano convertiti, da qualsiasi app guardino. «Originale» manda il file com\'è (4K compreso): serve una linea veloce in uscita. Chi guarda dalla tua stessa rete vede sempre l\'originale.</p></div>';
 }
 
 // Come il server riconosce il tuo account (gruppo «Server»): il collegamento del server
