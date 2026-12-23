@@ -105,8 +105,8 @@ class NelFile(unittest.TestCase):
         subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=10:duration=4",
                         "-i", srt, "-map", "0", "-map", "1", "-c:v", "libx264", "-c:s", "srt",
                         "-metadata:s:s:0", "language=ita", mkv], check=True)
-        r = {"id": 41, "path": mkv}
-        self.assertEqual([(t["kind"], t["lang"]) for t in app.sub_streams(mkv)], [("text", "ita")])
+        r = {"id": 41, "path": mkv, "tracks": app.probe(mkv)["tracks"]}
+        self.assertEqual([(t["kind"], t["lang"]) for t in app.sub_streams(r)], [("text", "ita")])
         subs, pending = app.esub_info(r)
         self.assertEqual((subs, pending), ([], 1))
         app.esub_prepare(r)

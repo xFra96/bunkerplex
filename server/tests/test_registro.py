@@ -15,7 +15,7 @@ import registro  # noqa: E402
 
 def film(w, h, vcodec="h264", pix="yuv420p", path="/x.mkv"):
     return {"id": 7, "width": w, "height": h, "vcodec": vcodec, "pix": pix, "path": path,
-            "acodec": "aac", "duration": 60, "size": 1000}
+            "acodec": "aac", "duration": 60, "size": 1000, "hdr": None, "tracks": None}
 
 
 class Registro(unittest.TestCase):

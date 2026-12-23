@@ -1,6 +1,7 @@
 """Filtri delle raccolte: HDR e lingue letti dai file (anche i sottotitoli accanto al video),
 uniti per le serie, e durata media delle puntate.
 Avvio (da server/): python -m unittest tests.test_filtri_raccolte"""
+import json
 import os
 import shutil
 import subprocess
@@ -44,10 +45,16 @@ class Tracce(unittest.TestCase):
         video(p)
         open(os.path.join(self.dir, "Film (2020).it.srt"), "w").close()
         open(os.path.join(self.dir, "Film (2020).ita.forced.srt"), "w").close()
-        t = app.probe_tracks(p)
+        t = app.probe(p)
         self.assertEqual(t["hdr"], "")
         self.assertEqual(t["alangs"], "ita,eng")
         self.assertEqual(t["slangs"], "eng,ita")
+        self.assertEqual([t["vcodec"], t["acodec"], t["pix"], t["width"], t["height"], t["fps"]],
+                         ["h264", "aac", "yuv420p", 64, 36, 25])
+        self.assertAlmostEqual(t["duration"], 1, delta=0.2)
+        t = json.loads(t["tracks"])
+        self.assertEqual([(a["lang"], a["codec"], a["channels"]) for a in t["audio"]], [("ita", "aac", 1), ("eng", "aac", 1)])
+        self.assertEqual([(x["lang"], x["codec"], x["forced"]) for x in t["subs"]], [("eng", "subrip", False)])
 
     def test_hdr10(self):
         p = os.path.join(self.dir, "hdr.mkv")
@@ -55,13 +62,38 @@ class Tracce(unittest.TestCase):
             video(p, hdr=True)
         except subprocess.CalledProcessError:
             self.skipTest("ffmpeg senza libx265")
-        self.assertEqual(app.probe_tracks(p)["hdr"], "HDR10")
+        self.assertEqual(app.probe(p)["hdr"], "HDR10")
+
+    def test_file_sostituito_si_rilegge(self):
+        app.init_db()
+        p = os.path.join(self.dir, "Film (2021).mkv")
+        video(p)
+        con = app.db(raw=True)
+        try:
+            con.execute("DELETE FROM items")
+            con.execute("INSERT INTO items(id, kind, path, title, size) VALUES(5, 'movie', ?, 'Film', 1)", (p,))
+            con.commit()
+
+            def letto():
+                return app.file_info(con.execute("SELECT * FROM items WHERE id=5").fetchone())
+            r = letto()
+            self.assertEqual((r["size"], r["vcodec"]), (os.path.getsize(p), "h264"))
+            self.assertEqual([a["label"] for a in app.audio_tracks(r)], ["Italiano · AAC mono", "English · AAC mono"])
+            with mock.patch.object(app, "probe") as pt:          # gia' in catalogo: il file non si rilegge
+                self.assertEqual(letto()["alangs"], "ita,eng")
+            pt.assert_not_called()
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=red:s=128x72:d=2", p], check=True)
+            self.assertEqual((letto()["width"], app.audio_tracks(letto())), (128, []))
+            os.remove(p)                                          # disco scollegato: resta quello che si sa
+            self.assertEqual(letto()["width"], 128)
+        finally:
+            con.close()
 
     def test_file_illeggibile(self):
         p = os.path.join(self.dir, "rotto.mkv")
         with open(p, "w") as f:
             f.write("niente")
-        self.assertIsNone(app.probe_tracks(p))
+        self.assertIsNone(app.probe(p))
 
 
 class Serie(unittest.TestCase):
@@ -91,11 +123,11 @@ class Serie(unittest.TestCase):
         self.assertEqual(d["slangs"], "eng")
 
     def test_riempimento_salta_i_dischi_scollegati(self):
-        with mock.patch.object(app, "is_offline", return_value=True), mock.patch.object(app, "probe_tracks") as pt:
+        with mock.patch.object(app, "is_offline", return_value=True), mock.patch.object(app, "probe") as pt:
             app.tracks_fill()
         pt.assert_not_called()
         with mock.patch.object(app, "is_offline", return_value=False), \
-                mock.patch.object(app, "probe_tracks", return_value={"hdr": "HLG", "alangs": "jpn", "slangs": ""}), \
+                mock.patch.object(app, "probe", return_value=dict(app.UNREADABLE, hdr="HLG", alangs="jpn")), \
                 mock.patch("os.path.exists", return_value=True):
             app.tracks_fill()
         con = app.db(raw=True)

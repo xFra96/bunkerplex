@@ -124,8 +124,8 @@ class GettoniAccesso(unittest.TestCase):
             self.assertTrue(r["user"]["guest"])
             u = app.session_user(r["session"])
             self.assertTrue(u["guest"])
-            # La chiave dei video vale anche per l'ospite
-            self.assertTrue(app.guest_user(u["id"])["guest"])
+            # La chiave dei video arriva con l'ingresso e vale anche per l'ospite
+            self.assertTrue(app.media_user(r["media"]["key"])["guest"])
             # Una seconda volta: stesso ospite, niente doppioni
             self.entra(self.k.token(sub="8", name="bea", role="friend", jti="j2"))
         con = app.db(raw=True)

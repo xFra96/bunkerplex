@@ -17,7 +17,7 @@ OSPITE = {"id": 5, "guest": True, "linked": True, "libs": []}
 
 def titolo(path="/x.mkv", h=1080, dur=40.0):
     return {"id": 7, "path": path, "pix": "yuv420p", "acodec": "aac", "height": h, "width": h * 16 // 9,
-            "duration": dur, "vcodec": "h264"}
+            "duration": dur, "vcodec": "h264", "size": 0, "hdr": "", "tracks": None}
 
 
 class Elenchi(unittest.TestCase):
@@ -57,7 +57,7 @@ class Conversione(unittest.TestCase):
         app.abr_tokens.clear()
         app.abr_runs.clear()
         app.abr_janitor = None
-        self.r = titolo(self.src, 720, 30.0)
+        self.r = dict(titolo(self.src), size=os.path.getsize(self.src), **app.probe(self.src))
         p = mock.patch.object(app, "get_item", lambda con, i: self.r)
         p.start()
         self.addCleanup(p.stop)

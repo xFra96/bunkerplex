@@ -984,7 +984,7 @@ if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
 var CENTRAL = !!document.querySelector('meta[name="bp-central"]');
 // profiles: i profili dell'account (GET /profiles, null = non ancora letti o servizio
 // irraggiungibile); pid: il profilo scelto in «Chi guarda?» su questo dispositivo
-var C = { token: '', user: null, sid: '', owner: 0, name: '', role: '', base: '', session: '', mkey: '', mexp: 0, list: null, friends: [], error: '',
+var C = { token: '', user: null, sid: '', owner: 0, name: '', role: '', base: '', session: '', mkey: '', mexp: 0, reads: false, list: null, friends: [], error: '',
   profiles: null, pid: null };
 var C_SAVED = ['token', 'user', 'pid'];
 // Il server aperto vale solo finche' l'app (o la scheda) resta aperta: a ogni nuova
@@ -1032,6 +1032,14 @@ function cSessSet(sid, v) {
 
 // Chiamata al servizio account (stesso indirizzo della pagina)
 function cloud(method, path, body) {
+  if (method === 'GET') return once('cloud ' + C.token + path, function () { return cloudText(method, path); }).then(parsed);
+  var end = function () { asked = {}; };
+  end();
+  var req = cloudText(method, path, body);
+  req.then(end, end);
+  return req.then(parsed);
+}
+function cloudText(method, path, body) {
   var h = { Accept: 'application/json' };
   if (body !== undefined) h['Content-Type'] = 'application/json';
   if (C.token) h.Authorization = 'Bearer ' + C.token;
@@ -1039,19 +1047,18 @@ function cloud(method, path, body) {
     cOffline();
     throw new Error('Il servizio account non risponde: controlla la connessione');
   }).then(function (r) {
-    return r.json().catch(function () { return {}; }).then(function (j) {
+    return r.text().then(function (text) {
       // (un PIN sbagliato e' 401 ma non vuol dire che l'accesso e' scaduto)
       if (r.status === 401 && C.token && !/^\/(login|resolve|lookup|activate|magic|google|reset|profiles\/\d+\/open)/.test(path)) {
         cForget();
         setTimeout(render, 0);
       }
-      if (!r.ok) {
-        var err = new Error(j.detail || ('Errore ' + r.status));
-        err.data = j;
-        err.status = r.status;
-        throw err;
-      }
-      return j;
+      if (r.ok) return text;
+      var j = parsed(text) || {};
+      var err = new Error(j.detail || ('Errore ' + r.status));
+      err.data = j;
+      err.status = r.status;
+      throw err;
     });
   });
 }
@@ -1086,7 +1093,7 @@ function cEntered(r, offer) {
 
 // Via dal server scelto (non dall'account)
 function cDrop() {
-  C.base = ''; C.session = ''; C.mkey = ''; C.mexp = 0;
+  C.base = ''; C.session = ''; C.mkey = ''; C.mexp = 0; C.reads = false;
   auth = null;
   conflicts = null;
   dropCached();
@@ -1260,12 +1267,21 @@ function cLocalWait(s, st) {
 // La scadenza si conta con l'orologio di QUESTO dispositivo (quanto manca, non l'ora
 // del server): con l'orologio della TV indietro la chiave sembrava buona ma il server
 // la rifiutava, e tutte le locandine restavano vuote finche' non si riapriva l'app.
-async function cMediaKey(force) {
-  if (!C.session || (!force && C.mkey && C.mexp - Date.now() / 1000 > 1800)) return;
-  var r = await fetch(C.base + '/api/access/media', { method: 'POST', headers: { 'X-BP-Session': C.session } });
-  var j = await r.json().catch(function () { return {}; });
-  if (r.ok && j.key) { C.mkey = j.key; C.mexp = Date.now() / 1000 + (j.ttl || 6 * 3600); }
+var mkeyAsk = null;            // una richiesta alla volta, per tutti quelli che l'aspettano
+function cMediaKey(force) {
+  if (!C.session || (!force && C.mkey && C.mexp - Date.now() / 1000 > 1800)) return Promise.resolve();
+  if (!mkeyAsk) {
+    var session = C.session, done = function () { mkeyAsk = null; };
+    mkeyAsk = fetch(C.base + '/api/access/media', { method: 'POST', headers: { 'X-BP-Session': session } }).then(function (r) {
+      return r.ok ? r.json() : {};
+    }).then(function (k) {
+      if (k.key && session === C.session) Object.assign(C, cKey(k));
+    });
+    mkeyAsk.then(done, done);
+  }
+  return mkeyAsk;
 }
+function cKey(k) { return { mkey: k.key, mexp: Date.now() / 1000 + (k.ttl || 6 * 3600), reads: !!k.reads }; }
 
 // Locandine che non arrivano dal server scelto. A passi, tre al massimo per ogni
 // apertura (se un'immagine manca davvero, nessun giro infinito):
@@ -1360,69 +1376,92 @@ async function cOpen(s) {
 }
 
 async function cOpenNow(s) {
-  var host = s;
+  var sess = cSessGet(s.sid);
+  // Senza un ingresso salvato serve un gettone del servizio: si chiede subito, mentre si
+  // cerca l'indirizzo (se non va, lo dice chi lo usa)
+  var pass = sess ? null : cPass(s);
+  if (pass) pass.catch(function () {});
+  var base = await cFind(s);
+  if (!sess || !(await cEnter(s, base, sess))) {
+    sess = await cNewSession(s, base, pass || cPass(s));
+    if (!(await cEnter(s, base, sess))) throw new Error('Il server non ha accettato l\'accesso');
+  }
+  if (APP && tvApp.rememberServer && s.role === 'owner') tvApp.rememberServer(base);     // senza Internet l'app lo ritrova
+  castState.here = null;   // le TV di questo server: lo richiede subito (vedi castAvail)
+  setTimeout(castAvail, 0);
+  if (auth.user && !auth.user.must_change) await afterLogin([]);
+  // Notifiche e stato del server appena aperto: subito, non al prossimo giro
+  act.info = null; act.upd = null;
+  pollActivity();
+}
+
+// L'indirizzo: prima in locale (questo PC, rete di casa); Internet solo se il locale non risponde
+async function cFind(s) {
   var base = '';
-  // Prima in locale (questo PC, rete di casa); Internet solo se il locale non risponde
-  if (host.localBase) base = await cProbe(host.localBase, host.sid).catch(function () { return ''; });
+  if (s.localBase) base = await cProbe(s.localBase, s.sid).catch(function () { return ''; });
   if (!base) {
     var lst = await lnaState();
     // Appena provato dall'elenco senza risposta, con lo stesso permesso: non si riaspetta
-    var wait = host.localMiss === lst && lst !== 'prompt' ? 0 : cLocalWait(host, lst);
-    if (wait) base = await cLocalTry(host, wait).catch(function () { return ''; });
+    var wait = s.localMiss === lst && lst !== 'prompt' ? 0 : cLocalWait(s, lst);
+    if (wait) base = await cLocalTry(s, wait).catch(function () { return ''; });
   }
   try {
     if (!base) {
-      var pub = lanUrl(host.addresses && host.addresses.public);
+      var pub = lanUrl(s.addresses && s.addresses.public);
       if (!pub) throw new Error('nessun indirizzo');
-      base = await cWake(host, pub);
+      base = await cWake(s, pub);
     }
   } catch (e) {
     var ne = new Error('non raggiungibile');
     ne.net = true;
     throw ne;
   }
-  var saved = cSessGet(host.sid);
-  var session = saved && saved.base === base ? saved.session : '';
-  if (session) {
-    var ok = await fetch(base + '/api/auth/state', { headers: { 'X-BP-Session': session } })
-      .then(function (r) { return r.json(); }).then(function (j) { return !!(j && j.user); }, function () { return false; });
-    if (!ok) session = '';
-  }
-  if (!session) {
-    // Il server di un amico: il servizio deve sapere di chi e' (senza, lo cerca tra i tuoi)
-    var a = await cloud('POST', '/servers/' + host.sid + '/access', s.role === 'friend' && s.owner ? { owner: s.owner.id } : {});
-    // Il profilo scelto in «Chi guarda?»: sul tuo server la sessione nasce gia' su di lui
-    var ab = { token: a.token, device: devName() };
-    var ticket = s.role === 'owner' && C.profiles ? cTicketGet(C.pid) : '';
-    if (ticket) { ab.profile = C.pid; ab.profile_ticket = ticket; }
-    var r = await fetch(base + '/api/auth/access', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(ab) });
-    var j = await r.json().catch(function () { return {}; });
-    if (!r.ok || !j.session) {
-      var se = new Error(j.detail || 'Il server non ha accettato l\'accesso');
-      // Un server di prima della 3.26 non conosce il gettone degli amici
-      if (s.role === 'friend' && r.status === 403 && /Gettone/.test(se.message)) {
-        se.message = 'il server di ' + s.owner.username + ' va aggiornato per far entrare gli altri utenti (dalle impostazioni del suo server)';
-      }
-      throw se;
+  return base;
+}
+
+// Il gettone del servizio per entrare in un server. Per quello di un amico il servizio
+// deve sapere di chi e' (senza, lo cerca tra i tuoi)
+function cPass(s) {
+  return cloud('POST', '/servers/' + s.sid + '/access', s.role === 'friend' && s.owner ? { owner: s.owner.id } : {});
+}
+
+// Un ingresso nuovo: gettone in cambio di una sessione, gia' sul profilo scelto in «Chi guarda?»
+async function cNewSession(s, base, pass) {
+  var body = { token: (await pass).token, device: devName() };
+  if (s.role === 'owner' && C.profiles && C.pid !== null) { body.profile = C.pid; body.profile_ticket = cTicketGet(C.pid) || ''; }
+  // Senza Content-Type: e' una richiesta «semplice», il browser non chiede prima il permesso
+  var r = await fetch(base + '/api/auth/access', { method: 'POST', body: JSON.stringify(body) });
+  var j = await r.json().catch(function () { return {}; });
+  if (!r.ok || !j.session) {
+    var e = new Error(j.detail || 'Il server non ha accettato l\'accesso');
+    // Un server di prima della 3.26 non conosce il gettone degli amici
+    if (s.role === 'friend' && r.status === 403 && /Gettone/.test(e.message)) {
+      e.message = 'il server di ' + s.owner.username + ' va aggiornato per far entrare gli altri utenti (dalle impostazioni del suo server)';
     }
-    session = j.session;
-    cSessSet(host.sid, { base: base, session: session });
+    throw e;
   }
-  C.base = base;
-  C.session = session;
-  if (APP && tvApp.rememberServer && s.role === 'owner') tvApp.rememberServer(base);     // senza Internet l'app lo ritrova
-  await cMediaKey(true);
+  return Object.assign({ session: j.session, pid: j.profile }, j.media ? cKey(j.media) : {});
+}
+
+// Entra con un ingresso, salvato o nuovo. Si chiede tutto insieme: chi sei, le preferenze e,
+// se l'ingresso e' gia' sul profilo scelto, le raccolte e la Home (chi le disegna subito
+// dopo le trova gia' in viaggio). false: l'ingresso non vale piu'
+async function cEnter(s, base, sess) {
+  C.base = base; C.role = s.role;
+  C.session = sess.session; C.mkey = sess.mkey || ''; C.mexp = sess.mexp || 0; C.reads = !!sess.reads;
   auth = null;
+  await cMediaKey(false).catch(function () {});
+  var skip = function () {};
+  api('/me/prefs').catch(skip);
+  if (s.role !== 'owner' || !C.profiles || C.pid === null || sess.pid === C.pid) {
+    api('/libraries').catch(skip);
+    if (/^(#\/(home|server)?)?$/.test(location.hash)) cached('/home').catch(skip);
+  }
   await loadAuth();
-  C.role = s.role;
-  castState.here = null;   // le TV di questo server: lo richiede subito (vedi castAvail)
-  setTimeout(castAvail, 0);
+  if (!auth.user) { cSessSet(s.sid, null); cDrop(); return false; }
   await cSyncProfile();
-  if (auth.user && !auth.user.must_change) await afterLogin([]);
-  // Notifiche e stato del server appena aperto: subito, non al prossimo giro
-  act.info = null; act.upd = null;
-  pollActivity();
+  cSessSet(s.sid, { session: C.session, pid: auth.user.watcher, mkey: C.mkey, mexp: C.mexp, reads: C.reads });
+  return true;
 }
 
 // L'elenco dei server: prima quello in casa (stessa rete), poi gli accesi, i tuoi
@@ -2098,6 +2137,8 @@ async function cGate() {
   if (location.hash === '#/nuovo-server' && !TVLOGIN) { lockScreen(true); return cAddServerPage(); }
   if (location.hash === '#/sicurezza' && !TVLOGIN) { lockScreen(true); return secPage(); }
   // «Chi guarda?» subito dopo l'accesso, con i profili dell'account (come Netflix), poi il server
+  // (l'elenco dei server serve subito dopo: parte insieme)
+  if (!C.base && !C.list) cloud('GET', '/servers').catch(function () {});
   await cProfiles(false);
   if (C.profiles) {
     if (location.hash === '#/profili' || location.hash === '#/chi') {
@@ -3310,46 +3351,72 @@ function cAbs(x) {
   return x;
 }
 
-function apiUrl(path) { return (CENTRAL ? C.base : '') + '/api' + path; }
-
-function apiOpt(opt) {
-  if (!CENTRAL || !C.session) return opt;
-  var o = {};
-  for (var k in (opt || {})) o[k] = opt[k];
-  o.headers = {};
-  for (var h in ((opt && opt.headers) || {})) o.headers[h] = opt.headers[h];
-  o.headers['X-BP-Session'] = C.session;
-  return o;
+// Una richiesta al server scelto. Nella PWA le letture portano la chiave nell'indirizzo, come
+// video e locandine: senza intestazioni in piu' il browser non chiede prima il permesso
+// (OPTIONS), e da fuori casa ogni pagina arriva in mezzo tempo. (C.reads: i server di prima
+// della 3.107 danno una chiave che vale solo per i video, li' si va con l'intestazione.)
+function ask(path, opt) {
+  if (!CENTRAL) return fetch('/api' + path, opt);
+  if (C.reads && isRead(opt)) return fetch(C.base + '/k/' + C.mkey + '/api' + path, opt);
+  var o = Object.assign({}, opt);
+  o.headers = Object.assign({}, o.headers, { 'X-BP-Session': C.session });
+  return fetch(C.base + '/api' + path, o);
 }
+function isRead(opt) { return !opt || !opt.method || opt.method === 'GET'; }
 
 // ---------------------------------------------------------------- utilita'
 
-function api(path, opt) {
-  if (opt && opt.method && opt.method !== 'GET') dropCached();   // qualcosa cambia: le copie salvate non valgono piu'
+// Il testo della risposta, o l'errore con il messaggio del server
+function answer(path, opt) {
   if (CENTRAL && !C.base) return Promise.reject(new Error('Scegli un server'));
   var t0 = Date.now();
   return (CENTRAL ? cMediaKey(false).catch(function () {}) : Promise.resolve()).then(function () {
-    return fetch(apiUrl(path), apiOpt(opt));
+    return ask(path, opt);
   }).then(function (r) {
     if (APP && Date.now() - t0 > 1000 && !/^\/cast\/(app\/poll|attach)/.test(path)) console.warn('[lag] api ' + path.split('?')[0] + ': ' + (Date.now() - t0) + ' ms');
-    return r.json().catch(function () { return {}; }).then(function (j) {
-      if (r.status === 503 && j.detail && !j.login && !/^\/auth\//.test(path) && !api.reloading) { api.reloading = true; location.reload(); }
+    return r.text().then(function (text) {
+      if (r.ok) return text;
+      var j = parsed(text) || {};
+      if (r.status === 503 && j.detail && !j.login && !/^\/auth\//.test(path) && !answer.reloading) { answer.reloading = true; location.reload(); }
       // Accesso scaduto (o password provvisoria da cambiare): si torna alla pagina di accesso
       if ((r.status === 401 || r.status === 403) && j.login && auth && auth.user && !/^\/auth\//.test(path)) {
         if (CENTRAL) { cSessSet(C.sid, null); cDrop(); }    // si riprende la sessione dal servizio account
         auth = null;
         setTimeout(render, 0);
       }
-      if (CENTRAL && r.ok) j = cAbs(j);
-      if (!r.ok) {
-        var err = new Error(j.detail || ('Errore ' + r.status));
-        err.data = j;   // es. 'missing': il disco scollegato e dove dovrebbe stare il file
-        err.status = r.status;   // es. 412/401/429 del PIN di un profilo
-        throw err;
-      }
-      return j;
+      var err = new Error(j.detail || ('Errore ' + r.status));
+      err.data = j;   // es. 'missing': il disco scollegato e dove dovrebbe stare il file
+      err.status = r.status;   // es. 412/401/429 del PIN di un profilo
+      throw err;
     });
   });
+}
+
+function parsed(text) {
+  try { return JSON.parse(text); } catch (e) { return {}; }        // vuota, o non e' JSON
+}
+function unpack(text) { return CENTRAL ? cAbs(parsed(text)) : parsed(text); }
+
+// La stessa lettura chiesta da piu' parti insieme (il menu, la pagina e il riquadro in alto,
+// appena si apre un server) o a un attimo di distanza e' una sola: once() tiene la promessa
+// del testo, ognuno poi ne fa la sua copia.
+var asked = {};
+function once(key, ask) {
+  var p = asked[key];
+  if (p) return p;
+  p = asked[key] = ask();
+  var drop = function () { if (asked[key] === p) delete asked[key]; };
+  p.then(function () { setTimeout(drop, 1000); }, drop);
+  return p;
+}
+function readText(path) { return once(path, function () { return answer(path); }); }
+
+function api(path, opt) {
+  if (isRead(opt)) return (opt ? answer(path, opt) : readText(path)).then(unpack);
+  // Qualcosa cambia nel catalogo o nei visti: le copie salvate non valgono piu'
+  if (!/^\/(cast|notices|me\/prefs|playlog|tv|update)\b/.test(path)) dropCached();
+  asked = {};
+  return answer(path, opt).then(function (text) { asked = {}; return unpack(text); });
 }
 
 // Pagine gia' viste (Home, raccolte, schede): si mostrano subito con i dati
@@ -3359,7 +3426,7 @@ var KEEP = /^\/(home(\?src=\w+)?|mylist|movies|shows|collections|libraries\/\d+\
 var kept = { map: {}, order: [] };
 var keptRedraw = 0;
 
-function dropCached() { kept.map = {}; kept.order = []; }
+function dropCached() { kept.map = {}; kept.order = []; asked = {}; }
 
 function keepCopy(path, text) {
   if (!kept.map[path]) {
@@ -3372,12 +3439,11 @@ function keepCopy(path, text) {
 function cached(path) {
   if (!KEEP.test(path)) return api(path);
   var hit = kept.map[path];
-  if (hit && Date.now() - hit.at < 3000) return Promise.resolve(JSON.parse(hit.text));
-  var token = renderToken, hash = location.hash;
-  var req = api(path).then(function (j) {
-    var text = JSON.stringify(j);
+  if (hit && Date.now() - hit.at < 3000) return Promise.resolve(unpack(hit.text));
+  var token = renderToken, hash = location.hash, map = kept.map;
+  var req = readText(path).then(function (text) {
     var changed = hit && kept.map[path] === hit && hit.text !== text;
-    keepCopy(path, text);
+    if (kept.map === map) keepCopy(path, text);       // nel frattempo e' cambiato qualcosa: questa e' gia' vecchia
     // Dati nuovi per la pagina che si sta guardando: si ridisegna, ma mai sotto le mani
     // (una finestra aperta, il video, un campo in cui si scrive)
     if (changed && token === renderToken && hash === location.hash && !keptRedraw) {
@@ -3388,11 +3454,11 @@ function cached(path) {
             !(a && a.tagName === 'INPUT')) render();
       }, 50);
     }
-    return j;
+    return text;
   });
-  if (!hit) return req;
+  if (!hit) return req.then(unpack);
   req.catch(function () {});
-  return Promise.resolve(JSON.parse(hit.text));
+  return Promise.resolve(unpack(hit.text));
 }
 
 function send(method, path, body) {
@@ -8921,7 +8987,7 @@ async function play(id, fromStart, at, viaParty) {
   // In locale (stesso PC o stessa rete del server) la velocita' della linea non si mostra
   p.local = hereLocal(p);
   if (APP) {
-    if (CENTRAL) p.server_base = C.base;
+    if (CENTRAL) { p.server_base = C.base; p.session = C.session; }     // il player nativo parla da se' col server
     // Lingue scelte per questa serie o saga sugli altri dispositivi dell'account
     if (p.group && langMemo()[p.group]) p.lang_memo = langMemo()[p.group];
     tvApp.play(JSON.stringify(p));
@@ -9639,7 +9705,7 @@ function startPlayer(p) {
   function showSubs() {
     if (v.isAvplay) {          // lettore della TV: i sottotitoli li disegna avVideo
       var sb = p.subs[st.sub];
-      v.subs(sb ? sb.url + (st.transcoding ? '?offset=' + st.offset.toFixed(1) + (st.vcopy ? '&vcopy=1' : '') + (st.height ? '&height=' + st.height : '') : '') : '', apiOpt({ cache: 'no-store' }));
+      v.subs(sb ? sb.url + (st.transcoding ? '?offset=' + st.offset.toFixed(1) + (st.vcopy ? '&vcopy=1' : '') + (st.height ? '&height=' + st.height : '') : '') : '', { cache: 'no-store' });
       for (var j = 0; j < v.textTracks.length; j++) v.textTracks[j].mode = 'disabled';
     } else
     for (var i = 0; i < v.textTracks.length; i++) v.textTracks[i].mode = i === st.sub ? 'showing' : 'disabled';
@@ -9662,7 +9728,7 @@ function startPlayer(p) {
       // <track> li legge da una copia locale (blob:), che e' dello stesso sito.
       if (CENTRAL && /^https?:/.test(src) && src.indexOf(location.origin + '/') !== 0) {
         var load = st.loadId;
-        fetch(src, apiOpt({ cache: 'no-store' })).then(function (r) {
+        fetch(src, { cache: 'no-store' }).then(function (r) {
           if (!r.ok) throw new Error(r.status);
           return r.blob();
         }).then(function (b) {
@@ -10030,7 +10096,7 @@ function startPlayer(p) {
         var sec = (performance.now() - t0) / 1000;
         resolve(got > 32768 && sec > 0 ? got * 8 / 1e6 / sec : 0);
       }
-      fetch(apiUrl('/bwtest?kb=' + (kb || 512) + '&r=' + Date.now()), apiOpt({ signal: ctl.signal, cache: 'no-store' })).then(function (r) {
+      ask('/bwtest?kb=' + (kb || 512) + '&r=' + Date.now(), { signal: ctl.signal, cache: 'no-store' }).then(function (r) {
         if (!r.ok || !r.body || !r.body.getReader) return r.arrayBuffer().then(function (b) { got = b.byteLength; done(); });
         var rd = r.body.getReader();
         (function pump() {
@@ -11298,7 +11364,7 @@ function watchServerUpdate() {
   modalState.serverUpdate = true;
   var timer = setInterval(function () {
     tries++;
-    fetch(apiUrl('/update'), apiOpt({ cache: 'no-store' })).then(function (r) {
+    ask('/update', { cache: 'no-store' }).then(function (r) {
       if (!r.ok) throw new Error('spento');
       return r.json();
     }).then(function (u) {

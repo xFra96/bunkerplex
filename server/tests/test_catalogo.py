@@ -1,0 +1,197 @@
+"""Connessioni al catalogo tenute pronte tra una richiesta e l'altra (vedi db).
+Avvio (da server/): python -m unittest tests.test_catalogo"""
+import asyncio
+import gzip
+import json
+import os
+import sqlite3
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
+import app  # noqa: E402
+
+
+class Connessioni(unittest.TestCase):
+    def setUp(self):
+        app.init_db()
+        con = app.db(raw=True)
+        for t in ("items", "shows", "user_items"):
+            con.execute(f"DELETE FROM {t}")
+        con.executemany("INSERT INTO items(id, kind, path, title, library_id) VALUES(?, 'movie', ?, ?, ?)",
+                        [(1, "/a/1.mkv", "Uno", 1), (2, "/b/2.mkv", "Due", 2)])
+        con.execute("INSERT INTO user_items(user_id, item_id, position) VALUES(8, 1, 90)")
+        con.commit()
+        con.close()
+
+    def titoli(self, libs=None, uid=7):
+        tok = app.CURRENT.set(None if libs is None else {"id": uid, "libs": libs})
+        con = app.db()
+        try:
+            return [(r["title"], r["position"]) for r in con.execute("SELECT * FROM items ORDER BY id")]
+        finally:
+            con.close()
+            app.CURRENT.reset(tok)
+
+    def test_ognuno_vede_solo_il_suo_anche_con_la_stessa_connessione(self):
+        with mock.patch.object(app, "db_idle", []):
+            self.assertEqual(self.titoli([1]), [("Uno", 0)])
+            self.assertEqual(self.titoli([1], uid=8), [("Uno", 90)])
+            self.assertEqual(self.titoli([2]), [("Due", 0)])
+            self.assertEqual(self.titoli([]), [])
+            self.assertEqual(self.titoli(), [("Uno", 0), ("Due", 0)])
+            self.assertEqual(self.titoli([1, 2], uid=8), [("Uno", 90), ("Due", 0)])
+            self.assertEqual(len(app.db_idle), 1)           # sempre la stessa
+
+    def test_dopo_la_chiusura_non_si_usa_piu(self):
+        with mock.patch.object(app, "db_idle", []):
+            a = app.db(raw=True)
+            a.execute("UPDATE items SET title='Perso' WHERE id=1")     # senza commit
+            a.close()
+            b = app.db(raw=True)                            # la stessa connessione, passata di mano
+            a.close()                                       # una seconda chiusura non la toglie a chi la usa
+            self.assertEqual(app.db_idle, [])
+            with self.assertRaises(sqlite3.Error):
+                a.execute("SELECT 1")
+            self.assertEqual(b.execute("SELECT title FROM items WHERE id=1").fetchone()[0], "Uno")
+            b.close()
+            tante = [app.db(raw=True) for _ in range(app.DB_IDLE + 3)]
+            for c in tante:
+                c.close()
+            self.assertEqual(len(app.db_idle), app.DB_IDLE)
+
+    def test_letture_insieme_non_si_aspettano_a_ogni_riga(self):
+        con = app.db(raw=True)
+        con.executemany("INSERT INTO items(kind, path, title, library_id) VALUES('movie', ?, 'x', 3)",
+                        [(f"/c/{i}.mkv",) for i in range(3000)])
+        con.commit()
+        con.close()
+        found = []
+
+        def leggi():
+            c = app.db(raw=True)
+            found.append(len([dict(r) for r in c.execute("SELECT * FROM items WHERE library_id=3")]))
+            c.close()
+        jobs = [threading.Thread(target=leggi) for _ in range(8)]
+        t = time.monotonic()
+        for j in jobs:
+            j.start()
+        for j in jobs:
+            j.join()
+        self.assertEqual(found, [3000] * 8)
+        self.assertLess(time.monotonic() - t, 6)            # senza il turno: oltre 15 secondi
+
+    def test_una_lettura_si_scorre_in_ogni_modo(self):
+        con = app.db(raw=True)
+        try:
+            rows = con.execute("SELECT id FROM items ORDER BY id")
+            self.assertEqual([rows.fetchone()["id"], [r["id"] for r in rows.fetchall()], rows.fetchone()], [1, [2], None])
+            self.assertEqual([r["id"] for r in con.execute("SELECT id FROM items WHERE id > ?", (1,))], [2])
+            self.assertEqual(con.execute("UPDATE items SET title='x' WHERE id=2").rowcount, 1)
+        finally:
+            con.close()
+
+    def test_dopo_un_errore_si_riparte_da_connessioni_nuove(self):
+        with mock.patch.object(app, "db_idle", []):
+            a, b = app.db(raw=True), app.db(raw=True)
+            b.close()
+            try:
+                with self.assertRaises(sqlite3.Error):
+                    try:
+                        a.execute("SELECT * FROM non_c_e")
+                    finally:
+                        a.close()
+            finally:
+                self.assertEqual(app.db_idle, [])
+            self.assertEqual(self.titoli([2]), [("Due", 0)])
+
+
+class Risposte(unittest.TestCase):
+    """Gli elenchi lunghi partono compressi, e non ripartono se il dispositivo li ha gia'."""
+
+    def setUp(self):
+        app.init_db()
+        con = app.db(raw=True)
+        con.execute("DELETE FROM items")
+        con.executemany("INSERT INTO items(id, kind, path, title, library_id) VALUES(?, 'movie', ?, ?, 1)",
+                        [(i, f"/a/{i}.mkv", f"Film {i}") for i in range(1, 40)])
+        con.commit()
+        con.close()
+
+    def chiedi(self, path, **headers):
+        out = {"body": b""}
+
+        async def send(m):
+            if m["type"] == "http.response.start":
+                out.update(status=m["status"], headers={k.decode(): v.decode() for k, v in m["headers"]})
+            else:
+                out["body"] += m.get("body", b"")
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+        scope = {"type": "http", "method": "GET", "path": path, "raw_path": path.encode(), "root_path": "",
+                 "query_string": b"", "http_version": "1.1", "scheme": "http", "server": ("127.0.0.1", 32500),
+                 "client": ("127.0.0.1", 5000), "headers": [(k.replace("_", "-").encode(), v.encode()) for k, v in headers.items()]}
+        asyncio.run(app.app.router(scope, receive, send))
+        return out
+
+    def test_compressa_e_solo_se_e_cambiata(self):
+        r = self.chiedi("/api/libraries/1/items", accept_encoding="gzip, br")
+        self.assertEqual((r["status"], r["headers"]["content-encoding"]), (200, "gzip"))
+        self.assertEqual(r["headers"]["content-length"], str(len(r["body"])))
+        self.assertEqual(len(json.loads(gzip.decompress(r["body"]))), 39)
+        tag = r["headers"]["etag"]
+        same = self.chiedi("/api/libraries/1/items", accept_encoding="gzip", if_none_match=tag)
+        self.assertEqual((same["status"], same["body"]), (304, b""))
+        con = app.db(raw=True)
+        con.execute("UPDATE items SET title='Nuovo' WHERE id=3")
+        con.commit()
+        con.close()
+        new = self.chiedi("/api/libraries/1/items", if_none_match=tag)
+        self.assertEqual(new["status"], 200)
+        self.assertIn("Nuovo", [x["title"] for x in json.loads(new["body"])])      # senza gzip se non lo chiede
+
+    def test_corpo_della_richiesta(self):
+        async def receive():
+            return {"type": "http.request", "body": b"[1]", "more_body": False}
+        sent = []
+
+        async def send(m):
+            sent.append(m)
+        scope = {"type": "http", "method": "POST", "path": "/api/progress/1", "raw_path": b"", "root_path": "",
+                 "query_string": b"", "http_version": "1.1", "scheme": "http", "server": ("127.0.0.1", 32500),
+                 "client": ("127.0.0.1", 5000), "headers": [(b"content-type", b"application/json")]}
+
+        async def run():
+            from starlette.middleware.exceptions import ExceptionMiddleware
+            await ExceptionMiddleware(app.app.router)(scope, receive, send)
+        asyncio.run(run())
+        self.assertEqual(sent[0]["status"], 400)
+
+
+class Pagine(unittest.TestCase):
+    def test_un_catalogo_di_prima_passa_a_pagine_grandi(self):
+        p = Path(tempfile.mkdtemp()) / "bunkerplex.db"
+        con = sqlite3.connect(p)
+        con.execute("PRAGMA journal_mode=WAL")
+        con.execute("CREATE TABLE t(id INTEGER PRIMARY KEY, x TEXT)")
+        con.executemany("INSERT INTO t(x) VALUES(?)", [("a" * 50,)] * 500)
+        con.commit()
+        self.assertEqual(con.execute("PRAGMA page_size").fetchone()[0], 4096)
+        with mock.patch.object(app, "DB_PATH", p):
+            app.big_pages()                                 # aperto da un altro: resta com'e'
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM t").fetchone()[0], 500)
+            con.close()
+            app.big_pages()
+        con = sqlite3.connect(p)
+        self.assertEqual(con.execute("PRAGMA page_size").fetchone()[0], app.DB_PAGE)
+        self.assertEqual(con.execute("SELECT COUNT(*) FROM t").fetchone()[0], 500)
+        con.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

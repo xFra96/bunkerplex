@@ -120,10 +120,7 @@ class Profili(unittest.TestCase):
             self.assertEqual(ids, [0, 201, 202])
 
             def scegli(**b):
-                async def body(_):
-                    return b
-                with mock.patch.object(app, "read_json", side_effect=body):
-                    return asyncio.run(app.profiles_select(None))
+                return app.profiles_select(b)
             with self.assertRaises(app.HTTPException) as e:
                 scegli(id=202)
             self.assertEqual(e.exception.status_code, 412)
@@ -139,6 +136,13 @@ class Profili(unittest.TestCase):
             with self.assertRaises(app.HTTPException):
                 scegli(id=202, ticket=bad)
             # Segnato «bambini» da un servizio di prima: e' un profilo come gli altri
+            scegli(id=201)
+            # Creato un attimo fa da un altro dispositivo: il server lo chiede al servizio
+            self.cloud.profiles.append({"id": 203, "name": "Nuovo", "main": False, "avatar": "", "color": "", "pin": False})
+            self.assertEqual(scegli(id=203)["current"], 203)
+            with self.assertRaises(app.HTTPException) as e:
+                scegli(id=999)
+            self.assertEqual(e.exception.status_code, 404)
             scegli(id=201)
         finally:
             app.CURRENT.reset(tok)
@@ -169,6 +173,23 @@ class Profili(unittest.TestCase):
             r = asyncio.run(app.auth_access(None))
         self.assertEqual(r["profile"], 301)
         self.assertEqual(app.session_user(r["session"])["profile"], 301)
+        self.assertEqual(app.media_user(r["media"]["key"])["profile"], 301)      # la chiave dei video segue il profilo
+
+    def test_gettone_senza_biglietto_solo_se_non_c_e_il_pin(self):
+        self.cloud.profiles += [{"id": 302, "name": "Mia", "main": False, "avatar": "", "color": "", "pin": False},
+                                {"id": 303, "name": "Papà", "main": False, "avatar": "", "color": "", "pin": True}]
+        app.sync_profiles(self.uid, "t" * 64)
+
+        def entra(pid):
+            async def body(_):
+                return {"token": self.k.token(jti=str(pid)), "profile": pid}
+            with mock.patch.object(app, "read_json", side_effect=body):
+                r = asyncio.run(app.auth_access(None))
+            return r.get("profile"), app.session_user(r["session"])["profile"]
+        self.assertEqual(entra(0), (0, 0))
+        self.assertEqual(entra(302), (302, 302))
+        self.assertEqual(entra(303), (None, None))        # il PIN lo chiede la pagina
+        self.assertEqual(entra(999), (None, None))        # mai visto qui: lo sceglie la pagina
 
     def test_avvisi_anche_col_codice_e_dopo_un_aggiornamento(self):
         # Server collegato con il codice (proprietario senza password sul PC): gli avvisi partono lo stesso
