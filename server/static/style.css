@@ -734,43 +734,42 @@ html.tv .player .phint { display: inline; }
 body.casting .castnear { display: none; }
 
 /* ---------- Apertura ----------
-   Circa 1,4 s piu' l'uscita: alone verde, il marchio entra con un rimbalzo e il
-   triangolo si accende, le lettere salgono una dopo l'altra, un riflesso passa sul
-   marchio, una linea si allunga sotto il nome; poi tutto si allarga e sfuma nella Home.
+   Meno di un secondo: alone verde, le quattro tessere arrivano una alla volta e il
+   triangolo si accende, le lettere salgono una dopo l'altra, una linea si allunga sotto
+   il nome; poi tutto si allarga e sfuma nella pagina, appena e' pronta.
    Solo opacita' e trasformazioni; mai sui dispositivi lenti (lo script in index.html). */
-#intro { position: fixed; top: 0; left: 0; right: 0; bottom: 0; z-index: 9999; background: var(--bg); display: flex; align-items: center; justify-content: center; overflow: hidden; transition: opacity .38s linear; }
+#intro { position: fixed; top: 0; left: 0; right: 0; bottom: 0; z-index: 9999; background: var(--bg); display: flex; align-items: center; justify-content: center; overflow: hidden; transition: opacity .22s linear; }
 #intro.out { opacity: 0; pointer-events: none; }
 .intro-glow {
   position: absolute; top: 50%; left: 50%; width: 84vmin; height: 84vmin; margin: -42vmin 0 0 -42vmin; border-radius: 50%;
   background: radial-gradient(closest-side, #2fe39a73, #2fe39a29 55%, #2fe39a00);
-  animation: intro-glow 1.3s cubic-bezier(.2, .7, .3, 1) both;
+  animation: intro-glow .8s cubic-bezier(.2, .7, .3, 1) both;
 }
-#intro.out .intro-glow { animation: intro-glow-out .4s cubic-bezier(.4, 0, 1, 1) both; }
-.intro-box { position: relative; display: flex; flex-direction: column; align-items: center; transition: transform .4s cubic-bezier(.4, 0, .2, 1); }
+#intro.out .intro-glow { animation: intro-glow-out .25s cubic-bezier(.4, 0, 1, 1) both; }
+.intro-box { position: relative; display: flex; flex-direction: column; align-items: center; transition: transform .25s cubic-bezier(.4, 0, .2, 1); }
 #intro.out .intro-box { transform: scale(1.1); }
 .intro-word { display: flex; align-items: center; font-size: 5rem; font-weight: 400; letter-spacing: -.03em; line-height: 1.1; }
 .intro-word b { font-weight: 800; }
 .intro-badge {
   position: relative; display: block; flex: none; width: 1em; height: 1em; margin-right: .28em;
-  animation: intro-mark .6s cubic-bezier(.2, .9, .3, 1.35) both;
+  animation: intro-mark .45s cubic-bezier(.2, .9, .3, 1.35) both;
 }
 .intro-badge svg { display: block; width: 100%; height: 100%; }
 /* Le quattro tessere arrivano una alla volta, poi il play nell'ultima */
-.intro-badge .lt { transform-box: fill-box; transform-origin: center; animation: intro-tile .42s cubic-bezier(.2, .9, .3, 1.4) both; animation-delay: calc(.08s + var(--i) * .08s); }
-.intro-play { transform-box: fill-box; transform-origin: center; animation: intro-play .4s .48s cubic-bezier(.2, .9, .3, 1.5) both; }
+.intro-badge .lt { transform-box: fill-box; transform-origin: center; animation: intro-tile .32s cubic-bezier(.2, .9, .3, 1.4) both; animation-delay: calc(.05s + var(--i) * .055s); }
+.intro-play { transform-box: fill-box; transform-origin: center; animation: intro-play .3s .36s cubic-bezier(.2, .9, .3, 1.5) both; }
 @keyframes intro-tile { from { opacity: 0; transform: scale(.2) rotate(-25deg); } }
 .intro-name { display: block; white-space: nowrap; }
-.intro-name i { display: inline-block; font-style: normal; animation: intro-letter .42s cubic-bezier(.2, .8, .2, 1) both; animation-delay: calc(.22s + var(--i) * .035s); }
+.intro-name i { display: inline-block; font-style: normal; animation: intro-letter .32s cubic-bezier(.2, .8, .2, 1) both; animation-delay: calc(.14s + var(--i) * .024s); }
 .intro-line {
   display: block; width: 100%; height: .18rem; margin-top: 1.5rem; border-radius: .2rem;
-  background: linear-gradient(90deg, #7fd1c700, var(--accent-text), #7fd1c700);
-  animation: intro-line 1s .32s cubic-bezier(.4, 0, .2, 1) both;
+  background: linear-gradient(90deg, #2fe39a00, var(--accent-text), #2fe39a00);
+  animation: intro-line .7s .15s cubic-bezier(.4, 0, .2, 1) both;
 }
 @keyframes intro-glow { 0% { opacity: 0; transform: scale(.5); } 45% { opacity: 1; } 100% { opacity: .8; transform: scale(1.06); } }
 @keyframes intro-glow-out { from { opacity: .8; transform: scale(1.06); } to { opacity: 0; transform: scale(1.7); } }
 @keyframes intro-mark { 0% { opacity: 0; transform: scale(.3) rotate(-14deg); } 55% { opacity: 1; } 100% { opacity: 1; transform: none; } }
 @keyframes intro-play { from { opacity: 0; transform: scale(.2) translateX(-6px); } }
-@keyframes intro-sheen { from { transform: translateX(-160%) skewX(-20deg); } to { transform: translateX(320%) skewX(-20deg); } }
 @keyframes intro-letter { from { opacity: 0; transform: translateY(.38em); } }
 @keyframes intro-line { 0% { opacity: 1; transform: scaleX(0); } 70% { opacity: 1; } 100% { opacity: 0; transform: scaleX(1); } }
 

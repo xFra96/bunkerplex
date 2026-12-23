@@ -14664,6 +14664,7 @@ setInterval(checkServerUpdate, 30 * 60 * 1000);
 // le schede gia' aperte tengono in memoria quella vecchia. Ogni 5 minuti, e quando si
 // torna sulla scheda, si guarda se app.js e' cambiato (ETag / Last-Modified): se si',
 // si ricarica la pagina, ma mai durante un video, con una finestra aperta o mentre si scrive.
+// Dove l'interfaccia e' salvata sul dispositivo guarda sw.js, che scarica la nuova e avvisa (bpNew).
 var uiStamp = { url: '', first: '', stale: false };
 (function () {
   var s = document.currentScript && document.currentScript.src;
@@ -14680,6 +14681,8 @@ function uiBusy() {
 function checkUiStamp() {
   if (!uiStamp.url) return;
   if (uiStamp.stale) { if (!uiBusy()) location.reload(); return; }
+  var sw = navigator.serviceWorker && navigator.serviceWorker.controller;
+  if (sw) { sw.postMessage({ bpCheck: true }); return; }
   fetch(uiStamp.url, { method: 'HEAD', cache: 'no-store' }).then(function (r) {
     if (!r.ok) return;
     var tag = r.headers.get('ETag') || r.headers.get('Last-Modified') || '';
@@ -14895,10 +14898,11 @@ function noticePending(h) {
   noticeGo(l);
 }
 window.bpNoticeIntent = function () { noticePending(currentHash); };
-// La notifica toccata con BunkerPlex già aperto (service worker della PWA)
+// Dal service worker della PWA: l'interfaccia nuova, o la notifica toccata con BunkerPlex già aperto
 if (navigator.serviceWorker) {
   navigator.serviceWorker.addEventListener('message', function (e) {
     var d = e.data || {};
+    if (d.bpNew) { uiStamp.stale = true; checkUiStamp(); }
     if (typeof d.bpNotice !== 'string') return;
     noticeWait = d.bpNotice;
     noticePending(currentHash);
