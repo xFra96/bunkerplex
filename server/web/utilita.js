@@ -216,3 +216,11 @@ function buildQuery(o) {
   }).join('&');
   return s ? '?' + s : '';
 }
+
+function fieldValue(id) { var el = document.getElementById(id); return el ? el.value : ''; }
+
+function whenDate(sec) {
+  if (!sec) return 'mai';
+  var d = new Date(sec * 1000);
+  return d.toLocaleDateString('it-IT') + ' alle ' + d.toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
+}

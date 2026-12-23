@@ -310,79 +310,48 @@ function noticeLabel(kind) {
   return UA.browser || 'Browser';
 }
 
-function accountArea(i) {
-  var u = auth.user, s = syncState();
-  if (CENTRAL && C.token) return cAccountArea(u);
-  var many = (auth.profiles || []).length > 1;
-  var who = claimPanel() + '<div class="panel who">' + face(u.name, 'big') +
-    '<div class="whotext"><h2>' + esc(u.name) + '</h2>' +
-    '<p>' + (u.linked ? (u.admin ? 'Account amministratore' : 'Account') : 'Su questo PC, senza account') + ' · ' + esc(auth.server || 'BunkerPlex') + '</p>' +
-    '<p class="sync ' + s.state + '">' + esc(s.text) + '</p></div></div>';
-  // Esci / togli: solo dove c'e' un altro account in cui entrare (o il servizio per entrarci)
-  var leave = !auth.cloud ? '' : '<div class="panel"><h2>Su questo dispositivo</h2><div class="actions">' +
-      '<button class="btn f" data-act="logout" data-key="logout">' + (many ? 'Cambia account' : 'Esci') + '</button>' +
-      (many ? '<button class="btn danger f" data-act="delprofile" data-key="delprofile">Togli l\'account da questo PC</button>' : '') +
-    '</div></div>';
-  if (!u.linked) {
-    var join = !auth.cloud ? '' : '<div class="panel"><h2>Entra con un account</h2>' +
-      '<p>Sei entrato senza account perché il server non raggiungeva Internet. BunkerPlex si usa con il tuo account: entra e visti, lista e raccolte ti seguono su ogni dispositivo, ' +
-      'e riprendi esattamente da dove eri:</p>' +
-      '<dl class="kv"><dt>Impostazioni e chiavi</dt><dd>TMDB, sottotitoli, preferenze di visione</dd>' +
-      '<dt>Visti, ripresa e liste</dt><dd>Anche quelli fatti senza Internet, appena torna la rete</dd>' +
-      '<dt>Raccolte</dt><dd>Nomi e cartelle, ritrovate da sole sugli altri PC</dd>' +
-      '<dt>Condivisione</dt><dd>La condivisione delle raccolte</dd></dl>' +
-      '<p class="kvnote">Quello che hai già qui non si perde: si unisce a quello dell\'account, e per ogni voce vince la modifica più recente.</p>' +
-      (auth.offline ? '<p><span class="nodot">●</span> Ora il PC non raggiunge il servizio account: per entrare serve Internet.</p>' :
-        // Sulla TV la password non si scrive: si entra dal telefono
-        (TVLOGIN ? '<div class="actions"><a class="btn primary f" href="#/tvlogin" data-key="tvlogin">Entra dal telefono</a></div>'
-          : accountForm('', false))) +
-      '</div>';
-    return settingsShell('account', 'Account', '', who + watchersPanel(u) + join);
+Object.assign(actions, {
+  noticeon: function (arg) {
+    if (arg === 'push') {                    // PWA: notifiche push del browser
+      pushOn().catch(function (e) { toast(e.message); render(); });
+      return;
+    }
+    // App Android: il dispositivo nell'account, poi l'app chiede il permesso e collega Firebase
+    noticeAutoOff(false);
+    noticeApi('POST', '/notices/devices', { kind: 'android', label: noticeLabel('android'), open: location.origin + '/' }).then(function (r) {
+      tvApp.noticesSet(r.url);
+      toast('Notifiche attive su questo dispositivo');
+      if (typeof tvApp.noticesPush === 'function' && tvCall('noticesPush')) noticeDropChrome();
+      setTimeout(render, 1500);
+    }, function (e) { toast(e.message); });
+  },
+  noticetest: function () {
+    if (PHONE_APP) {
+      if (typeof tvApp.noticesTest === 'function') { toast('Mando una prova…'); tvApp.noticesTest(); }
+      return;
+    }
+    var dev = pushSaved();
+    if (!dev || dev.off) return;
+    toast('Mando una prova…');
+    pushCall(dev, '/test', 'POST').then(function () { window.fpNoticeTest(''); }, function (e) { toast(e.message); });
+  },
+  noticeoff: function () {
+    var done = function () { toast('Notifiche spente su questo dispositivo'); render(); };
+    if (APP) {
+      noticeAutoOff(true);                   // spente apposta: non si riaccendono da sole
+      if (typeof tvApp.noticesSet === 'function') tvApp.noticesSet('');
+      done();
+      return;
+    }
+    pushOff().then(done, done);
+  },
+  noticeperm: function () { if (typeof tvApp.noticesSettings === 'function') tvApp.noticesSettings(); },
+  noticepref: function (arg) {
+    var p = String(arg).split(':'), body = {};
+    body[p[0]] = p[1] === '1';
+    noticeApi('PUT', '/notices/prefs', body).then(function () { render(); }, function (e) { toast(e.message); });
+  },
+  noticedel: function (arg) {
+    noticeApi('DELETE', '/notices/devices/' + arg).then(function () { toast('Dispositivo tolto'); render(); }, function (e) { toast(e.message); });
   }
-
-  // Entrati da casa senza Internet non c'e' niente da ridare: si aspetta la rete
-  var relogin = u.online || u.home ? '' : '<div class="panel"><h2>Ridai la password</h2>' +
-    '<p>L\'account è stato aperto con una password diversa (cambiata su un altro PC, o nuova provvisoria). ' +
-    'Qui funziona tutto lo stesso; per riprendere la sincronizzazione ' + (TVLOGIN ? 'rientra dal telefono.</p>' +
-      '<div class="actions"><a class="btn primary f" href="#/tvlogin" data-key="tvrelogin">Entra dal telefono</a></div>'
-      : 'scrivi la password.</p>' + accountForm(u.name, true)) + '</div>';
-  var tvlink = TVLOGIN || u.guest ? '' : '<div class="panel"><h2>Collega una TV</h2><p>Sulla TV compare un codice: scrivilo qui e la TV entra con il tuo account. ' +
-    'Anche Samsung, LG e le altre senza Android, dal loro browser: in <b>Collega una TV</b> trovi come.</p>' +
-    '<div class="actions"><a class="btn primary f" href="#/tv" data-key="totv">Collega una TV</a></div></div>';
-  // Cosa segue l'account (chiavi, preferenze, visti, raccolte) lo dice la riga sotto il
-  // nome; Amministrazione sta nella Panoramica: qui solo quello che si fa con l'account
-  return settingsShell('account', 'Account', '', who + relogin + watchersPanel(u) + tvlink +
-    '<div class="panel"><h2>Accesso</h2>' +
-      '<p class="kvnote">Ogni dispositivo (browser, telefono, TV) entra con la sua password. Chiavi, preferenze, visti, liste e raccolte ti seguono su ogni PC.</p>' +
-      '<div class="actions">' +
-        (TVLOGIN || !u.online ? '' : '<a class="btn f" href="#/password" data-key="pwchange">Cambia password</a>') +
-      '</div>' + emailPanel(u) + googlePanel(u) + bioPanel() + (u.linked && !TVLOGIN ? secBox() : '') +
-      (u.manager ? '<h2 style="margin-top:1.2rem">Senza Internet</h2>' +
-        swRow('Chi è in casa entra senza password', auth.home_offline !== false,
-          'data-act="homeoff" data-arg="' + (auth.home_offline !== false ? 0 : 1) + '" data-key="homeoff"',
-          'Solo quando questo PC non raggiunge Internet, solo dalla rete di casa, e senza cambiare le impostazioni') : '') +
-      '</div>' + leave);
-}
-
-// Email dell'account: per entrare con email e password al posto del nome utente
-function emailPanel(u) {
-  if (!u.online && !u.email) return '';
-  var head = '<h2 style="margin-top:1.2rem">Email</h2>' +
-    (u.email ? '<p>Puoi entrare anche con <b>' + esc(u.email) + '</b> e la tua password.</p>'
-      : '<p>Aggiungi la tua email: poi su ogni PC, TV e telefono entri con email e password, oltre che col nome utente.</p>');
-  if (!u.online || TVLOGIN) return head;
-  return head + '<div class="joined"><input class="field f" id="uemail" data-key="uemail" type="email" autocomplete="email" autocapitalize="none" maxlength="120" placeholder="nome@esempio.it" value="' + esc(fieldValue('uemail') || u.email || '') + '">' +
-    '<button class="btn f" data-act="emailsave" data-key="emailsave">Salva</button></div>';
-}
-
-// Accesso con Google dell'account: collegato o da collegare
-function googlePanel(u) {
-  if (!auth.google && !u.google) return '';
-  if (u.google) {
-    return '<h2 style="margin-top:1.2rem">Google</h2><p>Puoi entrare con <b>' + esc(u.google) + '</b>, senza password.</p>' +
-      '<div class="actions"><button class="btn f" data-act="gunlink" data-key="gunlink">Scollega Google</button></div>';
-  }
-  if (!u.online || TVLOGIN) return '';
-  return '<h2 style="margin-top:1.2rem">Google</h2><p>Collega il tuo account Google: poi su ogni PC, TV e telefono entri con quello, senza scrivere la password.</p>' +
-    '<div class="actions"><a class="btn f" href="#/google/link" data-key="glink">Collega Google</a></div>';
-}
+});

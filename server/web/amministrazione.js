@@ -395,7 +395,6 @@ async function adminUserPage(id) {
   return settingsShell('admin', title, 'Scheda dell\'utente · tutto quello che serve per gestirlo.', body);
 }
 
-
 // I dispositivi dell'account nella rete di BunkerPlex: PC e app fuori casa, al massimo 4.
 // Togliere libera subito il posto; se questo PC aspetta un posto, si sceglie chi esce.
 function devicesLabel(d) {
@@ -478,92 +477,179 @@ function serverAccessPanel(u) {
   return '<div class="panel"><h2>Accesso a questo server</h2>' + relogin + offline + '</div>';
 }
 
-// Regolazioni che valgono solo per il dispositivo da cui si guarda
-var ANIMS = [['', 'Automatiche'], ['full', 'Complete'], ['lite', 'Ridotte']];
-var POSTERS = [['', 'Normali'], ['big', 'Grandi']];
-
-function labelOf(list, key) {
-  for (var i = 0; i < list.length; i++) if (list[i][0] === (key || '')) return list[i][1];
-  return list[0][1];
-}
-
-function devicePanel() {
-  var auto = !device.anim && device.slow ? ' (ridotte: questo dispositivo è lento)' : '';
-  return '<div class="panel"><h2>Preferenze di visione</h2>' +
-    '<p>Animazioni e locandine seguono il tuo ' + (auth && auth.user && auth.user.linked ? 'account' : 'PC') +
-      ' su ogni TV, telefono e PC dove entri. Restano di questo dispositivo solo l\'aspetto da TV e il riconoscimento dei dispositivi lenti.</p>' +
-    '<button class="setting f" data-act="devanim" data-key="devanim">Animazioni<small>' + labelOf(ANIMS, device.anim) + auto + '</small></button>' +
-    '<button class="setting f" data-act="devposters" data-key="devposters">Locandine nelle raccolte<small>' + labelOf(POSTERS, device.posters) + '</small></button>' +
-    (TV ? '' : swRow('Aspetto da TV', TVLOOK, 'data-act="devtv" data-key="devtv"',
-      SMART_TV ? 'Acceso da solo su questa smart TV' : 'Per il browser di una smart TV')) +
-    '</div>';
-}
-
-// ---------------------------------------------------------------- Nuova raccolta / rinomina
-
-function newLibPage() {
-  var ideas = ['Film', 'Serie TV', 'Cartoni', 'Documentari', 'Anime', 'Concerti'].filter(function (n) {
-    return !libs.some(function (l) { return norm(l.name) === norm(n); });
-  });
-  return '<div class="page"><div class="toolbar"><h1>Nuova raccolta</h1></div><div class="panel">' +
-    '<p>Dai un nome alla raccolta: sarà la voce che vedi nel menu. Subito dopo scegli le cartelle da cui prendere i video.</p>' +
-    '<div class="inline"><input class="field f" id="libname" data-key="libname" data-enter="createlib" data-autofocus autocomplete="off" maxlength="40" placeholder="Il nome che vuoi">' +
-    '<button class="btn primary f" data-act="createlib" data-key="createlib">Crea e scegli le cartelle</button></div>' +
-    (ideas.length ? '<p style="margin:1.2rem 0 .5rem">Oppure parti da un\'idea:</p><div>' + ideas.map(function (n) {
-      return '<button class="chip f" data-act="idea" data-arg="' + esc(n) + '" data-key="idea-' + esc(n) + '">' + esc(n) + '</button>';
-    }).join('') + '</div>' : '') +
-    '<div class="actions"><button class="btn f" data-act="goback" data-key="cancel">Annulla</button></div></div></div>';
-}
-
-function renamePage(id) {
-  var lib = libById(id);
-  if (!lib) throw new Error('Questa raccolta non esiste più.');
-  cache.rename = lib.id;
-  return '<div class="page"><div class="toolbar"><h1>Rinomina raccolta</h1></div><div class="panel">' +
-    '<p>Il nuovo nome compare subito nel menu e nella Home.</p>' +
-    '<div class="inline"><input class="field f" id="libname" data-key="libname" data-enter="renamelib" data-autofocus autocomplete="off" maxlength="40" value="' + esc(lib.name) + '">' +
-    '<button class="btn primary f" data-act="renamelib" data-key="renamelib">Salva</button></div>' +
-    '<div class="actions"><button class="btn f" data-act="goback" data-key="cancel">Annulla</button></div></div></div>';
-}
-
-// ---------------------------------------------------------------- Scelta di una cartella del PC
-
-async function browsePage(id) {
-  var lib = libById(id);
-  if (!lib) { await loadLibs(true); lib = libById(id); }
-  if (!lib) throw new Error('Questa raccolta non esiste più.');
-  var q = parseQuery(location.hash);
-  var d = await api('/browse?path=' + encodeURIComponent(q.path || ''));
-  if (q.replace) cache.browseReplace = { lib: lib.id, display: q.replace };
-  else if (!cache.browseReplace || cache.browseReplace.lib !== lib.id) cache.browseReplace = null;
-  cache.browse = { lib: lib.id, path: d.path };
-
-  var list = d.dirs.map(function (x, n) {
-    return '<button class="result dir f"' + (n === 0 ? ' data-autofocus' : '') + ' data-act="browse" data-arg="' + esc(x.path) + '" data-key="dir-' + n + '">' +
-      '<span class="dirico">' + (d.root ? IC.disk : IC.folder) + '</span><span><b>' + esc(x.name) + '</b></span></button>';
-  }).join('');
-  if (!list) {
-    list = d.root
-      ? '<p><b>Non vedo i dischi del computer.</b> Rilancia <b>Installa BunkerPlex</b>: è lui a collegarli a Docker, una volta per tutte.</p>'
-      : '<p>Qui dentro non ci sono altre cartelle.</p>';
+Object.assign(actions, {
+  pcname: function () {
+    post('/pc-name', { name: fieldValue('pcname') }).then(function (r) {
+      toast('Questo PC ora si chiama «' + r.pc + '»');
+      render();
+    }, function (e) { toast(e.message); });
+  },
+  guestq: function (arg) {
+    post('/sharing', { guest_quality: arg }).then(function () { toast('Qualità per gli altri utenti salvata'); render(); }, function (e) { toast(e.message); });
+  },
+  afshare: function (arg) {
+    post('/sharing', { on: arg === '1' }).then(function () { render(); }, function (e) { toast(e.message); });
+  },
+  homeoff: function (arg) {
+    post('/auth/home-offline', { on: arg === '1' }).then(function () {
+      toast(arg === '1' ? 'Senza Internet, chi è in casa entra senza password' : 'Anche senza Internet serve il tuo account');
+      auth = null;
+      render();
+    }, function (e) { toast(e.message); });
+  },
+  regenpass: function () {
+    var input = document.getElementById('apass');
+    if (input) input.value = tempPassword();
+  },
+  accadmin: function () {
+    cache.newAdmin = !cache.newAdmin;
+    var v = document.getElementById('accadminv');
+    if (v) v.textContent = cache.newAdmin ? 'Amministratore' : 'Base';
+  },
+  admintab: function (tab) { cache.adminTab = tab; render(); },
+  accrole: function (id) {
+    var a = (cache.accounts || []).filter(function (x) { return String(x.id) === String(id); })[0];
+    if (!a) return;
+    var to = a.admin ? 'base' : 'admin';
+    confirmBox(to === 'admin' ? 'Rendere «' + a.username + '» amministratore? Potrà gestire tutta BunkerPlex.'
+      : 'Rendere «' + a.username + '» un utente base? Non potrà più gestire BunkerPlex.', 'Sì, cambia ruolo', function () {
+      send('PUT', '/accounts/' + a.id + '/role', { role: to }).then(function () {
+        toast(to === 'admin' ? a.username + ' ora è amministratore' : a.username + ' ora è un utente base'); render();
+      }, function (e) { toast(e.message); });
+    });
+  },
+  accactive: function (id) {
+    var a = (cache.accounts || []).filter(function (x) { return String(x.id) === String(id); })[0];
+    if (!a) return;
+    var go = function () {
+      send('PUT', '/accounts/' + a.id + '/active', { active: !!a.disabled }).then(function () {
+        toast(a.disabled ? a.username + ' è di nuovo attivo' : a.username + ' è disattivato'); render();
+      }, function (e) { toast(e.message); });
+    };
+    if (a.disabled) go();
+    else confirmBox('Disattivare «' + a.username + '»? Esce da tutti i server e non può rientrare finché non lo riattivi.', 'Sì, disattiva', go);
+  },
+  accemail: function (id) {
+    var a = (cache.accounts || []).filter(function (x) { return String(x.id) === String(id); })[0];
+    if (!a) return;
+    cache.editEmail = cache.editEmail === a.id ? null : a.id;
+    render();
+  },
+  accemailsave: function (id) {
+    id = id || cache.editEmail;
+    send('PUT', '/accounts/' + id + '/email', { email: fieldValue('acmail-' + id).trim() }).then(function () {
+      cache.editEmail = null; toast('Email salvata'); render();
+    }, function (e) { toast(e.message); });
+  },
+  admsess: function (id) {
+    confirmBox('Chiudere questo accesso? Quel server dovrà rientrare con la password.', 'Sì, chiudi', function () {
+      api('/admin/sessions/' + id, { method: 'DELETE' }).then(function () { toast('Accesso chiuso'); render(); }, function (e) { toast(e.message); });
+    });
+  },
+  admlsess: function (id) {
+    confirmBox('Chiudere questo accesso a questo server?', 'Sì, chiudi', function () {
+      api('/admin/local-sessions/' + id, { method: 'DELETE' }).then(function () { toast('Accesso chiuso'); render(); }, function (e) { toast(e.message); });
+    });
+  },
+  admluser: function (id) {
+    confirmBox('Togliere questo account da questo server? Potrà rientrare.', 'Sì, togli', function () {
+      api('/admin/local-users/' + id, { method: 'DELETE' }).then(function () { toast('Account tolto da questo server'); render(); }, function (e) { toast(e.message); });
+    });
+  },
+  admsrv: function (arg) {
+    var p = arg.split(':');
+    confirmBox('Togliere questo server dalla rubrica? Se è acceso si ripubblica da solo.', 'Sì, togli', function () {
+      api('/admin/servers/' + p[0] + '/' + encodeURIComponent(p[1]), { method: 'DELETE' }).then(function () { toast('Tolto'); render(); }, function (e) { toast(e.message); });
+    });
+  },
+  admpcname: function () {
+    post('/pc-name', { name: fieldValue('pcname') }).then(function () { toast('Nome salvato'); render(); }, function (e) { toast(e.message); });
+  },
+  acccreate: function () {
+    var email = fieldValue('agoogle').trim(), pass = tempPassword();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { toast('Scrivi l\'email della persona da invitare'); return; }
+    toast('Mando l\'invito…');
+    post('/accounts', { email: email, password: pass, admin: !!cache.newAdmin }).then(function (r) {
+      render().then(function () {
+        if (r && r.mailed) toast('Invito mandato a ' + email);
+        else showSecret('Invito creato', email, pass, 'Email');
+      });
+    }, function (e) { toast(e.message); });
+  },
+  accreset: function (id) {
+    var a = (cache.accounts || []).filter(function (x) { return String(x.id) === String(id); })[0];
+    if (!a) return;
+    var invited = /^invito-[0-9a-f]{6}$/i.test(a.username), who = invited ? (a.email || a.username) : a.username;
+    confirmBox(invited ? 'Rimandare l\'invito a ' + who + ' con una nuova password provvisoria?'
+      : 'Dare a «' + a.username + '» una nuova password provvisoria? Uscirà da tutti i PC.', invited ? 'Sì, rimanda' : 'Sì, nuova password', function () {
+      var pass = tempPassword();
+      post('/accounts/' + a.id + '/password', { username: a.username, password: pass }).then(function (r) {
+        render().then(function () {
+          if (r && r.mailed) toast('Password provvisoria mandata a ' + (a.email || a.google));
+          else showSecret(invited ? 'Invito' : 'Nuova password provvisoria', invited ? who : a.username, pass, invited ? 'Email' : 'Nome utente');
+        });
+      }, function (e) { toast(e.message); });
+    });
+  },
+  accmenu: function (id) { accMenu(id); },
+  // Il link di attivazione da mandare a mano (WhatsApp, messaggio...)
+  acclink: function (id) {
+    post('/accounts/' + id + '/link', {}).then(function (r) {
+      return copyText(r.link).then(function (ok) {
+        toast(ok ? 'Link copiato: mandalo alla persona (vale 14 giorni)' : 'Non riesco a copiare: ' + r.link);
+      });
+    }, function (e) { toast(e.message); });
+  },
+  accremove: function (id) {
+    // Eliminare si fa dalla scheda, scrivendo il nome dell'account
+    cache.udel = Number(id);
+    location.hash = '#/settings/admin/u/' + id;
+  },
+  accopen: function (id) { location.hash = '#/settings/admin/u/' + id; },
+  ulogall: function (id) { cache.ulogAll = Number(id); render(); },
+  udelask: function (id) {
+    var d = cache.udetail;
+    if (d && d.user.invited) {
+      confirmBox('Annullare l\'invito a ' + (d.user.email || d.user.username) + '?', 'Sì, annulla', function () { actions.udelgo(id); });
+      return;
+    }
+    cache.udel = Number(id); render();
+    setTimeout(function () { var el = document.getElementById('udelname'); if (el) el.focus(); }, 50);
+  },
+  udelgo: function (id) {
+    var d = cache.udetail;
+    id = id || (d && d.user.id);
+    if (!d || String(d.user.id) !== String(id)) return;
+    var typed = d.user.invited ? '' : fieldValue('udelname').trim();
+    if (!d.user.invited && typed.toLowerCase() !== d.user.username.toLowerCase()) { toast('Scrivi esattamente «' + d.user.username + '» per confermare'); return; }
+    var q = typed ? '?confirm=' + encodeURIComponent(typed) : '';
+    admCall('DELETE', '/admin/users/' + id + q, '/accounts/' + id + q).then(function (r) {
+      cache.udel = null; cache.udetail = null; cache.accounts = null;
+      toast(d.user.invited ? 'Invito annullato' : 'Account eliminato' + (r && r.servers ? ': ' + r.servers + ' server scollegati' : ''));
+      location.hash = '#/settings/admin';
+    }, function (e) { toast(e.message); });
+  },
+  ulogoutall: function (id) {
+    confirmBox('Chiudere tutti gli accessi di questo account? Dovrà rientrare con la password su ogni dispositivo.', 'Sì, esci ovunque', function () {
+      admCall('POST', '/admin/users/' + id + '/logout-all', '/accounts/' + id + '/logout-all').then(function (r) {
+        toast('Accessi chiusi: ' + (r.closed || 0)); render();
+      }, function (e) { toast(e.message); });
+    });
+  },
+  utotpoff: function (id) {
+    confirmBox('Spegnere la verifica in due passaggi? Per entrare basterà la password (utile se ha perso il telefono).', 'Sì, spegni', function () {
+      admCall('DELETE', '/admin/users/' + id + '/totp', '/accounts/' + id + '/totp').then(function () { toast('Verifica in due passaggi spenta'); render(); },
+        function (e) { toast(e.message); });
+    });
+  },
+  devdel: function (id) {
+    confirmBox('Togli questo dispositivo dalla rete di BunkerPlex? Per rientrare dovrà avere un posto libero.', 'Togli', function () {
+      send('DELETE', '/devices/' + id).then(function () { toast('Dispositivo tolto'); render(); }, function (e) { toast(e.message); });
+    });
+  },
+  devreplace: function (id) {
+    toast('Tolgo il dispositivo e faccio entrare questo PC…');
+    post('/devices/replace', { id: id }).then(function () { toast('Fatto: questo PC è nella rete di BunkerPlex'); render(); },
+      function (e) { toast(e.message); });
   }
-
-  return '<div class="page"><div class="toolbar"><h1>Cartelle di «' + esc(lib.name) + '»</h1></div>' +
-    '<div class="panel">' +
-    (cache.browseReplace && cache.browseReplace.lib === lib.id
-      ? '<p>Sugli altri PC questa raccolta usa <b>' + esc(cache.browseReplace.display) + '</b>. Scegli dove stanno qui gli stessi video.</p>' : '') +
-    '<p>Entra nella cartella che contiene i video (vanno bene anche le sottocartelle) e premi «Usa questa cartella». ' +
-    'Puoi ripetere per aggiungerne altre.</p>' +
-    '<p>Sei in: <b>' + esc(d.display) + '</b>' + (d.videos ? ' · ' + d.videos + ' video qui dentro' : '') + '</p>' +
-    '<div class="actions" style="margin-top:0">' +
-      (d.root ? '' : '<button class="btn primary f" data-act="usefolder" data-key="use">' + IC.check + 'Usa questa cartella</button>') +
-      (d.parent ? '<button class="btn f" data-act="browse" data-arg="' + esc(d.parent) + '" data-key="up">Cartella superiore</button>' : '') +
-      '<button class="btn f" data-act="goback" data-key="cancel">Fine</button>' +
-    '</div>' +
-    '<div style="margin-top:1rem">' + list + '</div></div>' +
-    (TV ? '' : '<div class="panel"><h2>Oppure incolla il percorso</h2>' +
-      '<p>In Esplora risorse apri la cartella, fai clic sulla barra dell\'indirizzo, copia il percorso e incollalo qui:</p>' +
-      '<div class="inline"><input class="field f" id="pastepath" data-key="pastepath" data-enter="pastefolder" autocomplete="off" placeholder="Es. G:\\Video\\Film">' +
-      '<button class="btn f" data-act="pastefolder" data-key="pastego">Aggiungi</button></div></div>') +
-    '</div>';
-}
+});

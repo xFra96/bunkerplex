@@ -236,264 +236,6 @@ async function samsungPanel() {
   return '<div class="panel" id="sspanel"><h2>Installa sulla TV Samsung dal PC</h2>' + ssBody(t) + '</div>';
 }
 
-// L'indirizzo di questo PC nella rete di casa
-function lanPanel(n) {
-  if (!n) return '';
-  return '<div class="panel"><h2>Indirizzo di questo PC</h2><dl class="kv">' +
-    '<dt>IP privato ' + reachTag('lan') + '<small>nella rete di casa: lo usano TV e telefoni</small></dt><dd class="num">' +
-      (n.private ? esc(n.private) + '<small>porta ' + n.port + '</small>' : '<span class="nodot">non lo conosco ancora</span><small>rilancia «Installa BunkerPlex»</small>') + '</dd>' +
-    '</dl></div>';
-}
-
-// Una riga dell'elenco sul telefono: piastrella colorata, nome e com'e' adesso
-function srowHtml(r, first) {
-  var inner = (r.face ? face(r.face, 'mid', myAvatar()) : stile(r.area)) +
-    '<span class="stext"><b>' + esc(r.label) + '</b>' + (r.desc ? '<small>' + esc(r.desc) + '</small>' : '') + '</span>' +
-    (r.tag ? '<span class="sval">' + r.tag + '</span>'
-      : r.value ? '<span class="sval' + (r.state ? ' ' + r.state : '') + '">' + esc(r.value) + '</span>' : '');
-  // Una riga che fa qualcosa (Esci) e' un pulsante, senza freccia
-  if (r.act) {
-    return '<button class="srow f act-' + r.area + '"' + (first ? ' data-autofocus' : '') + ' data-act="' + r.act + '" data-key="srow-' + r.area + '">' + inner + '</button>';
-  }
-  return '<a class="srow f' + (r.face ? ' lead' : '') + '"' + (first ? ' data-autofocus' : '') + ' href="' + (r.href || '#/settings/' + r.area) + '" data-key="srow-' + r.area + '">' +
-    inner + CHEVRON + '</a>';
-}
-
-// Telefono: le due colonne non ci stanno, l'elenco e' una pagina a se'
-function settingsPhone() {
-  return !TVLOOK && !!(window.matchMedia && matchMedia('(max-width: 720px)').matches);
-}
-
-async function settings() {
-  // TV e PC: niente pagina iniziale, subito le due colonne sull'ultima area aperta
-  if (!settingsPhone()) {
-    var areas = settingsAreas();
-    var last = cache.settingsArea;
-    if (!areas.some(function (a) { return a[0] === last; })) last = areas.length ? areas[0][0] : 'device';
-    location.replace('#/settings/' + last);
-    return '';
-  }
-  var res = await settingsData();
-  // Un gruppo per volta: l'account, il server aperto, questo dispositivo, gli altri
-  var group = null;
-  var html = settingsRows(res[0], res[2], res[3]).map(function (r, n) {
-    var head = r.group === group ? '' : (n ? '</div></section>' : '') + '<section class="sblock">' +
-      (r.group ? '<h2 class="shead sgh ' + r.group + '">' + groupHead(r.group) + '</h2>' : '') + '<div class="sgroup">';
-    group = r.group;
-    return head + srowHtml(r, !n);
-  }).join('') + '</div></section>';
-  return '<div class="page settings"><div class="soverview">' +
-    '<h1 class="stitle">Impostazioni</h1>' + html + '</div></div>';
-}
-
-// Sottotitoli da internet (Subdl + OpenSubtitles): un riquadro di «Schede e sottotitoli».
-// Funzionano da soli con le chiavi comuni del servizio; l'account OpenSubtitles e' facoltativo.
-function subsPanel(i, inAccount) {
-  var own = i.subs_user || i.subs_own;
-  return '<div class="panel" id="subtitles"><h2>Sottotitoli da internet</h2>' +
-    '<p>' + (i.subs_online
-      ? dot(true) + ' Attivi, non devi fare niente: durante un film apri Opzioni → «Cerca sottotitoli su internet».'
-      : 'Non ancora attivi su questo server: si accendono da soli appena il server è collegato al tuo account.') + '</p>' +
-    (i.subs_online && loadSubsQuota() === undefined ? '<div id="subsquota" class="subsquota"><p>Controllo quanti se ne possono scaricare oggi…</p></div>' : '') +
-    '<details class="tvguide" id="osaccount"' + (own ? ' open' : '') + '><summary class="f" data-key="osacct">Hai un account OpenSubtitles? (facoltativo)</summary>' +
-    '<p>Non serve, ma resta una seconda fonte in più. Con un account gratuito (anche nuovo, su <b>opensubtitles.com</b>) scrivi qui nome e password: scarichi 20 sottotitoli al giorno solo per te. ' +
-      (inAccount ? 'Restano nel tuo account: li ritrovi su ogni PC dove entri.' : 'Restano solo su questo PC.') +
-      (TV ? ' È più comodo farlo dal PC: apri <b>http://' + esc(location.host) + '</b> nel browser.' : '') + '</p>' +
-    '<label class="flabel" for="osuser">Nome utente</label>' +
-    '<input class="field f" style="margin-bottom:1rem" id="osuser" data-key="osuser" autocomplete="off" value="' + esc(i.subs_user || '') + '">' +
-    '<label class="flabel" for="ospass">Password</label>' +
-    '<input class="field f" style="margin-bottom:1rem" id="ospass" data-key="ospass" type="password" autocomplete="new-password" data-enter="saveos" placeholder="' +
-      (i.subs_user ? 'Lascia vuoto per tenere quella di adesso' : '') + '">' +
-    (i.subs_shared && !i.subs_own ? '' :
-      '<label class="flabel" for="oskey">Chiave API (facoltativa)</label>' +
-      '<input class="field f" style="margin-bottom:1rem" id="oskey" data-key="oskey" autocomplete="off" placeholder="' +
-        (i.subs_own ? 'Lascia vuoto per tenere quella di adesso' : 'Solo se ne hai una tua') + '">') +
-    '<div class="actions"><button class="btn primary f" data-act="saveos" data-key="saveos">Salva</button>' +
-      (own ? '<button class="btn danger f" data-act="saveos" data-arg="remove" data-key="osremove">Togli il mio account</button>' : '') +
-    '</div></details></div>';
-}
-
-// Quanti sottotitoli si possono ancora scaricare oggi, sito per sito. Subdl finito:
-// pallino rosso e si propone l'account OpenSubtitles personale (seconda fonte).
-function loadSubsQuota() {
-  setTimeout(function () {
-    var box = document.getElementById('subsquota');
-    if (!box || box.dataset.loaded) return;
-    box.dataset.loaded = '1';
-    api('/subs-online-quota').then(function (r) {
-      var q = (r && r.quota) || {}, rows = [], sdOut = false;
-      function mark(ok) { return ok ? dot(true) : '<span class="reddot">●</span>'; }
-      if (q.subdl) {
-        sdOut = q.subdl.remaining === 0;
-        rows.push('<li>' + mark(!sdOut) + ' <b>Subdl</b> (per tutti gli utenti di BunkerPlex): ' +
-          (sdOut ? 'finiti per oggi' : 'ancora <b>' + q.subdl.remaining + '</b> su ' + q.subdl.limit + ' oggi') + '</li>');
-      }
-      if (q.opensubtitles) {
-        var o = q.opensubtitles, oOut = o.remaining === 0;
-        rows.push('<li>' + mark(!oOut) + ' <b>OpenSubtitles</b> ' + (o.account ? '(il tuo account)' : '(senza account, per la tua casa)') + ': ' +
-          (oOut ? 'finiti per oggi' : typeof o.remaining === 'number' ? 'ancora <b>' + o.remaining + '</b>' + (o.limit ? ' su ' + o.limit : '') + ' oggi' : 'fino a ' + o.limit + ' al giorno') + '</li>');
-      }
-      box.innerHTML = rows.length ? '<ul class="quotas">' + rows.join('') + '</ul>' +
-        '<p><small>I conti ripartono ogni notte all\'1:00.</small></p>' +
-        (sdOut && !r.own ? '<p>' + mark(false) + ' Quelli comuni sono finiti: con un tuo account gratuito su <b>opensubtitles.com</b> (nome e password qui sotto) ne scarichi altri 20 al giorno solo per te.</p>' : '')
-        : '';
-      if (sdOut && !r.own) { var d = document.getElementById('osaccount'); if (d) d.open = true; }
-    }, function () { box.innerHTML = ''; });
-  }, 0);
-}
-
-async function settingsArea(area) {
-  if (area === 'people') { cache.adminTab = 'users'; location.replace('#/settings/admin'); return ''; }
-  if (area === 'admin') return adminArea();
-  // Pagine accorpate: i vecchi indirizzi (link, segnalibri) portano a quelle nuove
-  if (area === 'subtitles') { location.replace('#/settings/catalog'); return ''; }
-  if (area === 'tvlink') { location.replace('#/tv'); return ''; }
-  var res = await settingsData();
-  var i = res[0];
-  var inAccount = !!(auth && auth.user && auth.user.linked);
-  var manyAccounts = !!(auth && auth.profiles && auth.profiles.length > 1);
-  var known = SETTINGS_HIDDEN.indexOf(area) >= 0 || settingsAreas().some(function (a) { return a[0] === area; });
-  if (!known) { location.replace('#/settings'); return ''; }
-
-  if (area === 'account') return accountArea(i);
-  if (area === 'notices') return noticesArea();
-
-  if (area === 'libraries') {
-    var libsHtml = libs.map(function (l) {
-      var what = [l.movies ? l.movies + ' film' : '', l.shows ? l.shows + ' serie' : ''].filter(Boolean).join(' · ') || 'ancora vuota';
-      var k = 'lib-' + l.id;
-      if (l.mine === false) {       // raccolta di un altro account di questo PC, condivisa con te
-        return '<div class="lib"><div class="head">' + avatar(l.name) +
-          '<div class="name"><b>' + esc(l.name) + '</b><small>' + what + ' · condivisa da un altro account di questo PC</small></div></div></div>';
-      }
-      return '<div class="lib"><div class="head">' + avatar(l.name) +
-        '<div class="name"><b>' + esc(l.name) + '</b><small>' + what + (manyAccounts && l.shared ? ' · la vedono anche gli altri account di questo PC' : '') + '</small></div>' +
-        (manyAccounts ? '<button class="btn f" data-act="libshare" data-arg="' + l.id + ':' + (l.shared ? 0 : 1) + '" data-key="' + k + '-share">' + (l.shared ? 'Non condividere' : 'Condividi') + '</button>' : '') +
-        '<a class="btn f" href="#/browse/' + l.id + '" data-key="' + k + '-add">+ Cartella</a>' +
-        '<button class="btn f" data-act="refreshmenu" data-arg="' + l.id + '" data-key="' + k + '-upd">Aggiorna</button>' +
-        '<a class="btn f" href="#/rename/' + l.id + '" data-key="' + k + '-ren">Rinomina</a>' +
-        '<button class="btn danger f" data-act="dellib" data-arg="' + l.id + '" data-key="' + k + '-del">Elimina</button></div>' +
-        (l.folders.length ? l.folders.map(function (f, n) {
-          return '<div class="folder"><div class="where"><b>' + esc(f.display) + '</b><small>' +
-            (f.online ? dot(true) + ' ' + f.count + ' video'
-              : dot(false) + (f.moved_to ? ' il percorso è cambiato: ora la cartella è in <b>' + esc(f.moved_display) + '</b>' : ' non raggiungibile (disco scollegato?)') +
-                ' · ' + f.count + ' video in catalogo') +
-            '</small></div>' +
-            (f.moved_to ? '<button class="btn primary f" style="margin-right:.5rem" data-act="relocate" data-arg="' + l.id + ':' + n + '" data-key="' + k + '-m' + n + '">Usa il nuovo percorso</button>' : '') +
-            '<button class="btn f" data-act="delfolder" data-arg="' + l.id + ':' + n + '" data-key="' + k + '-f' + n + '">Togli</button></div>';
-        }).join('') : (l.missing && l.missing.length ? '' : '<div class="folder"><div class="where"><small>Nessuna cartella: premi «+ Cartella».</small></div></div>')) +
-        // Cartelle della raccolta che stanno su un altro PC dell'account
-        (l.missing || []).map(function (m, n) {
-          return '<div class="folder elsewhere"><div class="where"><b>' + esc(m) + '</b><small>Su un altro PC del tuo account: qui non la trovo</small></div>' +
-            '<a class="btn f" style="margin-right:.5rem" href="#/browse/' + l.id + '?replace=' + encodeURIComponent(m) + '" data-key="' + k + '-x' + n + '">Scegli dove sta qui</a>' +
-            '<button class="btn f" data-act="dropmissing" data-arg="' + l.id + ':' + n + '" data-key="' + k + '-y' + n + '">Togli dall\'account</button></div>';
-        }).join('') +
-        '</div>';
-    }).join('');
-    var elsewhere = libs.reduce(function (sum, l) { return sum + (l.mine === false ? 0 : (l.missing || []).length); }, 0);
-    var accountPanelHtml = inAccount
-      ? '<div class="panel"><h2>Raccolte nel tuo account</h2>' +
-        '<p>Nomi e cartelle delle tue raccolte seguono il tuo account: sugli altri PC le ritrovi già create, e le cartelle con lo stesso percorso (anche su un disco con un\'altra lettera) si collegano da sole.' +
-        (elsewhere ? ' Qui ' + (elsewhere === 1 ? 'manca una cartella che sta' : 'mancano ' + elsewhere + ' cartelle che stanno') + ' su altri PC.' : '') + '</p>' +
-        '<p>Se l\'elenco online non ti torna, puoi rimetterlo uguale a quello di questo PC. Visti, punti di ripresa e liste non cambiano.</p>' +
-        '<div class="actions" style="margin-top:.4rem"><button class="btn danger f" data-act="pushlocal" data-key="pushlocal">Sovrascrivi l\'account con le raccolte di questo PC</button></div></div>'
-      : '';
-    return settingsShell('libraries', 'Raccolte',
-      'Le voci del menu (Film, Serie TV…) con le cartelle di questo PC. BunkerPlex legge soltanto: non tocca mai i tuoi file.',
-      '<div class="panel">' + (libsHtml || '<p>Ancora nessuna raccolta su questo PC.</p>') +
-      '<div class="actions" style="margin-top:.6rem"><a class="btn primary f" href="#/newlib" data-key="new-lib">+ Aggiungi raccolta</a></div></div>' +
-      (i.broken && i.broken.length ? '<div class="panel"><h2>File rovinati</h2><p>' + offWhere({ broken: true }) + ' questi file. Appena li sostituisci tornano da soli tra i titoli da guardare.</p>' +
-        i.broken.map(function (p) {
-          var cut = Math.max(p.lastIndexOf('\\'), p.lastIndexOf('/'));
-          return '<div class="folder"><div class="where"><b>' + esc(p.slice(cut + 1)) + '</b><small>' + esc(p.slice(0, cut)) + '</small></div></div>';
-        }).join('') + '</div>' : '') +
-      accountPanelHtml);
-  }
-
-  if (area === 'catalog') {
-    return settingsShell('catalog', 'Schede e sottotitoli', i.tmdb
-      ? dot(true) + ' Locandine, trame, cast, generi e voti si scaricano da soli' + (i.tmdb_shared ? ' (chiave comune di BunkerPlex)' : i.tmdb_hint ? ' (chiave ' + esc(i.tmdb_hint) + ')' : '') + '.'
-      : dot(false) + ' Schede non ancora attive: arrivano da sole appena il server è collegato al tuo account e a Internet.',
-      '<div class="panel"><div class="stats">' +
-        '<div class="stat"><b class="num">' + i.movies + '</b><span>film</span></div>' +
-        '<div class="stat"><b class="num">' + i.shows + '</b><span>serie TV</span></div>' +
-        '<div class="stat"><b class="num">' + i.episodes + '</b><span>episodi</span></div>' +
-        (i.tmdb && i.unmatched ? '<div class="stat"><b class="num">' + i.unmatched + '</b><span>film senza scheda</span></div>' : '') +
-      '</div>' +
-      '<p id="scanmsg">' + scanStatus(i) + '</p>' +
-      '<div class="actions" style="margin-top:0">' +
-        '<button class="btn f" data-act="scan" data-key="scan">Cerca file nuovi</button>' +
-        '<button class="btn f" data-act="refreshall" data-key="refreshall">Riscarica tutte le schede</button>' +
-      '</div></div>' + (i.tmdb ? refreshPanel(i) : '') +
-      subsPanel(i, inAccount));
-  }
-
-  // Amici: chi sono, le richieste, la qualita' dei loro video
-  if (area === 'friends') {
-    // Gli amici sono dell'account: con l'account (PWA centrale) sempre dal servizio,
-    // che tu sia sul tuo server, su quello di un amico o senza server
-    if (CENTRAL && C.token) return cFriendsArea();
-    // Aperto dal server (senza Internet): gli amici sono dell'account e si vedono dall'app
-    return settingsShell('friends', 'Utenti e privacy', '',
-      '<div class="panel"><p>Gli altri utenti e i loro server si aprono dall\'app BunkerPlex, con il tuo account: servono Internet e l\'app (telefono, TV, computer).</p></div>');
-  }
-
-  // La condivisione di questo server: se gli altri lo vedono, con che nome, e come si entra
-  // senza Internet. Valgono per il server, non per l'account.
-  if (area === 'sharing') {
-    return settingsShell('sharing', 'Condivisione e accesso',
-      'Chi vede le raccolte di <b>' + esc(srvLabel()) + '</b>, e come entra chi è in casa.',
-      serverSharePanel(res[3]) + serverAccessPanel(auth.user));
-  }
-
-  // Come si arriva a questo server. I posti nella rete servono solo al server per l'indirizzo
-  // pubblico: si vedono se sono finiti.
-  if (area === 'pcs') {
-    var got = await Promise.all([auth.cloud ? api('/devices').catch(function () { return null; }) : null,
-      api('/network').catch(function () { return null; }), publicPanel()]);
-    return settingsShell('pcs', 'Rete e indirizzi',
-      'Come si raggiunge questo server, in casa e fuori.',
-      (got[0] && got[0].waiting ? devicesPanel(got[0]) : '') + lanPanel(got[1]) + got[2]);
-  }
-
-  // Aggiornamenti del server aperto (BunkerPlex sul PC). L'app Android di questo
-  // dispositivo ha la sua area («App Android» / «App TV»); la PWA non si aggiorna.
-  if (area === 'updates') {
-    var u = res[2];
-    return settingsShell('updates', updatesLabel(), (serverUpdatesHere(u) ? 'Qui si aggiorna' : 'Lo stato di') + ' BunkerPlex sul PC <b>' + esc(srvLabel()) + '</b>: ' +
-        'versione <b class="num">' + esc(serverVer(i)) + '</b>.' +
-        (i.updated ? ' <a class="link f" href="#/news" data-key="upd-news">Novità dell\'ultimo aggiornamento</a>' : ''),
-      (APP ? '<p class="snote">L\'' + appLabel(true) + ' di ' + (TV ? 'questa TV' : 'questo dispositivo') + ' si aggiorna a parte: ' +
-        '<a class="link f" href="#/settings/app" data-key="upd-app">' + deviceTitle() + ' → ' + appLabel() + '</a>' +
-        (appOld(i) ? ' <span class="nodot">(c\'è una versione nuova)</span>' : '') + '.</p>' : '') +
-      (u && u.enabled ? updatePanel(u, 'Server · ' + srvLabel()) : '<div class="panel"><p>Gli aggiornamenti automatici del server non sono configurati su questo PC.</p></div>') +
-      changelogPanel(u) + (u && u.can_update !== false ? await backupPanel() + await playlogPanel() : '') + releasePanel());
-  }
-
-  // L'app Android installata qui (APK): versione e aggiornamento
-  if (area === 'app' && TIZEN_APP) {
-    return settingsShell('app', appLabel(), 'L\'app BunkerPlex installata su questa TV Samsung.', await samsungAppPanel());
-  }
-  if (area === 'app') {
-    return settingsShell('app', appLabel(), 'L\'app BunkerPlex installata su ' + (TV ? 'questa TV' : 'questo dispositivo') + '.',
-      appUpdatePanel(i));
-  }
-
-  if (area === 'apps' && guestHere()) {
-    return settingsShell('apps', 'App per TV e telefono', '', installPanel() + apkWebPanel());
-  }
-  if (area === 'apps') {
-    return settingsShell('apps', 'App per TV e telefono', 'L\'app per TV e telefoni Android arriva da questo PC e poi si aggiorna da sola.',
-      installPanel() + (await Promise.all([tvPanel(), samsungPanel(), apkPanel('App Android per il telefono'), publicPanel()])).join(''));
-  }
-
-  // Questo dispositivo: come arriva al server (locale / online) e preferenze di visione
-  // (l'app Android ha la sua area; sulla TV anche il QR per il telefono)
-  return settingsShell('device', 'Collegamento e visione', '',
-    connectionPanel(i) + devicePanel() +
-    (!TV ? '' : guestHere() ? apkWebPanel() : await apkPanel('App sul telefono')) + phoneTvPanel() + await samsungCertPanel());
-}
-
 // ---- App Samsung: versione, aggiornamento e lettore della TV ---------------------
 // Un'app Samsung non puo' installarsi da sola: l'aggiornamento lo installa il server di
 // casa (sdb, server/samsunginstall.py), come «Installa sulla TV Samsung dal PC». La TV
@@ -621,38 +363,6 @@ function ssPending() {
 }
 window.ssSamsungCheck = ssPending;
 
-// Il collegamento di questo dispositivo al server aperto: quale, a che indirizzo,
-// e se e' locale (stessa rete o questo PC, senza Internet) o online (via Internet)
-function connectionPanel(i) {
-  var k = hereReach();
-  var base = CENTRAL ? C.base : location.origin;
-  var change = APP && !CENTRAL ? '<button class="btn f" data-act="resetserver" data-key="resetserver">Cambia server</button>'
-    : CENTRAL ? '<a class="btn f" href="#/server" data-key="dev-server">Cambia server</a>' : '';
-  return '<div class="panel"><h2>Collegamento</h2>' +
-    '<dl class="kv"><dt>Server</dt><dd><b>' + esc(srvLabel()) + '</b><small class="num">' + esc(String(base).replace(/^https?:\/\//, '')) + '</small></dd>' +
-    (REACH[k] ? '<dt>Come ci arrivi</dt><dd>' + reachTag(k) + ' ' + esc(REACH[k].how) + '</dd>' : '') + '</dl>' +
-    (REACH[k] ? '<p class="kvnote">' + esc(REACH[k].note) + '</p>' : '') +
-    (change ? '<div class="actions">' + change + '</div>' : '') + '</div>';
-}
-
-// L'app Android installata qui (APK): la sua versione e il suo aggiornamento. Si usa
-// nelle impostazioni del server (area «App Android» / «App TV») e in quelle dell'app
-// della PWA centrale (#/app, anche senza un server: i = {}).
-function appUpdatePanel(i) {
-  var latest = appLatest(i), old = appOld(i);
-  var where = TV ? 'questa TV' : 'questo dispositivo';
-  var can = old && !OLD_TV_APP && typeof tvApp.update === 'function';
-  return '<div class="panel"><h2>' + appLabel() + '<small> · ' + where + '</small></h2>' +
-    '<dl class="kv"><dt>Versione installata</dt><dd><b class="num">' + esc(appVer()) + '</b>' +
-      (old ? ' · <span class="nodot">' + esc(appWhere().toLowerCase() + (latest.name || 'più nuova')) + '</span>' : (latest.code ? ' · aggiornata' : '')) + '</dd></dl>' +
-    '<p class="kvnote">Qui si aggiorna solo l\'app installata su ' + where + ', non il server. ' +
-      (selfUpdating() ? 'Le versioni nuove arrivano da sole, anche senza aggiornare il server. ' : 'La versione nuova arriva dal server sul PC. ') +
-      'Le pagine di BunkerPlex invece non vanno aggiornate: arrivano sempre nuove.</p>' +
-    (i.api && serverTooOld(i) ? '<p class="nodot">Questa app è più nuova del server: aggiorna il server (dalle sue impostazioni aperte in casa) per usare tutte le funzioni.</p>' : '') +
-    '<div class="actions">' + (can ? '<button class="btn primary f" data-act="cappupdate" data-key="cappupdate">Aggiorna l\'app</button>' : '') +
-      '<button class="btn' + (old && !can ? ' primary' : '') + ' f" data-act="checkupdate" data-key="checkupdate">Controlla aggiornamenti</button></div></div>';
-}
-
 // Dall'app Android sul telefono: installa l'app BunkerPlex sulle TV di casa con adb,
 // senza PC (la pagina e' nell'app, tvinstall.html)
 function phoneTvOk() {
@@ -666,3 +376,64 @@ function phoneTvPanel() {
       'sulle <b>Samsung</b> la Modalità sviluppatore (scheda «TV Samsung»).</p>' +
     '<div class="actions"><button class="btn primary f" data-act="phonetv" data-key="phonetv">Installa sulla TV</button></div></div>';
 }
+
+Object.assign(actions, {
+  tvscan: function () { tvSend('scan'); },
+  tvconnect: function () {
+    var v = (document.getElementById('tvaddr') || {}).value || '';
+    if (!v.trim()) { toast('Scrivi l\'indirizzo della TV (Impostazioni → Rete sulla TV)'); return; }
+    tvSend('connect', { target: v.trim() });
+  },
+  tvpair: function () {
+    var a = (document.getElementById('tvpairaddr') || {}).value || '', c = (document.getElementById('tvpaircode') || {}).value || '';
+    if (!a.trim() || !c.trim()) { toast('Scrivi indirizzo:porta e codice che mostra la TV'); return; }
+    tvSend('pair', { target: a.trim(), code: c.trim() });
+  },
+  tvinstall: function (serial) { tvSend('install', { target: serial }); },
+  tvcancel: function () { tvSend('cancel'); },
+  tvcopylog: function () {
+    api('/tv/log').then(function (r) { return copyText(r.text || ''); }).then(function (ok) {
+      toast(ok ? 'Log copiato: incollalo in un messaggio a chi ti aiuta' : 'Non riesco a copiare il log');
+    }, function (e) { toast(e.message); });
+  },
+  tvreplace: function (serial) {
+    confirmBox('Togliere dalla TV la BunkerPlex che c\'è e mettere questa? Sulla TV andrà rifatto l\'accesso.', 'Sì, sostituiscila', function () {
+      tvSend('install', { target: serial, replace: true });
+    });
+  },
+  phonetv: function () {
+    if (!phoneTvOk()) return;
+    // Il gettone dell'account all'app: con le TV Samsung che vogliono il certificato
+    // il telefono lo chiede al servizio (e chi amministra entra in Samsung da li')
+    if (CENTRAL && C.token && typeof tvApp.ssAccount === 'function') callSafe(function () { tvApp.ssAccount(C.token); });
+    tvApp.openTvInstall();
+  },
+  ssscan: function () { ssSend('scan'); },
+  ssinstall: function (ip) { ssSend('install', { ip: ip }); },
+  ssaddrgo: function () {
+    var ip = fieldValue('ssaddr').trim();
+    if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) { toast('Scrivi l\'indirizzo della TV, es. 192.168.1.180'); return; }
+    ssSend('install', { ip: ip });
+  },
+  sscancel: function () { ssSend('cancel'); },
+  sslogin: function () { if (ssCanLogin()) tvApp.ssLogin(); },
+  // App Samsung: aggiornamento installato dal server di casa, controllo, lettore della TV
+  tzupdate: function () {
+    var ip = tzIp();
+    if (!ip) { toast('Non trovo l\'indirizzo di questa TV: aggiornala dal telefono (Installa sulla TV → TV Samsung)'); return; }
+    toast('Il server installa la nuova app: la TV la riapre da sola tra poco');
+    post('/tv/samsung/install', { ip: ip }).then(function () { render(); }, function (e) { toast(e.message); });
+  },
+  tzcheck: function () {
+    tzCheck(true).then(function () {
+      toast(tzOld() ? 'È uscita la versione ' + tzLatest.version + ' dell\'app' : 'L\'app è aggiornata');
+      render();
+    });
+  },
+  tzavplay: function () {
+    var off = avplayOn();
+    try { localStorage.setItem(AV_KEY, off ? 'off' : 'on'); } catch (e) { /* niente */ }
+    toast(off ? 'Video con il lettore del browser' : 'Video con il lettore della TV');
+    render();
+  }
+});

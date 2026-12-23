@@ -358,3 +358,29 @@ function openMulti(title, options, current, onApply) {
   var first = modal.querySelector('.opt.sel') || modal.querySelector('.opt');
   if (first) first.focus();
 }
+
+Object.assign(actions, {
+  filter: openFilter,
+  clearfilters: function (libId) {
+    var q = parseQuery(location.hash), target = '#/lib/' + libId + buildQuery({ sort: q.sort });
+    focusMemory[target] = 'filter-sort';
+    location.replace(target);
+  },
+  mopt: function (arg) {
+    var st = modalState;
+    if (!st || !st.multi) return;
+    var v = st.options[+arg].value, i = st.multi.indexOf(v);
+    if (i >= 0) st.multi.splice(i, 1); else st.multi.push(v);
+    st.redraw();
+  },
+  mclear: function () {
+    var st = modalState;
+    if (!st || !st.multi) return;
+    st.multi.length = 0;
+    closeModal();
+  },
+  mdone: function () { closeModal(); },
+  letters: openLetters,
+  letter: function (arg) { closeModal(true); goToCard(+arg); },
+  lucky: lucky
+});

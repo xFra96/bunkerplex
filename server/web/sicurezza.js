@@ -85,41 +85,39 @@ function devLabel() {
   return UA.os + (UA.browser ? ' · ' + UA.browser : '');
 }
 
-function cAuthActions() {
-  return {
-    cgreopen: function () {
-      var g = cache.cg;
-      if (!g) return;
-      if (gInBrowser()) { openOutside(g.url); return; }
-      var w = window.open(g.url, '_blank');
-      if (!w) location.href = g.url;
-    },
-    c2fago: async function () {
-      var f = cache.c2fa, code = fieldValue('tfacode').trim();
-      if (!f) return;
-      if (!code) { authErr('Scrivi il codice dell\'app'); return; }
-      try {
-        var r = await cloud('POST', '/login/2fa', { ticket: f.ticket, code: code, device: devLabel(), kind: 'pwa', remember: rememberChecked() });
-        cache.c2fa = null;
-        trustSave([f.user].concat(f.names || []), r.trust);
-        cEntered(r, f.offer);
-        cache.cLogin = null;
-        location.replace('#/home');
-        render();
-      } catch (e) {
-        if (!/sbagliato/i.test(e.message)) { cache.c2fa = null; C.error = e.message; render(); return; }
-        authErr(e.message);
-        var el = byKey('tfacode');
-        if (el) { el.value = ''; el.focus(); }
-      }
-    },
-    c2facancel: function () { cache.c2fa = null; C.error = ''; render(); },
-    cgcancel: function () {
-      cgSet(null);
+Object.assign(actions, {
+  cgreopen: function () {
+    var g = cache.cg;
+    if (!g) return;
+    if (gInBrowser()) { openOutside(g.url); return; }
+    var w = window.open(g.url, '_blank');
+    if (!w) location.href = g.url;
+  },
+  c2fago: async function () {
+    var f = cache.c2fa, code = fieldValue('tfacode').trim();
+    if (!f) return;
+    if (!code) { authErr('Scrivi il codice dell\'app'); return; }
+    try {
+      var r = await cloud('POST', '/login/2fa', { ticket: f.ticket, code: code, device: devLabel(), kind: 'pwa', remember: rememberChecked() });
+      cache.c2fa = null;
+      trustSave([f.user].concat(f.names || []), r.trust);
+      cEntered(r, f.offer);
+      cache.cLogin = null;
+      location.replace('#/home');
       render();
+    } catch (e) {
+      if (!/sbagliato/i.test(e.message)) { cache.c2fa = null; C.error = e.message; render(); return; }
+      authErr(e.message);
+      var el = byKey('tfacode');
+      if (el) { el.value = ''; el.focus(); }
     }
-  };
-}
+  },
+  c2facancel: function () { cache.c2fa = null; C.error = ''; render(); },
+  cgcancel: function () {
+    cgSet(null);
+    render();
+  }
+});
 
 // ---- Sicurezza dell'accesso (Impostazioni → Account): verifica in due passaggi
 //
@@ -431,81 +429,79 @@ async function secAfterVerify() {
   if (fn) await secRun(fn); else { await secLoad(); }
 }
 
-function secActions() {
-  return {
-    seccancel: function () { var st = secState(); st.mode = ''; st.err = ''; st.pending = null; secDraw(); },
-    secverify: function () {
-      var st = secState(), pw = fieldValue('secpw'), code = fieldValue('seccode').trim();
-      if (!pw && !code) { st.err = 'Scrivi la password' + (st.tfa && st.tfa.on ? ' o il codice' : ''); secDraw(); return; }
-      return (async function () {
-        try {
-          if (pw) await secApi('POST', '/reauth', secDirect() ? { verifier: await cVerifier(C.user.username, pw) } : { password: pw });
-          else await secApi('POST', '/reauth', { code: code });
-          await secAfterVerify();
-        } catch (e) { st.err = e.message; secDraw(); }
-      })();
-    },
-    tfaon: function () {
-      var st = secState();
-      return secRun(async function () {
-        st.setup = await secApi('POST', '/2fa/setup', {});
-        st.mode = 'setup'; secDraw();
-      });
-    },
-    tfaenable: function () {
-      var st = secState(), code = fieldValue('secnew');
-      return secRun(async function () {
-        var r = await secApi('POST', '/2fa/enable', { code: code });
-        st.setup = null; st.codes = r.recovery; st.mode = 'codes';
-        if (secDirect() && C.user) { C.user.totp = true; cSave(); }
-        secDraw();
-      });
-    },
-    tfaoffask: function () { var st = secState(); st.mode = 'tfaoff'; st.err = ''; secDraw(); },
-    tfanewask: function () { var st = secState(); st.mode = 'tfanew'; st.err = ''; secDraw(); },
-    tfadisable: function () {
-      var st = secState(), code = fieldValue('secoff');
-      return secRun(async function () {
-        await secApi('POST', '/2fa/disable', { code: code });
-        toast('Verifica in due passaggi disattivata');
-        if (secDirect() && C.user) { C.user.totp = false; cSave(); }
-        st.mode = ''; await secLoad();
-      });
-    },
-    tfarecovery: function () {
-      var st = secState(), code = fieldValue('secoff');
-      return secRun(async function () {
-        var r = await secApi('POST', '/2fa/recovery', { code: code });
-        st.codes = r.recovery; st.mode = 'codes'; secDraw();
-      });
-    },
-    tfaforget: function () {
-      return secRun(async function () {
-        await secApi('DELETE', '/2fa/trust');
-        toast('Da tutti i dispositivi servirà di nuovo il codice');
-        await secLoad();
-      });
-    },
-    seccopy: function () {
-      var st = secState(), text = (st.codes || []).join('\n');
-      if (navigator.clipboard) navigator.clipboard.writeText(text).then(function () { toast('Codici copiati'); }, function () { toast('Copia non riuscita: scrivili a mano'); });
-    },
-    secsave: function () {
-      var st = secState();
-      var blob = new Blob(['Codici di recupero BunkerPlex (' + (C.user ? C.user.username : '') + ')\nOgnuno vale una volta sola.\n\n' + (st.codes || []).join('\n') + '\n'], { type: 'text/plain' });
-      var a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = 'bunkerplex-codici-di-recupero.txt';
-      document.body.appendChild(a);
-      a.click();
-      setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
-    },
-    bioset: function (arg) {
-      try { tvApp.bioSet(arg === '1' || arg === 1); } catch (e) { toast('Aggiorna l\'app per usare l\'impronta'); }
-    },
-    secdone: function () { var st = secState(); st.codes = null; st.mode = ''; secLoad(); }
-  };
-}
+Object.assign(actions, {
+  seccancel: function () { var st = secState(); st.mode = ''; st.err = ''; st.pending = null; secDraw(); },
+  secverify: function () {
+    var st = secState(), pw = fieldValue('secpw'), code = fieldValue('seccode').trim();
+    if (!pw && !code) { st.err = 'Scrivi la password' + (st.tfa && st.tfa.on ? ' o il codice' : ''); secDraw(); return; }
+    return (async function () {
+      try {
+        if (pw) await secApi('POST', '/reauth', secDirect() ? { verifier: await cVerifier(C.user.username, pw) } : { password: pw });
+        else await secApi('POST', '/reauth', { code: code });
+        await secAfterVerify();
+      } catch (e) { st.err = e.message; secDraw(); }
+    })();
+  },
+  tfaon: function () {
+    var st = secState();
+    return secRun(async function () {
+      st.setup = await secApi('POST', '/2fa/setup', {});
+      st.mode = 'setup'; secDraw();
+    });
+  },
+  tfaenable: function () {
+    var st = secState(), code = fieldValue('secnew');
+    return secRun(async function () {
+      var r = await secApi('POST', '/2fa/enable', { code: code });
+      st.setup = null; st.codes = r.recovery; st.mode = 'codes';
+      if (secDirect() && C.user) { C.user.totp = true; cSave(); }
+      secDraw();
+    });
+  },
+  tfaoffask: function () { var st = secState(); st.mode = 'tfaoff'; st.err = ''; secDraw(); },
+  tfanewask: function () { var st = secState(); st.mode = 'tfanew'; st.err = ''; secDraw(); },
+  tfadisable: function () {
+    var st = secState(), code = fieldValue('secoff');
+    return secRun(async function () {
+      await secApi('POST', '/2fa/disable', { code: code });
+      toast('Verifica in due passaggi disattivata');
+      if (secDirect() && C.user) { C.user.totp = false; cSave(); }
+      st.mode = ''; await secLoad();
+    });
+  },
+  tfarecovery: function () {
+    var st = secState(), code = fieldValue('secoff');
+    return secRun(async function () {
+      var r = await secApi('POST', '/2fa/recovery', { code: code });
+      st.codes = r.recovery; st.mode = 'codes'; secDraw();
+    });
+  },
+  tfaforget: function () {
+    return secRun(async function () {
+      await secApi('DELETE', '/2fa/trust');
+      toast('Da tutti i dispositivi servirà di nuovo il codice');
+      await secLoad();
+    });
+  },
+  seccopy: function () {
+    var st = secState(), text = (st.codes || []).join('\n');
+    if (navigator.clipboard) navigator.clipboard.writeText(text).then(function () { toast('Codici copiati'); }, function () { toast('Copia non riuscita: scrivili a mano'); });
+  },
+  secsave: function () {
+    var st = secState();
+    var blob = new Blob(['Codici di recupero BunkerPlex (' + (C.user ? C.user.username : '') + ')\nOgnuno vale una volta sola.\n\n' + (st.codes || []).join('\n') + '\n'], { type: 'text/plain' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'bunkerplex-codici-di-recupero.txt';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  },
+  bioset: function (arg) {
+    try { tvApp.bioSet(arg === '1' || arg === 1); } catch (e) { toast('Aggiorna l\'app per usare l\'impronta'); }
+  },
+  secdone: function () { var st = secState(); st.codes = null; st.mode = ''; secLoad(); }
+});
 
 // ---- Sblocco con impronta (solo nell'app Android del telefono)
 //

@@ -355,3 +355,17 @@ function emptyLibrary(hasLibraries) {
     '<div class="actions"><a class="btn primary f" href="#/scegli" data-key="to-suggest">Trova i miei video</a>' +
     '<a class="btn f" href="#/newlib" data-key="new-lib">Scegli una cartella a mano</a></div></div></div>';
 }
+
+Object.assign(actions, {
+  // Home: i pulsanti dell'anteprima grande agiscono sul titolo in primo piano
+  stageplay: function () {
+    var s = stageMap && stageMap[stageKey];
+    if (!s) return;
+    if (s.x.kind === 'show' || s.x.kind === 'collection') location.hash = stageHref(s.x);
+    else play(s.x.id, false);
+  },
+  stageinfo: function () {
+    var s = stageMap && stageMap[stageKey];
+    if (s) location.hash = stageHref(s.x);
+  }
+});

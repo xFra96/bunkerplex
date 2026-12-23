@@ -304,3 +304,58 @@ function watcherChanged(r) {
   libsLoadedAt = 0;
   return loadAuth().then(function () { markMe(); return r; });
 }
+
+Object.assign(actions, {
+  watcher: function (id) { whoChoose(+id, ''); },
+  pinkey: function (k) {
+    var input = document.getElementById('pin');
+    if (!input) return;
+    if (k === 'del') input.value = input.value.slice(0, -1);
+    else if (input.value.length < 4) input.value += k;
+    if (input.value.length === 4) actions.pinok();
+  },
+  pinok: function () {
+    var a = cache.pinAsk, pin = fieldValue('pin').replace(/\D/g, '');
+    if (!a) return;
+    if (pin.length !== 4) { toast('Il PIN è di 4 cifre'); return; }
+    whoChoose(a.id, pin);
+  },
+  pincancel: function () { cache.pinAsk = null; render(); },
+  pedit: function (id) {
+    var p = profById(+id);
+    if (!p) return;
+    cache.pEdit = { id: p.id, name: p.name, avatar: p.avatar || '', color: p.color || '', pin: !!p.pin, main: !!p.main, pinOp: '' };
+    render();
+  },
+  pnew: function () {
+    if (profList().length >= MAX_PROFILES) { toast('Al massimo ' + MAX_PROFILES + ' profili per account'); return; }
+    cache.pEdit = { id: null, name: '', avatar: '', color: '', pin: false, main: false, pinOp: '' };
+    render();
+  },
+  pavatar: function (k) { pEditKeep(); cache.pEdit.avatar = k || ''; render(); },
+  pcolor: function (c) { pEditKeep(); cache.pEdit.color = c || ''; render(); },
+  ppin: function (op) { pEditKeep(); cache.pEdit.pinOp = cache.pEdit.pinOp === op ? '' : op; render(); },
+  pcancel: function () { cache.pEdit = null; render(); },
+  psave: function () { profileSave(); },
+  pdel: function () {
+    var ed = cache.pEdit;
+    if (!ed || ed.id === null || ed.main) return;
+    confirmBox('Togliere il profilo «' + ed.name + '»? Si perdono i suoi visti, la sua ripresa e la sua lista, su ogni server. L\'account e le raccolte non si toccano.',
+      'Sì, togli il profilo', function () { profileDelete(ed.id); });
+  },
+  delprofile: function () {
+    var u = auth.user, heir = (auth.profiles || []).filter(function (p) { return p.id !== u.id; })[0];
+    confirmBox('Togliere l\'account «' + u.name + '» da questo PC? L\'account resta online con visti, ripresa e lista già sincronizzati. ' +
+      'Le sue raccolte di qui passano a ' + (heir ? heir.name : 'un altro account') + ': i video non si toccano.',
+      'Sì, togli l\'account', function () {
+        send('DELETE', '/auth/profile').then(function () {
+          try { sessionStorage.setItem('fpNoAuto', '1'); } catch (e) { /* niente */ }
+          auth = null;
+          conflicts = null;
+          toast('Account tolto da questo PC');
+          location.replace('#/home');
+          render();
+        }, function (e) { toast(e.message); });
+      });
+  }
+});
