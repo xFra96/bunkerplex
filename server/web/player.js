@@ -1115,7 +1115,7 @@ function startPlayer(p) {
           return { value: e.id, label: e.episode + '. ' + e.title, count: e.offline ? esc(offWhy(e)) : e.watched ? 'visto' :
             e.position > 20 ? 'mancano ' + fmtDur(e.duration - e.position) : fmtDur(e.duration) };
         });
-        if (s.seasons.length > 1) rows.unshift({ value: 0, label: 'Altre stagioni…' });
+        if (s.seasons.length > 1) rows.push({ value: 0, label: 'Altre stagioni…' });
         choose(s.title + ' · ' + seasonName(x.season), rows, p.id, function (id) {
           if (id && id !== p.id) goTo(id, true);
           if (!id) pickSeason(s, x.season, function (n) { list(s.seasons.filter(function (y) { return y.season === n; })[0]); });

@@ -733,13 +733,14 @@ class MainActivity : AppCompatActivity() {
             val json = LanProxy.unwrap(page, Remote.cloud(this@MainActivity))
             val data = JSONObject(json)
             // Con l'account la pagina dice lei il server (server_base); altrimenti quello aperto
-            val base = data.optString("server_base").ifEmpty { null } ?: active ?: server ?: return
-            // Il player aperto non trovava piu' il server, la pagina si' (fpLost): continua lui
+            val base = data.optString("server_base").ifEmpty { null } ?: active ?: server
+            // Il player aperto non trovava piu' il server: ecco cosa dice la pagina (fpLost), e continua lui
             if (data.optBoolean("again")) {
-                PlayerActivity.searching?.found(base, data)
+                PlayerActivity.searching?.found(base ?: "", data)
                 runOnUiThread { awake(false) }
                 return
             }
+            if (base == null) return
             runOnUiThread {
                 // OK premuto due volte di fila: un player solo
                 val now = SystemClock.elapsedRealtime()

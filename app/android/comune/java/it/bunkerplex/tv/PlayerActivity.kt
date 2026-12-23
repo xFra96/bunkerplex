@@ -34,6 +34,7 @@ import android.view.MotionEvent
 import android.view.Surface
 import android.view.SurfaceView
 import android.view.View
+import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
@@ -335,6 +336,7 @@ class PlayerActivity : AppCompatActivity() {
 
     private var asking = false
     private var gone = false                        // qui non risponde: finche' non lo si ritrova non si apre niente
+    private var lostAt = 0L                         // da quando il video non riparte: dopo 90 secondi si lascia
     private var ifHere: (() -> Unit)? = null
     private var ifFound: (() -> Unit)? = null
     private fun idle() = player?.playbackState == Player.STATE_IDLE
@@ -370,7 +372,9 @@ class PlayerActivity : AppCompatActivity() {
         if (starved() || ifFound != null) showOsd(SEARCHING, 90_000)
         if (searching === this) return
         searching = this
-        handler.postDelayed(noAnswer, if (onLost == null) 0 else 90_000)      // (la pagina cerca per 75 secondi)
+        val now = SystemClock.elapsedRealtime()
+        if (lostAt == 0L) lostAt = now
+        handler.postDelayed(noAnswer, if (onLost == null) 0 else maxOf(0, lostAt + 90_000 - now))      // (la pagina cerca per 75 secondi)
         onLost?.invoke(JSONObject().put("id", data.optInt("id")).put("at", realPosition() / 1000.0).toString())
     }
 
@@ -398,8 +402,14 @@ class PlayerActivity : AppCompatActivity() {
         hideOsd.run()
         val id = data.optInt("id")
         when {
-            d.has("error") -> if (stopped || go != null) quit(d.optString("error"))       // (se no il video va)
-            base == server && !waits && go == null -> if (pendingSeek >= 0) handler.post(applySeek)
+            d.has("error") -> {
+                lostAt = 0
+                if (stopped || go != null) quit(d.optString("error"))       // (se no il video va)
+            }
+            base == server && !waits && go == null -> {
+                lostAt = 0
+                if (pendingSeek >= 0) handler.post(applySeek)
+            }
             else -> {
                 if (base != server) recoveries = 0
                 server = base
@@ -1532,12 +1542,16 @@ class PlayerActivity : AppCompatActivity() {
     private val listener = object : Player.Listener {
         // In pausa o a film finito lo schermo si puo' spegnere, come con ogni altra app
         override fun onEvents(player: Player, events: Player.Events) {
-            playerView.keepScreenOn = player.playWhenReady && player.playbackState != Player.STATE_ENDED
+            val on = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+            if (player.playWhenReady && player.playbackState != Player.STATE_ENDED) window.addFlags(on) else window.clearFlags(on)
         }
 
         override fun onPlaybackStateChanged(state: Int) {
             if (state == Player.STATE_ENDED) onEnded()
-            if (state == Player.STATE_READY) partyReady()
+            if (state == Player.STATE_READY) {
+                lostAt = 0
+                partyReady()
+            }
             // Originale online: alla seconda pausa per caricare in un minuto, qualita' adattiva
             val p = player
             if (state == Player.STATE_BUFFERING && origMode && p != null && p.playWhenReady &&
@@ -2201,9 +2215,7 @@ class PlayerActivity : AppCompatActivity() {
     private fun pickEpisode(title: String, seasons: List<JSONObject>, at: Int) {
         val names = seasons.map { s -> s.optInt("season").let { if (it == 0) "Speciali" else "Stagione $it" } }
         val eps = rows(seasons[at].optJSONArray("episodes"))
-        val more = if (seasons.size > 1) listOf("Altre stagioni…") else listOf()
-        val here = eps.indexOfFirst { it.optInt("id") == data.optInt("id") }
-        pick("$title · ${names[at]}", more + eps.map { e ->
+        val labels = eps.map { e ->
             val left = e.optDouble("duration", 0.0) - e.optDouble("position", 0.0)
             "${e.optInt("episode")}. ${e.optString("title")}" + when {
                 e.optBoolean("offline") -> "  ·  non disponibile"
@@ -2211,8 +2223,10 @@ class PlayerActivity : AppCompatActivity() {
                 e.optDouble("position", 0.0) > 20 && left > 0 -> "  ·  mancano ${(left / 60).toInt().coerceAtLeast(1)} min"
                 else -> ""
             }
-        }, if (here < 0) -1 else here + more.size) { i ->
-            val e = eps.getOrNull(i - more.size)
+        }
+        val more = if (seasons.size > 1) listOf("Altre stagioni…") else listOf()
+        pick("$title · ${names[at]}", labels + more, eps.indexOfFirst { it.optInt("id") == data.optInt("id") }) { i ->
+            val e = eps.getOrNull(i)
             when {
                 e == null -> pick("Stagioni", names, at) { pickEpisode(title, seasons, it) }
                 e.optBoolean("offline") -> showOsd("Il file di questo episodio adesso non c'è", 3000)
@@ -2527,12 +2541,14 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun pick(title: String, labels: List<String>, checked: Int, onPick: (Int) -> Unit) {
-        AlertDialog.Builder(this).setTitle(title)
+        val list = AlertDialog.Builder(this).setTitle(title)
             .setSingleChoiceItems(labels.toTypedArray(), checked) { dialog, i ->
                 dialog.dismiss()
                 onPick(i)
             }
-            .show()
+            .show().listView
+        // Un elenco lungo si apre sulla voce in uso, con quelle prima in vista
+        list.post { if (checked > 0) list.setSelectionFromTop(checked, dp(96)) }
     }
 
     private val subSizes = listOf(0.7f to "Piccoli", 1f to "Normali", 1.35f to "Grandi", 1.75f to "Molto grandi")
