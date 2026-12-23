@@ -1946,7 +1946,7 @@ def plan_refresh(con):
 
 
 def catalog_status(con):
-    """Per Impostazioni → Catalogo: come procede l'aggiornamento delle schede."""
+    """Per Impostazioni → Schede e sottotitoli: come procede l'aggiornamento delle schede."""
     now = time.time()
     week = now - 7 * DAY
     retry = [(r["meta_at"] or 0) + retry_after(r["meta_tries"]) for r in con.execute(
@@ -3890,6 +3890,30 @@ def pending_changes(con, uid):
                           "AND k NOT LIKE 'pending.%'", (uid,)).fetchone()[0])
 
 
+# Chi qui guarda soltanto: un ospite (un altro account, su un server condiviso) e chi e'
+# entrato da casa senza Internet. Il resto (raccolte, cartelle, schede, TV di casa,
+# aggiornamenti) e' di chi gestisce il server. L'elenco dice cio' che si puo': un comando
+# nuovo resta chiuso finche' non lo si aggiunge qui.
+WATCH_GET = re.compile(
+    r"/api/(?:profiles|me/prefs|notices|setup/suggest|libraries(?:/\d+/items)?|home|recs|stasera|mylist|bytmdb|movies"
+    r"|(?:collections|shows)(?:/\d+)?|friend/convert|bwtest|subs-online-quota"
+    r"|(?:items|play|marks|image|thumb|subs|esubs|subs-online|stream|tracks|transcode|cast)/.+)")
+WATCH_POST = re.compile(
+    r"/api/(?:profiles/(?:select|refresh)|me/prefs|notices/read|access/media|fav|shows/\d+/watched"
+    r"|(?:progress|watched|playlog|subs-online|cast)/.+)")
+
+
+def watch_denied(user, method, path):
+    """Perche' chi guarda soltanto non puo' fare questa richiesta ('' = puo')."""
+    if user is None or not (user.get("guest") or user.get("home")):
+        return ""
+    allowed = WATCH_GET if method in ("GET", "HEAD") else WATCH_POST if method == "POST" else None
+    if allowed and allowed.fullmatch(path):
+        return ""
+    return ("Senza Internet, entrati da casa, si guarda soltanto: le impostazioni si cambiano quando torna la rete"
+            if user.get("home") else "Su questo server sei ospite: puoi guardare, ma le impostazioni sono del proprietario")
+
+
 class AuthGate:
     """Le API rispondono a chi e' entrato su questo PC (con o senza
     account, con o senza Internet). Restano aperte: «Chi guarda?» e
@@ -3931,16 +3955,21 @@ class AuthGate:
                 user = media_user(keyed.group(1))
         ctx = CURRENT.set(user)
         try:
-            if path.startswith("/api/") and not path.startswith(OPEN_PATHS) and user is None:
-                await self._reply(send, 401, "Scegli chi guarda per continuare")
-                return
+            if path.startswith("/api/") and not path.startswith(OPEN_PATHS):
+                if user is None:
+                    await self._reply(send, 401, "Scegli chi guarda per continuare")
+                    return
+                denied = watch_denied(user, scope["method"], path)
+                if denied:
+                    await self._reply(send, 403, denied, login=False)
+                    return
             await self.inner(scope, receive, send)
         finally:
             CURRENT.reset(ctx)
 
     @staticmethod
-    async def _reply(send, status, detail):
-        body = json.dumps({"detail": detail, "login": True}).encode()
+    async def _reply(send, status, detail, login=True):
+        body = json.dumps({"detail": detail, "login": login}).encode()
         await send({"type": "http.response.start", "status": status,
                     "headers": [(b"content-type", b"application/json"),
                                 (b"content-length", str(len(body)).encode()),
@@ -6788,7 +6817,7 @@ def pc_id():
 
 
 def pc_name():
-    """Come si chiama questo PC per gli amici (si cambia da Impostazioni → Amici)."""
+    """Come si chiama questo PC per gli amici (si cambia da Impostazioni → Condivisione e accesso)."""
     if config.get("pc_name"):
         return config["pc_name"]
     return SERVER_NAME if SERVER_NAME != "BunkerPlex" else "PC " + pc_id()[:4].upper()
@@ -7281,7 +7310,7 @@ def info():
             # Le segnalazioni della campanella gia' aperte, da qualunque dispositivo dell'account
             "notices_seen":
                 (notices_cloud.get((CURRENT.get() or {}).get("id")) or {}).get("seen") or [],
-            # Come procede l'aggiornamento delle schede (Impostazioni → Catalogo)
+            # Come procede l'aggiornamento delle schede (Impostazioni → Schede e sottotitoli)
             "catalog": catalog_status(con),
         }
     finally:
@@ -7432,14 +7461,15 @@ def libraries_list():
             states[p] = folder_state(p)
         return states[p]
 
+    guest = bool((CURRENT.get() or {}).get("guest"))       # le cartelle del PC non sono cosa sua
     for lib in get_libraries():
         paths = files.get(lib["id"], [])
         out.append({
             "id": lib["id"], "name": lib["name"], "sync": lib.get("sync_id") or "",
             "mine": lib.get("mine", True), "shared": bool(lib.get("shared")),
             "movies": movies.get(lib["id"], 0), "shows": shows.get(lib["id"], 0),
-            "folders": [dict(state(p), count=sum(1 for x in paths if x.startswith(p + "/")))
-                        for p in lib["folders"]],
+            "folders": [] if guest else [dict(state(p), count=sum(1 for x in paths if x.startswith(p + "/")))
+                                         for p in lib["folders"]],
             # cartelle della raccolta che stanno su un altro PC dell'account
             "missing": [m.get("display") or m.get("path") for m in lib.get("missing") or []],
         })
@@ -11519,10 +11549,11 @@ def public_sync():
 
 @app.get("/api/public")
 def public_state():
-    url = public["url"] if public["on"] else ""
+    """Come ci si arriva da fuori casa. L'indirizzo (e il QR) e' quello dell'app con questo
+    server gia' scelto: il Funnel e' quasi sempre spento, e lo fa accendere lei."""
+    url = f"{accounts.cloud_url()}/#/apri/{pc_id()}" if public["url"] else ""
     return {"wanted": public_allowed(), "on": bool(url), "url": url, "error": public["error"],
-            "svg": qr_svg(url) if url else "", "available": bool(PUBLIC_PORT) and auth_on(),
-            "tailnet": tailnet_on()}
+            "svg": qr_svg(url) if url else "", "available": bool(PUBLIC_PORT) and auth_on()}
 
 
 @app.post("/api/public")
