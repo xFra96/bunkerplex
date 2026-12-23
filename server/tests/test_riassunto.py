@@ -1,7 +1,12 @@
 """Riassunto «Nelle puntate precedenti». Avvio (da server/): python -m unittest tests.test_riassunto"""
+import os
 import random
+import tempfile
 import unittest
+from unittest import mock
 
+os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
+import app  # noqa: E402
 import sigle
 
 P = sigle.POINT
@@ -168,6 +173,22 @@ class Riassunto(unittest.TestCase):
             self.assertTrue(sigle.RECAP_NAMES.match(name), name)
         for name in ("Chapter 1", "Opening", "Credits"):
             self.assertFalse(sigle.RECAP_NAMES.match(name), name)
+
+
+class Bottoni(unittest.TestCase):
+    def bottoni(self, sigla, riassunto):
+        r = {"id": 1, "intro_s": sigla[0], "intro_e": sigla[1], "recap_s": riassunto[0], "recap_e": riassunto[1], "credits_s": None}
+        with mock.patch.object(app, "marks_missing", return_value=False), mock.patch.object(app, "recap_missing", return_value=False):
+            m = app.marks_info(r)
+        return (m["intro_start"], m["intro_end"]), (m["recap_start"], m["recap_end"])
+
+    def test_vicini_un_salto_solo(self):
+        niente, no = (None, None), (0, 0)
+        self.assertEqual(self.bottoni((90, 150), (0.0, 60)), ((90, 150), (0, 60)))      # lontani: due bottoni
+        self.assertEqual(self.bottoni((62, 150), (0.0, 60)), (no, (0, 150)))             # riassunto e poi sigla
+        self.assertEqual(self.bottoni((0.0, 80), (82, 140)), ((0, 140), no))             # sigla e poi riassunto
+        self.assertEqual(self.bottoni((0.0, 80), niente), ((0, 80), no))
+        self.assertEqual(self.bottoni(niente, (5, 5)), (no, no))
 
 
 if __name__ == "__main__":

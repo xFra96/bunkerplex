@@ -16,6 +16,7 @@ import gzip
 import hashlib
 import hmac
 import io
+import itertools
 import ipaddress
 import base64
 import json
@@ -3143,28 +3144,19 @@ def recap_missing(r):
 
 
 def marks_info(r):
-    intro = r["intro_s"] is not None and r["intro_e"] and r["intro_e"] > r["intro_s"]
-    recap = r["recap_s"] is not None and r["recap_e"] and r["recap_e"] > r["recap_s"]
-    # Sigla e subito dopo il riassunto (Dragon Ball): «Salta intro» porta gia' oltre il
-    # riassunto, al titolo dell'episodio, senza un secondo salto
-    if intro and recap and -1 <= r["intro_s"] - r["recap_e"] <= 6:
-        # Il contrario: riassunto e subito la sigla, «Salta riassunto» salta tutti e due
-        return {"recap_start": round(r["recap_s"], 2), "recap_end": round(r["intro_e"], 2),
-                "intro_start": 0, "intro_end": 0,
-                "credits": round(r["credits_s"], 2) if r["credits_s"] else 0,
-                "marks_pending": marks_missing(r),
-                "recap_pending": recap_missing(r) and r["id"] in sigle_recap_soon}
-    if intro and recap and -1 <= r["recap_s"] - r["intro_e"] <= 6:
-        return {"recap_start": 0, "recap_end": 0,
-                "intro_start": round(r["intro_s"], 2), "intro_end": round(r["recap_e"], 2),
-                "credits": round(r["credits_s"], 2) if r["credits_s"] else 0,
-                "marks_pending": marks_missing(r),
-                "recap_pending": recap_missing(r) and r["id"] in sigle_recap_soon}
-    return {"recap_start": round(r["recap_s"], 2) if recap else 0,
-            "recap_end": round(r["recap_e"], 2) if recap else 0,
-            "intro_start": round(r["intro_s"], 2) if intro else 0,
-            "intro_end": round(r["intro_e"], 2) if intro else 0,
-            "credits": round(r["credits_s"], 2) if r["credits_s"] else 0,
+    def span(a, b):
+        return (r[a], r[b]) if r[a] is not None and r[b] and r[b] > r[a] else (0, 0)
+    intro, recap = span("intro_s", "intro_e"), span("recap_s", "recap_e")
+    # Uno subito dopo l'altro: un bottone solo salta tutti e due. Riassunto e poi sigla:
+    # «Salta riassunto»; sigla e poi riassunto (Dragon Ball): «Salta intro», fino al titolo
+    if intro[1] and recap[1]:
+        if -1 <= intro[0] - recap[1] <= 6:
+            recap, intro = (recap[0], intro[1]), (0, 0)
+        elif -1 <= recap[0] - intro[1] <= 6:
+            intro, recap = (intro[0], recap[1]), (0, 0)
+    return {"recap_start": round(recap[0], 2), "recap_end": round(recap[1], 2),
+            "intro_start": round(intro[0], 2), "intro_end": round(intro[1], 2),
+            "credits": round(r["credits_s"] or 0, 2),
             # Ancora da guardare: il player le richiede tra poco a /api/marks
             "marks_pending": marks_missing(r),
             # Il riassunto arriva dopo le sigle (legge gli episodi prima): anche lui si richiede
@@ -10619,7 +10611,7 @@ HLS_MAX = 4                      # sessioni insieme sul PC (la piu' vecchia lasc
 HLS_IDLE_RUN = 300               # secondi senza richieste: conversione ferma e pezzi cancellati
 HLS_IDLE_DONE = 1800             # ...quando ha gia' finito occupa solo disco
 HLS_BEHIND = 90                  # pezzi gia' visti da tenere (dietro all'ultimo chiesto)
-HLS_DISK = 3 * 1024 ** 3         # oltre questo per sessione si cancellano i pezzi vecchi
+HLS_DISK = 3 * 1024 ** 3         # oltre questo per conversione si cancellano i pezzi vecchi
 hls_sessions = {}                # (id, tok) -> sessione
 hls_janitor = None
 
@@ -10648,18 +10640,20 @@ def hls_stop(key):
     wipe(s["dir"])
 
 
-def hls_prune(s):
-    """Pezzi gia' visti da un pezzo: via, se la sessione occupa troppo disco."""
+def prune(folder, last):
+    """Una conversione che occupa troppo disco: via i pezzi visti da un po' (chi guarda e' al
+    pezzo `last`). Torna il primo pezzo tenuto, 0 se non si e' tolto niente."""
+    keep = last - HLS_BEHIND
     try:
-        files = sorted(s["dir"].glob("s*.m4s"))
-        if sum(f.stat().st_size for f in files) < HLS_DISK:
-            return
+        files = list(folder.glob("s*.*"))
+        if keep <= 0 or sum(f.stat().st_size for f in files) < HLS_DISK:
+            return 0
         for f in files:
-            m = HLS_FILE.match(f.name)
-            if m and int(m.group(2)) < s["last"] - HLS_BEHIND:
+            if f.stem[1:].isdigit() and int(f.stem[1:]) < keep:
                 f.unlink(missing_ok=True)
     except OSError:
-        pass
+        pass                      # (la conversione si e' chiusa intanto)
+    return max(0, keep)
 
 
 async def hls_clean_loop():
@@ -10671,7 +10665,7 @@ async def hls_clean_loop():
             if now - s["seen"] > (HLS_IDLE_DONE if done else HLS_IDLE_RUN):
                 hls_stop(key)
             else:
-                await asyncio.to_thread(hls_prune, s)
+                await asyncio.to_thread(prune, s["dir"], s["last"])
 
 
 async def hls_start(item_id, tok, start, vcopy, audio, height=0):
@@ -10795,7 +10789,7 @@ ABR_FILE = re.compile(r"^(index\.m3u8|s(\d{5})\.ts)$")
 abr_tokens = {}                  # gettone del player -> {item, row, user, seen}
 # Conversioni in corso. Chi guarda lo stesso titolo con la stessa qualita' piu' o meno nello stesso
 # punto usa la stessa: due che guardano insieme un 4K costano al PC quanto uno solo.
-abr_runs = []                    # {key: (item, audio, altezza), who: i player che la usano, proc, dir, start, last, ...}
+abr_runs = []                    # {key: (item, audio, altezza), who: {player: (ultimo pezzo, quando)}, proc, dir, start, ...}
 abr_lock = asyncio.Lock()        # due pezzi chiesti insieme non fanno partire due conversioni
 abr_janitor = None
 
@@ -10895,28 +10889,35 @@ def abr_made(run):
 
 
 async def abr_loop():
-    """Ogni 2 s: ferma la conversione troppo avanti (riparte quando il player si avvicina),
-    chiude quelle che nessuno guarda piu'."""
-    while True:
+    for turn in itertools.count(1):
         await asyncio.sleep(2)
-        now = time.monotonic()
-        for run in list(abr_runs):
-            if now - run["seen"] > ABR_IDLE:
-                abr_stop(run)
-                continue
-            if run["proc"].returncode is not None:
-                continue
-            ahead = await asyncio.to_thread(abr_made, run) - run["last"]
-            pause = ahead > ABR_AHEAD
-            if pause != run["paused"]:
-                try:
-                    run["proc"].send_signal(signal.SIGSTOP if pause else signal.SIGCONT)
-                    run["paused"] = pause
-                except ProcessLookupError:
-                    pass
-        for tok, t in list(abr_tokens.items()):
-            if now - t["seen"] > ABR_IDLE * 2:
-                abr_tokens.pop(tok, None)
+        await abr_tidy(turn % 10 == 0)
+
+
+async def abr_tidy(clean):
+    """Ogni 2 s: ferma la conversione troppo avanti (riparte quando il player si avvicina) e
+    chiude quelle che nessuno guarda piu'. Ogni tanto (`clean`) toglie i pezzi gia' visti."""
+    now = time.monotonic()
+    for run in list(abr_runs):
+        run["who"] = {me: x for me, x in run["who"].items() if now - x[1] < ABR_IDLE}
+        if not run["who"]:
+            abr_stop(run)
+            continue
+        asked = [k for k, _ in run["who"].values()]
+        if clean:
+            run["start"] = max(run["start"], await asyncio.to_thread(prune, run["dir"], min(asked)))
+        if run["proc"].returncode is not None:
+            continue
+        pause = await asyncio.to_thread(abr_made, run) - max(asked) > ABR_AHEAD
+        if pause != run["paused"]:
+            try:
+                run["proc"].send_signal(signal.SIGSTOP if pause else signal.SIGCONT)
+                run["paused"] = pause
+            except ProcessLookupError:
+                pass
+    for tok, t in list(abr_tokens.items()):
+        if now - t["seen"] > ABR_IDLE * 2:
+            abr_tokens.pop(tok, None)
 
 
 def abr_gives(run, k):
@@ -10942,15 +10943,15 @@ async def abr_run(tok, r, k, audio, h):
                 run = x
                 break
         # Un salto di chi e' solo: la sua conversione riparte da li', e i pezzi gia' pronti restano
-        old = None if run else next((x for x in abr_runs if x["key"] == key and x["who"] == {me}), None)
+        old = None if run else next((x for x in abr_runs if x["key"] == key and list(x["who"]) == [me]), None)
         for x in list(abr_runs):
             if me in x["who"] and x is not run and x is not old:
-                x["who"].discard(me)
+                del x["who"][me]
                 if not x["who"]:
                     abr_stop(x)
         if run is None:
             run = await abr_start(key, r, k, old)
-        run["who"].add(me)
+        run["who"][me] = (k, time.monotonic())
         return run
 
 
@@ -10965,8 +10966,7 @@ async def abr_start(key, r, k, old):
     errors = registro.stderr_file()
     proc = await asyncio.create_subprocess_exec(*abr_cmd(r, d, k, key[2], key[1]), stdin=subprocess.DEVNULL,
                                                 stdout=subprocess.DEVNULL, stderr=errors)
-    run = {"key": key, "who": set(), "proc": proc, "errors": errors, "dir": d, "start": k, "last": k,
-           "seen": time.monotonic(), "paused": False}
+    run = {"key": key, "who": {}, "proc": proc, "errors": errors, "dir": d, "start": k, "paused": False}
     abr_runs.append(run)
     return run
 
@@ -11010,7 +11010,6 @@ async def abr_get(item_id: int, tok: str, variant: str, name: str):
     k = int(fm.group(2))
     run = await abr_run(tok, r, k, audio, h)
     path = run["dir"] / name
-    run["seen"], run["last"] = time.monotonic(), max(k, run["last"])
     if run["paused"]:
         try:
             run["proc"].send_signal(signal.SIGCONT)

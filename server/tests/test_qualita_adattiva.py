@@ -5,7 +5,9 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
+from pathlib import Path
 from unittest import mock
 
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
@@ -140,7 +142,7 @@ class Conversione(unittest.TestCase):
             finally:
                 app.CURRENT.reset(tok)
             run, = app.abr_runs
-            self.assertEqual((run["key"], run["who"], run["start"]), ((7, 0, 720), {"partenza"}, 5))
+            self.assertEqual((run["key"], list(run["who"]), run["start"]), ((7, 0, 720), ["partenza"], 5))
             r = await app.abr_get(7, "partenza-1", "a0-v720", "s00005.ts")
             self.assertEqual(app.abr_runs, [run])          # la stessa conversione, non una nuova
             app.abr_janitor.cancel()
@@ -185,6 +187,38 @@ class Conversione(unittest.TestCase):
             finally:
                 app.CURRENT.reset(tok)
             self.assertEqual([run["key"] for run in app.abr_runs], [(7, 0, 720), (7, 1, 720)])
+            app.abr_janitor.cancel()
+        asyncio.run(guarda())
+
+    def test_i_pezzi_gia_visti_non_restano_sul_disco(self):
+        async def guarda():
+            tok = app.CURRENT.set(MIO)
+            try:
+                await app.abr_master_get(7, "primo1234-1", 0)
+            finally:
+                app.CURRENT.reset(tok)
+            prendi = lambda k: app.abr_get(7, "primo1234-1", "a0-v480", f"s{k:05d}.ts")
+            for k in range(0, 9):
+                await prendi(k)
+            run, = app.abr_runs
+            pezzi = lambda: sorted(int(f.stem[1:]) for f in run["dir"].glob("s*.ts"))
+            await app.abr_tidy(True)                     # occupano poco: restano tutti
+            self.assertEqual((run["start"], pezzi()[0]), (0, 0))
+            with mock.patch.object(app, "HLS_DISK", 1), mock.patch.object(app, "HLS_BEHIND", 3):
+                run["who"]["lontano9"] = (2, time.monotonic())
+                await app.abr_tidy(True)                 # un altro e' ancora indietro: gli servono
+                self.assertEqual(pezzi()[0], 0)
+                run["who"]["lontano9"] = (2, time.monotonic() - app.ABR_IDLE - 1)
+                await app.abr_tidy(True)                 # se n'e' andato
+            self.assertEqual((list(run["who"]), run["start"], pezzi()[0]), (["primo1234"], 5, 5))
+            await prendi(9)
+            self.assertEqual(app.abr_runs, [run])        # la conversione va avanti, non riparte
+            # Chi torna a un pezzo gia' tolto lo ritrova: si rifa' da li'
+            self.assertTrue(Path((await prendi(1)).path).is_file())
+            self.assertEqual([x["start"] for x in app.abr_runs], [1])
+            app.abr_runs[0]["who"]["primo1234"] = (1, time.monotonic() - app.ABR_IDLE - 1)
+            await app.abr_tidy(False)                    # nessuno guarda piu': chiusa
+            self.assertEqual(app.abr_runs, [])
             app.abr_janitor.cancel()
         asyncio.run(guarda())
 
