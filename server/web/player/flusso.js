@@ -37,6 +37,9 @@
     st.got = [];
     if (st.opening) showTime();
     if (!st.abr || !st.loaded) dropHls();
+    var way = st.abr ? 'abr' : st.transcoding ? 'pc' : 'file';
+    if (way !== st.way) freePc();
+    st.way = way;
     if (st.abr && !st.loaded && !nativeHls()) {
       // Chrome, Edge, Firefox sul computer: l'HLS lo legge hls.js (sopra il lettore del browser)
       st.offset = 0;
@@ -55,7 +58,13 @@
           if (!d || !d.fatal || player !== st || st.hls !== h) return;
           if (d.type === H.ErrorTypes.NETWORK_ERROR && !(d.response && d.response.code)) { recover(); return; }      // nessuna risposta
           if (d.type === H.ErrorTypes.NETWORK_ERROR && (st.hlsRetry = (st.hlsRetry || 0) + 1) <= 3) { h.startLoad(); return; }
-          if (d.type === H.ErrorTypes.MEDIA_ERROR && !st.hlsMedia) { st.hlsMedia = true; h.recoverMediaError(); return; }
+          if (d.type === H.ErrorTypes.MEDIA_ERROR && !st.hlsMedia) {
+            var still = halted();
+            st.hlsMedia = true;
+            h.recoverMediaError();             // (svuota il lettore, e cosi' lo mette in pausa)
+            if (!still) goOn();
+            return;
+          }
           abrFallback('hls.js ' + d.details + (d.response && d.response.code ? ' HTTP ' + d.response.code : ''));
         });
         h.on(H.Events.FRAG_LOADED, function () { st.hlsRetry = 0; if (player === st) showQuality(); });
@@ -86,7 +95,7 @@
       var q = '?start=' + at.toFixed(1) + (st.vcopy ? '&vcopy=1' : '') + (st.audio ? '&audio=' + st.audio : '') +
         (st.height ? '&height=' + st.height : '');
       // Safari (iPhone, iPad, Mac) non legge un MP4 senza lunghezza: lo stesso flusso in HLS
-      var src = HLS || v.isAvplay ? p.transcode.replace('/api/transcode/', '/api/hls/') + '/' + st.hlsId + '-' + id + '/index.m3u8' + q
+      var src = HLS || v.isAvplay ? p.transcode.replace('/api/transcode/', '/api/hls/') + pcName(id) + '/index.m3u8' + q
         : p.transcode + q;
       if (HLS && !CENTRAL && v.webkitCurrentPlaybackTargetIsWireless) {
         // Su Apple TV (AirPlay) i pezzi li chiede l'Apple TV, che non ha il cookie

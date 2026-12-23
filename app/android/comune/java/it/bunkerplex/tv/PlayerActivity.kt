@@ -135,7 +135,7 @@ class PlayerActivity : AppCompatActivity() {
     // La lingua la sceglie il PC (una sola traccia nel flusso), come in conversione.
     private var abrMode = false
     private var abrOff = false         // non e' andata: per questa visione il percorso di sempre
-    private val abrTok = java.util.UUID.randomUUID().toString().replace("-", "").take(16) + "-1"
+    private var abrName = newName()
     private var abrHeight = 0
     // Riquadro della qualita' (sempre automatica): ultimo testo mostrato e quando e' partito il video
     private var qualityShown = ""
@@ -1307,6 +1307,15 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun api(path: String) = server + path
 
+    private fun newName() = java.util.UUID.randomUUID().toString().replace("-", "").take(16)
+
+    /** La conversione a pezzi non serve piu' (si esce, o si legge il video in un altro modo): il PC la
+     *  ferma subito. Il nome dopo e' nuovo, cosi' non puo' fermare quella che si apre adesso. */
+    private fun freePc() {
+        Net.postAsync(api("/api/hls/$abrName/stop"), "{}")
+        abrName = newName()
+    }
+
     /** Riapre lo stesso video (salto in conversione, altra lingua, collegamento caduto): se era in
      *  pausa ci resta, e si vede il punto nuovo. */
     private fun reopen(startMs: Long?, useTranscode: Boolean) {
@@ -1392,6 +1401,7 @@ class PlayerActivity : AppCompatActivity() {
             autoSubs = true
             subRestored = false
         }
+        if (abrMode && !useAbr) freePc()
         abrMode = useAbr
         transcoding = useTranscode && !useAbr
         handler.removeCallbacks(applySeek)
@@ -1424,7 +1434,7 @@ class PlayerActivity : AppCompatActivity() {
         val uri: String
         if (useAbr) {
             offsetMs = 0
-            uri = abs(d.optString("abr")) + "/$abrTok/master.m3u8?audio=$serverAudio"
+            uri = abs(d.optString("abr")) + "/$abrName-1/master.m3u8?audio=$serverAudio"
         } else if (useTranscode) {
             offsetMs = start
             uri = abs(d.optString("transcode")) + "?start=" + String.format(Locale.US, "%.1f", start / 1000.0) +
@@ -3467,6 +3477,7 @@ class PlayerActivity : AppCompatActivity() {
         player?.removeListener(listener)
         player?.release()
         player = null
+        if (abrMode) freePc()
         super.onDestroy()
     }
 }

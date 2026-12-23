@@ -40,10 +40,10 @@ HLS_DIR = Path(os.environ.get("HLS_DIR", "/tmp/bunkerplex-hls"))
 HLS_TOK = re.compile(r"^([A-Za-z0-9]{8,32})-\d{1,6}$")
 HLS_FILE = re.compile(r"^(index\.m3u8|init\.mp4|s(\d{5})\.m4s)$")
 HLS_MAX = 4                      # sessioni insieme sul PC (la piu' vecchia lascia il posto)
-HLS_IDLE_RUN = 300               # secondi senza richieste: conversione ferma e pezzi cancellati
-HLS_IDLE_DONE = 1800             # ...quando ha gia' finito occupa solo disco
 HLS_BEHIND = 90                  # pezzi gia' visti da tenere (dietro all'ultimo chiesto)
 HLS_DISK = 3 * 1024 ** 3         # oltre questo per conversione si cancellano i pezzi vecchi
+QUIET = 20                       # secondi senza richieste (in pausa, o se n'e' andato): la conversione aspetta
+HLS_IDLE = 1800                  # ...e dopo questi si chiude, e i suoi pezzi si cancellano
 hls_sessions = {}                # (id, tok) -> sessione
 hls_janitor = None
 
@@ -93,8 +93,7 @@ async def hls_clean_loop():
         await asyncio.sleep(20)
         now = time.monotonic()
         for key, s in list(hls_sessions.items()):
-            done = s["proc"].returncode is not None
-            if now - s["seen"] > (HLS_IDLE_DONE if done else HLS_IDLE_RUN):
+            if now - s["seen"] > HLS_IDLE:
                 hls_stop(key)
             else:
                 await asyncio.to_thread(prune, s["dir"], s["last"])
@@ -132,6 +131,8 @@ async def hls_start(item_id, tok, start, vcopy, audio, height=0):
         it = src.body_iterator
         try:
             async for chunk in it:
+                while time.monotonic() - s["seen"] > QUIET:
+                    await asyncio.sleep(1)
                 proc.stdin.write(chunk)
                 await proc.stdin.drain()
         except (BrokenPipeError, ConnectionResetError):
@@ -216,6 +217,7 @@ ABR_RUNGS = {1080: 8000, 720: 4000, 480: 1500}          # altezza -> kbit/s mass
 ABR_AHEAD = 60                   # pezzi pronti oltre l'ultimo chiesto: poi la conversione si mette in pausa
 ABR_WAIT = 6                     # pezzi: piu' avanti di cosi' non si aspetta la conversione, si riparte da li'
 ABR_IDLE = 300                   # secondi senza richieste: conversione ferma e pezzi cancellati
+ABR_TOKEN = 6 * 3600             # ...ma al Play dopo una lunga pausa riparte da li': il gettone vale ancora
 ABR_VARIANT = re.compile(r"^a(\d{1,2})-v(\d{3,4})$")
 ABR_FILE = re.compile(r"^(index\.m3u8|s(\d{5})\.ts)$")
 abr_tokens = {}                  # gettone del player -> {item, row, user, seen}
@@ -341,7 +343,8 @@ async def abr_tidy(clean):
             run["start"] = max(run["start"], await asyncio.to_thread(prune, run["dir"], min(asked)))
         if run["proc"].returncode is not None:
             continue
-        pause = await asyncio.to_thread(abr_made, run) - max(asked) > ABR_AHEAD
+        quiet = now - max(t for _, t in run["who"].values()) > QUIET
+        pause = await asyncio.to_thread(abr_made, run) - max(asked) > (ABR_WAIT if quiet else ABR_AHEAD)
         if pause != run["paused"]:
             try:
                 run["proc"].send_signal(signal.SIGSTOP if pause else signal.SIGCONT)
@@ -349,7 +352,7 @@ async def abr_tidy(clean):
             except ProcessLookupError:
                 pass
     for tok, t in list(abr_tokens.items()):
-        if now - t["seen"] > ABR_IDLE * 2:
+        if now - t["seen"] > ABR_TOKEN:
             abr_tokens.pop(tok, None)
 
 
@@ -370,6 +373,8 @@ async def abr_run(tok, r, k, audio, h):
     key = (r["id"], audio, h)
     me = HLS_TOK.match(tok).group(1)       # il player (ogni volta che riapre il video cambia il numero in coda)
     async with abr_lock:
+        if tok not in abr_tokens:
+            raise HTTPException(404, "Sessione finita")          # se n'e' andato mentre aspettava
         run = None
         for x in sorted((x for x in abr_runs if x["key"] == key), key=lambda x: me not in x["who"]):
             if await asyncio.to_thread(abr_gives, x, k) and x in abr_runs:
@@ -465,3 +470,19 @@ async def abr_get(item_id: int, tok: str, variant: str, name: str):
     if waited > SLOW_START:
         video_problem("qualità automatica: pezzo lento", r, t["user"], height=h, piece=k, seconds=waited)
     return FileResponse(path, media_type="video/mp2t", headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/hls/{player}/stop")
+async def hls_left(player: str):
+    """Il player si e' chiuso, o legge il video in un altro modo: le sue conversioni non servono piu'.
+    (Aperta a tutti come i pezzi: il nome del player e' casuale, e lo sa solo lui.)"""
+    for key, s in list(hls_sessions.items()):
+        if s["player"] == player:
+            hls_stop(key)
+    async with abr_lock:                 # (una che sta partendo proprio adesso)
+        for tok in [x for x in abr_tokens if x.startswith(player + "-")]:
+            del abr_tokens[tok]
+        for run in list(abr_runs):
+            if run["who"].pop(player, None) and not run["who"]:
+                abr_stop(run)
+    return {"ok": True}
