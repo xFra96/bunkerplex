@@ -62,7 +62,8 @@ window.fpLost = function (o) {
   var end = Date.now() + 75000;
   cBack();
   (function look() {
-    api('/play/' + o.id).then(function (p) { p.start = o.at; return fromHere(p); }).catch(function (e) {
+    // ({}: da dove risponde adesso, non la copia di un attimo fa, vedi once)
+    api('/play/' + o.id, {}).then(function (p) { p.start = o.at; return fromHere(p); }).catch(function (e) {
       if (e.net && Date.now() < end) { setTimeout(look, 2000); return null; }
       return { id: o.id, error: e.message };
     }).then(function (p) { if (p) { p.again = true; appPlay(p); } });

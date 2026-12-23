@@ -3,7 +3,7 @@
 # Il server sta dentro Docker: da li' puo' aggiornare i propri file, ma non
 # ricostruire il contenitore (nuovi pacchetti, Dockerfile, docker-compose.yml)
 # ne' aggiornare la copia di sviluppo con git. Questo aiutante fa da ponte:
-#   - ogni 30 secondi scrive strumenti\agente.json ("ci sono");
+#   - ogni 30 secondi scrive strumenti\agente.json ("ci sono", e a che indirizzo);
 #   - quando il server (chiesto da TV, telefono, browser o dal controllo
 #     automatico) lascia strumenti\richiesta-aggiornamento.json, lancia
 #     Aggiorna.ps1 -Auto: scarica le novita' e riallinea Docker;
@@ -13,7 +13,6 @@
 #     togliere, scelto da chi gestisce il server) sposta quel video nel Cestino
 #     di Windows, da cui si puo' sempre recuperare, e scrive l'esito in
 #     strumenti\esito-cestino.json.
-#
 #
 # Segue anche i dischi del PC: Docker Desktop vede da solo solo quelli che
 # c'erano quando si e' acceso. Quando colleghi un disco (anche USB) l'aiutante
@@ -52,8 +51,27 @@ function Write-Json($path, $value) {
     Move-Item -LiteralPath $part -Destination $path -Force
 }
 
+# L'indirizzo di questo PC nella rete di casa: dentro Docker il server non lo vede, e il
+# router lo puo' cambiare. Conta la scheda vera che porta al router (il cavo prima del
+# Wi-Fi): da una VPN o da una rete finta i dispositivi di casa non arrivano.
+function Home-Ip {
+    $v4 = { $_.Address.AddressFamily -eq 'InterNetwork' -and "$($_.Address)" -ne '0.0.0.0' }
+    $cards = [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() |
+        Where-Object { $_.OperationalStatus -eq 'Up' -and $_.NetworkInterfaceType -in 'Ethernet', 'Wireless80211' } |
+        Sort-Object { $_.NetworkInterfaceType -ne 'Ethernet' }
+    foreach ($c in $cards) {
+        $p = $c.GetIPProperties()
+        if ($p.GatewayAddresses | Where-Object $v4) {
+            return "$(($p.UnicastAddresses | Where-Object $v4 | Select-Object -First 1).Address)"
+        }
+    }
+    return ''
+}
+
 function Beat {
-    try { Write-Json $agentFile ([ordered]@{ pid = $PID; at = (Now); host = $env:COMPUTERNAME }) } catch { }
+    $ip = ''
+    try { $ip = Home-Ip } catch { }
+    try { Write-Json $agentFile ([ordered]@{ pid = $PID; at = (Now); host = $env:COMPUTERNAME; ip = $ip }) } catch { }
 }
 
 function Self-Hash {
@@ -206,12 +224,19 @@ function Sync-Drives($force) {
 }
 
 $startHash = Self-Hash
+$lastHash = $startHash
 $lastBeat = 0
 try {
     while ($true) {
         # Disco scollegato o cartella spostata: non c'e' piu' niente da fare qui
         if (-not (Test-Path -LiteralPath $updater)) { break }
-        if ((Now) - $lastBeat -ge 30) { Beat; $lastBeat = Now }
+        if ((Now) - $lastBeat -ge 30) {
+            Beat; $lastBeat = Now
+            # Un aggiornamento ha cambiato questo stesso file (ed e' finito): riparte la versione nuova
+            $hash = Self-Hash
+            if ($hash -and $hash -ne $startHash -and $hash -eq $lastHash) { break }
+            $lastHash = $hash
+        }
         try { Sync-Drives $false } catch { }
 
         if (Test-Path -LiteralPath $trashRequest) {
@@ -224,9 +249,6 @@ try {
             Remove-Item -LiteralPath $requestFile -Force -ErrorAction SilentlyContinue
             if (-not $id) { $id = [Guid]::NewGuid().ToString('N') }
             Run-Update $id
-            Beat; $lastBeat = Now
-            # L'aggiornamento puo' aver cambiato questo stesso file: riparte la versione nuova
-            if ((Self-Hash) -ne $startHash) { break }
         }
         Start-Sleep -Seconds 3
     }

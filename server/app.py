@@ -6043,7 +6043,7 @@ async def duplicates_list():
                 "width": r["width"], "height": r["height"], "vcodec": r["vcodec"] or "",
                 "duration": r["duration"] or 0, "library": names.get(r["library_id"], ""),
                 "exists": os.path.isfile(r["path"]), "trash": bool(windows_path(r["path"]))} for r in g["items"]]})
-        return {"groups": out, "agent": updater.agent()}
+        return {"groups": out, "agent": bool(updater.agent())}
 
     return await in_thread(work)
 
@@ -11666,13 +11666,22 @@ async def public_set(request: Request):
 
 
 # ---- Indirizzo di casa ---------------------------------------------------------
-# Chi apre BunkerPlex da casa scrive l'indirizzo di questo PC (es. 192.168.1.50):
-# dentro Docker e' l'unico modo per conoscerlo. Va nella presenza (vedi lan_url).
+# Quello di questo PC nella rete di casa (es. 192.168.1.50), che il router puo' cambiare. Va nella
+# presenza (lan_url) e nei QR. Dentro Docker non si vede: lo dice l'aiutante di Windows, che lo guarda
+# ogni mezzo minuto; senza di lui (Mac) quello con cui aprono i dispositivi di casa, e finche' non
+# arriva nessuno quello del momento dell'installazione.
 
 lan = {"ip": ""}
 LAN_NET = re.compile(r"^(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)\d")
 # Gli indirizzi di Tailscale (100.64.0.0/10)
 TS_NET = re.compile(r"^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}$")
+
+
+def home_ip():
+    for ip in (str(updater.agent().get("ip") or ""), lan["ip"], os.environ.get("BUNKERPLEX_LAN_IP", "")):
+        if LAN_NET.match(ip) and re.fullmatch(r"[\d.]{7,15}", ip):
+            return ip
+    return ""
 
 
 def learn_lan(scope):
@@ -11932,10 +11941,8 @@ def friends_shared(uid):
 def lan_url():
     """L'indirizzo di questo server nella rete di casa (http://IP:32500): la PWA e le
     app lo provano per primo (piu' veloce, e funziona anche senza Internet)."""
-    ip = os.environ.get("BUNKERPLEX_LAN_IP", "").strip() or lan["ip"]
-    if not ip or not re.fullmatch(r"[\d.]{7,15}", ip):
-        return ""
-    return f"http://{ip}:32500"
+    ip = home_ip()
+    return f"http://{ip}:32500" if ip else ""
 
 
 # ---- Credenziale del server e presenza -------------------------------------------
@@ -12500,16 +12507,12 @@ LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "[::1]"}
 
 
 def private_ip(host_header=""):
-    """L'indirizzo di questo PC nella rete di casa: quello con cui e' stata aperta
-    la pagina (se non e' localhost), poi quello che passa «Avvia», poi quello
-    imparato dai dispositivi di casa."""
+    """L'indirizzo da dare a un dispositivo di casa: quello con cui e' stata aperta la
+    pagina (se non e' localhost), se no quello di questo PC."""
     host = (host_header or "").rsplit(":", 1)[0].strip("[]")
     if host and host not in LOCAL_HOSTS and re.fullmatch(r"[\d.]{7,15}", host):
         return host
-    env = os.environ.get("BUNKERPLEX_LAN_IP", "").strip()
-    if re.fullmatch(r"[\d.]{7,15}", env):
-        return env
-    return lan["ip"]
+    return home_ip()
 
 
 @app.get("/api/network")
