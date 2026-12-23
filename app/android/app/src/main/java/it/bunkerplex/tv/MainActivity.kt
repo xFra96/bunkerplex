@@ -181,6 +181,14 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Una sola copia dell'app. Partita da un avviso, da «Apri» dopo un aggiornamento o dal browser, e poi
+        // toccata fra le app, Android ne apre un'altra sopra: si torna a quella che c'e' gia', video compreso
+        if (!isTaskRoot) {
+            finish()
+            if (intent.action != Intent.ACTION_MAIN)       // la ricerca dell'Assistente passa a lei
+                startActivity(Intent(intent).setClass(this, MainActivity::class.java).setFlags(intent(this).flags))
+            return
+        }
         web = WebView(this)
         web.setBackgroundColor(Color.parseColor("#06100b"))
         web.isFocusable = true
@@ -628,6 +636,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        if (!::web.isInitialized) { super.onDestroy(); return }      // la seconda copia, chiusa appena nata
         try { unregisterReceiver(installResult) } catch (_: Exception) {}
         Notices.changed = null
         PlayerActivity.onLost = null
