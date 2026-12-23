@@ -97,8 +97,8 @@ class Conversione(unittest.TestCase):
         self.addCleanup(p2.stop)
 
     def tearDown(self):
-        for k in list(app.abr_runs):
-            app.abr_stop(k)
+        for run in list(app.abr_runs):
+            app.abr_stop(run)
 
     def inizio(self, path):
         out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "stream=start_time",
@@ -122,8 +122,8 @@ class Conversione(unittest.TestCase):
             tb = self.inizio(b.path)
             self.assertEqual(len(app.abr_runs), 1)       # la conversione a 720p si e' fermata
         finally:
-            for k in list(app.abr_runs):
-                app.abr_stop(k)
+            for run in list(app.abr_runs):
+                app.abr_stop(run)
             if app.abr_janitor:
                 app.abr_janitor.cancel()
                 loop.run_until_complete(asyncio.sleep(0))
@@ -139,13 +139,54 @@ class Conversione(unittest.TestCase):
                 await app.abr_master_get(7, "partenza-1", 0, bw=30000, at=11.0)
             finally:
                 app.CURRENT.reset(tok)
-            (key, run), = app.abr_runs.items()
-            self.assertEqual((key, run["start"]), ((7, "partenza-1", 0, 720), 5))
+            run, = app.abr_runs
+            self.assertEqual((run["key"], run["who"], run["start"]), ((7, 0, 720), {"partenza"}, 5))
             r = await app.abr_get(7, "partenza-1", "a0-v720", "s00005.ts")
-            self.assertIs(app.abr_runs[key], run)          # la stessa conversione, non una nuova
+            self.assertEqual(app.abr_runs, [run])          # la stessa conversione, non una nuova
             app.abr_janitor.cancel()
             return r.path
         self.assertAlmostEqual(self.inizio(asyncio.run(guarda())) % 10, 1.4, delta=0.1)
+
+    def test_chi_guarda_lo_stesso_punto_usa_la_stessa_conversione(self):
+        async def guarda():
+            tok = app.CURRENT.set(MIO)
+            try:
+                for t in ("primo1234-1", "altro1234-1"):
+                    await app.abr_master_get(7, t, 0)
+            finally:
+                app.CURRENT.reset(tok)
+            prendi = lambda t, k, v="a0-v720": app.abr_get(7, t + "1234-1", v, f"s{k:05d}.ts")
+            chi = lambda: [sorted(t[:5] for t in run["who"]) for run in app.abr_runs]
+            # Insieme, anche chiedendo nello stesso istante: una conversione sola, gli stessi pezzi
+            a, b = await asyncio.gather(prendi("primo", 2), prendi("altro", 3))
+            self.assertEqual((chi(), a.path.parent), ([["altro", "primo"]], b.path.parent))
+            insieme, = app.abr_runs
+            # Uno salta indietro: l'altro va avanti come prima
+            await prendi("primo", 0)
+            self.assertEqual((chi(), insieme["proc"].returncode), ([["altro"], ["primo"]], None))
+            await prendi("altro", 4)
+            self.assertIn(insieme, app.abr_runs)
+            # L'altro lo raggiunge: si torna a una sola, e quella di prima si ferma
+            await prendi("altro", 1)
+            self.assertEqual(chi(), [["altro", "primo"]])
+            self.assertNotIn(insieme, app.abr_runs)
+            # Qualita' diverse: due conversioni; nessuna senza qualcuno che la usa
+            await prendi("primo", 1, "a0-v480")
+            self.assertEqual(chi(), [["altro"], ["primo"]])
+            # Da solo, un salto: la cartella coi pezzi gia' pronti resta quella
+            prima = next(run for run in app.abr_runs if run["key"][2] == 480)
+            await prendi("primo", 14, "a0-v480")
+            dopo = next(run for run in app.abr_runs if run["key"][2] == 480)
+            self.assertEqual((dopo["dir"], dopo["start"], len(app.abr_runs)), (prima["dir"], 14, 2))
+            # Lo stesso player riapre il video (un'altra lingua): la conversione di prima si ferma
+            tok = app.CURRENT.set(MIO)
+            try:
+                await app.abr_master_get(7, "primo1234-2", 1, bw=30000, at=6)
+            finally:
+                app.CURRENT.reset(tok)
+            self.assertEqual([run["key"] for run in app.abr_runs], [(7, 0, 720), (7, 1, 720)])
+            app.abr_janitor.cancel()
+        asyncio.run(guarda())
 
     def test_ospite_oltre_il_tetto_rifiutato(self):
         tok = app.CURRENT.set(OSPITE)

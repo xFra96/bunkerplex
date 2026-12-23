@@ -10792,7 +10792,10 @@ ABR_IDLE = 300                   # secondi senza richieste: conversione ferma e 
 ABR_VARIANT = re.compile(r"^a(\d{1,2})-v(\d{3,4})$")
 ABR_FILE = re.compile(r"^(index\.m3u8|s(\d{5})\.ts)$")
 abr_tokens = {}                  # gettone del player -> {item, row, user, seen}
-abr_runs = {}                    # (item, gettone, audio, altezza) -> conversione in corso
+# Conversioni in corso. Chi guarda lo stesso titolo con la stessa qualita' piu' o meno nello stesso
+# punto usa la stessa: due che guardano insieme un 4K costano al PC quanto uno solo.
+abr_runs = []                    # {key: (item, audio, altezza), who: i player che la usano, proc, dir, start, last, ...}
+abr_lock = asyncio.Lock()        # due pezzi chiesti insieme non fanno partire due conversioni
 abr_janitor = None
 
 
@@ -10871,10 +10874,10 @@ def abr_cmd(r, d, k, h, audio):
              str(d / f"ff{k:05d}.m3u8")])
 
 
-def abr_stop(key):
-    run = abr_runs.pop(key, None)
-    if not run:
+def abr_stop(run):
+    if run not in abr_runs:
         return
+    abr_runs.remove(run)
     try:
         run["proc"].kill()
     except ProcessLookupError:
@@ -10896,9 +10899,9 @@ async def abr_loop():
     while True:
         await asyncio.sleep(2)
         now = time.monotonic()
-        for key, run in list(abr_runs.items()):
+        for run in list(abr_runs):
             if now - run["seen"] > ABR_IDLE:
-                abr_stop(key)
+                abr_stop(run)
                 continue
             if run["proc"].returncode is not None:
                 continue
@@ -10915,28 +10918,55 @@ async def abr_loop():
                 abr_tokens.pop(tok, None)
 
 
-async def abr_start(key, r, k):
+def abr_gives(run, k):
+    """Il pezzo k c'e' gia', o arriva a momenti?"""
+    if (run["dir"] / f"s{k:05d}.ts").is_file():
+        return True
+    return run["proc"].returncode is None and run["start"] <= k <= abr_made(run) + ABR_WAIT
+
+
+async def abr_run(tok, r, k, audio, h):
+    """La conversione che da' il pezzo k a quel player: la sua, quella di un altro che guarda lo
+    stesso punto, o una nuova. Ognuno ne usa una sola: quella che lascia, se resta senza nessuno,
+    si ferma."""
     global abr_janitor
     if abr_janitor is None:
         abr_janitor = asyncio.get_running_loop().create_task(abr_loop())
-    item, tok, audio, h = key
-    old = abr_runs.get(key)
-    # Un solo lavoro per player: cambiando qualita' o lingua la conversione di prima si ferma
-    for other in [x for x in abr_runs if x[1] == tok and x != key]:
-        abr_stop(other)
-    if old:                       # un salto: i pezzi gia' pronti restano
-        d = old["dir"]
+    key = (r["id"], audio, h)
+    me = HLS_TOK.match(tok).group(1)       # il player (ogni volta che riapre il video cambia il numero in coda)
+    async with abr_lock:
+        run = None
+        for x in sorted((x for x in abr_runs if x["key"] == key), key=lambda x: me not in x["who"]):
+            if await asyncio.to_thread(abr_gives, x, k) and x in abr_runs:
+                run = x
+                break
+        # Un salto di chi e' solo: la sua conversione riparte da li', e i pezzi gia' pronti restano
+        old = None if run else next((x for x in abr_runs if x["key"] == key and x["who"] == {me}), None)
+        for x in list(abr_runs):
+            if me in x["who"] and x is not run and x is not old:
+                x["who"].discard(me)
+                if not x["who"]:
+                    abr_stop(x)
+        if run is None:
+            run = await abr_start(key, r, k, old)
+        run["who"].add(me)
+        return run
+
+
+async def abr_start(key, r, k, old):
+    if old:
+        abr_runs.remove(old)
         try:
             old["proc"].kill()
         except ProcessLookupError:
             pass
-    else:
-        d = pieces_dir(item)
+    d = old["dir"] if old else pieces_dir(key[0])
     errors = registro.stderr_file()
-    proc = await asyncio.create_subprocess_exec(*abr_cmd(r, d, k, h, audio), stdin=subprocess.DEVNULL,
+    proc = await asyncio.create_subprocess_exec(*abr_cmd(r, d, k, key[2], key[1]), stdin=subprocess.DEVNULL,
                                                 stdout=subprocess.DEVNULL, stderr=errors)
-    run = {"proc": proc, "errors": errors, "dir": d, "start": k, "last": k, "seen": time.monotonic(), "paused": False}
-    abr_runs[key] = run
+    run = {"key": key, "who": set(), "proc": proc, "errors": errors, "dir": d, "start": k, "last": k,
+           "seen": time.monotonic(), "paused": False}
+    abr_runs.append(run)
     return run
 
 
@@ -10956,7 +10986,7 @@ async def abr_master_get(item_id: int, tok: str, audio: int = 0, bw: int = 0, at
     abr_tokens[tok] = {"item": item_id, "row": r, "user": u, "seen": time.monotonic()}
     await in_thread(functools.partial(video_problem, "qualità automatica avviata", r, u, info=True))
     if bw and 0 <= at < r["duration"]:
-        await abr_start((item_id, tok, audio, abr_first(abr_rungs(r, cap), bw)), r, int(at // ABR_SEG))
+        await abr_run(tok, r, int(at // ABR_SEG), audio, abr_first(abr_rungs(r, cap), bw))
     return Response(abr_master(r, audio, cap, bw, at), media_type="application/vnd.apple.mpegurl",
                     headers={"Cache-Control": "no-store"})
 
@@ -10976,19 +11006,10 @@ async def abr_get(item_id: int, tok: str, variant: str, name: str):
     if name == "index.m3u8":
         return Response(abr_playlist(r), media_type="application/vnd.apple.mpegurl",
                         headers={"Cache-Control": "no-store"})
-    key = (item_id, tok, audio, h)
-    run = abr_runs.get(key)
     k = int(fm.group(2))
-    if run:
-        run["seen"] = time.monotonic()
-    path = (run["dir"] if run else HLS_DIR / "-") / name
-    if not path.is_file():
-        # Fuori dal tratto che si sta convertendo (salto, cambio di qualita'): si riparte da qui
-        made = await asyncio.to_thread(abr_made, run) if run else -2
-        if not run or k < run["start"] or k > made + ABR_WAIT or run["proc"].returncode is not None:
-            run = await abr_start(key, r, k)
-        path = run["dir"] / name
-    run["last"] = max(k, run["last"])
+    run = await abr_run(tok, r, k, audio, h)
+    path = run["dir"] / name
+    run["seen"], run["last"] = time.monotonic(), max(k, run["last"])
     if run["paused"]:
         try:
             run["proc"].send_signal(signal.SIGCONT)
@@ -10999,12 +11020,12 @@ async def abr_get(item_id: int, tok: str, variant: str, name: str):
     for _ in range(900):
         if path.is_file():
             break
-        if abr_runs.get(key) is not run or run["proc"].returncode not in (None, 0):
+        if run not in abr_runs or run["proc"].returncode not in (None, 0):
             break
         await asyncio.sleep(0.1)
     waited = round(time.monotonic() - t0)
     if not path.is_file():
-        if abr_runs.get(key) is run:     # altrimenti il player e' passato a un'altra qualita'
+        if run in abr_runs:              # altrimenti il player e' passato a un'altra qualita'
             video_problem("qualità automatica: pezzo non arrivato", r, t["user"], height=h, piece=k, seconds=waited,
                           code=run["proc"].returncode, ffmpeg=registro.stderr_tail(run["errors"]))
         raise HTTPException(502, "Conversione non riuscita")
