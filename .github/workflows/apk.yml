@@ -99,6 +99,7 @@ jobs:
           export BUNKERPLEX_CLOUD=http://127.0.0.1:9   # il servizio account vero non deve accorgersene
           docker compose up -d --build --quiet-pull
           curl -fsS --retry 30 --retry-delay 2 --retry-all-errors http://127.0.0.1:32500/api/auth/state || { docker compose logs; exit 1; }
+          curl -fsS http://127.0.0.1:32500/app.js | cmp - <(python3 server/interfaccia.py /dev/stdout)
           docker compose down
 
       # L'ultima app Android, solo per la release fissa app-tv (server e app di prima)

@@ -1,6 +1,6 @@
 # Avviato a mano sul branch di una pull request, prima di unirla in main: test del
 # server e del Worker e controlli statici (.github/scripts/controlli.sh). Ferma gli
-# errori che i test non vedono, come una funzione dichiarata due volte in app.js.
+# errori che i test non vedono, come una funzione dichiarata due volte nell'interfaccia.
 
 name: Controlli
 
