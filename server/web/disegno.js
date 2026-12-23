@@ -81,10 +81,12 @@ if (!FLEX_GAP && window.MutationObserver) {
   }).observe(document.documentElement, { childList: true, subtree: true });
 }
 
+var pageWaits = false;       // una pagina si sta preparando
 async function render() {
   // Col video aperto non c'e' niente da ridisegnare: un aggiornamento in sottofondo lo chiuderebbe
   if (player && location.hash === currentHash) return;
   var token = ++renderToken;
+  pageWaits = true;
   ssPending();
   if (CENTRAL && C.token) pollOnline();
   var h = location.hash;
@@ -138,10 +140,13 @@ async function render() {
     }
   } catch (e) {
     out = '<div class="page"><div class="empty center"><h2>Qualcosa non va</h2><p>' + esc(e.message) +
-      '</p><div class="actions"><a class="btn f" href="#/home">Torna alla Home</a></div></div></div>';
+      (!e.net ? '</p><div class="actions"><a class="btn f" href="#/home">Torna alla Home</a></div>'
+        : '. Appena torna, la pagina si apre da sola.</p><div class="actions"><button class="btn primary f" data-act="redraw" data-key="redraw" data-autofocus>Riprova</button>' +
+          (CENTRAL ? '<a class="btn f" href="#/server" data-key="errsrv">Cambia server</a>' : '') + '</div>') + '</div></div>';
   }
   clearTimeout(skel);
   if (token !== renderToken) return;   // nel frattempo si e' cambiata pagina
+  pageWaits = false;
   if (typeof out === 'string') out = { html: out };
   var samePage = currentHash === h;
   // Aggiornamento in sottofondo senza novita': la pagina resta com'e', senza sfarfallii
@@ -232,16 +237,14 @@ setInterval(function () {
   api('/info').then(function (i) {
     var msg = document.getElementById('scanmsg');
     if (msg) msg.innerHTML = scanStatus(i);
-    var idle = !(document.activeElement && document.activeElement.tagName === 'INPUT') && modal.hidden;
-    if (i.scanning && idle && /^#\/(home|lib\/|sagas)/.test(currentHash) && Date.now() - lastAutoRefresh > 30000) {
+    if (i.scanning && calm() && /^#\/(home|lib\/|sagas)/.test(currentHash) && Date.now() - lastAutoRefresh > 30000) {
       lastAutoRefresh = Date.now();
       libsLoadedAt = 0;
       render();
     }
     if (!i.scanning) {
       scanWatch = false;
-      var a = document.activeElement;
-      if (!(a && a.tagName === 'INPUT') && modal.hidden) { libsLoadedAt = 0; render(); }
+      if (calm()) { libsLoadedAt = 0; render(); }
     }
   }).catch(function () {});
 }, 3000);
@@ -250,16 +253,14 @@ setInterval(function () {
 // Ogni mezzo minuto: e' andata via (o tornata) la rete? Si aggiorna il segnale «Offline»
 // e, se e' cambiato qualcosa (account collegato, password da ridare...), la pagina
 setInterval(function () {
-  if (!auth || player) return;
+  if (!auth || player || document.hidden) return;
   var sig = function () { var u = auth.user; return JSON.stringify([auth.offline, !!u, u && u.linked, u && u.online, u && u.must_change]); };
   var before = sig();
   loadAuth().then(function () {
     markOffline();
     markMe();
-    var after = sig();
-    var typing = document.activeElement && document.activeElement.tagName === 'INPUT';
-    if (after !== before && !typing && modal.hidden) render();
-  });
+    if (sig() !== before && calm()) render();
+  }, function () { /* non risponde: si riprova */ });
 }, 30000);
 
 // Sulla TV: all'avvio (cioe' appena collegata al server) e poi ogni mezz'ora,

@@ -9,9 +9,10 @@
 var CENTRAL = !!document.querySelector('meta[name="bp-central"]');
 // profiles: i profili dell'account (GET /profiles, null = non ancora letti o servizio
 // irraggiungibile); pid: il profilo scelto in «Chi guarda?» su questo dispositivo
+// server: quello aperto, com'e' nell'elenco; last: l'ultimo aperto da questo dispositivo (sid)
 var C = { token: '', user: null, sid: '', owner: 0, name: '', role: '', base: '', session: '', mkey: '', mexp: 0, reads: false, list: null, friends: [], error: '',
-  profiles: null, pid: null };
-var C_SAVED = ['token', 'user', 'pid'];
+  profiles: null, pid: null, server: null, last: '' };
+var C_SAVED = ['token', 'user', 'pid', 'last'];
 // Il server aperto vale solo finche' l'app (o la scheda) resta aperta: a ogni nuova
 // apertura si parte dall'elenco dei server (Francesco 18/12)
 var C_OPEN = ['sid', 'owner', 'name', 'role'];
@@ -119,6 +120,7 @@ function cEntered(r, offer) {
 // Via dal server scelto (non dall'account)
 function cDrop() {
   C.base = ''; C.session = ''; C.mkey = ''; C.mexp = 0; C.reads = false;
+  cKnown(true); cSeek = null;
   auth = null;
   conflicts = null;
   dropCached();
@@ -129,7 +131,7 @@ function cDrop() {
 // Via anche dall'account (su questo dispositivo)
 function cForget() {
   cDrop();
-  C.token = ''; C.user = null; C.sid = ''; C.list = null; C.friends = []; C.profiles = null; C.pid = null;
+  C.token = ''; C.user = null; C.sid = C.last = ''; C.list = null; C.friends = []; C.profiles = null; C.pid = null;
   cache.pinAsk = null; cache.pEdit = null;
   cSave();
 }
@@ -206,105 +208,23 @@ async function cSyncProfile() {
   } catch (e) { /* il server chiedera' lui chi guarda */ }
 }
 
-function anyOf(list) {
-  return new Promise(function (ok, ko) {
-    var left = list.length;
-    if (!left) { ko(new Error('nessun indirizzo')); return; }
-    list.forEach(function (p) { p.then(ok, function () { if (--left === 0) ko(new Error('non raggiungibile')); }); });
-  });
-}
-
-// Risponde, ed e' proprio quel server (sid)?
-function cProbe(base, sid, wait) {
-  var ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  var t = setTimeout(function () { if (ctl) ctl.abort(); }, Math.max(wait || 0, 3500));
-  return fetch(base + '/api/info', { cache: 'no-store', signal: ctl ? ctl.signal : undefined })
-    .then(function (r) { return r.json(); })
-    .then(function (j) {
-      clearTimeout(t);
-      if (j.app !== 'bunkerplex' || j.sid !== sid) throw new Error('un altro server');
-      return base;
-    }, function (e) { clearTimeout(t); throw e; });
-}
-
-// Gli indirizzi per arrivare a un server: prima quelli locali (questo PC, rete di casa),
-// poi Internet. In locale e' piu' veloce e va anche senza Internet.
-function cLocalCandidates(s) {
-  var out = [], a = s.addresses || {};
-  if (a.secure_lan) out.push(lanUrl(a.secure_lan));
-  // Indirizzo di casa in http: nelle app passa dall'app; Chrome lo permette con il
-  // permesso «Accesso alla rete locale» (un browser senza quel permesso lo blocca, e si va online).
-  // I server di prima mandano https://IP:32501: se ne prende solo l'IP
-  var lan = /^https?:\/\/([\d.]+):\d+$/.exec(a.lan || '');
-  if (lan) out.push(lanUrl('http://' + lan[1] + ':32500'));
-  // Il server su questo stesso PC: solo da un computer (su telefono e TV non c'e')
-  if (s.role === 'owner' && !APP && UA.computer) out.push('http://localhost:32500');
-  return out;
-}
-
-// Chrome chiede il permesso prima di lasciar parlare un sito su Internet (questa app)
-// con la rete di casa o con questo PC («Accesso alla rete locale»). Senza quel permesso
-// il collegamento locale non parte e si passa da Internet.
-//   'granted' | 'prompt' (ancora da chiedere) | 'denied' | '' (browser senza permesso: va da se')
-var lnaCache = { at: 0, v: '' };
-function lnaState() {
-  if (APP || !CENTRAL || !navigator.permissions || !navigator.permissions.query) return Promise.resolve('');
-  if (Date.now() - lnaCache.at < 3000) return Promise.resolve(lnaCache.v);
-  function q(name) {
-    return navigator.permissions.query({ name: name }).then(function (p) { return p.state; }, function () { return ''; });
-  }
-  return Promise.all([q('local-network-access'), q('local-network'), q('loopback-network')]).then(function (st) {
-    var known = st.filter(Boolean);
-    // Il piu' permissivo vince: basta che uno dei due (rete o questo PC) sia permesso
-    var v = known.indexOf('granted') >= 0 ? 'granted' : known.indexOf('prompt') >= 0 ? 'prompt' : known.length ? 'denied' : '';
-    lnaCache = { at: Date.now(), v: v };
-    return v;
-  });
-}
-
-// Prova gli indirizzi locali: entro wait ms (con il permesso da chiedere si aspetta
-// la risposta di chi guarda, fino a un minuto)
-function cLocalTry(s, wait) {
-  var c = cLocalCandidates(s);
-  if (!c.length) return Promise.reject(new Error('nessun indirizzo locale'));
-  var probes = c.map(function (b) { return cProbe(b, s.sid, wait); });
-  var pc = c.indexOf('http://localhost:32500');
-  return Promise.race([anyOf(probes),
-    new Promise(function (ok, ko) { setTimeout(function () { ko(new Error('locale non raggiungibile')); }, wait); })])
-    .then(function (base) {
-      // Sul PC del server risponde anche l'IP di casa: si preferisce localhost
-      if (pc < 0 || base === c[pc]) return base;
-      return Promise.race([probes[pc], new Promise(function (ok, ko) { setTimeout(ko, 800); })])
-        .then(function (b) { return b; }, function () { return base; });
-    })
-    .then(function (base) { s.local = true; s.localBase = base; s.reach = reachOf(base); return base; });
-}
-
-// Quanto aspettare il locale: con il permesso gia' dato basta poco (o risponde subito
-// o non siamo in casa); da chiedere, il tempo di rispondere a Chrome, ma solo se il
-// servizio dice che siamo nella stessa rete (fuori casa niente domande inutili)
-function cLocalWait(s, st) {
-  if (st === 'denied') return 0;
-  if (st === 'prompt') return s.local || cache.lnaAsk ? 60000 : 0;
-  return 2500;
-}
-
 // La scadenza si conta con l'orologio di QUESTO dispositivo (quanto manca, non l'ora
 // del server): con l'orologio della TV indietro la chiave sembrava buona ma il server
 // la rifiutava, e tutte le locandine restavano vuote finche' non si riapriva l'app.
-var mkeyAsk = null;            // una richiesta alla volta, per tutti quelli che l'aspettano
+// Ne restano sempre almeno 5 ore: un video aperto adesso arriva in fondo con la sua.
+var mkeyAsk = null;            // una richiesta alla volta (a ogni indirizzo), per tutti quelli che l'aspettano
 function cMediaKey(force) {
-  if (!C.session || (!force && C.mkey && C.mexp - Date.now() / 1000 > 1800)) return Promise.resolve();
-  if (!mkeyAsk) {
-    var session = C.session, done = function () { mkeyAsk = null; };
-    mkeyAsk = fetch(C.base + '/api/access/media', { method: 'POST', headers: { 'X-BP-Session': session } }).then(function (r) {
+  if (!C.session || (!force && C.mkey && C.mexp - Date.now() / 1000 > 5 * 3600)) return Promise.resolve();
+  if (!mkeyAsk || mkeyAsk.base !== C.base) {
+    var session = C.session, now = mkeyAsk = { base: C.base }, done = function () { if (mkeyAsk === now) mkeyAsk = null; };
+    now.run = fetch(C.base + '/api/access/media', { method: 'POST', headers: { 'X-BP-Session': session } }).then(function (r) {
       return r.ok ? r.json() : {};
     }).then(function (k) {
       if (k.key && session === C.session) Object.assign(C, cKey(k));
     });
-    mkeyAsk.then(done, done);
+    now.run.then(done, done);
   }
-  return mkeyAsk;
+  return mkeyAsk.run;
 }
 function cKey(k) { return { mkey: k.key, mexp: Date.now() / 1000 + (k.ttl || 6 * 3600), reads: !!k.reads }; }
 
@@ -321,15 +241,18 @@ function imgStatus(src) {
   }, function (e) { return 'rete: ' + (e && e.message || 'non raggiungibile'); });
 }
 function cHealMedia(src) {
-  if (!CENTRAL || !C.session || mkeyHeal.busy || mkeyHeal.step >= 3) return;
+  if (!CENTRAL || !C.session || mkeyHeal.busy || mkeyHeal.step >= 3 || !cSure) return;
   mkeyHeal.busy = true;
   var step = ++mkeyHeal.step;
-  var old = C.mkey;
   var done = function () { mkeyHeal.busy = false; };
   if (step === 1) {
     cMediaKey(true).then(function () {
-      if (C.mkey && C.mkey !== old) { dropCached(); if (modal.hidden && !player) render(); }
-    }).catch(function () {}).then(done);
+      if (src.indexOf(C.mkey) < 0) { dropCached(); if (calm()) render(); }       // aveva quella di prima
+    }, function () {             // non e' la chiave: il server non risponde piu' li' (vedi answer)
+      mkeyHeal.step = 0;
+      missed = true;
+      pollActivity();
+    }).then(done);
     return;
   }
   imgStatus(src).then(function (st) {
@@ -350,37 +273,6 @@ document.addEventListener('error', function (e) {
   var src = t.currentSrc || t.src || '';
   if (src.indexOf(C.base + '/k/') === 0 || src.indexOf(C.base + '/api/') === 0) cHealMedia(src);
 }, true);
-// Tornando all'app dopo un po' (standby della TV): chiave rinnovata se sta per scadere
-document.addEventListener('visibilitychange', function () {
-  if (!document.hidden && CENTRAL && C.session && C.mexp - Date.now() / 1000 <= 1800) cMediaKey(true).catch(function () {});
-});
-
-// Da fuori casa: l'indirizzo pubblico del server (Funnel) si accende solo quando serve.
-// Si chiede al servizio di svegliarlo e si aspetta che il server dica «acceso» PRIMA di
-// cercarne il nome: a Funnel spento il nome non esiste, e il telefono si ricorda
-// «inesistente» per minuti (un amico da iPhone ha aspettato 5 minuti, 20/12).
-// Il servizio risponde appena e' acceso, o dopo 20 secondi: allora si richiede.
-// Un server di prima della 3.104.1 non lo dice (on: null): si prova subito come prima.
-async function cWake(host, pub) {
-  var wake = function () { return cloud('POST', '/servers/' + host.sid + '/wake?wait=20').catch(function () { return {}; }); };
-  var sleep = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
-  var telling = setInterval(function () { toast('Apro ' + (host.name || 'il server') + ' da fuori casa: qualche secondo…'); }, 2500);
-  try {
-    var w = await wake(), fresh = w.fresh, until = Date.now() + 70000;
-    while (w.on === false) {
-      if (Date.now() > until) throw new Error('il server non accende l\'indirizzo da fuori casa');
-      w = await wake();
-    }
-    if (fresh) await sleep(4000);       // il nome appena acceso fa il giro di Internet
-    for (until = Date.now() + 60000; ;) {
-      try { return await cProbe(pub, host.sid, 5000); } catch (e) {
-        if (Date.now() > until) throw e;
-      }
-      await sleep(3000);
-    }
-  } finally { clearInterval(telling); }
-}
-
 // Un server alla volta: un secondo tocco mentre si apre non ricomincia da capo
 var cOpening = '';
 function cOpenBusy() {
@@ -394,23 +286,21 @@ function cOpenBusy() {
 async function cOpen(s) {
   var name = cOpening = s.name || 'PC';
   if (activityOpen()) closeModal(true);
-  // Di solito basta meno di mezzo secondo: lo si dice solo se serve di piu'
-  var slow = setTimeout(function () { toast('Mi collego a ' + name + '…'); }, 900);
   cDrop();
+  C.server = s; C.name = name;
   try {
-    await cOpenNow(s);
-    C.sid = s.sid; C.owner = s.owner.id; C.name = name; C.role = s.role; C.error = '';
+    await cTell(name, cOpenNow(s));
+    C.sid = C.last = s.sid; C.owner = s.owner.id; C.role = s.role; C.error = '';
     cSave();
-    toastOff();
   } catch (e) {
     cDrop();
+    delete cFound[s.sid];
     // Il consiglio sull'indirizzo pubblico solo se il server non si raggiunge
     C.error = e.message = name + ': ' + e.message + (!e.net ? ''
       : s.role === 'owner' ? ' (da fuori casa non risponde: guarda sul PC, Impostazioni → Rete e indirizzi)'
         : ' (da fuori casa il server di ' + s.owner.username + ' non risponde: forse è spento o senza Internet)');
     throw e;
   } finally {
-    clearTimeout(slow);
     cOpening = '';
   }
 }
@@ -437,30 +327,6 @@ async function cOpenNow(s) {
   act.info = null; act.upd = null;
   pollActivity();
   warmPlayer();
-}
-
-// L'indirizzo: prima in locale (questo PC, rete di casa); Internet solo se il locale non risponde
-async function cFind(s) {
-  var base = '';
-  if (s.localBase) base = await cProbe(s.localBase, s.sid).catch(function () { return ''; });
-  if (!base) {
-    var lst = await lnaState();
-    // Appena provato dall'elenco senza risposta, con lo stesso permesso: non si riaspetta
-    var wait = s.localMiss === lst && lst !== 'prompt' ? 0 : cLocalWait(s, lst);
-    if (wait) base = await cLocalTry(s, wait).catch(function () { return ''; });
-  }
-  try {
-    if (!base) {
-      var pub = lanUrl(s.addresses && s.addresses.public);
-      if (!pub) throw new Error('nessun indirizzo');
-      base = await cWake(s, pub);
-    }
-  } catch (e) {
-    var ne = new Error('non raggiungibile');
-    ne.net = true;
-    throw ne;
-  }
-  return base;
 }
 
 // Il gettone del servizio per entrare in un server. Per quello di un amico il servizio
@@ -537,30 +403,6 @@ function cSort(list) {
   return list.map(function (s, i) { return { s: s, i: i }; })
     .sort(function (a, b) { return rank(a.s) - rank(b.s) || a.i - b.i; })
     .map(function (x) { return x.s; });
-}
-
-function cLocalProbe(list) {
-  // I tuoi server, e quelli degli amici quando sei nella loro rete (a casa loro)
-  var mine = list.filter(function (s) { return (s.role === 'owner' || s.netLocal) && s.online !== false; });
-  return lnaState().then(function (st) {
-    cache.lna = st;
-    return Promise.all(mine.map(function (s) {
-      var wait = cLocalWait(s, st);
-      if (!wait) return null;
-      // Il servizio aveva detto «stessa rete» ma il locale non risponde: si va online
-      return cLocalTry(s, Math.min(wait, st === 'prompt' ? 60000 : 1500)).catch(function () {
-        s.local = false; s.localBase = ''; s.localMiss = st;
-      });
-    }));
-  }).then(function () { return lnaState(); }).then(function (st) { cache.lna = st; });
-}
-
-// Come si arriva da qui a un server dell'elenco: locale (stessa rete o questo PC),
-// online (indirizzo pubblico, che si accende quando serve) o '' (spento, o senza indirizzo pubblico)
-function cReach(s) {
-  if (s.online === false) return '';
-  if (s.local && (s.localBase || APP)) return s.reach === 'pc' ? 'pc' : 'lan';
-  return s.addresses && s.addresses.public ? 'net' : '';
 }
 
 // Il server scelto l'ultima volta (se c'e' ancora), altrimenti l'elenco
@@ -799,18 +641,21 @@ function cServersSig(list) {
   return JSON.stringify([(list || []).map(function (s) { return [s.sid, s.online, s.role, s.owner && s.owner.id]; }),
     (C.friends || []).map(function (f) { return [f.id, f.status]; })]);
 }
+// Solo sull'elenco: da un'altra pagina (sicurezza, app...) ci si ferma, l'elenco riparte da se'
+function cChoosing() { return CENTRAL && C.token && !C.base && ['', '#', '#/', '#/home'].indexOf(location.hash) >= 0; }
 function cPollServers() {
   clearTimeout(cache.cSrvPoll);
   cache.cSrvPoll = setTimeout(function () {
-    // Solo sull'elenco: da un'altra pagina (sicurezza, app...) ci si ferma, l'elenco riparte da se'
-    if (!CENTRAL || !C.token || C.base || ['', '#', '#/', '#/home'].indexOf(location.hash) < 0) return;
-    if (document.hidden || cache.cEdit) { cPollServers(); return; }
-    var before = cServersSig(C.list);
-    cServers(true).then(function (list) {
-      if (C.base) return;
-      if (cServersSig(list) !== before) render(); else cPollServers();
-    }, function () { cPollServers(); });
+    if (!cChoosing()) return;
+    if (document.hidden || cache.cEdit) cPollServers(); else cRefresh().then(cPollServers, cPollServers);
   }, 30000);
+}
+function cRefresh() {
+  var before = cServersSig(C.list);
+  return cServers(true).then(function (list) {
+    if (cChoosing() && calm() && cServersSig(list) !== before) render();
+    return list;
+  });
 }
 
 // Le impostazioni dell'app (#/app), dall'accesso e dalla scelta del server: servono

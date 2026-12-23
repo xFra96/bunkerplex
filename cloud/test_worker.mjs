@@ -156,7 +156,7 @@ test('Funnel a richiesta: chi apre il server da fuori lo sveglia', async () => {
   await t.call('GET', '/server/wake?on=1', undefined, cred);
   assert.equal((await t.call('POST', `/servers/${SID}/wake`, {}, bob)).body.on, true);
   t.env.DB.raw.prepare('UPDATE server_creds SET funnel_seen = funnel_seen - 120').run();
-  assert.equal((await t.call('POST', `/servers/${SID}/wake`, {}, bob)).body.on, null);   // notizia vecchia
+  assert.equal((await t.call('POST', `/servers/${SID}/wake`, {}, bob)).body.on, false);  // notizia vecchia: il server si e' spento
 });
 
 test('Funnel a richiesta: chi aspetta lo sa subito', async () => {
@@ -176,10 +176,12 @@ test('Funnel a richiesta: chi aspetta lo sa subito', async () => {
   assert.equal(w.on, true);
   assert.equal(w.fresh, true);
   assert.ok(Date.now() - start < 6000);
-  // Gia' acceso: subito, e il nome gira gia'
-  const again = (await t.call('POST', `/servers/${SID}/wake?wait=20`, {}, bob)).body;
-  assert.equal(again.on, true);
-  assert.equal(again.fresh, false);
+  // Lo richiede subito qualcun altro (o la stessa app, riaperta): il nome non gira ancora
+  const wake = async () => (await t.call('POST', `/servers/${SID}/wake?wait=20`, {}, bob)).body;
+  assert.deepEqual(await wake(), { ok: true, on: true, fresh: true });
+  // Gia' acceso da un po': subito, e il nome gira gia'
+  t.env.DB.raw.prepare('UPDATE server_creds SET funnel_seen = funnel_seen - 10').run();
+  assert.deepEqual(await wake(), { ok: true, on: true, fresh: false });
   // Appena acceso, ma il server ha gia' visto che da Internet si entra: niente da aspettare
   await t.call('GET', '/server/wake?on=0', undefined, cred);
   const next = t.call('POST', `/servers/${SID}/wake?wait=20`, {}, bob);

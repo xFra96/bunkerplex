@@ -6762,18 +6762,20 @@ def pull_state(uid, token, profile=None, guest=None):
 def apply_cloud_state(uid):
     """I visti arrivati dagli altri PC valgono per i titoli che ci sono anche qui
     (stesso film o stesso episodio secondo TMDB). Vince la modifica piu' recente."""
+    # Qui puo' esserci una versione piu' corta dello stesso film: un punto oltre la sua fine non vale
+    pos = "CASE WHEN i.duration > 0 AND c.pos > i.duration * .93 THEN 0 ELSE c.pos END"
     con = db(raw=True)
     try:
         con.execute(
             "INSERT INTO user_items(user_id, item_id, position, watched, last_played, fav, t, dirty) "
-            "SELECT ?, i.id, c.pos, c.w, c.lp, c.fav, c.t, 0 FROM cloud_state c JOIN items i "
+            f"SELECT ?, i.id, {pos}, c.w, c.lp, c.fav, c.t, 0 FROM cloud_state c JOIN items i "
             "ON i.tmdb_id=c.a AND i.kind='movie' WHERE c.user_id=? AND c.kind='m' "
             "ON CONFLICT(user_id, item_id) DO UPDATE SET position=excluded.position, watched=excluded.watched, "
             "last_played=excluded.last_played, fav=excluded.fav, t=excluded.t, dirty=0 "
             "WHERE excluded.t > user_items.t", (uid, uid))
         con.execute(
             "INSERT INTO user_items(user_id, item_id, position, watched, last_played, fav, t, dirty) "
-            "SELECT ?, i.id, c.pos, c.w, c.lp, 0, c.t, 0 FROM cloud_state c JOIN shows s ON s.tmdb_id=c.a "
+            f"SELECT ?, i.id, {pos}, c.w, c.lp, 0, c.t, 0 FROM cloud_state c JOIN shows s ON s.tmdb_id=c.a "
             "JOIN items i ON i.show_id=s.id AND i.season=c.b AND i.episode=c.c "
             "WHERE c.user_id=? AND c.kind='e' "
             "ON CONFLICT(user_id, item_id) DO UPDATE SET position=excluded.position, watched=excluded.watched, "
@@ -11560,12 +11562,14 @@ def public_listener():
 
 def public_sync():
     """Accende o spegne il Funnel come chiesto (dentro tailnet_loop, Tailscale acceso)."""
-    want = public_wanted()
     try:
         st = json.loads(tailnet_cli("funnel", "status", "--json", timeout=15).stdout or "{}")
     except (ValueError, OSError, subprocess.SubprocessError):
         st = {}
     active = any(st.get("AllowFunnel") or {})
+    if active and not public["at"]:      # il server si e' appena riavviato: qualcuno lo stava usando da fuori
+        public_need(10 * 60)
+    want = public_wanted()
     if want and not active:
         out = tailnet_cli("funnel", "--bg", "--yes", f"http://127.0.0.1:{PUBLIC_PORT}", timeout=60)
         if out.returncode:

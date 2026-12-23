@@ -988,6 +988,8 @@ i.skel.short { width: 14rem; }
    Non .in: c'e' gia' .hero .in, che renderebbe la locandina della scheda "relative". */
 html.imgfade .art img, html.imgfade .face img { opacity: 0; transition: opacity .3s linear; }
 html.imgfade .art img.imgok, html.imgfade .face img.imgok { opacity: 1; }
+/* Il server aperto si sta cercando (cLost): quelle che mancano aspettano */
+body.lost img[loading=lazy]:not(.imgok) { display: none; }
 
 /* Telecomando: sulla locandina scelta passa un riflesso di luce. Il pezzo in piu' esiste
    solo sulla locandina col fuoco (uno alla volta) e parte dopo un attimo, cosi'

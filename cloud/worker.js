@@ -90,13 +90,14 @@ function fail(status, detail) {
 const now = () => Date.now() / 1000;
 
 // Una domanda che aspetta la risposta (?wait=secondi, al massimo 25): si guarda ogni secondo
-// e si risponde appena `check` e' vero. Chi chiede lo sa subito, con meno richieste.
-async function waiting(request, check) {
+// (o ogni `every` millisecondi: le letture del database sono al massimo 50 a richiesta) e si
+// risponde appena `check` e' vero. Chi chiede lo sa subito, con meno richieste.
+async function waiting(request, check, every = 1000) {
   const end = now() + Math.min(25, Number(new URL(request.url).searchParams.get('wait')) || 0);
   for (;;) {
     const ok = await check();
     if (ok || now() >= end) return ok;
-    await new Promise((go) => setTimeout(go, 1000));
+    await new Promise((go) => setTimeout(go, every));
   }
 }
 const SUBS_DAY_MAX = 10;            // download Subdl con la chiave comune, per account al giorno
@@ -2419,18 +2420,18 @@ async function userServerRoutes(request, env, path, method, user) {
     const ok = await env.DB.prepare('SELECT 1 FROM servers WHERE sid = ? AND (user_id = ? OR friends = 1)').bind(sid, user.id).first();
     if (!ok) fail(404, 'Server non trovato');
     await env.DB.prepare('UPDATE server_creds SET wake = ? WHERE sid = ? AND wake < ?').bind(now(), sid, now() - WAKE_SECONDS / 4).run();
-    // on: il Funnel e' acceso (true), ancora spento (false), o non si sa (null: server
-    // vecchio o che non si fa sentire da un po'). Con ?wait= si risponde appena e' acceso;
-    // fresh: si e' acceso adesso, il suo nome deve ancora fare il giro di Internet (no se il
-    // server ha gia' visto che da Internet si entra)
+    // on: il Funnel e' acceso (true), ancora spento (false: anche un server che non si sente da
+    // un po', lo dira' lui quando torna), o non si sa (null: un server vecchio non lo dice).
+    // Con ?wait= si risponde appena e' acceso; fresh: si e' acceso adesso, il suo nome deve ancora
+    // fare il giro di Internet (no se il server ha gia' visto che da Internet si entra)
     let on = null, fresh = false;
     await waiting(request, async () => {
       const f = await env.DB.prepare('SELECT funnel_seen, funnel_on FROM server_creds WHERE sid = ?').bind(sid).first();
-      on = f && now() - f.funnel_seen < FUNNEL_FRESH ? !!f.funnel_on : null;
-      fresh = on === false || (fresh && f.funnel_on !== FUNNEL_OPEN);
+      on = f && f.funnel_seen ? now() - f.funnel_seen < FUNNEL_FRESH && !!f.funnel_on : null;
+      fresh = on === false || (on && f.funnel_on !== FUNNEL_OPEN && (fresh || now() - f.funnel_seen < 5));
       return on !== false;
-    });
-    return json({ ok: true, on, fresh });
+    }, 600);
+    return json({ ok: true, on, fresh: !!fresh });
   }
 
   // Cedere un server: il proprietario lo chiede dall'app, conferma dal link nell'email

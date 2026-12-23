@@ -23,29 +23,32 @@ function isRead(opt) { return !opt || !opt.method || opt.method === 'GET'; }
 
 // ---------------------------------------------------------------- utilita'
 
-// Il testo della risposta, o l'errore con il messaggio del server
+// Il testo della risposta, o l'errore con il messaggio del server. (Nella PWA il server si
+// ritrova da solo se non risponde piu' dove rispondeva: vedi cCall)
+var missed = false;          // qualche lettura non e' arrivata: alla prima che arriva si ridisegna
 function answer(path, opt) {
-  if (CENTRAL && !C.base) return Promise.reject(new Error('Scegli un server'));
   var t0 = Date.now();
-  return (CENTRAL ? cMediaKey(false).catch(function () {}) : Promise.resolve()).then(function () {
-    return ask(path, opt);
-  }).then(function (r) {
+  var send = function () { return ask(path, opt).then(function (r) { return r.text().then(function (text) { return { r: r, text: text }; }); }); };
+  return (CENTRAL ? cCall(send, isRead(opt)) : send().catch(function () { throw noAnswer(); })).catch(function (e) {
+    if (e.net && isRead(opt)) missed = true;
+    throw e;
+  }).then(function (got) {
+    var r = got.r;
+    if (missed) { missed = false; setTimeout(function () { if (calm()) render(); }, 0); }
     if (APP && Date.now() - t0 > 1000 && !/^\/cast\/(app\/poll|attach)/.test(path)) console.warn('[lag] api ' + path.split('?')[0] + ': ' + (Date.now() - t0) + ' ms');
-    return r.text().then(function (text) {
-      if (r.ok) return text;
-      var j = parsed(text) || {};
-      if (r.status === 503 && j.detail && !j.login && !/^\/auth\//.test(path) && !answer.reloading) { answer.reloading = true; location.reload(); }
-      // Accesso scaduto (o password provvisoria da cambiare): si torna alla pagina di accesso
-      if ((r.status === 401 || r.status === 403) && j.login && auth && auth.user && !/^\/auth\//.test(path)) {
-        if (CENTRAL) { cSessSet(C.sid, null); cDrop(); }    // si riprende la sessione dal servizio account
-        auth = null;
-        setTimeout(render, 0);
-      }
-      var err = new Error(j.detail || ('Errore ' + r.status));
-      err.data = j;   // es. 'missing': il disco scollegato e dove dovrebbe stare il file
-      err.status = r.status;   // es. 412/401/429 del PIN di un profilo
-      throw err;
-    });
+    if (r.ok) return got.text;
+    var j = parsed(got.text) || {};
+    if (r.status === 503 && j.detail && !j.login && !/^\/auth\//.test(path) && !answer.reloading) { answer.reloading = true; location.reload(); }
+    // Accesso scaduto (o password provvisoria da cambiare): si torna alla pagina di accesso
+    if ((r.status === 401 || r.status === 403) && j.login && auth && auth.user && !/^\/auth\//.test(path)) {
+      if (CENTRAL) { cSessSet(C.sid, null); cDrop(); }    // si riprende la sessione dal servizio account
+      auth = null;
+      setTimeout(render, 0);
+    }
+    var err = new Error(j.detail || ('Errore ' + r.status));
+    err.data = j;   // es. 'missing': il disco scollegato e dove dovrebbe stare il file
+    err.status = r.status;   // es. 412/401/429 del PIN di un profilo
+    throw err;
   });
 }
 
@@ -85,6 +88,13 @@ var keptRedraw = 0;
 
 function dropCached() { kept.map = {}; kept.order = []; asked = {}; }
 
+// La pagina si puo' ridisegnare da sola? Mai sotto le mani: una finestra aperta, il video, un
+// campo in cui si scrive, OK tenuto premuto
+function calm() {
+  var a = document.activeElement;
+  return modal.hidden && !player && !press && !(a && a.tagName === 'INPUT');
+}
+
 function keepCopy(path, text) {
   kept.order = kept.order.filter(function (p) { return p !== path; }).concat(path);
   if (kept.order.length > 100) delete kept.map[kept.order.shift()];        // la meno usata
@@ -99,14 +109,11 @@ function cached(path) {
   var req = readText(path).then(function (text) {
     var changed = hit && kept.map[path] === hit && hit.text !== text;
     if (kept.map === map) keepCopy(path, text);       // nel frattempo e' cambiato qualcosa: questa e' gia' vecchia
-    // Dati nuovi per la pagina che si sta guardando: si ridisegna, ma mai sotto le mani
-    // (una finestra aperta, il video, un campo in cui si scrive)
+    // Dati nuovi per la pagina che si sta guardando: si ridisegna
     if (changed && token === renderToken && hash === location.hash && !keptRedraw) {
       keptRedraw = setTimeout(function () {
         keptRedraw = 0;
-        var a = document.activeElement;
-        if (token === renderToken && hash === location.hash && modal.hidden && !player && !press &&
-            !(a && a.tagName === 'INPUT')) render();
+        if (token === renderToken && hash === location.hash && calm()) render();
       }, 50);
     }
     return text;

@@ -19,7 +19,7 @@ toCentral().then(function (gone) { return gone ? new Promise(function () {}) : l
   if (!CENTRAL) pollActivity();
   if (auth.user && !auth.user.must_change) return afterLogin([]).then(render);
   render();
-}).then(function () {
+}, render).then(function () {
   if (!act.timer) pollActivity();
   // Nell'app Android (telefono e TV dal browser dell'app): a ogni apertura si controlla
   // se c'e' una versione nuova e la si propone (l'app chiede a GitHub, vedi Releases.check)
