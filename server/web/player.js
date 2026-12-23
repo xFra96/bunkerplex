@@ -127,6 +127,8 @@ function startPlayer(p) {
     v = avVideo(v, root);
     p.browser_direct = avplayDirect(p);
   }
+  // Safari e Firefox non aprono gli MKV: lo si sa prima, senza provarci a vuoto (Chrome li apre anche quando non lo dice)
+  if (p.mkv && (UA.safari || UA.browser === 'Firefox') && !v.canPlayType('video/x-matroska')) p.browser_direct = false;
   var all = function (sel) { return Array.prototype.slice.call(root.querySelectorAll(sel)); };
   var prefs = playerPrefs();
   var LOADING = 'Caricamento…', CONVERTING = 'Conversione in corso…', RECONNECT = 'Riprendo il collegamento…';

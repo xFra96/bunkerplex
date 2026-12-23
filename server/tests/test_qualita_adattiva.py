@@ -282,7 +282,7 @@ class Conversione(unittest.TestCase):
                     await asyncio.sleep(1)
                     self.assertFalse((s["dir"] / "index.m3u8").exists())
                 elenco = await app.hls_serve(7, "primo1234-1", "index.m3u8")
-                self.assertIn("s00000.m4s", elenco.body.decode())
+                self.assertIn("s00001.m4s", elenco.body.decode())        # gia' due pezzi
                 await app.hls_left("altro1234")
                 self.assertEqual(list(app.hls_sessions), [(7, "primo1234-1")])
                 await app.hls_left("primo1234")
@@ -292,6 +292,17 @@ class Conversione(unittest.TestCase):
                 app.hls_janitor.cancel()
         with mock.patch.object(app, "transcode", flusso), mock.patch.object(app, "hls_janitor", None):
             asyncio.run(guarda())
+
+    def test_iphone_col_pc_lento(self):
+        """Il secondo pezzo tarda: dopo un po' si parte col primo."""
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "index.m3u8").write_text("#EXTM3U\n#EXTINF:4,\ns00000.m4s\n")
+            s = {"dir": Path(d), "seen": 0, "last": 0, "proc": mock.Mock(returncode=None)}
+            t = time.monotonic()
+            with mock.patch.dict(app.hls_sessions, {(7, "primo1234-1"): s}):
+                elenco = asyncio.run(app.hls_serve(7, "primo1234-1", "index.m3u8"))
+            self.assertIn("s00000.m4s", elenco.body.decode())
+            self.assertGreater(time.monotonic() - t, 1)
 
     def test_ospite_oltre_il_tetto_rifiutato(self):
         tok = app.CURRENT.set(OSPITE)

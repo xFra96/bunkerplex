@@ -174,13 +174,18 @@ async def hls_serve(item_id, tok, name, start=0, vcopy=0, audio=0, height=0):
     s["seen"] = time.monotonic()
     path = s["dir"] / name
     if name == "index.m3u8":
-        # La prima volta si aspetta il primo pezzo (la conversione parte da zero)
+        # La prima volta si aspettano due pezzi (la conversione parte da zero): la lista il lettore la
+        # richiede solo dopo la durata di un pezzo, e con uno solo arriverebbe in fondo senza avere il
+        # secondo. Col video copiato e' un attimo; se il PC e' lento dopo un po' si va con quello che c'e'
+        late = 0
         for _ in range(600):
             try:
                 text = path.read_text()
             except OSError:
                 text = ""
-            if "#EXTINF" in text:
+            pieces = text.count("#EXTINF")
+            late += pieces > 0
+            if pieces >= 2 or late > 15 or "#EXT-X-ENDLIST" in text:
                 # Finche' la conversione va avanti la lista e' «in diretta»: senza
                 # questa riga Safari partirebbe dagli ultimi pezzi invece che dall'inizio.
                 if "#EXT-X-START" not in text:
