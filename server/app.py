@@ -68,6 +68,7 @@ import sigle
 import samsunginstall
 import tvinstall
 import ingresso
+import interfaccia
 import registro
 import updater
 import migrazioni
@@ -12793,6 +12794,22 @@ def cast_sub(tk, index, offset, fmt):
     if fmt == "srt":
         return Response(vtt_to_srt(text), media_type="application/x-subrip; charset=utf-8", headers=cors)
     return Response(text, media_type="text/vtt; charset=utf-8", headers=cors)
+
+
+@functools.lru_cache(maxsize=1)
+def ui_program():
+    """app.js, dai file di web/: cambia solo con un aggiornamento, cioe' riavviando."""
+    body = interfaccia.app_js().encode()
+    return body, f'"{hashlib.sha256(body).hexdigest()[:32]}"'
+
+
+@app.api_route("/app.js", methods=["GET", "HEAD"])
+def app_js(request: Request):
+    body, tag = ui_program()
+    headers = {"ETag": tag, "Cache-Control": "no-cache"}
+    if tag in request.headers.get("if-none-match", ""):
+        return Response(status_code=304, headers=headers)
+    return Response(body, media_type="text/javascript; charset=utf-8", headers=headers)
 
 
 class UIFiles(StaticFiles):

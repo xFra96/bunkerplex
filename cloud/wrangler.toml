@@ -18,6 +18,10 @@ workers_dev = true
 preview_urls = false
 keep_vars = true
 
+# app.js, unito dai file di server/web/: prima di ogni pubblicazione, da qui o dal giro su GitHub
+[build]
+command = "python3 ../server/interfaccia.py ../server/static/app.js"
+
 # La PWA: l'interfaccia dei server (server/static), servita dal Worker (vedi
 # pwaAsset in worker.js). run_worker_first: decide sempre il Worker (GET / e' anche
 # lo stato del servizio per i server).

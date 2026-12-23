@@ -10,7 +10,7 @@ Le Samsung non hanno Android (usano Tizen): l'APK e l'installazione dal server
 3. Si accende da sola l'interfaccia per il telecomando, e compare un **codice**.
 4. Sul telefono: BunkerPlex → **Collega una TV** → scrivi il codice. La TV entra con il tuo account.
 
-Il riconoscimento della TV sta in `server/static/app.js` (`SMART_TV`, `BROWSER_TV`).
+Il riconoscimento della TV sta in `server/web/` (`SMART_TV`, `BROWSER_TV`).
 Vale anche per LG (webOS), Hisense (VIDAA) e le altre smart TV. L'aspetto da TV si spegne
 da Impostazioni → Collegamento e visione.
 
@@ -21,7 +21,7 @@ un film alla TV, senza aprire niente sulla TV.
 
 L'app (`config.xml`, `index.html`, `main.js`, `main.css`) scarica la pagina del punto 1
 dal servizio account e la apre **dentro di sé** (indirizzo `file://` dell'app, con
-`<meta name="bp-tizen-app">`, vedi `TIZEN_APP` in `server/static/app.js`). Così la TV parla
+`<meta name="bp-tizen-app">`, vedi `TIZEN_APP` in `server/web/base.js`). Così la TV parla
 in http con il server di casa e, nella stessa rete, lo usa in **locale** come l'app Android
 e il PC. Fino all'app 1.0.2 era una cornice https attorno alla pagina: il browser della TV
 bloccava ogni richiesta http al server di casa e restava solo la strada online. Se una TV
@@ -31,7 +31,7 @@ non lascia leggere il servizio dall'app, `main.js` torna alla cornice. In più:
 - i tasti play/pausa, avanti e indietro del telecomando arrivano al player.
 
 **Lettore della TV (AVPlay, dall'app 1.2):** i video li legge il lettore della Samsung
-(`avVideo` in `app.js`, come ExoPlayer nell'app Android): MKV, H.265/HDR, AC3/E-AC3 partono
+(`avVideo` in `server/web/avplay.js`, come ExoPlayer nell'app Android): MKV, H.265/HDR, AC3/E-AC3 partono
 dal file originale senza conversione; DTS/TrueHD e i video degli amici passano dalla
 conversione in HLS. Il video sta sotto la pagina, che durante la visione è trasparente; i
 sottotitoli WebVTT li disegna la pagina. Si spegne da Impostazioni → App TV.
@@ -47,7 +47,7 @@ Android TV e Samsung e c'è il QR dell'APK per i telefoni.
 Video convertiti nel browser: le Samsung fino al 2022 (Tizen 6.x) restavano per sempre su «Conversione
 in corso» con il flusso MP4 di `/api/transcode`. Per loro (e per ogni smart TV dove l'MP4
 non parte entro 8 s, che poi lo ricorda) la conversione arriva in HLS (`/api/hls/`, come
-Safari): vedi `TV_HLS` in `app.js`.
+Safari): vedi `TV_HLS` in `server/web/app-telefono.js`.
 
 GitHub la compila e la firma quando si avvia a mano (`.github/workflows/app-samsung.yml`)
 e la mette nella release `samsung-tv` (`BunkerPlex.wgt`).

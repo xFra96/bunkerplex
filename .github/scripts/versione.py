@@ -162,7 +162,7 @@ def test():
     assert fmt(bump((1, 2, 3), 3)) == "v2.0"
     assert guess([("M", 10, "server/app.py"), ("M", 900, "README.md")]) == 1
     assert guess([("A", 40, "server/nuovo.py")]) == 2
-    assert guess([("M", 120, "server/static/app.js")]) == 2
+    assert guess([("M", 120, "server/web/player.js")]) == 2
     assert guess([("M", 99, "server/app.py"), ("A", 300, "server/test_x.py")]) == 1
     assert guess([("A", 300, ".github/scripts/versione.py")]) == 1
     assert asked("Titolo\n\nVersione: maggiore\n", []) == 3

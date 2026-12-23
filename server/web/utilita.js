@@ -1,0 +1,211 @@
+// Gli indirizzi del server nelle risposte (/api/...) diventano completi, con la chiave
+function cAbs(x) {
+  if (typeof x === 'string') return x.indexOf('/api/') === 0 ? C.base + (C.mkey ? '/k/' + C.mkey : '') + x : x;
+  if (Array.isArray(x)) { for (var i = 0; i < x.length; i++) x[i] = cAbs(x[i]); return x; }
+  if (x && typeof x === 'object') {
+    for (var k in x) if (Object.prototype.hasOwnProperty.call(x, k)) x[k] = cAbs(x[k]);
+  }
+  return x;
+}
+
+// Una richiesta al server scelto. Nella PWA le letture portano la chiave nell'indirizzo, come
+// video e locandine: senza intestazioni in piu' il browser non chiede prima il permesso
+// (OPTIONS), e da fuori casa ogni pagina arriva in mezzo tempo. (C.reads: i server di prima
+// della 3.107 danno una chiave che vale solo per i video, li' si va con l'intestazione.)
+function ask(path, opt) {
+  if (!CENTRAL) return fetch('/api' + path, opt);
+  if (C.reads && isRead(opt)) return fetch(C.base + '/k/' + C.mkey + '/api' + path, opt);
+  var o = Object.assign({}, opt);
+  o.headers = Object.assign({}, o.headers, { 'X-BP-Session': C.session });
+  return fetch(C.base + '/api' + path, o);
+}
+function isRead(opt) { return !opt || !opt.method || opt.method === 'GET'; }
+
+// ---------------------------------------------------------------- utilita'
+
+// Il testo della risposta, o l'errore con il messaggio del server
+function answer(path, opt) {
+  if (CENTRAL && !C.base) return Promise.reject(new Error('Scegli un server'));
+  var t0 = Date.now();
+  return (CENTRAL ? cMediaKey(false).catch(function () {}) : Promise.resolve()).then(function () {
+    return ask(path, opt);
+  }).then(function (r) {
+    if (APP && Date.now() - t0 > 1000 && !/^\/cast\/(app\/poll|attach)/.test(path)) console.warn('[lag] api ' + path.split('?')[0] + ': ' + (Date.now() - t0) + ' ms');
+    return r.text().then(function (text) {
+      if (r.ok) return text;
+      var j = parsed(text) || {};
+      if (r.status === 503 && j.detail && !j.login && !/^\/auth\//.test(path) && !answer.reloading) { answer.reloading = true; location.reload(); }
+      // Accesso scaduto (o password provvisoria da cambiare): si torna alla pagina di accesso
+      if ((r.status === 401 || r.status === 403) && j.login && auth && auth.user && !/^\/auth\//.test(path)) {
+        if (CENTRAL) { cSessSet(C.sid, null); cDrop(); }    // si riprende la sessione dal servizio account
+        auth = null;
+        setTimeout(render, 0);
+      }
+      var err = new Error(j.detail || ('Errore ' + r.status));
+      err.data = j;   // es. 'missing': il disco scollegato e dove dovrebbe stare il file
+      err.status = r.status;   // es. 412/401/429 del PIN di un profilo
+      throw err;
+    });
+  });
+}
+
+function parsed(text) {
+  try { return JSON.parse(text); } catch (e) { return {}; }        // vuota, o non e' JSON
+}
+function unpack(text) { return CENTRAL ? cAbs(parsed(text)) : parsed(text); }
+
+// La stessa lettura chiesta da piu' parti insieme (il menu, la pagina e il riquadro in alto,
+// appena si apre un server) o a un attimo di distanza e' una sola: once() tiene la promessa
+// del testo, ognuno poi ne fa la sua copia.
+var asked = {};
+function once(key, ask) {
+  var p = asked[key];
+  if (p) return p;
+  p = asked[key] = ask();
+  var drop = function () { if (asked[key] === p) delete asked[key]; };
+  p.then(function () { setTimeout(drop, 1000); }, drop);
+  return p;
+}
+function readText(path) { return once(path, function () { return answer(path); }); }
+
+function api(path, opt) {
+  if (isRead(opt)) return (opt ? answer(path, opt) : readText(path)).then(unpack);
+  // Qualcosa cambia nel catalogo o nei visti: le copie salvate non valgono piu'
+  if (!/^\/(cast|notices|me\/prefs|playlog|tv|update)\b/.test(path)) dropCached();
+  asked = {};
+  return answer(path, opt).then(function (text) { asked = {}; return unpack(text); });
+}
+
+// Pagine gia' viste (Home, raccolte, schede): si mostrano subito con i dati
+// dell'ultima volta e intanto si chiedono quelli nuovi al server; se sono cambiati
+// la pagina si ridisegna da sola. Tornare indietro col telecomando e' immediato.
+var KEEP = /^\/(home(\?src=\w+)?|mylist|movies|shows|collections|libraries\/\d+\/items|items\/\d+|shows\/\d+|collections\/\d+)$/;
+var kept = { map: {}, order: [] };
+var keptRedraw = 0;
+
+function dropCached() { kept.map = {}; kept.order = []; asked = {}; }
+
+function keepCopy(path, text) {
+  kept.order = kept.order.filter(function (p) { return p !== path; }).concat(path);
+  if (kept.order.length > 100) delete kept.map[kept.order.shift()];        // la meno usata
+  kept.map[path] = { text: text, at: Date.now() };
+}
+
+function cached(path) {
+  if (!KEEP.test(path)) return api(path);
+  var hit = kept.map[path];
+  if (hit && Date.now() - hit.at < 3000) return Promise.resolve(unpack(hit.text));
+  var token = renderToken, hash = location.hash, map = kept.map;
+  var req = readText(path).then(function (text) {
+    var changed = hit && kept.map[path] === hit && hit.text !== text;
+    if (kept.map === map) keepCopy(path, text);       // nel frattempo e' cambiato qualcosa: questa e' gia' vecchia
+    // Dati nuovi per la pagina che si sta guardando: si ridisegna, ma mai sotto le mani
+    // (una finestra aperta, il video, un campo in cui si scrive)
+    if (changed && token === renderToken && hash === location.hash && !keptRedraw) {
+      keptRedraw = setTimeout(function () {
+        keptRedraw = 0;
+        var a = document.activeElement;
+        if (token === renderToken && hash === location.hash && modal.hidden && !player && !press &&
+            !(a && a.tagName === 'INPUT')) render();
+      }, 50);
+    }
+    return text;
+  });
+  if (!hit) return req.then(unpack);
+  req.catch(function () {});
+  return Promise.resolve(unpack(hit.text));
+}
+
+// Una card su cui ci si ferma (mouse, telecomando) o che si tocca: i dati della sua pagina si
+// chiedono gia' adesso, e quando si apre ci sono. Chi le passa sopra e basta non chiede niente.
+var SOON = { item: '/items/#', show: '/shows/#', saga: '/collections/#', lib: '/libraries/#/items' };
+var soonTimer = 0;
+function soon(el, wait) {
+  clearTimeout(soonTimer);
+  var link = el && el.closest ? el.closest('a[href]') : null;
+  var m = /^#\/(item|show|saga|lib)\/(\d+)$/.exec(link ? link.getAttribute('href') : '');
+  var path = m && SOON[m[1]].replace('#', m[2]);
+  if (!path || kept.map[path]) return;
+  var get = function () { cached(path).catch(function () {}); };
+  if (wait) soonTimer = setTimeout(get, wait); else get();      // (col dito giu' il browser tiene fermi i timer)
+}
+document.addEventListener('pointerover', function (e) { if (e.pointerType === 'mouse') soon(e.target, 80); });
+document.addEventListener('pointerdown', function (e) {
+  soon(e.target, 0);
+  // Il tasto Play: anche i dati del video (e' la stessa lettura di play(), vedi once)
+  var go = e.target.closest && e.target.closest('.btn[data-act=play]');
+  if (go && !castOn()) readText('/play/' + go.getAttribute('data-arg')).catch(function () {});
+});
+
+function send(method, path, body) {
+  return api(path, {
+    method: method,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body || {})
+  });
+}
+
+function post(path, body) { return send('POST', path, body); }
+
+function esc(s) {
+  return String(s === null || s === undefined ? '' : s).replace(/[&<>"']/g, function (c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+  });
+}
+
+function hue(s) {
+  var h = 0;
+  s = String(s || '');
+  for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 360;
+  return h;
+}
+
+function fmtDur(sec) {
+  if (!sec) return '';
+  var h = Math.floor(sec / 3600), m = Math.round((sec % 3600) / 60);
+  if (m === 60) { h++; m = 0; }
+  return h ? h + ' h ' + (m ? m + ' min' : '') : Math.max(1, m) + ' min';
+}
+
+function fmtTime(sec) {
+  sec = Math.max(0, Math.floor(sec || 0));
+  var h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  return (h ? h + ':' + (m < 10 ? '0' : '') : '') + m + ':' + (s < 10 ? '0' : '') + s;
+}
+
+function fmtSize(bytes) {
+  if (!bytes) return '';
+  var gb = bytes / 1073741824;
+  return gb >= 1 ? gb.toFixed(1).replace('.', ',') + ' GB' : Math.round(bytes / 1048576) + ' MB';
+}
+
+function norm(s) {
+  s = String(s || '').toLowerCase();
+  return s.normalize ? s.normalize('NFD').replace(/[\u0300-\u036f]/g, '') : s;
+}
+
+var toastTimer;
+function toast(msg) {
+  toastEl.textContent = msg;
+  toastEl.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(toastOff, 2800);
+}
+function toastOff() { toastEl.classList.remove('show'); }
+
+function parseQuery(h) {
+  var o = {}, i = h.indexOf('?');
+  if (i < 0) return o;
+  h.slice(i + 1).split('&').forEach(function (p) {
+    var kv = p.split('=');
+    if (kv[0]) o[decodeURIComponent(kv[0])] = decodeURIComponent(kv[1] || '');
+  });
+  return o;
+}
+
+function buildQuery(o) {
+  var s = Object.keys(o).filter(function (k) { return o[k]; }).map(function (k) {
+    return encodeURIComponent(k) + '=' + encodeURIComponent(o[k]);
+  }).join('&');
+  return s ? '?' + s : '';
+}

@@ -1,5 +1,5 @@
 # Avviato a mano quando cambia il servizio account (cloud/) o la PWA che serve
-# (server/static/): pubblica il Worker su Cloudflare.
+# (server/web/ e server/static/): pubblica il Worker su Cloudflare.
 # Serve il segreto del repo CLOUDFLARE_API_TOKEN (token Cloudflare col modello
 # «Edit Cloudflare Workers» sull'account di bunkerplex@outlook.it, piu' D1: Edit).
 # Senza segreto il giro si ferma senza errori.
@@ -43,6 +43,12 @@ jobs:
         run: |
           if [ -z "$CLOUDFLARE_API_TOKEN" ]; then echo "Manca il segreto CLOUDFLARE_API_TOKEN: non pubblico"; exit 0; fi
           npx --yes wrangler@4 deploy
+          url=$(python3 -c "import json; print(json.load(open('../server/cloud.json'))['url'].rstrip('/'))")
+          for i in 1 2 3 4 5 6; do
+            if curl -fsS "$url/app.js" | cmp - ../server/static/app.js; then exit 0; fi
+            sleep 10
+          done
+          echo "L'interfaccia pubblicata non e' questa"; exit 1
       # Chiave TMDB comune per i server collegati (GET /server/tmdb): dal segreto del repo
       # TMDB_KEY, se c'e'. Senza, i server usano solo la chiave messa da chi li gestisce.
       - name: Chiave TMDB comune

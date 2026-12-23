@@ -17,7 +17,7 @@ IN_CASA = {"id": 6, "home": True}
 
 GUARDARE = [
     ("GET", "/api/home"), ("GET", "/api/libraries"), ("GET", "/api/libraries/3/items"), ("GET", "/api/items/12"),
-    ("GET", "/api/play/12"), ("HEAD", "/api/stream/12"), ("GET", "/api/transcode/12"), ("GET", "/api/tracks/12"),
+    ("GET", "/api/play/12"), ("HEAD", "/api/stream/12"), ("GET", "/api/transcode/12"), ("GET", "/api/keyframe/12"), ("GET", "/api/tracks/12"),
     ("GET", "/api/subs/12/0"), ("GET", "/api/esubs/12/2"), ("GET", "/api/subs-online/12"), ("POST", "/api/subs-online/12"),
     ("GET", "/api/image/a.jpg"), ("GET", "/api/thumb/12"), ("GET", "/api/frame/12"), ("GET", "/api/marks/12"),
     ("GET", "/api/bwtest"), ("GET", "/api/me/prefs"), ("POST", "/api/me/prefs"), ("GET", "/api/notices"),

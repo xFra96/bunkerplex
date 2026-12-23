@@ -9,6 +9,7 @@ python -m pyflakes server/*.py server/tests/*.py
 
 echo "== PWA e Worker: eslint"
 REGOLE='{"no-undef":"error","no-redeclare":"error","no-dupe-keys":"error","no-unreachable":"error","no-unused-vars":["error",{"args":"none"}]}'
+python server/interfaccia.py server/static/app.js
 npx --yes eslint@8 --no-eslintrc --env browser,es2017 --parser-options=ecmaVersion:2020 \
   --global APP,Android,BP,Hls,tizen,webapis --rule "$REGOLE" server/static/app.js
 npx --yes eslint@8 --no-eslintrc --env browser,es2022,worker --parser-options=ecmaVersion:2022,sourceType:module \
