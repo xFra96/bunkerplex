@@ -126,8 +126,8 @@ window.fpUpdate = function (state, value) {
 var serverUpdating = false;
 
 function updateWhat(u) {
-  if (u.docker && !u.code) return ' (il server sul PC va riallineato)';
-  return '';
+  if (!u.code) return u.docker ? ' (il server sul PC va riallineato)' : '';
+  return u.remote_version ? ' (' + esc(u.remote_version) + ')' : '';
 }
 
 function updateTime(seconds) {
