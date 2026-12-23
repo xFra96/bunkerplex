@@ -9,7 +9,6 @@ import android.app.job.JobScheduler
 import android.app.job.JobService
 import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
@@ -214,7 +213,7 @@ object Notices {
         channel(c)
         // Toccandola si apre BunkerPlex su quello che dice (il titolo, le Richieste...):
         // un PendingIntent per avviso, cosi' ognuno tiene il suo link
-        val intent = Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        val intent = MainActivity.intent(c)
         if (link.isNotEmpty() && link.length <= 300) intent.putExtra(EXTRA_LINK, link)
         val open = PendingIntent.getActivity(
             c, if (id > 0) (id % 100_000).toInt() + 1000 else 999, intent,

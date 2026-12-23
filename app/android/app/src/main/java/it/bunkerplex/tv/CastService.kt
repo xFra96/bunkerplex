@@ -114,8 +114,7 @@ class CastService : Service() {
         }
 
         private fun openIntent(c: Context): PendingIntent = PendingIntent.getActivity(
-            c, 1, Intent(c, MainActivity::class.java).putExtra(EXTRA_OPEN, true)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP), flags()
+            c, 1, MainActivity.intent(c).putExtra(EXTRA_OPEN, true), flags()
         )
 
         private fun line(o: JSONObject): String {

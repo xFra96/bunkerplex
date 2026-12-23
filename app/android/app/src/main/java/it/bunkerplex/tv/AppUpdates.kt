@@ -9,7 +9,6 @@ import android.app.job.JobScheduler
 import android.app.job.JobService
 import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -102,8 +101,7 @@ object AppUpdates {
         channel(c)
         val open = PendingIntent.getActivity(
             c, NOTE_ID,
-            Intent(c, MainActivity::class.java).putExtra(EXTRA, true)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            MainActivity.intent(c).putExtra(EXTRA, true),
             PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0)
         )
         val name = if (version.isNotEmpty()) " $version" else ""
