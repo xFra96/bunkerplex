@@ -20,7 +20,7 @@ class NotificheLette(unittest.TestCase):
         app.notices_cloud.clear()
 
     def test_segnalazioni_viste_vanno_all_account(self):
-        app.notices_cloud[7] = {"at": time.time(), "notices": [{"id": 1, "read": False}], "seen": [], "supported": True}
+        app.notices_cloud[7] = {"at": time.time(), "notices": [{"id": 1, "read": False}], "seen": []}
         sent = {}
 
         async def cloud(method, path, body=None, token=None):
@@ -37,8 +37,7 @@ class NotificheLette(unittest.TestCase):
         self.assertEqual(app.notices_cloud[7]["seen"], ["upd", "dup:3"])
 
     def test_avvisi_vecchi_si_rileggono(self):
-        app.notices_cloud[7] = {"at": time.time() - 120, "notices": [{"id": 1, "read": False}], "seen": [],
-                                "supported": True}
+        app.notices_cloud[7] = {"at": time.time() - 120, "notices": [{"id": 1, "read": False}], "seen": []}
         with mock.patch.object(app.accounts, "call", return_value={"notices": [{"id": 1, "read": True}], "seen": ["upd"]}), \
                 mock.patch.object(app, "db") as db:
             db.return_value.execute.return_value.fetchone.return_value = {"token": "tok"}
@@ -51,7 +50,7 @@ class NotificheLette(unittest.TestCase):
         self.assertEqual(app.notices_cloud[7]["seen"], ["upd"])
 
     def test_avvisi_freschi_restano(self):
-        app.notices_cloud[7] = {"at": time.time(), "notices": [], "seen": [], "supported": True}
+        app.notices_cloud[7] = {"at": time.time(), "notices": [], "seen": []}
         with mock.patch.object(app.accounts, "call") as call:
             app.refresh_notices_soon(7)
         call.assert_not_called()

@@ -6359,7 +6359,7 @@ def sync_notices(uid, token):
         except accounts.CloudError as ex:
             if ex.status in (429, 401) or ex.status >= 500:
                 break                # si riprova al prossimo giro
-            # 404: servizio account di prima, senza notifiche; 400: avviso non valido
+            # 400: avviso non valido, si butta
         con = db(raw=True)
         try:
             con.execute("DELETE FROM notice_out WHERE id=?", (r["id"],))
@@ -6367,17 +6367,15 @@ def sync_notices(uid, token):
         finally:
             con.close()
     try:
-        res = accounts.call("GET", "/notices", token=token)
-        notices_cloud[uid] = notices_entry(res)
-    except accounts.CloudError as ex:
-        if ex.status == 404:
-            notices_cloud[uid] = {"at": time.time(), "notices": [], "supported": False}
+        notices_cloud[uid] = notices_entry(accounts.call("GET", "/notices", token=token))
+    except accounts.CloudError:
+        pass                         # restano quelli di prima
 
 
 def notices_entry(res):
     """Gli avvisi dell'account e le segnalazioni gia' viste, come li manda il servizio account."""
     seen = [k for k in res.get("seen") or [] if isinstance(k, str)]
-    return {"at": time.time(), "notices": res.get("notices") or [], "seen": seen, "supported": True}
+    return {"at": time.time(), "notices": res.get("notices") or [], "seen": seen}
 
 
 notices_refreshing = set()
@@ -6387,8 +6385,7 @@ def refresh_notices_soon(uid):
     """La campanella resta uguale su ogni dispositivo: se gli avvisi qui hanno piu' di 30 secondi,
     si rileggono dal servizio account (in sottofondo, la risposta non aspetta)."""
     info = notices_cloud.get(uid)
-    if uid is None or uid in notices_refreshing or (info and (not info.get("supported")
-                                                              or time.time() - info.get("at", 0) < 30)):
+    if uid is None or uid in notices_refreshing or (info and time.time() - info["at"] < 30):
         return
     con = db(raw=True)
     try:
@@ -6619,13 +6616,7 @@ def sync_user(uid, token, via_cred=False):
     push_state(uid, token)
     pull_state(uid, token)
     apply_cloud_state(uid)
-    try:
-        profs = sync_profiles(uid, token, via_cred)
-    except accounts.CloudError as ex:
-        if ex.status != 404:          # servizio di prima: niente profili nell'account
-            raise
-        profs = []
-    for lid, cpid in profs:           # visti, ripresa e lista di ogni profilo
+    for lid, cpid in sync_profiles(uid, token, via_cred):     # visti, ripresa e lista di ogni profilo
         push_state(-lid, token, cpid)
         pull_state(-lid, token, cpid)
         apply_cloud_state(-lid)
@@ -11655,7 +11646,7 @@ TS_SOCK = TS_RUN / "tailscaled.sock"
 TS_PKGS = "https://pkgs.tailscale.com/stable/"
 TS_ARCH = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64",
            "armv7l": "arm", "armv6l": "arm", "i686": "386", "i386": "386"}
-tailnet = {"state": "", "ip": "", "error": "", "at": 0.0, "supported": None, "version": "",
+tailnet = {"state": "", "ip": "", "error": "", "at": 0.0, "version": "",
            # Al limite dei dispositivi dell'account: l'elenco, per chiedere quale togliere
            "limit": None, "replace": ""}
 tailnet_wake = threading.Event()
@@ -11770,8 +11761,6 @@ def tailnet_key():
     try:
         got = accounts.call("POST", "/tailscale/key", body, rows[0]["token"])
     except accounts.CloudError as ex:
-        if ex.status == 404:
-            tailnet.update(supported=False)
         if ex.status == 409 and isinstance(ex.data.get("devices"), list):
             # Troppi dispositivi nell'account: l'interfaccia chiede quale togliere
             tailnet.update(limit={"limit": ex.data.get("limit") or 4, "devices": ex.data["devices"]})
@@ -11783,7 +11772,6 @@ def tailnet_key():
     key = str(got.get("key") or "")
     if not key.startswith("tskey-"):
         raise TailnetError("risposta non valida dal servizio account")
-    tailnet["supported"] = True
     return key
 
 
@@ -11854,11 +11842,9 @@ def lan_url():
 # Il server ha una credenziale sua nel servizio account, presa una volta con il
 # gettone del proprietario (POST /servers/<sid>/claim). Con quella manda presenza e
 # indirizzi a ogni giro di sincronizzazione (POST /server/heartbeat) e fa verificare
-# i gettoni d'accesso (vedi access_claims). Con il servizio account di prima (404)
-# resta tutto come prima: PUT /servers con il gettone del proprietario.
+# i gettoni d'accesso (vedi access_claims).
 
 CRED_KEY = "server_cred"
-cloud_v2 = {"on": None, "error": ""}      # on: None = non si sa ancora, False = servizio di prima
 
 
 def server_cred():
@@ -12261,8 +12247,8 @@ def publish_presence(uid, token):
     """Presenza con la credenziale del server.
     token: gettone dell'account, o la credenziale stessa (s_...) quando il proprietario
     e' entrato solo dalla PWA o dalla TV."""
-    if cloud_v2["on"] is False or uid != server_owner():
-        return False
+    if uid != server_owner():
+        return
     me = cloud_id_of(uid)
     cred = server_cred()
     user_token = token if token and not token.startswith("s_") else None
@@ -12272,7 +12258,7 @@ def publish_presence(uid, token):
             cred = None
         if not cred:
             if not user_token:
-                return True
+                return
             cred = claim_cred(user_token)
         body = heartbeat_body(uid)
         try:
@@ -12287,19 +12273,10 @@ def publish_presence(uid, token):
     except accounts.CloudError as ex:
         if ex.status == 410:                         # il proprietario l'ha ceduto: si riadotta
             release_local()
-            return True
-        if ex.status == 428:                         # server nuovo: si collega con il codice
+        elif ex.status == 428:                       # server nuovo: si collega con il codice
             claim_state.update(need=True)
-            cloud_v2.update(on=True, error="")
-            return True
-        if ex.status == 404:                         # servizio account di prima
-            cloud_v2.update(on=False, error="")
-            return False
-        cloud_v2.update(on=True, error=ex.detail)
-        print("Presenza nel servizio account:", ex.detail, flush=True)
-        return True
-    cloud_v2.update(on=True, error="")
-    return True
+        else:
+            print("Presenza nel servizio account:", ex.detail, flush=True)
 
 
 def look_of(raw):

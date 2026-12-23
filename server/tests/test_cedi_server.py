@@ -45,11 +45,11 @@ class Cedi(unittest.TestCase):
 
     def test_410_sgancia_il_server(self):
         err = accounts.CloudError(410, "ceduto")
-        with mock.patch.dict(app.cloud_v2, {"on": True}), mock.patch.object(app, "server_owner", return_value=1), \
+        with mock.patch.object(app, "server_owner", return_value=1), \
                 mock.patch.object(app, "cloud_id_of", return_value=7), \
                 mock.patch.object(app, "heartbeat_body", return_value={}), \
                 mock.patch.object(app, "heartbeat", side_effect=err):
-            self.assertTrue(app.publish_presence(1, None))
+            app.publish_presence(1, None)
         self.assertIsNone(app.server_cred())
         self.assertEqual(self.utenti(), 0)
         self.assertTrue(app.claim_info()["need"])

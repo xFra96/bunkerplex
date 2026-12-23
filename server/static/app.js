@@ -698,7 +698,6 @@ function srvCard(c) {
     '<span class="srvtxt"><b>' + esc(c.name) + '</b><small>' + c.sub + '</small>' + srvMeta(c.icon, tip, tag) + '</span></button>';
 }
 
-// sections: [{title, cards: [html], extra: html}]; total = numero di card (per la ricerca)
 // Le azioni sotto le card dei server: riquadri con icona, uguali su telefono, PC e TV
 var TVSET_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="6" width="19" height="13" rx="2"/><path d="m8 2.5 4 3.5 4-3.5"/></svg>';
 var FACE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5c1.8 1.8 5.2 1.8 7 0"/><path d="M9 9.5h.01M15 9.5h.01"/></svg>';
@@ -708,6 +707,7 @@ function srvActs(list) {
   }).join('') + '</nav>';
 }
 
+// sections: [{title, cards: [html], extra: html}]; total = numero di card (per la ricerca)
 function srvGrid(sections, total) {
   var find = total >= SRV_FIND_FROM
     ? '<input class="field srvfind f" id="srvfind" data-key="srvfind" type="search" autocomplete="off" spellcheck="false" placeholder="Cerca un server o un utente">'
@@ -1418,12 +1418,7 @@ async function cNewSession(s, base, pass) {
   var r = await fetch(base + '/api/auth/access', { method: 'POST', body: JSON.stringify(body) });
   var j = await r.json().catch(function () { return {}; });
   if (!r.ok || !j.session) {
-    var e = new Error(j.detail || 'Il server non ha accettato l\'accesso');
-    // Un server di prima della 3.26 non conosce il gettone degli amici
-    if (s.role === 'friend' && r.status === 403 && /Gettone/.test(e.message)) {
-      e.message = 'il server di ' + s.owner.username + ' va aggiornato per far entrare gli altri utenti (dalle impostazioni del suo server)';
-    }
-    throw e;
+    throw new Error(j.detail || 'Il server non ha accettato l\'accesso');
   }
   return Object.assign({ session: j.session, pid: j.profile }, j.media ? cKey(j.media) : {});
 }
@@ -1502,7 +1497,7 @@ function cLocalProbe(list) {
 }
 
 // Come si arriva da qui a un server dell'elenco: locale (stessa rete o questo PC),
-// online (indirizzo pubblico, sempre acceso) o '' (spento, o indirizzo pubblico non ancora pronto)
+// online (indirizzo pubblico, che si accende quando serve) o '' (spento, o senza indirizzo pubblico)
 function cReach(s) {
   if (s.online === false) return '';
   if (s.local && (s.localBase || APP)) return s.reach === 'pc' ? 'pc' : 'lan';
@@ -4730,9 +4725,7 @@ function castAvail() {
     castState.here = r.here !== false;
     if (castState.here) live = (r.playing || []).map(function (x) { return { id: x.device, name: x.name, kind: x.kind, item: x.item, title: x.title || '' }; });
     return castState.here ? !!r.any : null;
-  }, function (e) {
-    return !/404|non trovat/i.test(e.message || '') && castState.avail;   // server vecchio: niente icona
-  }) : Promise.resolve(null);
+  }, function () { return castState.avail; }) : Promise.resolve(null);
   srv.then(function (any) {
     if (any !== null) return any;
     return castViaPhone() ? pcDo('available').then(function (r) { return !!r.any; }, function () { return false; }) : false;
@@ -8170,8 +8163,7 @@ async function noticesData() {
 }
 
 function noticesError(e) {
-  return '<div class="panel"><p>' + dot(false) + ' ' +
-    esc(e.status === 404 ? 'Il servizio account non conosce ancora le notifiche: va aggiornato.' : e.message) + '</p></div>';
+  return '<div class="panel"><p>' + dot(false) + ' ' + esc(e.message) + '</p></div>';
 }
 
 async function noticesArea() {
