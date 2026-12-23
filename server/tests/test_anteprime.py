@@ -26,11 +26,13 @@ class Anteprime(unittest.TestCase):
     def setUpClass(cls):
         cls.dir = tempfile.mkdtemp()
         cls.film = {}
-        for ext in ("mkv", "mp4", "ts"):
+        for ext in ("mkv", "mp4", "ts", "avi"):
             f = os.path.join(cls.dir, "prova." + ext)
+            # gli AVI non dicono l'ora di ogni fotogramma: con i fotogrammi B la copia si rifiutava
+            codec = "mpeg4" if ext == "avi" else "libx264"
             pezzi = [x for c in COLORI for x in ("-f", "lavfi", "-i", f"color={c}:s=640x360:r=24:d=5")]
             subprocess.run(["ffmpeg", "-v", "error", "-y", *pezzi, "-filter_complex", "concat=n=3:v=1,format=yuv420p",
-                            "-c:v", "libx264", "-g", "48", "-bf", "2", f], check=True)
+                            "-c:v", codec, "-g", "48", "-bf", "2", f], check=True)
             cls.film[ext] = dict(app.probe(f), id=1, path=f, size=os.path.getsize(f))
 
     @classmethod

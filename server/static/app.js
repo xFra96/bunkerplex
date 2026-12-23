@@ -519,7 +519,6 @@ async function googlePage(link) {
     }, function (e) {
       clearInterval(cache.gTimer);
       cache.gflow = null;
-      if (e.data && e.data.ask) { cache.ask = e.data.ask; location.replace('#/home'); render(); return; }
       if (location.hash !== here) return;
       if (e.status !== 404) cache.gError = e.message;   // 404: scaduto, solo un codice nuovo
       render();
@@ -766,42 +765,7 @@ function loginPage() {
     claimBox());
 }
 
-// Non e' il server del tuo account: lo vedi solo se il proprietario e' tuo amico
-function askPage() {
-  var a = cache.ask;
-  var sent = a.status === 'sent';
-  var body;
-  if (a.status === 'received') {
-    body = '<p><b>' + esc(a.owner) + '</b> ti ha già chiesto l\'accesso: accettalo dall\'app BunkerPlex, poi torna qui.</p>';
-  } else if (sent) {
-    body = '<div class="authwait"><i class="spinner"></i><span>Richiesta mandata a <b>' + esc(a.owner) + '</b>. Quando accetta entri da solo.</span></div>';
-  } else {
-    body = '<p>Per guardare i suoi titoli chiedi l\'accesso a <b>' + esc(a.owner) + '</b>: quando accetta, entri qui con il tuo account.</p>' +
-      '<button class="btn primary block f" data-autofocus data-act="asksend" data-key="asksend">Chiedi l\'accesso a ' + esc(a.owner) + '</button>';
-  }
-  if (sent || a.status === 'received') askPoll();
-  return authShell('<div class="authico">' + FRIEND_ICON + '</div>' +
-    '<h1>Questo server è di ' + esc(a.owner) + '</h1>' +
-    '<p class="authsub">' + esc(a.server || '') + (a.user ? ' · sei entrato come <b>' + esc(a.user) + '</b>' : '') + '</p>' + body +
-    '<button class="authlink f"' + (sent ? ' data-autofocus' : '') + ' data-act="askback" data-key="askback">Entra con un altro account</button>');
-}
-
-function askPoll() {
-  clearTimeout(cache.askTimer);
-  cache.askTimer = setTimeout(function () {
-    var a = cache.ask;
-    if (!a || (auth && auth.user)) return;
-    api('/auth/ask/' + a.ticket).then(function (r) {
-      if (!cache.ask) return;
-      if (r.done) { cache.ask = null; toast('Benvenuto'); enterApp(r); return; }
-      if (r.status && r.status !== a.status) { a.status = r.status; render(); return; }
-      askPoll();
-    }, function () { cache.ask = null; toast('Richiesta scaduta: rientra'); render(); });
-  }, 4000);
-}
-
 function loginFailed(e) {
-  if (e && e.data && e.data.ask) { cache.ask = e.data.ask; render(); return true; }
   if (e && e.data && e.data.need_2fa) { cache.s2fa = { t: e.data.need_2fa, user: e.data.user || '' }; render(); return true; }
   return false;
 }
@@ -11682,22 +11646,6 @@ var actions = {
       return loadAuth().then(render);
     });
   },
-  asksend: function () {
-    var a = cache.ask;
-    if (!a) return;
-    post('/auth/ask/' + a.ticket).then(function (r) {
-      if (r.done) { cache.ask = null; enterApp(r); return; }
-      a.status = r.status || 'sent';
-      toast('Richiesta mandata a ' + a.owner);
-      render();
-    }, function (e) { toast(e.message); });
-  },
-  askback: function () {
-    cache.ask = null;
-    clearTimeout(cache.askTimer);
-    location.replace('#/home');
-    render();
-  },
   setup: function () {
     var name = fieldValue('lname').trim(), pass = fieldValue('lpass');
     if (!name || !pass) { toast('Scrivi nome utente e password'); return; }
@@ -13800,7 +13748,6 @@ async function gate() {
     }
     if (!auth.user) {
       lockScreen(true);
-      if (cache.ask) return askPage();
       if (location.hash === '#/google' && auth.google && !TVLOGIN) return googlePage(false);
       if (location.hash === '#/reset' && auth.reset) return resetPage();
       if (!auth.cloud || auth.setup) return profilesPage();
@@ -13809,7 +13756,6 @@ async function gate() {
       return location.hash === '#/tvlogin' ? tvLoginPage() : loginPage();
     }
   }
-  cache.ask = null;
   if (!CENTRAL && claimOpen() && claimCanLink() && !cache.claimAuto) claimAuto();
   if (auth.user.must_change && (needsName() || !pwLater())) { lockScreen(true); return passwordPage(true); }
   if (conflicts) { lockScreen(true); return conflictsPage(); }

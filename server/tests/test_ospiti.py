@@ -93,6 +93,15 @@ class SoloGuardare(unittest.TestCase):
                     self.assertTrue(any(m == metodo and uno.fullmatch(p) for m, p in rotte), voce)
 
 
+class Ingresso(unittest.TestCase):
+    def test_chi_non_e_il_proprietario_entra_da_ospite(self):
+        anna = {"id": 1, "cloud_id": 7, "name": "Anna"}
+        for proprietario, account, ospite in ((anna, 7, False), (anna, 8, True),
+                                              (None, 8, False)):      # il primo che entra e' il proprietario
+            with mock.patch.object(app, "db"), mock.patch.object(app, "owner_row", return_value=proprietario):
+                self.assertIs(app.is_guest({"id": account}), ospite)
+
+
 class Cartelle(unittest.TestCase):
     def test_l_ospite_non_vede_le_cartelle(self):
         app.init_db()

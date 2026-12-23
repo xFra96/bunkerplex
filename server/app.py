@@ -4084,7 +4084,7 @@ def owner_only_error(owner):
 
 def open_session(con, uid, device):
     """Un ingresso nuovo per un dispositivo. Su un server con il proprietario entra
-    lui e, come ospiti, i suoi amici (users.guest, vedi complete_login)."""
+    lui e, come ospiti, gli altri account (users.guest, vedi is_guest)."""
     owner = owner_row(con)
     if owner and owner["id"] != uid:
         g = con.execute("SELECT guest FROM users WHERE id=?", (uid,)).fetchone()
@@ -4103,7 +4103,7 @@ def store_user(con, cloud_user, token, ver, guest=False):
     """Copia locale dell'account appena entrato (con l'impronta per entrare anche offline).
     Se l'account su questo PC non c'e' ancora e c'e' l'utente di questo PC (senza
     account), l'account prende quello con tutto quello che ha. Torna l'id.
-    guest: un amico del proprietario. Gettone NULL: le sue raccolte e impostazioni restano
+    guest: un altro account (vedi is_guest). Gettone NULL: le sue raccolte e impostazioni restano
     sul suo server; visti e ripresa vanno nel suo account con la credenziale di questo
     server (sync_guest_state)."""
     owner = owner_row(con)
@@ -4487,65 +4487,19 @@ async def auth_login_2fa(request: Request):
     return await finish_login(res, f["ver"], f["device"])
 
 
-class NeedFriend(Exception):
-    """Un account che non e' del proprietario e non e' (ancora) suo amico."""
-    def __init__(self, data):
-        self.data = data
-
-
-@app.exception_handler(NeedFriend)
-async def need_friend_reply(request, ex):
-    return JSONResponse({"detail": "Questo server è di " + ex.data["owner"] +
-                         ": per vederlo entra con il tuo account BunkerPlex.", "ask": ex.data}, status_code=403)
-
-
-ASK_TTL = 1800
-asks = {}                        # biglietto -> {"at", "res", "ver", "device", "owner", "owner_cloud"}
-asks_lock = threading.Lock()
-
-
-def friend_status_with(token, cloud_id):
-    """Com'e' l'amicizia tra l'account del gettone e cloud_id: ok, sent, received o ''."""
-    res = accounts.call("GET", "/friends", token=token)
-    for f in res.get("friends") or []:
-        if isinstance(f, dict) and f.get("id") == cloud_id:
-            return str(f.get("status") or "")
-    return ""
-
-
-async def guest_check(res, ver, device):
-    """Entra un account che non e' il proprietario: se e' suo amico entra come ospite,
-    altrimenti si prepara la richiesta d'amicizia (NeedFriend)."""
+def is_guest(account):
+    """Un account che non e' del proprietario entra come ospite: guarda soltanto (vedi watch_only)."""
     con = db(raw=True)
     try:
         owner = owner_row(con)
     finally:
         con.close()
-    if not owner or owner["cloud_id"] == res["user"]["id"]:
-        return False
-    try:
-        status = await asyncio.to_thread(friend_status_with, res["token"], owner["cloud_id"])
-    except accounts.CloudError as ex:
-        raise HTTPException(502, ex.detail)
-    except accounts.CloudOffline:
-        raise HTTPException(503, "Il server non raggiunge il servizio account: riprova tra poco")
-    if status == "ok":
-        return True
-    ticket = secrets.token_urlsafe(18)
-    with asks_lock:
-        for k in [k for k, a in asks.items() if time.time() - a["at"] > ASK_TTL]:
-            asks.pop(k, None)
-        if len(asks) > 50:
-            asks.pop(min(asks, key=lambda k: asks[k]["at"]), None)
-        asks[ticket] = {"at": time.time(), "res": res, "ver": ver, "device": device,
-                        "owner": owner["name"], "owner_cloud": owner["cloud_id"]}
-    raise NeedFriend({"ticket": ticket, "owner": owner["name"], "server": pc_name(),
-                      "user": res["user"].get("username") or "", "status": status})
+    return bool(owner) and owner["cloud_id"] != account["id"]
 
 
 async def complete_login(res, ver, device):
     """Account entrato: copia locale, ingresso, impostazioni da confrontare."""
-    guest = await guest_check(res, ver, device)
+    guest = is_guest(res["user"])
     con = db(raw=True)
     try:
         uid = store_user(con, res["user"], res["token"], ver, guest=guest)
@@ -5365,46 +5319,6 @@ async def auth_home_offline(request: Request):
 # Serve per gli account che su questo PC non sono ancora entrati: quelli che
 # ci sono gia' si scelgono in «Chi guarda?».
 
-def ask_get(ticket):
-    with asks_lock:
-        a = asks.get(str(ticket or ""))
-    if not a or time.time() - a["at"] > ASK_TTL:
-        raise HTTPException(404, "Richiesta scaduta: rientra con il tuo account")
-    return a
-
-
-@app.post("/api/auth/ask/{ticket}")
-async def auth_ask_send(ticket: str):
-    """Dalla pagina «Questo server è di ...»: manda la richiesta d'amicizia al proprietario."""
-    a = ask_get(ticket)
-    try:
-        r = await asyncio.to_thread(accounts.call, "POST", "/friends", {"username": a["owner"]}, a["res"]["token"])
-    except accounts.CloudError as ex:
-        raise HTTPException(ex.status if ex.status in (400, 404, 409, 429) else 502, ex.detail)
-    except accounts.CloudOffline:
-        raise HTTPException(503, "Il server non raggiunge il servizio account: riprova tra poco")
-    status = str((r or {}).get("status") or "sent")
-    if status == "ok":
-        return await auth_ask_poll(ticket)
-    return {"done": False, "status": status}
-
-
-@app.get("/api/auth/ask/{ticket}")
-async def auth_ask_poll(ticket: str):
-    """Il proprietario ha accettato? Allora si entra come ospite (una volta sola)."""
-    a = ask_get(ticket)
-    try:
-        status = await asyncio.to_thread(friend_status_with, a["res"]["token"], a["owner_cloud"])
-    except (accounts.CloudError, accounts.CloudOffline):
-        return {"done": False, "status": "", "retry": True}
-    if status != "ok":
-        return {"done": False, "status": status}
-    with asks_lock:
-        asks.pop(ticket, None)
-    u, token, conflicts = await complete_login(a["res"], a["ver"], a["device"])
-    return with_session({"done": True, "ok": True, "user": user_json(u), "conflicts": conflicts}, token)
-
-
 PAIR_TTL = 600
 PAIR_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 pairs = {}                       # codice -> {"at", "token", "user", "conflicts", "name"}
@@ -6123,7 +6037,7 @@ async def duplicates_trash(request: Request):
 # Gli avvisi (nuovi film ed episodi, aggiornamento disponibile) partono da qui verso
 # il servizio account, che li gira ai telefoni e tablet dell'account: push web per
 # iPhone/iPad (la pagina «BunkerPlex Avvisi» del servizio), controllo periodico
-# per l'app Android. Le richieste di amicizia le avvisa direttamente il servizio.
+# per l'app Android.
 # Senza Internet gli avvisi aspettano in notice_out e partono alla prossima
 # sincronizzazione (al massimo dopo due giorni si buttano: non sono piu' novita').
 
@@ -9086,7 +9000,8 @@ frame_slots = threading.Semaphore(2)
 def frame_jpeg(r, t, width):
     """Il fotogramma chiave prima del secondo t, in JPEG (b'' se non si riesce). In due passaggi:
     prima si copia dal file quel fotogramma solo, poi lo si apre. In uno solo ffmpeg ne aspetta
-    altri prima di dare il primo, e di un 4K leggeva mezzo minuto di film."""
+    altri prima di dare il primo, e di un 4K leggeva mezzo minuto di film. genpts: gli AVI non
+    dicono l'ora di ogni fotogramma, e senza la copia si rifiuta."""
     def run(args, data=None):
         try:
             return subprocess.run(
@@ -9095,8 +9010,8 @@ def frame_jpeg(r, t, width):
         except (OSError, subprocess.SubprocessError):
             return b""
     with frame_slots:
-        one = run(["-ss", f"{t:.2f}", "-noaccurate_seek", "-i", r["path"], "-map", "0:V:0", "-c", "copy",
-                   "-frames:v", "1", "-f", "matroska"])
+        one = run(["-fflags", "+genpts", "-ss", f"{t:.2f}", "-noaccurate_seek", "-i", r["path"],
+                   "-map", "0:V:0", "-c", "copy", "-frames:v", "1", "-f", "matroska"])
         for colors in ([TO_SDR] if "10" in (r["pix"] or "") and is_hdr(r) else []) + [""]:
             pic = one and run(["-i", "pipe:0", "-frames:v", "1", "-vf", f"scale={width}:-2:flags=fast_bilinear" + colors,
                                "-q:v", "4", "-f", "mjpeg"], one)
