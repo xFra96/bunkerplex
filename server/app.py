@@ -4609,7 +4609,7 @@ def auth_state():
         if me:
             linked = me["cloud_id"] is not None
             user = dict(user_json(me), tv_quick=bool(me["tv_quick"]), online=linked and bool(me["token"]),
-                        manager=not me["guest"] and can_manage(me["id"], linked and bool(me["admin"])),
+                        manager=is_manager(u),
                         google=me["google"] or "", email=me["email"] or "",
                         last_sync=me["last_sync"] or 0,
                         pending=pending_changes(con, me["id"]) if linked else 0,
@@ -5794,18 +5794,16 @@ async def accounts_totp_off(cloud_id: int):
 #   gli accessi di ogni PC/TV/telefono, i server pubblicati e la rete.
 # Su un singolo server le impostazioni comuni (condivisione, nome del PC, amici
 # che entrano) le cambia chi lo gestisce: il proprietario (vedi server_owner) o un
-# amministratore. L'aggiornamento resta del solo proprietario (update_owner_only).
+# amministratore. L'aggiornamento resta del solo proprietario (is_owner).
 
-def can_manage(uid, admin):
-    owner = server_owner()
-    return owner is None or bool(admin) or uid == owner
+def is_manager(u):
+    """Chi gestisce questo server: il proprietario o un amministratore, mai chi guarda soltanto."""
+    return is_owner(u) or (bool(u) and not watch_only(u) and bool(u.get("admin")))
 
 
 def manager_only():
     u = CURRENT.get()
-    if u is not None and u.get("home"):
-        raise HTTPException(403, "Senza Internet, entrati da casa, si guarda soltanto: le impostazioni si cambiano quando torna la rete")
-    if u is None or u.get("guest") or not can_manage(u["id"], u.get("admin")):
+    if not is_manager(u):
         raise HTTPException(403, "Solo un amministratore o il proprietario di questo server può cambiarlo")
     return u
 
@@ -5885,7 +5883,7 @@ def local_overview():
     with config_lock:
         nlibs = len(config.get("libraries") or [])
     upd = updater.snapshot()
-    return {"name": pc_name(), "release": upd.get("release") or "", "update": bool(upd.get("enabled") and upd.get("available")) and sees_updates(),
+    return {"name": pc_name(), "release": upd.get("release") or "", "update": bool(upd.get("enabled") and upd.get("available")) and is_owner(CURRENT.get()),
             "auto_update": auto_update(), "share": owner is not None and friends_shared(owner), "libraries": nlibs,
             "users": users, "sessions": sessions}
 
@@ -6438,7 +6436,7 @@ async def notices_get():
         notices_cloud[uid] = notices_entry(res)
     except HTTPException:
         pass
-    owner_view = sees_updates(u)
+    owner_view = is_owner(u)
     return {"linked": True, "prefs": prefs.get("prefs") or {}, "devices": devices.get("devices") or [],
             "notices": [n for n in (notices_cloud.get(uid) or {}).get("notices") or []
                         if owner_view or not isinstance(n, dict) or n.get("kind") != "update"],
@@ -6900,43 +6898,26 @@ def server_owner():
     return r["id"] if r else None
 
 
-def can_update(uid):
-    owner = server_owner()
-    return owner is None or uid == owner
+def is_owner(u):
+    """Il padrone di questo server: chiunque, finche' non ce n'e' uno; mai chi guarda soltanto.
+    Aggiornamenti (avvisi compresi), backup e registro dei video sono solo suoi."""
+    return bool(u) and not watch_only(u) and server_owner() in (None, u["id"])
 
 
-def sees_updates(u=None):
-    """Gli avvisi «aggiornamento del server» (campanella, banner, Novita') li vede
-    solo il padrone del server: non gli amici, non gli ospiti, non i profili bimbi,
-    non gli altri account di casa. Gli avvisi dell'app del dispositivo restano a tutti."""
-    u = CURRENT.get() if u is None else u
-    if u is None:
-        return server_owner() is None
-    if u.get("guest"):
-        return False
-    return can_update(u.get("id"))
-
-
-def update_json(uid=None, request=None):
+def update_json(request):
     out = updater.snapshot()
     out["auto"] = auto_update()
     out["changelog"] = updater.changelog()
-    if uid is None:
-        u = CURRENT.get()
-        uid = u["id"] if u is not None else -1
-    out["can_update"] = can_update(uid)
-    # Aggiorna solo il proprietario (Francesco 09/12: niente piu' eccezione per gli amici)
-    out["can_install"] = out["can_update"]
+    out["can_update"] = is_owner(CURRENT.get())
     # Da qui si puo' aggiornare? Solo dalla rete di casa (o dal PC del server)
-    out["local"] = bool(request is not None and home_client(request))
+    out["local"] = home_client(request)
     return out
 
 
 def update_owner_only(request):
     """Solo il proprietario, e solo dalla rete di casa (Francesco 09/12: anche
     l'aggiornamento manuale, niente piu' eccezione per gli amici)."""
-    u = CURRENT.get()
-    if u is None or u.get("guest") or not can_update(u["id"]):
+    if not is_owner(CURRENT.get()):
         raise HTTPException(403, "Solo il proprietario di questo server può aggiornarlo")
     if not home_client(request):
         raise HTTPException(403, "Il server si aggiorna dalle sue impostazioni aperte in casa, "
@@ -6945,13 +6926,13 @@ def update_owner_only(request):
 
 @app.get("/api/update")
 def update_status(request: Request):
-    return update_json(request=request)
+    return update_json(request)
 
 
 @app.post("/api/update/check")
 def update_check(request: Request):
     updater.check()
-    return update_json(request=request)
+    return update_json(request)
 
 
 @app.post("/api/update/install")
@@ -6959,7 +6940,7 @@ def update_install(request: Request):
     update_owner_only(request)
     if not updater.start_install():
         raise HTTPException(409, "C'è già un aggiornamento in corso")
-    return update_json(request=request)
+    return update_json(request)
 
 
 @app.post("/api/update/auto")
@@ -6973,7 +6954,7 @@ async def update_auto(request: Request):
         save_config()
     if auto:
         updater.wake()          # se c'e' gia' una versione nuova si installa adesso
-    return update_json(request=request)
+    return update_json(request)
 
 
 # ---- Backup del server -----------------------------------------------------------
@@ -7067,8 +7048,7 @@ def backup_loop():
 
 def backup_owner_only(request, home=True):
     """Backup e ripristino: solo il proprietario, e il ripristino solo da casa."""
-    u = CURRENT.get()
-    if u is None or u.get("guest") or not can_update(u["id"]):
+    if not is_owner(CURRENT.get()):
         raise HTTPException(403, "Solo il proprietario di questo server può gestire i backup")
     if home and not home_client(request):
         raise HTTPException(403, "Il backup si ripristina dalle impostazioni aperte in casa, "
@@ -7162,7 +7142,7 @@ async def update_token(request: Request):
     if not await asyncio.to_thread(updater.set_token, str(body.get("token") or "")):
         raise HTTPException(400, "Con questo token GitHub non dà accesso al repository degli aggiornamenti")
     await asyncio.to_thread(updater.check)
-    return update_json(request=request)
+    return update_json(request)
 
 
 _apk_seen = {}
@@ -7254,8 +7234,7 @@ def info():
     if me.get("linked"):
         refresh_notices_soon(me.get("id"))     # letti/non letti come sugli altri dispositivi
     con = db()
-    owner_view = sees_updates()
-    manager = me.get("id") is not None and can_manage(me["id"], me.get("admin"))
+    owner_view, manager = is_owner(me), is_manager(me)
     try:
         key = tmdb_key()
         return {
@@ -7279,7 +7258,7 @@ def info():
             "subs_user": os_conf()["user"],
             "libraries": len(get_libraries()), "apk": APK_PATH.is_file(),
             "apk_version": apk_code, "apk_version_name": apk_name,
-            # Aggiornamento del server: solo per il padrone (vedi sees_updates)
+            # Aggiornamento del server: solo per il padrone (vedi is_owner)
             "update": updater.available() if owner_view else False,
             "update_auto": auto_update() if owner_view else False,
             "updated": update_notice() if owner_view else None,      # appena aggiornato: le novita'
@@ -8834,8 +8813,7 @@ async def playlog_add(item_id: int, request: Request):
 def playlog_list(tutto: int = 0):
     """Il registro dei problemi di riproduzione: solo per il proprietario del server.
     Con 'tutto' anche le righe di servizio (video aperti, conversioni avviate)."""
-    u = CURRENT.get()
-    if u is None or u.get("guest") or not can_update(u["id"]):
+    if not is_owner(CURRENT.get()):
         raise HTTPException(403, "Solo il proprietario di questo server può vedere il registro")
     return {"rows": registro.rows(DATA, problems=not tutto)}
 
@@ -12162,8 +12140,7 @@ async def release_request(request: Request):
     """«Cedi il server» dalla pagina del server: il servizio manda all'email del
     proprietario il link di conferma. Dopo la conferma il server esce dall'account
     (alla presenza successiva il servizio risponde 410, vedi release_local)."""
-    u = CURRENT.get()
-    if u is None or u.get("guest") or u["id"] != server_owner():
+    if not is_owner(CURRENT.get()):
         raise HTTPException(403, "Solo il proprietario può cedere il server")
     if not server_cred():
         raise HTTPException(409, "Questo server non è collegato a un account")

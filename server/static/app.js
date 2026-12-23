@@ -8254,7 +8254,7 @@ function accountArea(i) {
       '<div class="actions">' +
         (TVLOGIN || !u.online ? '' : '<a class="btn f" href="#/password" data-key="pwchange">Cambia password</a>') +
       '</div>' + emailPanel(u) + googlePanel(u) + bioPanel() + (u.linked && !TVLOGIN ? secBox() : '') +
-      (u.manager && !u.home ? '<h2 style="margin-top:1.2rem">Senza Internet</h2>' +
+      (u.manager ? '<h2 style="margin-top:1.2rem">Senza Internet</h2>' +
         swRow('Chi è in casa entra senza password', auth.home_offline !== false,
           'data-act="homeoff" data-arg="' + (auth.home_offline !== false ? 0 : 1) + '" data-key="homeoff"',
           'Solo quando questo PC non raggiunge Internet, solo dalla rete di casa, e senza cambiare le impostazioni') : '') +
@@ -8757,7 +8757,7 @@ function serverAccessPanel(u) {
   var relogin = u.online || u.home ? '' : '<p><span class="nodot">●</span> Il server non riesce più a parlare con il tuo account ' +
     '(password cambiata su un altro dispositivo). Funziona lo stesso; per riprendere la sincronizzazione scrivi la password.</p>' +
     (TVLOGIN ? '<div class="actions"><a class="btn primary f" href="#/tvlogin" data-key="tvrelogin">Entra dal telefono</a></div>' : accountForm(u.name, true));
-  var offline = u.manager && !u.home ? swRow('Senza Internet, chi è in casa entra senza password', auth.home_offline !== false,
+  var offline = u.manager ? swRow('Senza Internet, chi è in casa entra senza password', auth.home_offline !== false,
     'data-act="homeoff" data-arg="' + (auth.home_offline !== false ? 0 : 1) + '" data-key="homeoff"',
     'Solo quando questo server non raggiunge Internet, solo dalla rete di casa: si guarda e basta, le impostazioni non si cambiano') : '';
   if (!relogin && !offline) return '';
@@ -11222,16 +11222,15 @@ function serverHomePage() {
     return authShell('<h1>' + esc(auth.pc || 'Server') + '</h1><p class="authsub">Un momento…</p>');
   }
   var i = d.i, u = d.u;
-  var owner = !!(u && u.can_update !== false && auth.user && !auth.user.guest);
+  var owner = !!(u && u.can_update);
   var ver = serverVer(i) || '';
   var banner = '';
-  var install = !!(u && (owner || u.can_install));
-  if (install && u.enabled && u.available && !u.phase) {
+  if (owner && u.enabled && u.available && !u.phase) {
     banner = '<div class="srvbanner"><b>È disponibile una nuova versione' + updateWhat(u) + '</b>' +
       (u.auto ? '<span>Si installa da sola appena nessuno guarda un video. Puoi anche farlo adesso.</span>' : '') +
       (serverUpdatesHere(u) ? '<button class="btn primary f" data-act="updinstall" data-key="updinstall">Aggiorna server</button>'
         : '<span>Per aggiornarlo apri questa pagina in casa: sul PC del server o nella stessa rete.</span>') + '</div>';
-  } else if (install && u.phase) {
+  } else if (owner && u.phase) {
     banner = '<div class="srvbanner"><b>Aggiornamento in corso…</b><span>Il server si riavvia da solo tra poco.</span></div>';
   }
   var sent = cache.relSent && cache.relSent.sid === 'here' ? cache.relSent : null;

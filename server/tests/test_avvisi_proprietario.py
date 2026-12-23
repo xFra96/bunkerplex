@@ -1,35 +1,36 @@
-"""Gli avvisi «aggiornamento del server» li vede solo il padrone del server."""
-import unittest
-from unittest import mock
-
+"""Chi e' il padrone del server (aggiornamenti, backup, registro dei video), chi lo gestisce
+(impostazioni) e chi guarda soltanto."""
 import os
 import tempfile
+import unittest
+from unittest import mock
 
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
 import app  # noqa: E402
 
 
-class SoloProprietario(unittest.TestCase):
-    def vede(self, u, owner=1):
-        tok = app.CURRENT.set(u)
-        try:
-            with mock.patch.object(app, "server_owner", return_value=owner):
-                return app.sees_updates()
-        finally:
-            app.CURRENT.reset(tok)
+class ChiComanda(unittest.TestCase):
+    def ruoli(self, u, owner=1):
+        with mock.patch.object(app, "server_owner", return_value=owner):
+            return app.is_owner(u), app.is_manager(u)
 
     def test_proprietario(self):
-        self.assertTrue(self.vede({"id": 1}))
+        self.assertEqual(self.ruoli({"id": 1}), (True, True))
+
+    def test_amministratore(self):
+        self.assertEqual(self.ruoli({"id": 2, "admin": True}), (False, True))
 
     def test_altri(self):
-        self.assertFalse(self.vede({"id": 2}))                    # altro account di casa
-        self.assertFalse(self.vede({"id": 2, "admin": True}))     # anche se amministratore
-        self.assertFalse(self.vede({"id": 5, "guest": True}))     # ospite
-        self.assertFalse(self.vede({"id": 5, "friend": True}))    # amico
+        self.assertEqual(self.ruoli({"id": 2}), (False, False))      # altro account di casa
+        self.assertEqual(self.ruoli(None), (False, False))
 
-    def test_senza_account(self):
-        self.assertTrue(self.vede(None, owner=None))
-        self.assertTrue(self.vede({"id": 3}, owner=None))
+    def test_chi_guarda_soltanto(self):
+        self.assertEqual(self.ruoli({"id": 5, "guest": True}), (False, False))
+        self.assertEqual(self.ruoli({"id": 5, "guest": True, "admin": True}), (False, False))
+        self.assertEqual(self.ruoli({"id": 1, "home": True}), (False, False))    # da casa, senza Internet
+
+    def test_server_ancora_di_nessuno(self):
+        self.assertEqual(self.ruoli({"id": 3}, owner=None), (True, True))
 
 
 if __name__ == "__main__":
