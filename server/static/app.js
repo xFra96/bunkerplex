@@ -6532,7 +6532,9 @@ function loadMyProfile(force) {
     loadMyProfile.busy = false;
     var was = JSON.stringify(C.mp || null);
     C.mp = { avatar: r.avatar || '', bio: r.bio || '' };
-    if (JSON.stringify(C.mp) !== was) { lastHtml = ''; render(); }
+    if (JSON.stringify(C.mp) === was) return;
+    markMe();                   // il volto in alto
+    if (!player) render();      // la pagina cambia solo se mostra foto o presentazione
   }, function () { loadMyProfile.busy = false; });
 }
 
