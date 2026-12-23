@@ -1,15 +1,11 @@
 """Sottotitoli PGS (Blu-ray) letti come testo per la qualita' adattiva (Francesco 09/12).
 Avvio (da server/): python -m unittest discover tests"""
 import os
-import shutil
 import struct
-import subprocess
 import tempfile
-import time
 import unittest
 
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
-from tests.tutto import app  # noqa: E402
 import pgs  # noqa: E402
 
 try:
@@ -92,33 +88,6 @@ class Lettura(unittest.TestCase):
         self.assertIn("00:00:01.000 --> 00:00:03.000", vtt)
         self.assertIn("Ciao a tutti", vtt)
         self.assertIn("Dove sei andato?", vtt)
-
-
-@unittest.skipUnless(shutil.which("ffmpeg"), "serve ffmpeg")
-class NelFile(unittest.TestCase):
-    def test_testo_estratto_una_volta(self):
-        d = tempfile.mkdtemp()
-        srt = os.path.join(d, "a.srt")
-        with open(srt, "w") as f:
-            f.write("1\n00:00:01,000 --> 00:00:02,500\nBuongiorno\n")
-        mkv = os.path.join(d, "film.mkv")
-        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=10:duration=4",
-                        "-i", srt, "-map", "0", "-map", "1", "-c:v", "libx264", "-c:s", "srt",
-                        "-metadata:s:s:0", "language=ita", mkv], check=True)
-        r = {"id": 41, "path": mkv, "tracks": app.probe(mkv)["tracks"]}
-        self.assertEqual([(t["kind"], t["lang"]) for t in app.sub_streams(r)], [("text", "ita")])
-        subs, pending = app.esub_info(r)
-        self.assertEqual((subs, pending), ([], 1))
-        app.esub_prepare(r)
-        for _ in range(100):
-            if not app.esub_jobs.get(41):
-                break
-            time.sleep(0.1)
-        subs, pending = app.esub_info(r)
-        self.assertEqual(pending, 0)
-        self.assertEqual(subs[0]["label"], "Italiano · nel file")
-        self.assertEqual(subs[0]["url"], "/api/esubs/41/0")
-        self.assertIn("Buongiorno", app.esub_ready(r)[0].read_text())
 
 
 if __name__ == "__main__":

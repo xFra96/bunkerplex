@@ -158,18 +158,11 @@ function avVideo(el, root) {
         return true;
       } catch (e) { return false; }
     },
-    // Sottotitoli: WebVTT (url) disegnati sopra il video; '' li toglie
-    subs: function (url, opt) {
-      if (url === s.subUrl) return;
-      s.subUrl = url;
-      var gen = s.subGen = (s.subGen || 0) + 1;
-      s.cues = []; subBox.innerHTML = '';
-      if (!url) return;
-      fetch(url, opt || { cache: 'no-store' }).then(function (r) { return r.ok ? r.text() : ''; }).then(function (text) {
-        if (gen !== s.subGen) return;
-        s.cues = parseVtt(text);
-        showSub();
-      }).catch(function () {});
+    // Sottotitoli: un testo WebVTT, disegnato sopra il video; '' li toglie
+    subs: function (text) {
+      subBox.innerHTML = '';
+      s.cues = parseVtt(text);
+      showSub();
     },
     destroy: function () {
       stop(); s.src = '';

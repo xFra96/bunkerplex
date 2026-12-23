@@ -178,8 +178,12 @@ var AIRPLAY = HLS && !!window.WebKitPlaybackTargetAvailabilityEvent;
 function pLabel(text, key) {
   return '<span class="plbl">' + text + (key ? '<kbd>' + key + '</kbd>' : '') + '</span>';
 }
-var SUBS_BTN = '<button class="pbtn lb" data-p="subs" aria-label="Sottotitoli">' + PIC.subs + pLabel('Sottotitoli', 'S') + '</button>';
 function skipIcon(kind) { return '<span class="sk">' + PIC[kind] + '<b></b></span>'; }
+
+// I sottotitoli di un titolo: accanto al video o scaricati (list), poi quelli dentro il file (anche a
+// immagini, dei Blu-ray). Questi il browser non li vede: li trasforma in testo il PC, la prima volta che
+// uno li accende. (esubs: un server di prima, che dice solo quelli gia' pronti)
+function allSubs(p, list) { return list.concat(p.esubs_all || p.esubs || []); }
 
 async function playRoute(id) {
   var p = cache.pendingPlay && String(cache.pendingPlay.id) === String(id) ? cache.pendingPlay : null;
@@ -190,6 +194,7 @@ async function playRoute(id) {
     p = again[0];
     if (again[1]) p.start = partyAt(again[1]);
   }
+  p.subs = allSubs(p, p.subs);
   var pip = !!(document.pictureInPictureEnabled && HTMLVideoElement.prototype.requestPictureInPicture);
   return {
     // Sulla TV i salti si fanno con ← → del telecomando e il volume con i suoi tasti:
@@ -231,7 +236,7 @@ async function playRoute(id) {
           '<span class="phint">← → salta · ↓ comandi</span><span class="grow"></span>' +
           '<span class="pgrp">' +
           (p.next ? '<button class="pbtn wide" data-p="next" aria-label="Episodio successivo">' + IC.next + '<span>Successivo</span><kbd>N</kbd></button>' : '') +
-          (p.subs.length || p.subs_online ? SUBS_BTN : '') +
+          (p.subs.length || p.subs_online ? '<button class="pbtn lb" data-p="subs" aria-label="Sottotitoli">' + PIC.subs + pLabel('Sottotitoli', 'S') + '</button>' : '') +
           '<button class="pbtn lb" data-p="menu" aria-label="Opzioni">' + PIC.opts + pLabel('Opzioni', 'O') + '</button>' +
           (canCast() ? '<button class="pbtn lb" data-p="cast" aria-label="Trasmetti su una TV">' + IC.cast + pLabel('Trasmetti', '') + '</button>' : '') +
           (AIRPLAY ? '<button class="pbtn lb" data-p="airplay" aria-label="Guarda su Apple TV" hidden>' + PIC.airplay + pLabel('Apple TV', '') + '</button>' : '') +

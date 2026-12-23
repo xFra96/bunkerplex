@@ -13,8 +13,9 @@ import tvinstall
 from accounts import CURRENT
 from base import app, db, img_url, in_thread, MIME, read_json
 from dischi import missing_file
-from catalogo import file_info, get_item, get_show, get_video, next_episode
+from catalogo import file_info, get_item, get_show, get_video, next_episode, subtitle_files
 from streaming import audio_tracks, guest_cap_height, guest_over_cap, real_start, run_transcode, stream, subs
+from sottotitoli import esub_label, esub_wanted, esubs_file
 from guardare import play_info, save_progress
 from indirizzi import private_ip
 from accesso import home_client
@@ -65,7 +66,7 @@ def cast_media(user, item_id, kind, audio=0, hint=None):
             # lingua diversa dalla prima: la TV legge solo quella predefinita del file,
             # quindi l'audio si converte (il video resta quello originale se si puo').
             audios = [a["label"] + (f" ({a['title']})" if a.get("title") else "") for a in audio_tracks(r)]
-            subs = [x["label"] for x in play_info(con, r)["subs"]]
+            subs = [x["label"] for x in play_info(con, r)["subs"]] + [esub_label(t) for t in esub_wanted(r)]
             if 0 < audio < len(audios):
                 plan = ({"mode": "transcode", "vcopy": 1, "aout": "ac3"} if kind == "dlna"
                         else {"mode": "transcode", "vcopy": 1 if h264 else 0, "aout": "aac"})
@@ -116,6 +117,25 @@ def cast_start_at(item_id, plan, at):
     return real_start(get_video(item_id), at, plan["vcopy"], plan.get("height", 0))
 
 
+def cast_subs(item_id, index, offset=0, vcopy=0, height=0):
+    """Il sottotitolo numero «index» dell'elenco di cast_media: prima i file, poi le tracce dentro il video."""
+    r = get_video(item_id)
+    inside = index - len(subtitle_files(r["path"], item_id))
+    if inside < 0:
+        return subs(item_id, index, offset, vcopy, height)
+    tracks = esub_wanted(r)
+    if inside >= len(tracks):
+        raise HTTPException(404)
+    return esubs_file(item_id, tracks[inside]["n"], offset, vcopy, height)
+
+
+def cast_sub_ready(item_id, index):
+    try:
+        return cast_subs(item_id, index).status_code == 200
+    except HTTPException:
+        return None
+
+
 def cast_lan_ip():
     return private_ip(cast_host["h"])
 
@@ -150,7 +170,7 @@ def cast_launch(ip):
     return False
 
 
-cast.setup(cast_lan_ip, cast_media, cast_save, cast_next, cast_launch, cast_start_at)
+cast.setup(cast_lan_ip, cast_media, cast_save, cast_next, cast_launch, cast_start_at, cast_sub_ready)
 
 
 def cast_here(request, u):
@@ -276,19 +296,25 @@ async def cast_phone(request: Request):
     kind = "dlna" if body.get("kind") == "dlna" else "chromecast"
     try:
         item = int(body.get("item") or 0)
-        audio = int(body.get("audio") or 0)
     except (TypeError, ValueError):
-        raise HTTPException(400, "Titolo non valido")
+        item = 0
     if item <= 0:
         raise HTTPException(400, "Titolo non valido")
+
+    def pick(want, names):       # dal numero dell'elenco, o dal nome (un altro episodio, in un altro ordine)
+        return names.index(want) if want in names else want if isinstance(want, int) and 0 <= want < len(names) else -1
     try:
-        media = await in_thread(cast_media, u, item, kind, audio, None)
+        media = await in_thread(cast_media, u, item, kind)
+        audio, sub = max(0, pick(body.get("audio"), media["audios"])), pick(body.get("sub"), media["subs"])
+        if audio:
+            media = await in_thread(cast_media, u, item, kind, audio)
     except cast.CastError as ex:
         raise HTTPException(400, str(ex))
+    ready = sub >= 0 and await in_thread(cast_sub_ready, item, sub)
     t = cast._new_ticket(u, item, media["plan"])
     base = f"/api/cast/media/{t}/"
     plan = media.pop("plan")
-    media.update(item=item, audio=audio if 0 <= audio < len(media.get("audios") or []) else 0,
+    media.update(item=item, audio=audio, sub_index=-1 if ready is None else sub, sub_ready=bool(ready),
                  video=base + ("video" + media["ext"] if media["seekable"] else "{start}/video.mp4"),
                  keyframe=f"/keyframe/{item}?start={{start}}&vcopy={plan.get('vcopy', 0)}&height={plan.get('height', 0)}",
                  sub=base + "sub/{sub}/{start}/sub." + ("srt" if kind == "dlna" else "vtt"))
@@ -344,7 +370,7 @@ def cast_sub(tk, index, offset, fmt):
     """Il sottotitolo scelto dal telecomando, per la TV senza app (aperto, col biglietto)."""
     tok = CURRENT.set(tk["user"])
     try:
-        resp = subs(tk["item"], index, offset, tk["plan"].get("vcopy", 0), tk["plan"].get("height", 0))
+        resp = cast_subs(tk["item"], index, offset, tk["plan"].get("vcopy", 0), tk["plan"].get("height", 0))
     finally:
         CURRENT.reset(tok)
     text = bytes(resp.body).decode("utf-8")

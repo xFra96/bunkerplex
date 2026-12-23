@@ -4,7 +4,7 @@ Ogni file del server usa quelli che vengono prima di lui e mai quelli dopo: base
 nomi, frc, schede, catalogo, notifiche, scansione, doppioni, sigle_giro, immagini, streaming, hls,
 sottotitoli, sottotitoli_rete, guardare, indirizzi, installare, pubblico, servizio, sincronia, profili,
 accesso, collegare, cancello, raccolte, titoli, consigli, uscite, amministrazione, manutenzione, trasmetti;
-app.py li mette insieme e accende il server. Gli altri (accounts, backup, cast, firme, ingresso, pgs,
+app.py li mette insieme e accende il server. Gli altri (accounts, backup, cast, firme, ingresso, mkv, pgs,
 sigle, updater...) non sanno niente di questi."""
 import asyncio
 import ctypes

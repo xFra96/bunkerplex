@@ -146,9 +146,11 @@ def play(item_id: int, request: Request = None):
         out = guest_cap(play_info(con, r), r)
         video_problem("video aperto", r, info=True, quality=out["quality"],
                       device=request.headers.get("user-agent", "")[:200] if request else None)
-        # Sottotitoli dentro il file, come testo. Quelli che mancano si preparano quando il player li
-        # chiede (/api/esubs): il PC rilegge tutto il file, e a chi guarda l'originale nell'app non servono
-        out["esubs"], out["esubs_pending"] = esub_info(r)
+        # I sottotitoli dentro il file: quelli mai accesi il PC li prepara quando il player li chiede
+        out["esubs_all"] = esub_info(r)
+        # Le app fino alla 3.38: solo quelli pronti, e quanti ne mancano
+        out["esubs"] = [t for t in out["esubs_all"] if t["ready"]]
+        out["esubs_pending"] = len(out["esubs_all"]) - len(out["esubs"])
         return out
     finally:
         con.close()

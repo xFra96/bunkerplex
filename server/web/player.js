@@ -128,7 +128,6 @@ function startPlayer(p) {
     p.browser_direct = avplayDirect(p);
   }
   var all = function (sel) { return Array.prototype.slice.call(root.querySelectorAll(sel)); };
-  p.subs = p.subs.concat(newSubs(p.esubs));
   var prefs = playerPrefs();
   var LOADING = 'Caricamento…', CONVERTING = 'Conversione in corso…', RECONNECT = 'Riprendo il collegamento…';
   var was = sitting || { rate: 1, sleepAt: 0 };
@@ -399,24 +398,6 @@ function startPlayer(p) {
   applyLook();
   setToggle(false);
   drawMarks();
-  // Sottotitoli del file ancora da preparare: si chiedono al PC a video partito (rilegge tutto il
-  // file) e compaiono appena pronti
-  if (p.esubs_pending) (function waitEsubs(n) {
-    setTimeout(function () {
-      if (player !== st) return;
-      api('/esubs/' + p.id).then(function (r) {
-        if (player !== st) return;
-        var add = newSubs(r.subs);
-        if (add.length) {
-          p.subs = p.subs.concat(add);
-          if (st.sub < 0 && memo.sub) { var ms2 = memoSub(p.subs, memo.sub); if (ms2 >= 0) st.sub = ms2; }
-          tracks();
-          toast('Sottotitoli pronti: ' + add.map(function (x) { return x.label.split(' · ')[0]; }).join(', '));
-        }
-        if (r.pending && n < 60) waitEsubs(n + 1);
-      }, function () { if (n < 60) waitEsubs(n + 1); });
-    }, n ? 15000 : 3000);
-  })(0);
   // La lingua ricordata per questa serie o saga: si parte gia' con quella (il server dice le
   // tracce col video, da 3.107). Il lettore della TV la cambia da se', dopo la partenza.
   if (p.audios && !v.isAvplay) {

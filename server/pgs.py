@@ -15,10 +15,11 @@ import shutil
 import struct
 import subprocess
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 PCS, WDS, PDS, ODS, END = 0x16, 0x17, 0x14, 0x15, 0x80
 GAP = 40                 # righe bianche tra un sottotitolo e l'altro nella pagina per tesseract
-PAGE = 40                # sottotitoli per pagina
+PAGE = 20                # sottotitoli per pagina
 TESS_LANGS = {"it": "ita", "ita": "ita", "en": "eng", "eng": "eng", "es": "spa", "spa": "spa",
               "fr": "fra", "fre": "fra", "fra": "fra", "de": "deu", "ger": "deu", "deu": "deu"}
 
@@ -183,7 +184,7 @@ def ocr_page(items, lang):
         src = os.path.join(d, "pagina.pgm")
         pgm(src, width, rows)
         res = subprocess.run(["nice", "-n", "15", tesseract(), src, "stdout", "-l", lang, "--psm", "6", "tsv"],
-                             capture_output=True, text=True, timeout=600)
+                             capture_output=True, text=True, timeout=600, env=dict(os.environ, OMP_THREAD_LIMIT="1"))
     words = [[] for _ in items]
     for line in res.stdout.splitlines()[1:]:
         c = line.split("\t")
@@ -218,14 +219,12 @@ def stamp(s):
     return "%02d:%02d:%06.3f" % (h, m, sec)
 
 
-def sup_to_vtt(data, lang="eng", progress=None):
-    """Il testo WebVTT dei sottotitoli di un .sup."""
+def sup_to_vtt(data, lang="eng"):
+    """Il testo WebVTT dei sottotitoli di un .sup. Piu' pagine insieme: una lettura usa un processore solo."""
     subs = [s for s in display_sets(data) if s[1] > s[0]]
-    texts = []
-    for i in range(0, len(subs), PAGE):
-        texts += ocr_page([s[2:] for s in subs[i:i + PAGE]], lang)
-        if progress:
-            progress(min(len(subs), i + PAGE), len(subs))
+    pages = [[s[2:] for s in subs[i:i + PAGE]] for i in range(0, len(subs), PAGE)]
+    with ThreadPoolExecutor(min(6, os.cpu_count() or 2)) as pool:
+        texts = [t for page in pool.map(lambda items: ocr_page(items, lang), pages) for t in page]
     out = ["WEBVTT", ""]
     for (start, end, *_), text in zip(subs, texts):
         if text:

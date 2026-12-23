@@ -1,61 +1,67 @@
   // ---- I sottotitoli: del file, scaricati, da cercare su Internet
 
-  // Sottotitoli dentro il file (anche quelli a immagini dei Blu-ray), letti come testo dal PC:
-  // il browser non li vede nel file, e con la conversione non viaggiano col video
-  function newSubs(list) {
-    return (list || []).filter(function (x) { return !p.subs.some(function (y) { return y.url === x.url; }); });
-  }
   function noteSub() {
     var s = st.sub >= 0 ? p.subs[st.sub] : null;
     rememberLang(p.group, 'sub', s && s.lang && !s.forced
       ? { lang: s.lang, forced: false, online: !!s.online, label: s.label, name: s.label.split(' · ')[0] } : null);
   }
 
-  // Con lo stesso punto chiesto per il video: da dove riparte davvero lo sa il server
-  function subUrl(s) {
-    return s.url + (st.transcoding ? '?offset=' + (st.offset + st.late).toFixed(1) + (st.vcopy ? '&vcopy=1' : '') +
-      (st.height ? '&height=' + st.height : '') : '');
+  // Un posto per ogni sottotitolo; il testo arriva solo per quello acceso (loadSub)
+  function tracks() {
+    Array.prototype.slice.call(v.querySelectorAll('track')).forEach(function (t) {
+      if (t.src) URL.revokeObjectURL(t.src);
+      v.removeChild(t);
+    });
+    p.subs.forEach(function (s) {
+      var t = document.createElement('track');
+      t.kind = 'subtitles'; t.label = s.label; if (s.lang) t.srclang = s.lang;
+      v.appendChild(t);
+    });
+    st.subFor = null;
+    setTimeout(showSubs, 0);
   }
 
   function showSubs() {
-    if (v.isAvplay) {          // lettore della TV: i sottotitoli li disegna avVideo
-      v.subs(p.subs[st.sub] ? subUrl(p.subs[st.sub]) : '', { cache: 'no-store' });
-      for (var j = 0; j < v.textTracks.length; j++) v.textTracks[j].mode = 'disabled';
-    } else
-    for (var i = 0; i < v.textTracks.length; i++) v.textTracks[i].mode = i === st.sub ? 'showing' : 'disabled';
+    for (var i = 0; i < v.textTracks.length; i++) v.textTracks[i].mode = i === st.sub && !v.isAvplay ? 'showing' : 'disabled';
     if (subsBtn) subsBtn.classList.toggle('on', st.sub >= 0);
+    loadSub();
   }
+  // iPhone a schermo intero: i sottotitoli si scelgono dal menu del telefono
+  v.textTracks.addEventListener('change', function () {
+    if (!v.webkitDisplayingFullscreen) return;
+    var on = -1;
+    for (var i = 0; i < p.subs.length; i++) if (v.textTracks[i] && v.textTracks[i].mode === 'showing') on = i;
+    if (on !== st.sub) { st.sub = on; loadSub(); noteSub(); }
+  });
 
-  function tracks() {
-    Array.prototype.slice.call(v.querySelectorAll('track')).forEach(function (t) { v.removeChild(t); });
-    (st.blobs || []).forEach(function (u) { URL.revokeObjectURL(u); });
-    st.blobs = [];
-    p.subs.forEach(function (s, i) {
-      var t = document.createElement('track');
-      t.kind = 'subtitles'; t.label = s.label; if (s.lang) t.srclang = s.lang;
-      var src = subUrl(s);
-      if (i === st.sub) t.default = true;
-      v.appendChild(t);
-      // App web: il server sta su un altro indirizzo e il browser rifiuta i sottotitoli
-      // di un altro sito («Unsafe attempt to load URL»). Si scaricano a parte e il
-      // <track> li legge da una copia locale (blob:), che e' dello stesso sito.
-      if (CENTRAL && /^https?:/.test(src) && src.indexOf(location.origin + '/') !== 0) {
-        var load = st.loadId;
-        fetch(src, { cache: 'no-store' }).then(function (r) {
-          if (!r.ok) throw new Error(r.status);
-          return r.blob();
-        }).then(function (b) {
-          if (player !== st || load !== st.loadId || !t.parentNode) return;
-          var u = URL.createObjectURL(new Blob([b], { type: 'text/vtt' }));
-          st.blobs.push(u);
-          t.src = u;
-          showSubs();
-        }).catch(function () {});
-      } else {
-        t.src = src;
-      }
-    });
-    setTimeout(showSubs, 0);
+  // Il testo del sottotitolo acceso. Se il PC lo sta ancora preparando risponde 202, coi minuti dopo «at»:
+  // si mostrano quelli e si richiede finche' non c'e' tutto. L'indirizzo ha lo stesso punto chiesto per
+  // il video: da dove riparte davvero lo sa il server.
+  function loadSub() {
+    var i = st.sub, s = p.subs[i], from = -1;
+    var url = !s ? '' : s.url + '?offset=' + (st.transcoding ? (st.offset + st.late).toFixed(1) + (st.vcopy ? '&vcopy=1' : '') +
+      (st.height ? '&height=' + st.height : '') : 0);
+    if (st.subFor === url) return;
+    st.subFor = url;
+    if (v.isAvplay) v.subs('');
+    if (url) ask(1);
+    function here() { return player === st && st.subFor === url; }
+    function again(n) { setTimeout(function () { if (here()) ask(n + 1); }, Math.min(15, n) * 1000); }
+    function ask(n) {
+      var at = Math.floor(shown()), far = from < 0 || at < from || at > from + 240;
+      if (far) from = at;
+      fetch(url + (s.embedded && far ? '&at=' + at : ''), { cache: 'no-store', credentials: 'same-origin' }).then(function (r) {
+        if (r.status === 202 || r.status >= 500) again(n);
+        else if (!r.ok && here()) toast('Questi sottotitoli non si leggono');
+        return r.ok ? r.text() : '';
+      }).then(function (text) {
+        if (!text || !here()) return;
+        if (v.isAvplay) { v.subs(text); return; }           // lettore della TV: li disegna avVideo
+        var t = v.querySelectorAll('track')[i], old = t.src;
+        t.src = URL.createObjectURL(new Blob([text], { type: 'text/vtt' }));
+        if (old) URL.revokeObjectURL(old);
+      }, function () { again(n); });
+    }
   }
 
   // Sottotitoli da internet: lingua → elenco di OpenSubtitles → si scarica e si accende
@@ -112,13 +118,9 @@
       { file_id: s.file_id, lang: s.lang, release: s.release || '' }).then(function (r) {
       if (player !== st) return;
       if (!r.ok) { toast(r.error); return; }
-      p.subs = r.subs;
+      p.subs = allSubs(p, r.subs);
       st.sub = r.index;
       noteSub();
-      if (!subsBtn) {   // prima non c'erano sottotitoli: compare il bottone
-        root.querySelector('.ctl [data-p=menu]').insertAdjacentHTML('beforebegin', SUBS_BTN);
-        subsBtn = root.querySelector('.ctl [data-p=subs]');
-      }
       tracks();
       toast((s.auto ? 'Messo il migliore (per cambiarlo: Sottotitoli → Cambia o cerca altri). ' : '') +
         'Sottotitoli: ' + p.subs[st.sub].label +
@@ -131,7 +133,7 @@
       if (player !== st) return;
       if (!r.ok) { toast(r.error); return; }
       var was = st.sub >= 0 ? p.subs[st.sub] : null;
-      p.subs = r.subs;
+      p.subs = allSubs(p, r.subs);
       st.sub = was ? p.subs.map(function (x) { return x.url + x.label; }).indexOf(was.url + was.label) : -1;
       if (was && was.online) st.sub = -1;
       tracks();

@@ -60,7 +60,8 @@ class CastError(Exception):
     """Errore da mostrare cosi' com'e' (in italiano)."""
 
 
-def setup(lan_ip, media, save, next_item, launch=None, start=lambda item_id, plan, at: at):
+def setup(lan_ip, media, save, next_item, launch=None, start=lambda item_id, plan, at: at,
+          sub_ready=lambda item_id, i: True):
     """Lo chiama trasmetti.py.
     lan_ip(): indirizzo del PC nella rete di casa.
     media(user, item_id, kind, audio=0, hint=None): dati del video per quel tipo di
@@ -69,8 +70,11 @@ def setup(lan_ip, media, save, next_item, launch=None, start=lambda item_id, pla
     save(user, item_id, pos, dur): salva la ripresa; True se il titolo e' finito.
     next_item(user, item_id): l'episodio dopo (0 se non c'e').
     launch(ip): apre l'app BunkerPlex sulla TV a quell'indirizzo (adb); True se ci riesce.
-    start(item_id, plan, at): da dove parte davvero la conversione chiesta da 'at'."""
-    _hooks.update(lan_ip=lan_ip, media=media, save=save, next=next_item, launch=launch, start=start)
+    start(item_id, plan, at): da dove parte davvero la conversione chiesta da 'at'.
+    sub_ready(item_id, i): il sottotitolo i si puo' gia' dare alla TV? False: il PC lo sta
+      preparando (quelli dentro il file, la prima volta); None: non si legge."""
+    _hooks.update(lan_ip=lan_ip, media=media, save=save, next=next_item, launch=launch, start=start,
+                  sub_ready=sub_ready)
 
 
 def _xml_text(root, name):
@@ -861,8 +865,12 @@ class Session:
 
     def sub_url(self):
         """Il sottotitolo scelto per la TV: WebVTT (Chromecast) o SRT (TV DLNA), a tempo
-        col video (in conversione il video parte da 'offset')."""
-        if self.sub < 0:
+        col video (in conversione il video parte da 'offset'). "" finche' il PC lo prepara:
+        il video intanto va senza, e lo accende _watch."""
+        ready = _hooks["sub_ready"](self.item, self.sub) if self.sub >= 0 else None
+        if ready is None:
+            self.sub = -1
+        if not ready:
             return ""
         ext = "vtt" if self.device.kind == "chromecast" else "srt"
         return (f"http://{_hooks['lan_ip']()}:32500/api/cast/media/{self.ticket}/sub/{self.sub}/"
@@ -886,6 +894,7 @@ class Session:
                 "seekable": True, "error": self.error, "next": m.get("next_title") or "",
                 "next_item": m.get("next_item") or 0,
                 "audios": audios, "audio": audio, "subs": subs, "sub": sub, "volume": vol,
+                "sub_wait": self.sub >= 0 and not m.get("sub_url"),
                 "remotes": remotes(self.device.id)}
 
 
@@ -1077,7 +1086,12 @@ def _tracks(s, what, i):
             raise CastError("Sottotitolo non trovato")
         if i == s.sub:
             return
-        s.sub = max(-1, i)
+        s.sub = i
+        if i >= 0 and not s.sub_url():
+            if s.sub < 0:
+                raise CastError("Questi sottotitoli non si leggono")
+            s.media["sub_url"] = ""
+            return
     else:
         if not 0 <= i < max(1, len(audios)):
             raise CastError("Lingua non trovata")
@@ -1157,6 +1171,8 @@ def _watch(s):
                 s.position = pos + s.offset
             if state == "playing" and time.time() - s.saved_at > 10:
                 _save(s)
+            if state == "playing" and s.sub >= 0 and not s.media.get("sub_url") and s.sub_url():
+                _load(s, s.position)     # i sottotitoli che il PC stava preparando
         elif state == "loading":
             s.state = "loading"
             if time.time() - s.started > 45 and not s.seen_playing:

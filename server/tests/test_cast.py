@@ -3,6 +3,7 @@ Avvio (da server/): python -m unittest tests.test_cast"""
 import asyncio
 import os
 import tempfile
+import time
 import unittest
 
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
@@ -90,6 +91,28 @@ class Telecomando(unittest.TestCase):
         self.assertIn("/42/video", self.tv.loads[-1][0])
         self.assertTrue(self.tv.loads[-1][1]["sub_url"].endswith("/sub/0/42/sub.srt"))
 
+    def test_sottotitoli_ancora_da_preparare(self):
+        """Quelli dentro il file, la prima volta: il video sulla TV va avanti, e riparte con quelli quando ci sono."""
+        state = {"ready": False}
+        cast.setup(lambda: "192.168.1.5", media, lambda *a: False, lambda u, i: 2, sub_ready=lambda item, i: state["ready"])
+        cast.start(self.user, self.tv.id, 1, at=0)
+        s = cast._sessions[self.tv.id]
+        r = cast.control(1, self.tv.id, "sub", 0)
+        self.assertEqual((r["sub"], r["sub_wait"], len(self.tv.loads)), (0, True, 1))
+        state["ready"] = True
+        s.wake.set()
+        for _ in range(100):
+            if len(self.tv.loads) > 1:
+                break
+            time.sleep(0.02)
+        self.assertTrue(self.tv.loads[1][1]["sub_url"].endswith("/sub/0/0/sub.srt"))
+        self.assertEqual((self.tv.loads[1][2], s.public()["sub_wait"]), (10.0, False))
+        # Non si leggono: lo si dice, e il video non riparte
+        state["ready"] = None
+        with self.assertRaises(cast.CastError):
+            cast.control(1, self.tv.id, "sub", 1)
+        self.assertEqual((s.sub, len(self.tv.loads)), (-1, 2))
+
     def test_volume(self):
         cast.start(self.user, self.tv.id, 1, at=0)
         self.assertEqual(cast.control(1, self.tv.id, "volume", 10)["volume"], 40)
@@ -103,7 +126,7 @@ class Telecomando(unittest.TestCase):
 
     def test_tv_con_app(self):
         tv = cast.AppTv("abc", "Salotto")
-        tv.seen = __import__("time").time()
+        tv.seen = time.time()
         cast._devices[tv.id] = tv
         asyncio.run(cast.app_poll({"id": "abc", "name": "Salotto", "source": "player", "state": "playing",
                                    "item": 1, "audios": ["ITA", "ENG"], "audio": 1, "subs": ["ITA"], "sub": -1,
@@ -185,7 +208,7 @@ class SempreApp(unittest.TestCase):
         self.assertEqual(cast.devices()[0]["id"], "cast-9")
 
     def test_icona_solo_con_tv(self):
-        cast._scan["at"], cast._scan["running"] = __import__("time").time(), False
+        cast._scan["at"], cast._scan["running"] = time.time(), False
         self.assertTrue(cast.available())             # il Chromecast del salotto
         cast._devices.clear()
         self.assertFalse(cast.available())
@@ -209,7 +232,7 @@ class SempreApp(unittest.TestCase):
         # Avviato da un altro di casa sul Chromecast: lo si vede e lo si comanda lo stesso
         cast._devices.pop("app-tv1")
         cast._app_ips.discard("192.168.1.9")
-        cast._tried["192.168.1.9"] = __import__("time").time()     # niente app da aprire
+        cast._tried["192.168.1.9"] = time.time()     # niente app da aprire
         cast.start({"id": 2}, "cast-9", 1, at=0)
         self.assertEqual([p["device"] for p in cast.playing()], ["cast-9"])
         self.assertEqual(cast.status(1), [])
