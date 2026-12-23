@@ -75,6 +75,20 @@ function cClaimSet(v) {
   } catch (e) { /* resta in cache */ }
 }
 
+// Una TV o un server in sospeso hanno la loro pagina (#/tv, #/collega): dopo l'accesso ci si
+// torna da soli, chi invece ne esce con Indietro la lascia
+function cPendingAt(page, leave) {
+  if (location.hash !== page) {
+    if (cache.cPending === page) { cache.cPending = ''; leave(); return false; }
+    location.replace(page);
+  }
+  cache.cPending = page;
+  return true;
+}
+
+function cTvLeave() { cTvSet(null); cache.cTvDone = null; }
+function cClaimLeave() { cClaimSet(null); cache.cClaim = null; C.list = null; }
+
 async function cAddServerPage() {
   var phone = !UA.computer && !TV;
   var site = location.host;
@@ -204,7 +218,7 @@ async function cGate() {
   if (clm) {
     cClaimSet(cTvClean(clm[1]) + (clm[2] ? '/' + clm[2] : ''));
     cache.cClaim = null;
-    location.replace('#/home');
+    location.replace('#/collega');
   }
   // Dall'indirizzo pubblico di un server (*.ts.net): si arriva qui con quel server gia' scelto
   var opm = /^#\/apri\/([0-9a-f]{8})$/.exec(location.hash);
@@ -213,14 +227,15 @@ async function cGate() {
     location.replace('#/home');
   }
   var tvm = /^#\/tv(?:\/([A-Za-z0-9-]{1,12}))?$/.exec(location.hash);
-  if (tvm) {
+  if (tvm && (tvm[1] || cTvPending() === null)) {
     cTvSet(cTvClean(tvm[1]));
     cache.cTvDone = null;
-    location.replace('#/home');
+    location.replace('#/tv');
   }
   await cMailLink();
   if (APP && location.hash === '#/app') { lockScreen(true); return cAppPage(); }
   if (!C.token) {
+    cache.cPending = '';
     lockScreen(true);
     if (cgLoad()) return cGooglePage(cache.cg);
     if (cache.c2fa) return c2faPage();
@@ -230,9 +245,9 @@ async function cGate() {
   if (C.user && C.user.must_change) { lockScreen(true); return C.user.google && C.user.needs_name ? cNamePage() : cPasswordPage(); }
   if (cgLoad() && cache.cg.link) { lockScreen(true); return cGooglePage(cache.cg); }
   var tv = cTvPending();
-  if (tv !== null) { lockScreen(true); return cTvPage(tv); }
+  if (tv !== null && cPendingAt('#/tv', cTvLeave)) { lockScreen(true); return cTvPage(tv); }
   var cl = cClaimPending();
-  if (cl !== null) { lockScreen(true); return cClaimPage(cl); }
+  if (cl !== null && cPendingAt('#/collega', cClaimLeave)) { lockScreen(true); return cClaimPage(cl); }
   if (location.hash === '#/nuovo-server' && !TVLOGIN) { lockScreen(true); return cAddServerPage(); }
   if (location.hash === '#/sicurezza' && !TVLOGIN) { lockScreen(true); return secPage(); }
   // «Chi guarda?» subito dopo l'accesso, con i profili dell'account (come Netflix), poi il server

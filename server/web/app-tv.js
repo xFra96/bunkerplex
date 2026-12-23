@@ -191,7 +191,7 @@ function ssBody(t) {
   var tvs = t.tvs || [];
   var html = '<p>Le Samsung non hanno Android. BunkerPlex si usa già dal <b>browser della TV</b> (Internet), senza installare niente; ' +
     'l\'app aggiunge l\'icona tra le App e il PC la installa da qui.</p>' +
-    '<ol><li>Sulla TV apri <b>App</b>, scrivi <b>1 2 3 4 5</b> col telecomando e accendi <b>Modalità sviluppatore</b>. ' +
+    '<ol class="steps"><li>Sulla TV apri <b>App</b>, scrivi <b>1 2 3 4 5</b> col telecomando e accendi <b>Modalità sviluppatore</b>. ' +
       'Come <b>IP del PC host</b> scrivi <b class="num">' + esc(pc || 'l\'IP di questo PC') + '</b>, poi spegni e riaccendi la TV.</li>' +
     '<li>Cerca la TV qui sotto e premi <b>Installa l\'app</b>.</li></ol>' +
     '<p class="kvnote">Lascia sulla TV questo IP del PC host: così l\'app si aggiorna anche dalla TV stessa (Impostazioni → App TV → Aggiorna l\'app).</p>';

@@ -1398,8 +1398,8 @@ body.kb .actbtn.castbtn.on:focus { box-shadow: 0 0 0 3px var(--ink); }
 
 /* Telecomando a tutto schermo (#/cast) */
 .castremote {
-  --p-ink: var(--ink); position: relative; min-height: calc(100vh - 2rem); max-width: 34rem; margin: 0 auto;
-  display: flex; flex-direction: column; align-items: stretch; gap: 1.1rem; padding: 1rem 0 2rem;
+  --p-ink: var(--ink); position: relative; max-width: 34rem; margin: 0 auto;
+  display: flex; flex-direction: column; align-items: stretch; gap: 1.1rem; padding: 1rem 0 0;
 }
 .castremote::before {
   content: ""; position: fixed; inset: 0; z-index: -1; background: var(--crbg, none) center / cover no-repeat;
@@ -1411,7 +1411,8 @@ body.kb .actbtn.castbtn.on:focus { box-shadow: 0 0 0 3px var(--ink); }
 .crdev span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .crdev .ic { flex: none; width: 1.2rem; height: 1.2rem; }
 .crart { display: flex; justify-content: center; }
-.crart img { width: min(62vw, 16rem); aspect-ratio: 2 / 3; object-fit: cover; border-radius: .7rem; box-shadow: 0 1rem 3rem #000c; }
+/* La locandina lascia posto ai comandi: il telecomando sta in una schermata, senza scorrere */
+.crart img { width: min(62vw, 16rem, max(6.5rem, (100vh - 36rem) / 1.5)); aspect-ratio: 2 / 3; object-fit: cover; border-radius: .7rem; box-shadow: 0 1rem 3rem #000c; }
 .crart .cicon { font-size: 5rem; color: var(--accent-text); padding: 3rem 0; }
 .crinfo { text-align: center; display: flex; flex-direction: column; gap: .2rem; }
 .crinfo b { font-size: 1.35rem; }
@@ -1602,7 +1603,7 @@ html.tv .srow > .sval { max-width: none; }
   #view { padding-bottom: calc(6.5rem + env(safe-area-inset-bottom)); }
   #toast { bottom: calc(5.4rem + env(safe-area-inset-bottom)); }
   #offpill { left: 50%; right: auto; transform: translateX(-50%); bottom: calc(4.8rem + env(safe-area-inset-bottom)); white-space: nowrap; font-size: .82rem; }
-  #castbar { bottom: calc(4.7rem + env(safe-area-inset-bottom)); }
+  #castbar, .castnear { bottom: calc(4.7rem + env(safe-area-inset-bottom)); }
 
   /* Filtri della raccolta su una sola riga che scorre col dito */
   .filters { flex-wrap: nowrap; overflow-x: auto; padding-bottom: .3rem; scroll-padding: 0 var(--pad); margin-left: 0; margin-right: 0; padding-left: var(--pad); padding-right: var(--pad); border-top: 0; }

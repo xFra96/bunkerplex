@@ -22,6 +22,21 @@ function pickSeason(s, current, fn) {
   }), current, fn);
 }
 
+// Un altro episodio, dalla stagione di quello che si guarda: nel player e nel telecomando
+function pickEpisode(s, id, fn) {
+  (function list(x) {
+    var rows = x.episodes.map(function (e) {
+      return { value: e.id, label: e.episode + '. ' + e.title, count: e.offline ? esc(offWhy(e)) : e.watched ? 'visto' :
+        e.position > 20 ? 'mancano ' + fmtDur(e.duration - e.position) : fmtDur(e.duration) };
+    });
+    if (s.seasons.length > 1) rows.push({ value: 0, label: 'Altre stagioni…' });
+    openPicker(s.title + ' · ' + seasonName(x.season), rows, id, function (v) {
+      if (v) { fn(v); return; }
+      pickSeason(s, x.season, function (n) { list(s.seasons.filter(function (y) { return y.season === n; })[0]); });
+    });
+  })(s.seasons.filter(function (x) { return x.episodes.some(function (e) { return e.id === id; }); })[0] || s.seasons[0]);
+}
+
 async function show(id) {
   var s = await cached('/shows/' + id);
   cache.navLib = s.library_id;
