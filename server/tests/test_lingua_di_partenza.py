@@ -1,4 +1,5 @@
-"""Con che lingua parte un titolo, nel player e su una TV: l'italiano, dovunque stia nel file.
+"""Con che lingua parte un titolo, nel player e su una TV: l'italiano, dovunque stia nel file, o
+quella scelta negli altri episodi, su qualunque dispositivo dell'account.
 Avvio (da server/): python -m unittest tests.test_lingua_di_partenza"""
 import json
 import os
@@ -29,6 +30,17 @@ class LinguaDiPartenza(unittest.TestCase):
         self.assertEqual(app.cast_audio(dopo, due[0]), 3)
         # ...se c'e'
         self.assertEqual(app.cast_audio(tracks(("jpn", 2, ""), ("ita", 2, "")), due[0]), 1)
+
+    def test_scelte_su_piu_dispositivi(self):
+        en, it = {"audio": {"lang": "en"}}, {"audio": {"lang": "it"}, "sub": {"lang": "en"}}
+        salvate = {"show:a": dict(en, t=10), "show:b": dict(it, t=20)}
+        # Un dispositivo che non sa di 'b', e ha cambiato idea su 'a'
+        self.assertEqual(app.merge_langs(salvate, {"show:a": dict(it, t=30), "show:c": dict(en, t=5)}),
+                         {"show:a": dict(it, t=30), "show:b": dict(it, t=20), "show:c": dict(en, t=5)})
+        # Uno rimasto indietro non riporta quelle vecchie, e una risposta strana non rompe niente
+        self.assertEqual(app.merge_langs(salvate, {"show:a": dict(it, t=9), "show:b": None, "x": 3})["show:a"], dict(en, t=10))
+        tante = app.merge_langs(salvate, {f"show:{n}": dict(en, t=100 + n) for n in range(200)})
+        self.assertEqual((len(tante), "show:199" in tante, "show:49" in tante, "show:a" in tante), (150, True, False, False))
 
 
 if __name__ == "__main__":

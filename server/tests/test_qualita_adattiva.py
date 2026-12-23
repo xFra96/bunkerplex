@@ -269,8 +269,9 @@ class Conversione(unittest.TestCase):
     def test_iphone_e_tv(self):
         """Lo stesso flusso di sempre, a pezzi: aspetta se nessuno lo chiede, e si ferma quando si esce."""
         def flusso(*_):
-            p = subprocess.Popen(["ffmpeg", "-v", "error", "-i", self.src, "-c", "copy", "-movflags",
+            p = subprocess.Popen(["ffmpeg", "-v", "error", "-stream_loop", "-1", "-i", self.src, "-c", "copy", "-movflags",
                                   "frag_keyframe+empty_moov", "-f", "mp4", "pipe:1"], stdout=subprocess.PIPE)
+            self.addCleanup(p.kill)              # (senza fine: quando si esce sta ancora convertendo)
             return app.StreamingResponse(iter(lambda: p.stdout.read(65536), b""))
 
         async def guarda():
