@@ -15,12 +15,22 @@ MIO = {"id": 1, "linked": True, "libs": []}
 OSPITE = {"id": 5, "guest": True, "linked": True, "libs": []}
 
 
+def pc(cores=12):
+    """Come se il server avesse quei processori."""
+    return mock.patch.multiple(app, CORES=cores, SLOW_PC=cores <= 4)
+
+
 def titolo(path="/x.mkv", h=1080, dur=40.0):
     return {"id": 7, "path": path, "pix": "yuv420p", "acodec": "aac", "height": h, "width": h * 16 // 9,
             "duration": dur, "vcodec": "h264", "size": 0, "hdr": "", "tracks": None}
 
 
 class Elenchi(unittest.TestCase):
+    def setUp(self):
+        p = pc()
+        p.start()
+        self.addCleanup(p.stop)
+
     def test_qualita_fino_a_quella_del_file(self):
         self.assertEqual(app.abr_rungs(titolo(h=2160)), [1080, 720, 480])
         self.assertEqual(app.abr_rungs(titolo(h=720)), [720, 480])
@@ -29,17 +39,35 @@ class Elenchi(unittest.TestCase):
     def test_tetto_per_gli_amici(self):
         self.assertEqual(app.abr_rungs(titolo(h=2160), cap=720), [720, 480])
 
-    def test_elenco_principale_parte_da_una_di_mezzo(self):
-        m = app.abr_master(titolo(), 2)
-        righe = [x for x in m.splitlines() if not x.startswith("#")]
-        self.assertEqual(righe, ["a2-v720/index.m3u8", "a2-v1080/index.m3u8", "a2-v480/index.m3u8"])
-        self.assertIn("RESOLUTION=1920x1080", m)
+    def test_un_pc_lento_non_offre_quello_che_non_regge(self):
+        hdr = dict(titolo(h=2160), pix="yuv420p10le", hdr="HDR10")
+        self.assertEqual(app.abr_rungs(hdr), [1080, 720, 480])
+        with pc(8):
+            self.assertEqual(app.abr_rungs(titolo(h=2160)), [1080, 720, 480])
+            self.assertEqual(app.abr_rungs(hdr), [720, 480])
+        with pc(4):
+            self.assertEqual(app.abr_rungs(titolo(h=2160)), [720, 480])
 
-    def test_pezzi_da_4_secondi_fino_alla_fine(self):
+    def righe(self, **k):
+        return [x for x in app.abr_master(titolo(), 2, **k).splitlines() if not x.startswith("#")]
+
+    def test_in_cima_la_qualita_da_cui_partire(self):
+        self.assertEqual(self.righe(), ["a2-v720/index.m3u8", "a2-v1080/index.m3u8", "a2-v480/index.m3u8"])
+        self.assertIn("RESOLUTION=1920x1080", app.abr_master(titolo(), 2))
+        # Con la linea gia' misurata dall'app: la piu' alta che ci sta
+        for bw, h in ((30000, 1080), (10000, 720), (5200, 720), (3000, 480), (500, 480)):
+            self.assertEqual(self.righe(bw=bw)[0], f"a2-v{h}/index.m3u8", bw)
+        self.assertEqual(self.righe(bw=30000, cap=720)[0], "a2-v720/index.m3u8")
+
+    def test_riprende_dal_punto(self):
+        self.assertIn("#EXT-X-START:TIME-OFFSET=61.5,PRECISE=YES", app.abr_master(titolo(), 0, at=61.5))
+        self.assertNotIn("EXT-X-START", app.abr_master(titolo(), 0))
+
+    def test_pezzi_da_2_secondi_fino_alla_fine(self):
         pl = app.abr_playlist(titolo(dur=10.5))
         self.assertIn("#EXT-X-PLAYLIST-TYPE:VOD", pl)
-        self.assertEqual(pl.count("#EXTINF"), 3)
-        self.assertIn("#EXTINF:2.500,\ns00002.ts", pl)
+        self.assertEqual(pl.count("#EXTINF"), 6)
+        self.assertIn("#EXTINF:0.500,\ns00005.ts", pl)
         self.assertTrue(pl.rstrip().endswith("#EXT-X-ENDLIST"))
 
 
@@ -80,7 +108,7 @@ class Conversione(unittest.TestCase):
     def test_salto_e_cambio_di_qualita_restano_sulla_griglia(self):
         tok = app.CURRENT.set(MIO)
         try:
-            app.abr_master_get(7, "abcdefgh-1", 0)
+            asyncio.run(app.abr_master_get(7, "abcdefgh-1", 0))
         finally:
             app.CURRENT.reset(tok)
 
@@ -102,13 +130,28 @@ class Conversione(unittest.TestCase):
             app.abr_janitor = None
             loop.close()
         # Stessa griglia (tempi veri del file + lo stesso spostamento del TS)
-        self.assertAlmostEqual(tb - ta, 16.0, delta=0.1)
+        self.assertAlmostEqual(tb - ta, 8.0, delta=0.1)
+
+    def test_con_la_linea_misurata_la_conversione_parte_con_l_elenco(self):
+        async def guarda():
+            tok = app.CURRENT.set(MIO)
+            try:
+                await app.abr_master_get(7, "partenza-1", 0, bw=30000, at=11.0)
+            finally:
+                app.CURRENT.reset(tok)
+            (key, run), = app.abr_runs.items()
+            self.assertEqual((key, run["start"]), ((7, "partenza-1", 0, 720), 5))
+            r = await app.abr_get(7, "partenza-1", "a0-v720", "s00005.ts")
+            self.assertIs(app.abr_runs[key], run)          # la stessa conversione, non una nuova
+            app.abr_janitor.cancel()
+            return r.path
+        self.assertAlmostEqual(self.inizio(asyncio.run(guarda())) % 10, 1.4, delta=0.1)
 
     def test_ospite_oltre_il_tetto_rifiutato(self):
         tok = app.CURRENT.set(OSPITE)
         try:
             with mock.patch.dict(app.config, {"guest_quality": "720"}):
-                m = app.abr_master_get(7, "ospite12-1", 0).body.decode()
+                m = asyncio.run(app.abr_master_get(7, "ospite12-1", 0)).body.decode()
                 self.assertNotIn("v1080", m)
         finally:
             app.CURRENT.reset(tok)

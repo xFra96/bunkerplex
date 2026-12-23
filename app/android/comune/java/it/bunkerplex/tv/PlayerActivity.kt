@@ -1122,18 +1122,24 @@ class PlayerActivity : AppCompatActivity() {
             origMode = false
             val kbps = d.optInt("kbps")
             if (!origOff && d.optBoolean("orig_ok") && kbps > 0) {
-                lastMoveAt = SystemClock.elapsedRealtime()
-                showOsd("Misuro la connessione…", 4000)
-                val url = api("/api/bwtest?kb=4096&r=" + System.currentTimeMillis())
-                thread {
-                    val bw = Net.speedKbps(url)
-                    runOnUiThread {
-                        if (player == null || isFinishing || data.optInt("id") != id) return@runOnUiThread
-                        origMode = bw >= kbps * 3 / 2 + 2000
-                        open(d, startMs, false)
+                val line = Net.line(server).let { if (it > 0) it else d.optInt("line_kbps") }     // o quella misurata dalla pagina
+                if (line == 0) {
+                    lastMoveAt = SystemClock.elapsedRealtime()
+                    showOsd("Misuro la connessione…", 4000)
+                    val url = api("/api/bwtest?kb=4096&r=" + System.currentTimeMillis())
+                    val to = server
+                    thread {
+                        val bw = Net.speedKbps(url)
+                        Net.setLine(to, bw)
+                        runOnUiThread {
+                            if (player == null || isFinishing || data.optInt("id") != id) return@runOnUiThread
+                            origMode = bw >= kbps * 3 / 2 + 2000
+                            open(d, startMs, false)
+                        }
                     }
+                    return
                 }
-                return
+                origMode = line >= kbps * 3 / 2 + 2000
             }
         }
         if (useTranscode || !wantAbr) origMode = false
@@ -1160,17 +1166,21 @@ class PlayerActivity : AppCompatActivity() {
         subRow.visibility = if (subtitle.isBlank() && qualityView.visibility != View.VISIBLE) View.GONE else View.VISIBLE
         buildRow()
 
+        // Col video convertito la lingua la sceglie il PC: si parte gia' con quella della serie
+        // (le tracce arrivano col video; i server di prima della 3.107 le dicono a parte)
+        if ((useAbr || useTranscode) && serverAudios.isEmpty()) {
+            val list = d.optJSONArray("audios")
+            if (list != null) serverAudio = useServerAudios(list) else loadServerAudios(id)
+        }
         val uri: String
         if (useAbr) {
             offsetMs = 0
             uri = abs(d.optString("abr")) + "/$abrTok/master.m3u8?audio=$serverAudio"
-            if (serverAudios.isEmpty()) loadServerAudios(d.optInt("id"))
         } else if (useTranscode) {
             offsetMs = start
             uri = abs(d.optString("transcode")) + "?start=" + String.format(Locale.US, "%.1f", start / 1000.0) +
                 (if (videoCopy) "&vcopy=1" else "") + (if (serverAudio > 0) "&audio=$serverAudio" else "") +
                 "&aout=$audioOut"
-            if (serverAudios.isEmpty()) loadServerAudios(d.optInt("id"))
         } else {
             offsetMs = 0
             uri = abs(d.optString("url"))
@@ -1239,28 +1249,27 @@ class PlayerActivity : AppCompatActivity() {
         }, 15000)
     }
 
-    /** In conversione le lingue non si leggono dal flusso (ne arriva una sola): le elenca il PC. */
+    /** In conversione le lingue non si leggono dal flusso (ne arriva una sola): le elenca il PC.
+     *  Torna quella scelta per la serie, 0 se e' la prima o non c'e'. */
+    private fun useServerAudios(list: JSONArray): Int {
+        serverTracks = (0 until list.length()).map { list.getJSONObject(it) }
+        serverAudios = serverTracks.mapIndexed { i, t -> t.optString("label", "Traccia ${i + 1}") }
+        val saved = savedAudio() ?: return 0
+        val scores = serverTracks.map { audioScore(saved, it.optString("title"), it.optString("lang"), it.optInt("channels")) }
+        val best = scores.maxOrNull() ?: 0
+        return if (best > 0) scores.indexOf(best) else 0
+    }
+
     private fun loadServerAudios(id: Int) {
         thread {
             try {
                 val list = JSONObject(Net.get(api("/api/tracks/$id"))).optJSONArray("audio") ?: return@thread
-                val found = (0 until list.length()).map { list.getJSONObject(it) }
-                val labels = found.mapIndexed { i, t -> t.optString("label", "Traccia ${i + 1}") }
                 runOnUiThread {
                     if (data.optInt("id") != id) return@runOnUiThread
-                    serverAudios = labels
-                    serverTracks = found
-                    // La traccia scelta per la serie, se non e' gia' quella che arriva
-                    val saved = savedAudio()
-                    if (saved != null && serverAudio == 0 && (transcoding || abrMode)) {
-                        val scores = found.map {
-                            audioScore(saved, it.optString("title"), it.optString("lang"), it.optInt("channels"))
-                        }
-                        val k = if ((scores.maxOrNull() ?: 0) > 0) scores.indexOf(scores.maxOrNull()) else -1
-                        if (k > 0) {
-                            serverAudio = k
-                            open(data, realPosition(), transcoding)
-                        }
+                    val k = useServerAudios(list)
+                    if (k > 0 && serverAudio == 0 && (transcoding || abrMode)) {
+                        serverAudio = k
+                        open(data, realPosition(), transcoding)
                     }
                 }
             } catch (_: Exception) {
@@ -1281,6 +1290,7 @@ class PlayerActivity : AppCompatActivity() {
                 if (origStalls.size >= 2) {
                     origStalls.clear()
                     if (qPick == "orig") { qPick = ""; showOsd("L'originale si ferma troppo: torno alla qualità automatica", 4000) }
+                    Net.setLine(server, data.optInt("kbps"))      // la linea regge meno di questo file
                     origOff = true
                     origMode = false
                     open(data, realPosition(), false)

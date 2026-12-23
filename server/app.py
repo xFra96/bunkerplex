@@ -10314,6 +10314,23 @@ def fit_box(height):
             ":force_divisible_by=2:flags=fast_bilinear")
 
 
+# HDR -> schermo normale: senza, i colori escono grigi e slavati. Dopo aver rimpicciolito costa
+# meno, e in due passaggi invece di tre va il 10% piu' veloce (l'immagine e' la stessa).
+TO_SDR = (",zscale=t=linear:npl=100:p=bt709,format=gbrpf32le,tonemap=tonemap=hable:desat=0,"
+          "zscale=t=bt709:m=bt709:r=tv")
+
+
+def needs_sdr(r):
+    """Va convertito anche nei colori? (Sui PC lenti si rinuncia: colori spenti ma niente scatti)"""
+    return "10" in (r["pix"] or "") and is_hdr(r) and not SLOW_PC
+
+
+def pc_height(r):
+    """Fin dove questo PC converte alla velocita' di visione. I colori HDR raddoppiano il
+    lavoro: a 1080p solo sui PC potenti, sugli altri a 720p."""
+    return 720 if SLOW_PC or (needs_sdr(r) and CORES < 12) else 1080
+
+
 def transcode_plan(r, vcopy=False):
     """Come convertire spendendo meno processore possibile.
     La parte pesante e' ricodificare il video: si evita ogni volta che si puo'.
@@ -10332,17 +10349,8 @@ def transcode_plan(r, vcopy=False):
     elif vcopy and vcodec in ("h264", "av1", "vp9"):
         vargs, heavy = ["-c:v", "copy"], False
     else:
-        hdr = "10" in pix and is_hdr(r)
-        # La conversione dei colori HDR raddoppia il lavoro: a 1080p solo sui PC potenti,
-        # a 720p su quelli medi; su quelli lenti si rinuncia (colori spenti ma niente scatti).
-        height = 720 if SLOW_PC or (hdr and CORES < 12) else 1080
         # Prima si rimpicciolisce (mai oltre 1080p), poi si lavora sul fotogramma piccolo.
-        chain = fit_box(height)
-        if hdr and not SLOW_PC:
-            # HDR -> schermo normale: senza questa conversione i colori escono
-            # grigi e slavati. Si fa dopo aver rimpicciolito, cosi' costa meno.
-            chain += (",zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,"
-                      "tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv")
+        chain = fit_box(pc_height(r)) + (TO_SDR if needs_sdr(r) else "")
         vargs, heavy = ["-c:v", "libx264", "-preset", "ultrafast" if SLOW_PC else "superfast",
                         "-crf", "23" if SLOW_PC else "21", "-vf", chain + ",format=yuv420p",
                         "-g", "96", "-sc_threshold", "0"], True
@@ -10418,11 +10426,7 @@ def uplink_plan(r, height, vcopy=False):
     if ok_codec and 0 < (r["height"] or 0) <= height + 8 and 0 < kbps <= cap * 1.25:
         vargs, heavy = ["-c:v", "copy"] + (["-tag:v", "hvc1"] if vcodec == "hevc" else []), False
     else:
-        hdr = "10" in pix and is_hdr(r)
-        chain = fit_box(height)
-        if hdr and not SLOW_PC:
-            chain += (",zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,"
-                      "tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv")
+        chain = fit_box(height) + (TO_SDR if needs_sdr(r) else "")
         vargs, heavy = ["-c:v", "libx264", "-preset", "ultrafast" if SLOW_PC else "superfast",
                         "-crf", "23", "-maxrate", f"{cap}k", "-bufsize", f"{cap * 2}k",
                         "-vf", chain + ",format=yuv420p", "-g", "96", "-sc_threshold", "0"], True
@@ -10736,9 +10740,10 @@ async def hls_serve(item_id, tok, name, start=0, vcopy=0, audio=0, height=0):
 # qualita' riparte da quel pezzo. Tempi del file originali (-copyts): le qualita' si
 # danno il cambio senza scalini, e i sottotitoli non hanno bisogno di spostamenti.
 # Pezzi MPEG-TS e non fMP4: l'MP4 riporta ogni ripartenza a zero, il TS tiene i tempi veri.
-ABR_SEG = 4
+ABR_SEG = 2                      # secondi: il primo pezzo e' l'attesa di chi preme Play
 ABR_RUNGS = {1080: 8000, 720: 4000, 480: 1500}          # altezza -> kbit/s massimi del video
-ABR_AHEAD = 30                   # pezzi pronti oltre l'ultimo chiesto: poi la conversione si mette in pausa
+ABR_AHEAD = 60                   # pezzi pronti oltre l'ultimo chiesto: poi la conversione si mette in pausa
+ABR_WAIT = 6                     # pezzi: piu' avanti di cosi' non si aspetta la conversione, si riparte da li'
 ABR_IDLE = 300                   # secondi senza richieste: conversione ferma e pezzi cancellati
 ABR_VARIANT = re.compile(r"^a(\d{1,2})-v(\d{3,4})$")
 ABR_FILE = re.compile(r"^(index\.m3u8|s(\d{5})\.ts)$")
@@ -10758,8 +10763,8 @@ def abr_class(r):
 
 
 def abr_rungs(r, cap=0):
-    src = abr_class(r)
-    out = [h for h in sorted(ABR_RUNGS, reverse=True) if h <= src + 8 and (not cap or h <= cap)]
+    top = min(abr_class(r) + 8, pc_height(r), cap or 9999)
+    out = [h for h in sorted(ABR_RUNGS, reverse=True) if h <= top]
     return out or [min(ABR_RUNGS)]
 
 
@@ -10771,11 +10776,20 @@ def abr_size(r, h):
     return int(round(w0 * f / 2.0)) * 2, int(round(h0 * f / 2.0)) * 2
 
 
-def abr_master(r, audio, cap=0):
+def abr_first(rungs, bw):
+    """Da che qualita' si parte: la piu' alta che ci sta nella linea misurata dall'app (kbit/s),
+    o una di mezzo se non si sa. Ogni cambio e' una conversione nuova: meglio azzeccarla."""
+    if not bw:
+        return rungs[min(1, len(rungs) - 1)]
+    return next((h for h in rungs if ABR_RUNGS[h] * 1.3 <= bw), rungs[-1])
+
+
+def abr_master(r, audio, cap=0, bw=0, at=0):
     rungs = abr_rungs(r, cap)
-    # La prima e' quella da cui parte Safari: una di mezzo, poi sale o scende da solo
-    first = rungs[1] if len(rungs) > 1 else rungs[0]
+    first = abr_first(rungs, bw)     # in cima: da li' partono i lettori
     lines = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-INDEPENDENT-SEGMENTS"]
+    if at > 0:                       # si riprende da meta': senza, il lettore chiedeva prima l'inizio
+        lines.append(f"#EXT-X-START:TIME-OFFSET={at:.1f},PRECISE=YES")
     for h in [first] + [x for x in rungs if x != first]:
         w, hh = abr_size(r, h)
         peak = (ABR_RUNGS[h] + 192) * 1000
@@ -10796,12 +10810,8 @@ def abr_playlist(r):
 
 def abr_cmd(r, d, k, h, audio):
     t0 = k * ABR_SEG
-    pix = r["pix"] or ""
     w, hh = abr_size(r, h)
-    chain = f"scale={w}:{hh}:flags=bicubic"
-    if "10" in pix and is_hdr(r) and not SLOW_PC:
-        chain += (",zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,"
-                  "tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv")
+    chain = f"scale={w}:{hh}:flags=bicubic" + (TO_SDR if needs_sdr(r) else "")
     found = audio_tracks(r)
     track = found[audio] if audio < len(found) else {"codec": r["acodec"] or ""}
     aargs = [a.replace("aresample=async=1:first_pts=0", "aresample=async=1") for a in stereo_args(track, 160)]
@@ -10887,18 +10897,23 @@ async def abr_start(key, r, k):
 
 
 @app.get("/api/abr/{item_id}/{tok}/master.m3u8")
-def abr_master_get(item_id: int, tok: str, audio: int = 0):
+async def abr_master_get(item_id: int, tok: str, audio: int = 0, bw: int = 0, at: float = 0):
+    """bw: la linea misurata dall'app (kbit/s); at: da che secondo si guarda. Se l'app li dice, la
+    conversione parte gia' adesso, mentre il lettore finisce di chiedere gli elenchi."""
     u = CURRENT.get()
     if u is None:
         raise HTTPException(401, "Scegli chi guarda per continuare")
     if not HLS_TOK.match(tok):
         raise HTTPException(404)
-    r = get_video(item_id)
+    r = await in_thread(get_video, item_id)
     if not abr_ok(r):
         raise HTTPException(404, "Qualità automatica non disponibile per questo titolo")
+    audio, cap = max(0, audio), guest_cap_height(u)
     abr_tokens[tok] = {"item": item_id, "row": r, "user": u, "seen": time.monotonic()}
-    video_problem("qualità automatica avviata", r, u, info=True)
-    return Response(abr_master(r, max(0, audio), guest_cap_height(u)), media_type="application/vnd.apple.mpegurl",
+    await in_thread(functools.partial(video_problem, "qualità automatica avviata", r, u, info=True))
+    if bw and 0 <= at < r["duration"]:
+        await abr_start((item_id, tok, audio, abr_first(abr_rungs(r, cap), bw)), r, int(at // ABR_SEG))
+    return Response(abr_master(r, audio, cap, bw, at), media_type="application/vnd.apple.mpegurl",
                     headers={"Cache-Control": "no-store"})
 
 
@@ -10926,7 +10941,7 @@ async def abr_get(item_id: int, tok: str, variant: str, name: str):
     if not path.is_file():
         # Fuori dal tratto che si sta convertendo (salto, cambio di qualita'): si riparte da qui
         made = await asyncio.to_thread(abr_made, run) if run else -2
-        if not run or k < run["start"] or k > made + 3 or run["proc"].returncode is not None:
+        if not run or k < run["start"] or k > made + ABR_WAIT or run["proc"].returncode is not None:
             run = await abr_start(key, r, k)
         path = run["dir"] / name
     run["last"] = max(k, run["last"])
