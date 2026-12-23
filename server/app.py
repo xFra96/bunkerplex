@@ -39,6 +39,7 @@ import tarfile
 import tempfile
 import threading
 import time
+import traceback
 import unicodedata
 import urllib.error
 import urllib.parse
@@ -3571,8 +3572,6 @@ class SmallAndFast:
     async def __call__(self, scope, receive, send):
         if scope["type"] == "http":
             learn_lan(scope)
-            if (scope.get("server") or (None, 0))[1] == PUBLIC_PORT:
-                public_need(PUBLIC_IDLE)     # qualcuno lo usa da fuori: il Funnel resta acceso
         if scope["type"] == "http" and scope["path"].startswith(self.PLAYING):
             updater.playing()     # qualcuno sta guardando: l'aggiornamento automatico aspetta
         if scope["type"] == "http" and not scope["path"].startswith(self.RAW):
@@ -3649,6 +3648,19 @@ class NeedData:
 app.add_middleware(NeedData)
 
 
+def background(job, *args):
+    """Un lavoro di sottofondo. Se lo ferma un errore imprevisto lo si scrive, e riparte fra un
+    minuto: se no resterebbe fermo fino al riavvio del server."""
+    def run():
+        while True:
+            try:
+                return job(*args)
+            except Exception:
+                print(f"{job.__name__} si e' fermato, riparte fra un minuto:", traceback.format_exc(), flush=True)
+                time.sleep(60)
+    threading.Thread(target=run, name=job.__name__, daemon=True).start()
+
+
 @app.on_event("startup")
 def startup():
     # Lavori una tantum dopo un aggiornamento (es. cartelle spostate): vedi migrazioni.py
@@ -3663,27 +3675,27 @@ def startup():
     init_db()
     migrate_catalog()
     ensure_identity()
-    threading.Thread(target=note_update, daemon=True).start()
-    threading.Thread(target=scan_loop, daemon=True).start()
-    threading.Thread(target=drives_loop, daemon=True).start()
+    background(note_update)
+    background(scan_loop)
+    background(drives_loop)
     if WATCH_INTERVAL_SEC > 0:
-        threading.Thread(target=watch_loop, daemon=True).start()
-    threading.Thread(target=sigle_loop, daemon=True).start()
+        background(watch_loop)
+    background(sigle_loop)
     updater.resume()      # l'aiutante sul PC stava aggiornando (e ha riacceso il server)?
-    threading.Thread(target=updater.loop, args=(auto_update, notice_update_available), daemon=True).start()
-    threading.Thread(target=updater.apps_loop, daemon=True).start()   # copie delle app per la prima installazione
+    background(updater.loop, auto_update, notice_update_available)
+    background(updater.apps_loop)   # copie delle app per la prima installazione
     cast.scan_later()     # la lista di «Guarda su» pronta quando serve
-    threading.Thread(target=sync_loop, daemon=True).start()
-    threading.Thread(target=tmdb_shared_loop, daemon=True).start()
-    threading.Thread(target=backup_loop, daemon=True).start()
-    threading.Thread(target=catalog_loop, daemon=True).start()
-    threading.Thread(target=releases_loop, daemon=True).start()
+    background(sync_loop)
+    background(tmdb_shared_loop)
+    background(backup_loop)
+    background(catalog_loop)
+    background(releases_loop)
     if SECURE_PORT:
-        threading.Thread(target=secure_loop, daemon=True).start()
+        background(secure_loop)
     if PUBLIC_PORT:
-        threading.Thread(target=public_listener, daemon=True).start()
-        threading.Thread(target=tailnet_loop, daemon=True).start()
-        threading.Thread(target=wake_loop, daemon=True).start()
+        background(public_listener)
+        background(tailnet_loop)
+        background(wake_loop)
 
 
 # ---- Account ------------------------------------------------------------------
@@ -4035,6 +4047,10 @@ class AuthGate:
                 user = await asyncio.to_thread(access_user, bearer)
             elif keyed and scope.get("method") in ("GET", "HEAD"):
                 user = media_user(keyed.group(1))
+        if from_funnel:
+            public["seen"] = time.time()         # da Internet si entra
+            if user:
+                public_need(PUBLIC_IDLE)         # qualcuno lo usa: resta acceso (chi bussa e basta non conta)
         ctx = CURRENT.set(user)
         try:
             if path.startswith("/api/") and not path.startswith(OPEN_PATHS):
@@ -11483,12 +11499,14 @@ app.add_middleware(Cors)
 # BunkerPlex. Il login resta obbligatorio come in casa (AuthGate).
 # Acceso SOLO quando serve: chi apre il server da fuori lo chiede al servizio account
 # (POST /servers/:sid/wake), il server che lo sta aspettando (wake_loop) lo accende e
-# dice quando da Internet si entra; si spegne dopo un'ora senza visite da fuori.
+# dice quando da Internet si entra; si spegne dopo un'ora senza visite di chi ha un account qui.
 # La rete di BunkerPlex deve permetterlo: nella policy di Tailscale l'attributo
 # "funnel" per tag:bunkerplex e i certificati HTTPS accesi (pagina DNS).
 PUBLIC_PORT = int(os.environ.get("PUBLIC_PORT", "32502") or 0)
 public = {"on": False, "url": "", "error": "", "at": 0.0, "until": 0.0,
-          "open": None}          # da Internet si entra? (None: appena acceso, ancora da guardare)
+          "open": None,          # da Internet si entra? (None: non lo si sa)
+          "look": False, "looked": 0.0,          # e' da guardare; quando lo si e' guardato
+          "seen": 0.0}           # quando da Internet e' arrivato qualcuno
 PUBLIC_IDLE = 3600               # acceso fino a un'ora dopo l'ultima visita da fuori
 WAKE_EVERY = 15                  # ogni quanto, al massimo, si chiede al servizio se qualcuno lo vuole
 WAKE_WAIT = 25                   # il servizio tiene ferma la domanda finche' qualcuno non lo vuole
@@ -11530,23 +11548,45 @@ def wake_ask():
     try:
         cred = server_cred()
         if cred and public_allowed() and tailnet_on():
-            on, enters = public["on"], public["open"]
-            if on and enters is None:
-                enters = public["open"] = ingresso.wait_open(public["url"].removeprefix("https://"))
-                with config_lock:        # quanto ci ha messo: il log si azzera a ogni aggiornamento
-                    config["public_last"] = {"at": int(start), "open": enters, "seconds": round(time.time() - start, 1)}
-                    save_config()
-            # A Funnel spento la risposta arriva appena qualcuno chiama; acceso lo si conferma e basta
+            on = public["on"]
+            if on and public["look"]:
+                public_look()
+            enters = public["open"]
+            # A Funnel spento la risposta arriva appena qualcuno chiama; acceso lo si conferma e basta.
+            # Se non ci si entra (ancora) si dice spento: chi apre non deve cercarne il nome
             wait = 0 if on else WAKE_WAIT
-            if accounts.call("GET", f"/server/wake?on={int(on)}&open={int(on and enters)}&wait={wait}",
-                             token=cred["secret"], timeout=wait + 12).get("wake"):
+            wanted = accounts.call("GET", f"/server/wake?on={int(on and enters is not False)}&open={int(on and enters is True)}&wait={wait}",
+                                   token=cred["secret"], timeout=wait + 12).get("wake")
+            if wanted:
                 public_need(10 * 60)
+            if on and enters is False and config["public_last"]["known"] and start - tailnet["again"] > 10 * 60:
+                tailnet["stuck"] = True          # le altre volte si entrava (vedi tailnet_again)
+                tailnet_wake.set()
+            elif on and wanted and (enters is False or start - max(public["seen"], public["looked"]) > WAKE_EVERY):
+                public["look"] = True            # qualcuno lo vuole e non arriva nessuno: si riguarda subito
+                return 0
+            if wanted:
                 return WAKE_EVERY       # intanto si accende: public_sync lo fa dire subito
         if public["on"] and not public_wanted():
             tailnet_wake.set()
     except (accounts.CloudError, accounts.CloudOffline):
         return WAKE_EVERY
     return max(0, WAKE_EVERY - (time.time() - start))
+
+
+def public_look():
+    """Guarda se da Internet si entra (vedi ingresso.py). Appena acceso serve un momento; se prima
+    si entrava, o risponde subito o e' fermo."""
+    start = time.time()
+    enters = ingresso.wait_open(public["url"].removeprefix("https://"), 4 if public["open"] else 12)
+    public.update(open=enters, look=False, looked=time.time())
+    with config_lock:                    # (il log si azzera a ogni aggiornamento)
+        known = (config.get("public_last") or {}).get("known", 0)
+        config["public_last"] = {"at": int(start), "open": enters, "seconds": round(time.time() - start, 1),
+                                 "known": int(start) if enters else known}
+        save_config()
+    if enters:
+        shutil.rmtree(TS_DIR / "bin.prima", ignore_errors=True)      # questa versione di Tailscale va bene
 
 
 def public_listener():
@@ -11567,8 +11607,8 @@ def public_sync():
     except (ValueError, OSError, subprocess.SubprocessError):
         st = {}
     active = any(st.get("AllowFunnel") or {})
-    if active and not public["at"]:      # il server si e' appena riavviato: qualcuno lo stava usando da fuori
-        public_need(10 * 60)
+    if not public["at"] and (active or (TS_DIR / "bin.prima").is_dir()):
+        public_need(10 * 60)             # appena riavviato: qualcuno lo stava usando, o c'e' un Tailscale nuovo da provare
     want = public_wanted()
     if want and not active:
         out = tailnet_cli("funnel", "--bg", "--yes", f"http://127.0.0.1:{PUBLIC_PORT}", timeout=60)
@@ -11580,6 +11620,7 @@ def public_sync():
             elif "https" in msg.lower() and "cert" in msg.lower():
                 msg = "Nella rete di BunkerPlex mancano i certificati HTTPS (Tailscale → DNS → HTTPS Certificates)"
             public.update(on=False, url="", error=msg[:300], at=time.time())
+            tailnet["stuck"] = (TS_DIR / "bin.prima").is_dir()   # con la versione di Tailscale di prima andava
             return
         active = True
     elif not want and active:
@@ -11597,7 +11638,7 @@ def public_sync():
     changed = active != public["on"]
     public.update(on=active, url=url, error="" if active or not want else public["error"], at=time.time())
     if changed:
-        public["open"] = None
+        public.update(open=None, look=active)
         wake_tick.set()
 
 
@@ -11662,7 +11703,8 @@ TS_ARCH = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "ar
            "armv7l": "arm", "armv6l": "arm", "i686": "386", "i386": "386"}
 tailnet = {"state": "", "ip": "", "error": "", "at": 0.0, "version": "",
            # Al limite dei dispositivi dell'account: l'elenco, per chiedere quale togliere
-           "limit": None, "replace": ""}
+           "limit": None, "replace": "",
+           "stuck": False, "again": 0.0}         # va riavviato (vedi tailnet_again); quando lo si e' fatto
 tailnet_wake = threading.Event()
 tailnet_proc = {"p": None}
 
@@ -11708,6 +11750,8 @@ def tailnet_binaries():
                     os.chmod(tmp / base, 0o755)
         if not all((tmp / n).is_file() for n in ("tailscale", "tailscaled")):
             raise OSError("pacchetto di Tailscale incompleto")
+        if have and not (TS_DIR / "bin.prima").is_dir():
+            bindir.rename(TS_DIR / "bin.prima")          # finche' con la nuova non si e' entrati
         shutil.rmtree(bindir, ignore_errors=True)
         tmp.rename(bindir)
         tailnet["version"] = name.split("_")[1]
@@ -11733,14 +11777,15 @@ def tailnet_start():
         shutil.copy2(bindir / n, TS_RUN / n)
         os.chmod(TS_RUN / n, 0o755)
     (TS_DIR / "stato").mkdir(parents=True, exist_ok=True)
+    TS_SOCK.unlink(missing_ok=True)      # se quello di prima e' stato chiuso di forza resta li'
     log = open(TS_RUN / "tailscaled.log", "ab")
     tailnet_proc["p"] = subprocess.Popen(
         [str(TS_RUN / "tailscaled"), "--tun=userspace-networking", "--statedir", str(TS_DIR / "stato"),
          "--socket", str(TS_SOCK), "--port", "0", "--no-logs-no-support"],
         stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
     log.close()
-    for _ in range(40):
-        if TS_SOCK.exists():
+    for _ in range(120):
+        if TS_SOCK.exists() or tailnet_proc["p"].poll() is not None:
             break
         time.sleep(0.25)
 
@@ -11753,8 +11798,25 @@ def tailnet_stop():
             p.wait(10)
         except subprocess.TimeoutExpired:
             p.kill()
+            p.wait(10)
     tailnet_proc["p"] = None
     tailnet.update(state="", ip="")
+    public["on"] = False
+
+
+def tailnet_again():
+    """Riavvia Tailscale. Puo' restare «acceso» senza far entrare piu' nessuno, e dopo si riprende
+    (github.com/tailscale/tailscale/issues/21114). Se e' una versione nuova, con cui non si e'
+    ancora mai entrati, torna quella di prima."""
+    print("Tailscale: non risponde, o da Internet non si entra piu'. Lo riavvio", flush=True)
+    tailnet.update(stuck=False, again=time.time())
+    tailnet_stop()
+    bindir, before = TS_DIR / "bin", TS_DIR / "bin.prima"
+    if before.is_dir():
+        print("Tailscale: torna la versione di prima", flush=True)
+        shutil.rmtree(bindir, ignore_errors=True)
+        before.rename(bindir)
+        os.utime(bindir / "tailscaled")              # la prossima nuova si prova fra un mese
 
 
 def tailnet_key():
@@ -11794,6 +11856,8 @@ def tailnet_check():
     out = tailnet_cli("status", "--json", "--peers=false", timeout=15)
     st = json.loads(out.stdout or "{}")
     state = str(st.get("BackendState") or "")
+    if not state:
+        raise subprocess.SubprocessError((out.stderr or "non risponde").strip()[:200])
     if state in ("NeedsLogin", "Stopped", "NoState"):
         key = tailnet_key()
         up = tailnet_cli("up", "--authkey", key, "--hostname", "bunkerplex-" + pc_id(),
@@ -11814,22 +11878,33 @@ def tailnet_loop():
         before = public["url"]
         try:
             if tailnet_wanted():
+                if tailnet["stuck"]:
+                    tailnet_again()
                 p = tailnet_proc["p"]
                 if p is None or p.poll() is not None:
                     tailnet_start()
+                    wait = 0.5
                 state, ip = tailnet_check()
+                was = tailnet_on()
                 tailnet.update(state=state, ip=ip if state == "Running" else "", error="", at=time.time())
-                wait = 60 if tailnet_on() else 20
+                wait = 60 if tailnet_on() else min(wait * 2, 20)
                 if tailnet_on():
                     public_sync()
+                    if not was:
+                        wake_tick.set()      # adesso si puo' ascoltare chi vuole entrare
             elif tailnet_proc["p"]:
                 tailnet_stop()
-                public.update(url="", on=False)
+                public["url"] = ""
         except Exception as ex:
             msg = str(ex) if isinstance(ex, (TailnetError, OSError)) else repr(ex)
-            tailnet.update(state="", ip="", error=msg[:200], at=time.time())
+            now = time.time()
+            tailnet.update(state="", ip="", error=msg[:200], at=now)
             print("Tailscale:", msg[:300], flush=True)
             wait = min(max(wait * 2, 60), 1800)
+            if not isinstance(ex, (TailnetError, OSError)) and now - public["seen"] > 60:
+                tailnet["stuck"] = True      # non risponde, e da Internet non arriva nessuno
+                if now - tailnet["again"] > 10 * 60:
+                    wait = 0
         if public["url"] != before:
             sync_soon()
         tailnet_wake.wait(wait)
