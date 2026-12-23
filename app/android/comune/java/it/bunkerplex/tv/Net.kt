@@ -1,5 +1,7 @@
 package it.bunkerplex.tv
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -39,6 +41,16 @@ object Net {
         } finally {
             c.disconnect()
         }
+    }
+
+    /** Un'immagine piccola, null se non arriva. Il collegamento resta aperto per la prossima. */
+    fun picture(url: String): Bitmap? = try {
+        val c = open(url)
+        c.connectTimeout = 5000
+        c.readTimeout = 10000
+        if (c.responseCode == 200) c.inputStream.use { BitmapFactory.decodeStream(it) } else null
+    } catch (e: IOException) {
+        null
     }
 
     // La velocita' della linea fino al server (kbit/s), misurata dalla pagina appena lo si apre o
