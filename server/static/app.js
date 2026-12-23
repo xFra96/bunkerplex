@@ -5059,6 +5059,7 @@ function castPoll() {
   if (!canCast()) return;
   if (castState.target && castState.target.acct) { acctPoll(); return; }
   if (castViaPhone()) { pcPoll(); return; }
+  if (!castServer()) return;       // server di un altro o fuori casa: le sue TV non si vedono
   // Collegato a una TV che non trasmette per te: se intanto ci si mette a guardare
   // qualcosa (dal telecomando della TV o da un altro telefono) ti agganci da solo
   var t = castState.target;
@@ -11416,7 +11417,7 @@ function startServerUpdate() {
 // Solo per seguire un aggiornamento gia' partito (da un altro dispositivo, o il server si e'
 // appena riacceso a meta' lavoro). Quelli disponibili si vedono nella campanella.
 function checkServerUpdate() {
-  if (serverUpdating) return;
+  if (serverUpdating || guestHere()) return;
   api('/update').then(function (u) {
     // Aggiornamento gia' in corso (partito da un altro dispositivo, o il server si
     // e' appena riacceso a meta' lavoro): si segue fino alla fine

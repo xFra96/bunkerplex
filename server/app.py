@@ -3903,9 +3903,14 @@ WATCH_POST = re.compile(
     r"|(?:progress|watched|playlog|subs-online|cast)/.+)")
 
 
+def watch_only(user):
+    """Chi guarda e basta: l'ospite di un server condiviso e chi entra da casa senza Internet."""
+    return bool(user) and bool(user.get("guest") or user.get("home"))
+
+
 def watch_denied(user, method, path):
     """Perche' chi guarda soltanto non puo' fare questa richiesta ('' = puo')."""
-    if user is None or not (user.get("guest") or user.get("home")):
+    if not watch_only(user):
         return ""
     allowed = WATCH_GET if method in ("GET", "HEAD") else WATCH_POST if method == "POST" else None
     if allowed and allowed.fullmatch(path):
@@ -7461,15 +7466,15 @@ def libraries_list():
             states[p] = folder_state(p)
         return states[p]
 
-    guest = bool((CURRENT.get() or {}).get("guest"))       # le cartelle del PC non sono cosa sua
+    no_folders = watch_only(CURRENT.get())       # le cartelle del PC non sono cosa sua
     for lib in get_libraries():
         paths = files.get(lib["id"], [])
         out.append({
             "id": lib["id"], "name": lib["name"], "sync": lib.get("sync_id") or "",
             "mine": lib.get("mine", True), "shared": bool(lib.get("shared")),
             "movies": movies.get(lib["id"], 0), "shows": shows.get(lib["id"], 0),
-            "folders": [] if guest else [dict(state(p), count=sum(1 for x in paths if x.startswith(p + "/")))
-                                         for p in lib["folders"]],
+            "folders": [] if no_folders else [dict(state(p), count=sum(1 for x in paths if x.startswith(p + "/")))
+                                              for p in lib["folders"]],
             # cartelle della raccolta che stanno su un altro PC dell'account
             "missing": [m.get("display") or m.get("path") for m in lib.get("missing") or []],
         })

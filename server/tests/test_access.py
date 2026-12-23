@@ -151,7 +151,7 @@ class GettoniAccesso(unittest.TestCase):
 
         def scope(auth):
             h = [(b"authorization", ("Bearer " + auth).encode())] if auth else []
-            return {"type": "http", "path": "/api/home", "headers": h, "server": ("127.0.0.1", 32500),
+            return {"type": "http", "method": "GET", "path": "/api/home", "headers": h, "server": ("127.0.0.1", 32500),
                     "client": ("192.168.1.9", 5000)}
 
         gate = app.AuthGate(inner)
