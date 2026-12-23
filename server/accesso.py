@@ -768,6 +768,16 @@ async def auth_email(request: Request):
 PREF_KEYS = ("device", "player", "langs")    # langs: lingua audio e sottotitoli per serie o saga
 
 
+def merge_langs(old, new):
+    """Le lingue ricordate, da piu' dispositivi: per ogni serie o saga vale la scelta piu' recente
+    ('t'). Le piu' vecchie si dimenticano, come nell'app (150)."""
+    def when(x):
+        return x["t"] if isinstance(x, dict) and isinstance(x.get("t"), (int, float)) else 0
+    both = dict(old)
+    both.update({g: x for g, x in new.items() if when(x) >= when(both.get(g))})
+    return dict(sorted(both.items(), key=lambda e: -when(e[1]))[:150])
+
+
 @app.get("/api/me/prefs")
 def me_prefs():
     u = CURRENT.get()
@@ -783,7 +793,7 @@ def me_prefs_save(body: dict = JSON_BODY):
         return {"ok": False}
     for k in PREF_KEYS:
         if isinstance(body.get(k), dict) and len(json.dumps(body[k])) < (40000 if k == "langs" else 8000):
-            put_user_setting(u["id"], k, body[k])
+            put_user_setting(u["id"], k, merge_langs(user_setting(u["id"], k) or {}, body[k]) if k == "langs" else body[k])
     return {"ok": True}
 
 

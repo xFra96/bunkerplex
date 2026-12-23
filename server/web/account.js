@@ -41,7 +41,6 @@ function pushPrefs() {
 
 // Le preferenze dell'account prendono il posto di quelle di questo dispositivo
 function applyPrefs(p) {
-  mergeLangMemo(p.langs);
   if (p.device && Object.keys(p.device).length) {
     var dev = without(p.device, LOCAL_ONLY);
     LOCAL_ONLY.forEach(function (k) { if (device[k] !== undefined) dev[k] = device[k]; });
@@ -88,6 +87,7 @@ function markAccount() {
 // dell'account si chiede quali tenere; altrimenti valgono quelle dell'account.
 function checkPrefs() {
   return api('/me/prefs').then(function (remote) {
+    mergeLangMemo(remote.langs);          // non c'e' niente da chiedere: per ogni serie vale la scelta piu' recente
     remote = { device: without(remote.device, LOCAL_ONLY), player: without(remote.player, PLAYER_LOCAL) };
     var local = sharedPrefs();
     var localEmpty = !Object.keys(local.device).length && !Object.keys(local.player).length;
