@@ -988,8 +988,9 @@ async function castRoutes(request, env, path, method, user) {
 // dispositivo e sincronizzati (play, pausa, salti, episodio dopo). Passa dall'account,
 // quindi va ovunque e anche senza un server proprio: ognuno legge il video dal server
 // del titolo (il proprietario o i suoi amici, come sempre).
-// La sala tiene un «orologio»: posizione + istante; chi agisce lo sposta (ver+1), il
-// primo entrato che sta guardando lo tiene in pari col suo video vero.
+// La sala tiene un «orologio»: posizione + istante. Chi agisce lo sposta (ver+1) e resta fermo
+// li' (hold) finche' il video di qualcuno non parte davvero; poi il primo entrato che sta
+// guardando lo tiene in pari col suo video vero.
 const PARTY_ALIVE = 40;           // secondi senza notizie: quel membro non c'e' piu'
 const PARTY_WAIT = 15 * 60;       // un invito vale finche' qualcuno guarda, o 15 minuti
 const PARTY_MAX = 8;              // persone per sala
@@ -1001,7 +1002,7 @@ function partyCode() {
 }
 const partyNum = (x, max) => (typeof x === 'number' && isFinite(x) ? Math.max(0, Math.min(x, max || 1e7)) : 0);
 // Dove si trova adesso l'orologio della sala
-const partyPos = (d, t) => d.pos + (d.playing ? Math.max(0, t - d.at) : 0);
+const partyPos = (d, t) => d.pos + (d.playing && !d.hold ? Math.max(0, t - d.at) : 0);
 
 // Chi puo' guardare sul server sid: il proprietario e i suoi amici
 async function serverOwner(env, sid) {
@@ -1023,21 +1024,25 @@ async function partyMembers(env, code, t) {
     .bind(code, t - PARTY_ALIVE).all()).results;
 }
 
-async function partyJson(env, p, me, t) {
-  const members = await partyMembers(env, p.code, t);
+async function partyJson(env, p, me, t, members = null) {
+  members = members || await partyMembers(env, p.code, t);
   const invited = (await env.DB.prepare('SELECT i.user_id, u.username FROM party_invites i JOIN users u ON u.id = i.user_id ' +
     'WHERE i.code = ? AND i.declined = 0').bind(p.code).all()).results
     .filter((r) => !members.some((m) => m.user_id === r.user_id)).map((r) => ({ id: r.user_id, name: r.username }));
   const d = p.d;
   return { code: p.code, sid: p.sid, owner: p.owner, item: d.item, title: d.title, subtitle: d.subtitle || '',
-    playing: d.playing, pos: Math.round(partyPos(d, t) * 10) / 10, ver: d.ver, by: d.by || 0, by_name: d.by_name || '',
+    playing: d.playing, hold: !!d.hold, pos: Math.round(partyPos(d, t) * 10) / 10, ver: d.ver, by: d.by || 0, by_name: d.by_name || '',
     act: d.act || '', now: t,
     members: members.map((m) => ({ id: m.user_id, name: m.name, state: m.state, pos: Math.round(m.pos), me: m.user_id === me })),
     invited };
 }
 
+// Due possono scrivere nello stesso istante, e uno cancellerebbe il comando dell'altro: si scrive
+// solo se la sala e' ancora come la si era letta (se no: false)
 async function partySave(env, p, t) {
-  await env.DB.prepare('UPDATE parties SET data = ?, t = ? WHERE code = ?').bind(JSON.stringify(p.d), t, p.code).run();
+  const r = await env.DB.prepare('UPDATE parties SET data = ?, t = ? WHERE code = ? AND data = ?')
+    .bind(JSON.stringify(p.d), t, p.code, p.data).run();
+  return r.meta.changes > 0;
 }
 
 async function partyEnter(env, p, user, t) {
@@ -1098,7 +1103,7 @@ async function partyRoutes(request, env, path, method, user) {
     let code = partyCode();
     while (await partyRow(env, code)) code = partyCode();
     const d = { item: b.item, title: cleanText(b.title, 160) || 'Video', subtitle: cleanText(b.subtitle, 160),
-      playing: b.playing !== false, pos: partyNum(b.pos), at: t, ver: 1, by: user.id, by_name: user.username, act: 'start' };
+      playing: b.playing !== false, hold: true, pos: partyNum(b.pos), at: t, ver: 1, by: user.id, by_name: user.username, act: 'start' };
     await env.DB.prepare('INSERT INTO parties(code, owner, sid, data, created, t) VALUES (?, ?, ?, ?, ?, ?)')
       .bind(code, user.id, sid, JSON.stringify(d), t, t).run();
     const p = { code, owner: user.id, sid, d };
@@ -1124,7 +1129,7 @@ async function partyRoutes(request, env, path, method, user) {
   }
   const m = /^\/party\/([A-Za-z0-9]{6})(?:\/(join|tick|act|leave|decline|invite))?$/.exec(path);
   if (!m) return null;
-  const p = await partyRow(env, m[1]);
+  let p = await partyRow(env, m[1]);
   if (!p) fail(404, 'Questa visione insieme è finita');
   const what = m[2] || '';
   const inside = !!(await env.DB.prepare('SELECT 1 FROM party_members WHERE code = ? AND user_id = ?').bind(p.code, user.id).first());
@@ -1159,37 +1164,38 @@ async function partyRoutes(request, env, path, method, user) {
     await env.DB.prepare('UPDATE party_members SET state = ?, pos = ?, seen = ? WHERE code = ? AND user_id = ?')
       .bind(state, pos, t, p.code, user.id).run();
     // Il primo entrato che guarda tiene l'orologio in pari col suo video (se ha gia' visto
-    // l'ultimo comando e da qualche secondo): gli altri seguono lui, non un orologio teorico
+    // l'ultimo comando): gli altri seguono lui, non un orologio teorico. Si scrive ogni 3 secondi
     const members = await partyMembers(env, p.code, t);
-    const lead = members.find((x) => x.state === 'playing') || null;
+    const first = members.find((x) => x.state === 'playing');
     const d = p.d;
-    if (lead && lead.user_id === user.id && state === 'playing' && d.playing && b.item === d.item && b.ver === d.ver &&
-      t - d.at > 3 && Math.abs(pos - partyPos(d, t)) < 30) {
-      d.pos = pos; d.at = t;
-      await partySave(env, p, t);
+    const lead = !!first && first.user_id === user.id && d.playing && b.item === d.item && b.ver === d.ver &&
+      Math.abs(pos - partyPos(d, t)) < 30;
+    if (lead && (d.hold || t - d.at > 3)) {
+      d.pos = pos; d.at = t; d.hold = false;
+      if (!(await partySave(env, p, t))) p = await partyRow(env, p.code) || p;
     } else if (t - p.t > 60) {
       await env.DB.prepare('UPDATE parties SET t = ? WHERE code = ?').bind(t, p.code).run();
     }
-    return json(await partyJson(env, p, user.id, t));
+    return json({ ...(await partyJson(env, p, user.id, t, members)), lead: lead && p.d.ver === b.ver });
   }
   // Un comando di qualcuno: vale per tutti
   if (what === 'act' && method === 'POST') {
     const b = await body(request);
-    const d = p.d;
     const act = ['play', 'pause', 'seek', 'item'].includes(b.act) ? b.act : '';
     if (!act) fail(400, 'Comando non valido');
-    if (act === 'item') {
-      if (!Number.isInteger(b.item) || b.item <= 0) fail(400, 'Titolo non valido');
-      d.item = b.item; d.title = cleanText(b.title, 160) || d.title; d.subtitle = cleanText(b.subtitle, 160);
-      d.pos = partyNum(b.pos); d.playing = true;
-    } else {
-      if (act === 'play') d.playing = true;
-      if (act === 'pause') d.playing = false;
-      d.pos = typeof b.pos === 'number' ? partyNum(b.pos) : partyPos(d, t);
+    if (act === 'item' && (!Number.isInteger(b.item) || b.item <= 0)) fail(400, 'Titolo non valido');
+    for (let i = 0; p; i++) {
+      const d = p.d;
+      d.pos = typeof b.pos === 'number' ? partyNum(b.pos) : act === 'item' ? 0 : partyPos(d, t);
+      if (act === 'item') { d.item = b.item; d.title = cleanText(b.title, 160) || d.title; d.subtitle = cleanText(b.subtitle, 160); }
+      // Dopo un salto dice chi l'ha fatto se il suo video va o resta in pausa
+      if (act !== 'seek') d.playing = act !== 'pause'; else if (typeof b.playing === 'boolean') d.playing = b.playing;
+      d.at = t; d.hold = true; d.ver = (d.ver || 0) + 1; d.by = user.id; d.by_name = user.username; d.act = act;
+      if (await partySave(env, p, t)) return json(await partyJson(env, p, user.id, t));
+      if (i === 4) fail(503, 'Riprova tra un attimo');
+      p = await partyRow(env, p.code);
     }
-    d.at = t; d.ver = (d.ver || 0) + 1; d.by = user.id; d.by_name = user.username; d.act = act;
-    await partySave(env, p, t);
-    return json(await partyJson(env, p, user.id, t));
+    fail(404, 'Questa visione insieme è finita');
   }
   return null;
 }
