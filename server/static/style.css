@@ -637,6 +637,11 @@ html.tv .pbtn kbd { display: none; }
   opacity: 0; transition: opacity .1s; pointer-events: none;
 }
 .ptip small { display: block; font-size: .72rem; font-weight: 600; color: #35503f; }
+/* L'anteprima: com'e' il video in quel punto */
+.ptip img { display: block; width: 13rem; max-width: 40vw; min-height: 4rem; margin: .05rem -.4rem .3rem; border-radius: .5rem; background: #06100b; transition: opacity .12s; }
+.ptip img[hidden] { display: none; }
+.ptip img.old { opacity: .45; }
+.player.drag .pmid { opacity: 0; }
 .ptrack.hover .ptip { opacity: 1; }
 
 .player .ctl { display: flex; align-items: center; margin-top: .3rem; }

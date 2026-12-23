@@ -2982,6 +2982,8 @@ def play_info(con, r):
             "show_id": r["show_id"] or 0,
             "group": group,
             "url": f"/api/stream/{r['id']}", "transcode": f"/api/transcode/{r['id']}",
+            # L'anteprima sulla barra del tempo (+ ?t=secondi) e la locandina per la schermata di blocco
+            "frame": f"/api/frame/{r['id']}", "poster": img_url((show or r)["poster"]),
             # Qualita' adattiva online: + /<gettone del player>/master.m3u8?audio=N
             "abr": f"/api/abr/{r['id']}" if abr_ok(r) else "",
             "browser_direct": direct, "vcodec": vcodec, "bits": 10 if "10" in pix else 8,
@@ -3486,7 +3488,7 @@ class SmallAndFast:
     """Comprime elenchi e pagine (l'elenco di una raccolta pesa centinaia di KB:
     compresso arriva alla TV in un quinto del tempo). Video e immagini passano
     cosi' come sono: sono gia' compressi e devono restare 'saltabili'."""
-    RAW = ("/api/stream", "/api/transcode", "/api/hls/", "/api/abr/", "/api/image", "/api/thumb", "/BunkerPlex.apk")
+    RAW = ("/api/stream", "/api/transcode", "/api/hls/", "/api/abr/", "/api/image", "/api/thumb", "/api/frame", "/BunkerPlex.apk")
     PLAYING = ("/api/stream", "/api/transcode", "/api/hls/", "/api/abr/", "/api/progress")
 
     def __init__(self, inner):
@@ -3899,7 +3901,7 @@ def pending_changes(con, uid):
 WATCH_GET = re.compile(
     r"/api/(?:profiles|me/prefs|notices|setup/suggest|libraries(?:/\d+/items)?|home|recs|stasera|mylist|bytmdb|movies"
     r"|(?:collections|shows)(?:/\d+)?|friend/convert|bwtest|subs-online-quota"
-    r"|(?:items|play|marks|image|thumb|subs|esubs|subs-online|stream|tracks|transcode|cast)/.+)")
+    r"|(?:items|play|marks|image|thumb|frame|subs|esubs|subs-online|stream|tracks|transcode|cast)/.+)")
 WATCH_POST = re.compile(
     r"/api/(?:profiles/(?:select|refresh)|me/prefs|notices/read|access/media|fav|shows/\d+/watched"
     r"|(?:progress|watched|playlog|subs-online|cast)/.+)")
@@ -9076,33 +9078,62 @@ def small_image(f, w):
         return None
 
 
-thumb_slots = threading.Semaphore(2)
+# Due alla volta e a bassa priorita': aprendo una serie con centinaia di episodi senza
+# immagine partivano decine di ffmpeg insieme
+frame_slots = threading.Semaphore(2)
+
+
+def frame_jpeg(r, t, width):
+    """Il fotogramma chiave prima del secondo t, in JPEG (b'' se non si riesce). In due passaggi:
+    prima si copia dal file quel fotogramma solo, poi lo si apre. In uno solo ffmpeg ne aspetta
+    altri prima di dare il primo, e di un 4K leggeva mezzo minuto di film."""
+    def run(args, data=None):
+        try:
+            return subprocess.run(
+                ["nice", "-n", "15", "ffmpeg", "-v", "error", "-nostdin", "-probesize", "1M", "-analyzeduration", "0",
+                 "-threads", "2", *args, "pipe:1"], input=data, capture_output=True, timeout=30).stdout
+        except (OSError, subprocess.SubprocessError):
+            return b""
+    with frame_slots:
+        one = run(["-ss", f"{t:.2f}", "-noaccurate_seek", "-i", r["path"], "-map", "0:V:0", "-c", "copy",
+                   "-frames:v", "1", "-f", "matroska"])
+        for colors in ([TO_SDR] if "10" in (r["pix"] or "") and is_hdr(r) else []) + [""]:
+            pic = one and run(["-i", "pipe:0", "-frames:v", "1", "-vf", f"scale={width}:-2:flags=fast_bilinear" + colors,
+                               "-q:v", "4", "-f", "mjpeg"], one)
+            if pic:
+                return pic
+    return b""
 
 
 @app.get("/api/thumb/{item_id}")
 def thumb(item_id: int):
     """Fotogramma del video, usato quando non c'e' una locandina."""
     target = IMG / f"thumb_{item_id}.jpg"
-    if not target.exists():
+    if not target.exists() or not target.stat().st_size:
         con = db()
         try:
             r = get_item(con, item_id)
         finally:
             con.close()
-        # Aprendo una serie con centinaia di episodi partivano decine di ffmpeg insieme:
-        # ora due alla volta, a bassa priorita', leggendo solo un fotogramma chiave.
-        with thumb_slots:
-            for seek in ((r["duration"] or 0) * 0.15, 0):
-                if target.exists() and target.stat().st_size > 0:
-                    break
-                subprocess.run(
-                    ["nice", "-n", "15", "ffmpeg", "-v", "error", "-nostdin", "-y", "-threads", "2",
-                     "-skip_frame", "nokey", "-ss", f"{seek:.2f}", "-i", r["path"], "-an", "-sn",
-                     "-frames:v", "1", "-vf", "scale=640:-2", "-q:v", "4", str(target)],
-                    capture_output=True, timeout=120)
-    if not target.exists() or target.stat().st_size == 0:
-        raise HTTPException(404)
+        pic = frame_jpeg(r, (r["duration"] or 0) * 0.15, 640) or frame_jpeg(r, 0, 640)
+        if not pic:
+            raise HTTPException(404)
+        target.write_bytes(pic)
     return FileResponse(target, headers={"Cache-Control": "public, max-age=86400"})
+
+
+@app.get("/api/frame/{item_id}")
+def frame(item_id: int, t: float = 0):
+    """L'anteprima sulla barra del tempo del player: com'e' il video al secondo t."""
+    con = db()
+    try:
+        r = get_item(con, item_id)
+    finally:
+        con.close()
+    pic = frame_jpeg(r, max(0.0, min(t, r["duration"] or 0)), 320)
+    if not pic:
+        raise HTTPException(404)
+    return Response(pic, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
 
 
 def srt_to_vtt(text):
