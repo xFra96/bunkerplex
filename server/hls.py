@@ -40,11 +40,10 @@ HLS_DIR = Path(os.environ.get("HLS_DIR", "/tmp/bunkerplex-hls"))
 HLS_TOK = re.compile(r"^([A-Za-z0-9]{8,32})-\d{1,6}$")
 HLS_FILE = re.compile(r"^(index\.m3u8|init\.mp4|s(\d{5})\.m4s)$")
 HLS_MAX = 4                      # sessioni insieme sul PC (la piu' vecchia lascia il posto)
-HLS_IDLE_RUN = 300               # secondi senza richieste: conversione ferma e pezzi cancellati
-HLS_IDLE_DONE = 1800             # ...quando ha gia' finito occupa solo disco
 HLS_BEHIND = 90                  # pezzi gia' visti da tenere (dietro all'ultimo chiesto)
 HLS_DISK = 3 * 1024 ** 3         # oltre questo per conversione si cancellano i pezzi vecchi
 QUIET = 20                       # secondi senza richieste (in pausa, o se n'e' andato): la conversione aspetta
+HLS_IDLE = 1800                  # ...e dopo questi si chiude, e i suoi pezzi si cancellano
 hls_sessions = {}                # (id, tok) -> sessione
 hls_janitor = None
 
@@ -94,8 +93,7 @@ async def hls_clean_loop():
         await asyncio.sleep(20)
         now = time.monotonic()
         for key, s in list(hls_sessions.items()):
-            done = s["proc"].returncode is not None
-            if now - s["seen"] > (HLS_IDLE_DONE if done else HLS_IDLE_RUN):
+            if now - s["seen"] > HLS_IDLE:
                 hls_stop(key)
             else:
                 await asyncio.to_thread(prune, s["dir"], s["last"])

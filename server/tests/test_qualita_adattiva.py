@@ -266,6 +266,32 @@ class Conversione(unittest.TestCase):
                 self.assertEqual(run["paused"], pausa, (pezzo, fermo))
         asyncio.run(guarda())
 
+    def test_iphone_e_tv(self):
+        """Lo stesso flusso di sempre, a pezzi: aspetta se nessuno lo chiede, e si ferma quando si esce."""
+        def flusso(*_):
+            p = subprocess.Popen(["ffmpeg", "-v", "error", "-i", self.src, "-c", "copy", "-movflags",
+                                  "frag_keyframe+empty_moov", "-f", "mp4", "pipe:1"], stdout=subprocess.PIPE)
+            return app.StreamingResponse(iter(lambda: p.stdout.read(65536), b""))
+
+        async def guarda():
+            tok = app.CURRENT.set(MIO)
+            try:
+                with mock.patch.object(app, "QUIET", -1):
+                    s = await app.hls_start(7, "primo1234-1", 0, 1, 0)
+                    await asyncio.sleep(1)
+                    self.assertFalse((s["dir"] / "index.m3u8").exists())
+                elenco = await app.hls_serve(7, "primo1234-1", "index.m3u8")
+                self.assertIn("s00000.m4s", elenco.body.decode())
+                await app.hls_left("altro1234")
+                self.assertEqual(list(app.hls_sessions), [(7, "primo1234-1")])
+                await app.hls_left("primo1234")
+                self.assertEqual((app.hls_sessions, await s["proc"].wait()), ({}, -9))
+            finally:
+                app.CURRENT.reset(tok)
+                app.hls_janitor.cancel()
+        with mock.patch.object(app, "transcode", flusso), mock.patch.object(app, "hls_janitor", None):
+            asyncio.run(guarda())
+
     def test_ospite_oltre_il_tetto_rifiutato(self):
         tok = app.CURRENT.set(OSPITE)
         try:
