@@ -248,7 +248,7 @@ function Update-Files {
         }
 
         $files = @()
-        $changed = 0
+        $changed = @()
         foreach ($f in Get-ChildItem -LiteralPath $src -Recurse -File -Force) {
             $rel = $f.FullName.Substring($src.Length + 1)
             if (Is-Protected $rel) { continue }
@@ -257,9 +257,12 @@ function Update-Files {
             if ((Test-Path -LiteralPath $dest -PathType Leaf) -and (Same-File $f.FullName $dest)) { continue }
             $dir = Split-Path -Parent $dest
             if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
-            Copy-Item -LiteralPath $f.FullName -Destination $dest -Force -ErrorAction Stop
-            $changed++
+            Copy-Item -LiteralPath $f.FullName -Destination "$dest.nuovo" -Force -ErrorAction Stop
+            $changed += $dest
         }
+        # Prima tutti accanto, poi lo scambio, tutto insieme: se il disco si riempie o si
+        # stacca a meta' resta il programma di prima, non meta' vecchio e meta' nuovo
+        foreach ($dest in $changed) { Move-Item -LiteralPath "$dest.nuovo" -Destination $dest -Force -ErrorAction Stop }
 
         # File che nella versione nuova non esistono piu': si tolgono solo quelli
         # arrivati da un aggiornamento precedente, mai file tuoi.
@@ -277,11 +280,11 @@ function Update-Files {
 
         $new = [ordered]@{ commit = $remoteSha; date = (Get-Date).ToString('s'); files = $files }
         [System.IO.File]::WriteAllText($stateFile, ($new | ConvertTo-Json -Depth 3))
-        Say "Programma aggiornato: $changed file nuovi o cambiati, $removed tolti." Green
+        Say "Programma aggiornato: $($changed.Count) file nuovi o cambiati, $removed tolti." Green
         return $true
     } catch {
         Say "Aggiornamento del programma non riuscito: $($_.Exception.Message)" Yellow
-        Say 'Non e'' cambiato niente di importante: puoi riprovare quando vuoi.' Yellow
+        Say 'Non e'' cambiato niente: puoi riprovare quando vuoi.' Yellow
         return $false
     } finally {
         Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
