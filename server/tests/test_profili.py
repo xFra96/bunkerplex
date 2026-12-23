@@ -222,7 +222,6 @@ class Collegamento(unittest.TestCase):
         self.addCleanup(p.stop)
         app.set_server_cred(None)
         app.claim_state.update(code="", poll="", exp=0.0, need=False)
-        app.cloud_v2.update(on=None, error="")
         con = app.db(raw=True)
         con.execute("DELETE FROM users")
         con.commit()
@@ -257,7 +256,7 @@ class Collegamento(unittest.TestCase):
         con.commit()
         con.close()
         with mock.patch.object(app.accounts, "call", side_effect=cloud):
-            self.assertTrue(app.publish_presence(uid, "t" * 64))
+            app.publish_presence(uid, "t" * 64)
         self.assertTrue(app.claim_info()["need"])
 
     def test_impronta_della_macchina(self):

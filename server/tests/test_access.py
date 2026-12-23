@@ -2,11 +2,13 @@
 Avvio (da server/): python -m unittest tests.test_access"""
 import asyncio
 import base64
+import io
 import json
 import os
 import tempfile
 import time
 import unittest
+import urllib.error
 from unittest import mock
 
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
@@ -192,7 +194,6 @@ class Presenza(unittest.TestCase):
     def setUp(self):
         prepara()
         app.set_server_cred(None)
-        app.cloud_v2.update(on=None, error="")
         self.uid = app.server_owner()
         self.calls = []
         self.answers = {}
@@ -236,6 +237,25 @@ class Presenza(unittest.TestCase):
             app.publish_presence(self.uid, "tok")
         self.assertEqual([c[1] for c in self.calls], ["/server", f"/servers/{SID}/claim", "/server/heartbeat"])
         self.assertEqual(self.calls[0][0], "DELETE")
+
+    def test_una_risposta_non_del_servizio_non_spegne_la_presenza(self):
+        """Un 404 della rete davanti al servizio (una pagina, non il nostro «perche'»): si riprova al giro dopo."""
+        def pagina(status, corpo):
+            return urllib.error.HTTPError("https://x/server/heartbeat", status, "", {}, io.BytesIO(corpo))
+        si = mock.MagicMock()
+        si.__enter__.return_value = io.BytesIO(b'{"ok": true}')
+        app.set_server_cred({"secret": CRED, "owner": OWNER})
+        with mock.patch.object(app.accounts, "cloud_url", return_value="https://x"), \
+                mock.patch("urllib.request.urlopen", side_effect=[pagina(404, b"<html>nothing here"), si]) as rete:
+            with self.assertRaises(app.accounts.CloudOffline):
+                app.publish_presence(self.uid, None)
+            app.publish_presence(self.uid, None)
+        self.assertEqual(rete.call_count, 2)
+        with mock.patch.object(app.accounts, "cloud_url", return_value="https://x"), \
+                mock.patch("urllib.request.urlopen", side_effect=pagina(404, b'{"detail": "Non trovato"}')):
+            with self.assertRaises(app.accounts.CloudError) as no:
+                app.accounts.call("GET", "/x")
+        self.assertEqual((no.exception.status, no.exception.detail), (404, "Non trovato"))
 
 
 class IndirizzoPubblico(unittest.TestCase):

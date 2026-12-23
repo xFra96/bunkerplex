@@ -69,9 +69,12 @@ def call(method, path, body=None, token=None, timeout=12):
     except urllib.error.HTTPError as ex:
         try:
             data = json.loads(ex.read().decode("utf-8", "replace"))
-            data = data if isinstance(data, dict) else {}
         except Exception:
-            data = {}
-        raise CloudError(ex.code, data.get("detail") or f"Servizio account: errore {ex.code}", data)
+            data = None
+        if isinstance(data, dict) and data.get("detail"):
+            raise CloudError(ex.code, data["detail"], data)
+        # Il servizio dice sempre il perche': senza, ha risposto altro (es. la rete davanti al
+        # servizio). Non e' un no: e' come se non rispondesse, e si riprova
+        raise CloudOffline(f"Il servizio account non risponde (errore {ex.code}): riprova tra poco")
     except Exception:
         raise CloudOffline("Non riesco a contattare il servizio account: controlla la connessione del PC")
