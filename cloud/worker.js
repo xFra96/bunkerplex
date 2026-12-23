@@ -55,7 +55,7 @@ export default {
   },
   // Trigger cron. Una volta a settimana: Brevo spegne le chiavi API che non usa
   // nessuno per 90 giorni, e le email di recupero possono mancare a lungo.
-  // Ogni ora: una release nuova dell'app Android sfuggita a POST /app-update.
+  // Ogni ora: una release nuova dell'app Android, e i backup vecchi da togliere.
   async scheduled(event, env) {
     if (event.cron === HEALTH_CRON) {
       await checkServers(env).catch(() => null);
@@ -4641,9 +4641,6 @@ async function route(request, env) {
     if (!app) fail(404, 'App non disponibile, riprova tra poco');
     return goTo(ghFile(env, app.tag, 'BunkerPlex.apk'));
   }
-  if (path === '/app-update' && method === 'POST') {
-    return json(await announceApp(env));
-  }
 
   // Primo amministratore: solo se non c'e' ancora nessun account e con la chiave segreta
   if (path === '/setup' && method === 'POST') {
@@ -5438,17 +5435,16 @@ async function updates(request, env, url) {
 
 // ---- Aggiornamento dell'app Android: avviso a tutti i telefoni
 //
-// Appena esce una release app-vX.Y, .github/workflows/app-android.yml chiama
-// POST /app-update (e ogni ora il cron riprova, se quella chiamata e' andata persa):
-// qui si manda un messaggio FCM al topic "app-update", a cui ogni app per telefono e
-// tablet si iscrive da sola. L'app confronta il numero con quello installato e mostra
-// «Aggiornamento di BunkerPlex disponibile» (app/android/app/.../AppUpdates.kt).
-// Il topic e' uguale per tutti e la versione la dice GitHub, non chi chiama: per
-// questo la chiamata non chiede credenziali. Una volta per versione (kv 'app_update').
+// Il cron di ogni ora guarda se e' uscita una release app-vX.Y e manda un messaggio FCM al topic
+// "app-update", a cui ogni app per telefono e tablet si iscrive da sola. L'app confronta il numero
+// con quello installato e mostra «Aggiornamento disponibile» (app/android/app/.../AppUpdates.kt).
+// Di giorno e al massimo una volta al giorno: se in una notte escono tre versioni, la mattina arriva
+// un avviso solo, per l'ultima. Chi apre l'app prima se la vede proporre comunque.
 
 const APP_TOPIC = 'app-update';
 const APP_PREFIX = 'app-v';
-const APP_PING_SECONDS = 20;     // POST /app-update: al massimo un giro su GitHub ogni 20 s
+const APP_HOURS = [9, 21];             // ora italiana
+const APP_EVERY = 20 * 3600;
 
 function appVersion(tag) {
   if (!tag.startsWith(APP_PREFIX)) return null;
@@ -5596,29 +5592,13 @@ async function checkServers(env) {
 
 async function announceApp(env) {
   const sa = fcmAccount(env);
-  if (!sa) return { sent: false, reason: 'FCM non configurato' };
-  const at = Number(await kvGet(env, 'app_update_at')) || 0;
-  if (now() - at < APP_PING_SECONDS) return { sent: false, reason: 'Riprova tra poco' };
-  await kvSet(env, 'app_update_at', now());
+  const { hour } = romeTime(now());
+  if (!sa || hour < APP_HOURS[0] || hour >= APP_HOURS[1]) return;
+  if (now() - Number(await kvGet(env, 'app_update_at')) < APP_EVERY) return;
   const latest = await latestApp(env);
-  if (!latest) return { sent: false, reason: "Nessuna release dell'app su GitHub" };
-  // La versione si prende prima di spedire: due chiamate insieme non mandano due notifiche
-  const before = await kvGet(env, 'app_update');
-  if (latest.code <= (Number(before) || 0)) return { sent: false, version: latest.name, code: latest.code };
-  const claim = before == null
-    ? await env.DB.prepare("INSERT OR IGNORE INTO kv(k, v) VALUES('app_update', ?)").bind(String(latest.code)).run()
-    : await env.DB.prepare("UPDATE kv SET v = ? WHERE k = 'app_update' AND v = ?").bind(String(latest.code), before).run();
-  if (!claim.meta.changes) return { sent: false, version: latest.name, code: latest.code };
-  const status = await sendFcmTopic(env, sa, APP_TOPIC, {
-    kind: 'app_update', code: latest.code, name: latest.name,
-    title: 'App Android BunkerPlex: aggiornamento disponibile',
-    body: `È uscita la versione ${latest.name} dell'app per telefono e tablet. Tocca per aggiornarla.`
-  }).catch(() => 502);
-  if (status !== 200) {
-    // Si riprova alla prossima chiamata (o al prossimo giro del cron)
-    if (before == null) await env.DB.prepare("DELETE FROM kv WHERE k = 'app_update'").run();
-    else await kvSet(env, 'app_update', before);
-    return { sent: false, reason: 'FCM ha risposto ' + status };
-  }
-  return { sent: true, version: latest.name, code: latest.code };
+  if (!latest || latest.code <= Number(await kvGet(env, 'app_update'))) return;
+  const status = await sendFcmTopic(env, sa, APP_TOPIC, { kind: 'app_update', code: latest.code, name: latest.name });
+  if (status !== 200) return;                  // ci riprova il giro dopo
+  await kvSet(env, 'app_update', latest.code);
+  await kvSet(env, 'app_update_at', now());
 }

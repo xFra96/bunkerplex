@@ -1118,67 +1118,65 @@ function fakeAppReleases(net) {
   return { gh, fetch };
 }
 
-test("aggiornamento dell'app: un avviso FCM al topic, una volta per versione", async () => {
+test("aggiornamento dell'app: un avviso FCM al topic, di giorno e una volta al giorno", async (ctx) => {
+  ctx.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 11, 22, 1, 17) });      // le 2:17 di notte in Italia
   const t = setup();
   const net = fakeFcm();
   const fake = fakeAppReleases(net);
-  const again = () => t.env.DB.raw.prepare("UPDATE kv SET v = '0' WHERE k = 'app_update_at'").run();
+  const later = async (hours) => {
+    ctx.mock.timers.tick(hours * 3600 * 1000);
+    await withNet(fake, () => worker.scheduled({ cron: '17 * * * *' }, t.env));
+  };
 
-  // Senza FCM configurato non si chiede niente a GitHub
-  const off = await withNet(fake, () => t.call('POST', '/app-update'));
-  assert.deepEqual([off.status, off.body.sent, fake.gh.calls], [200, false, 0]);
-
+  // Senza FCM configurato, o di notte, non si chiede niente a GitHub
+  await later(8);
   t.env.FCM_SERVICE_ACCOUNT = JSON.stringify(net.sa);
-  const r = await withNet(fake, () => t.call('POST', '/app-update'));
-  assert.deepEqual(r.body, { sent: true, version: '3.14.1', code: 29900000 });
+  await later(12);
+  assert.deepEqual([fake.gh.calls, net.st.sent.length], [0, 0]);
+
+  await later(12);                                 // le 10:17
   assert.equal(net.st.sent.length, 1);
   const m = net.st.sent[0];
   assert.equal(m.topic, 'app-update');
   assert.equal(m.token, undefined);
   assert.equal(m.android.priority, 'high');
   assert.equal(m.notification, undefined, "messaggio data: la notifica la fa l'app");
-  assert.deepEqual([m.data.kind, m.data.code, m.data.name], ['app_update', '29900000', '3.14.1']);
+  assert.deepEqual(m.data, { kind: 'app_update', code: '29900000', name: '3.14.1' });
 
-  // Subito dopo: si aspetta (niente giri su GitHub a raffica)
-  const calls = fake.gh.calls;
-  const busy = await withNet(fake, () => t.call('POST', '/app-update'));
-  assert.equal(busy.body.sent, false);
-  assert.equal(fake.gh.calls, calls);
-
-  // Stessa versione: nessun secondo avviso
-  again();
-  const same = await withNet(fake, () => t.call('POST', '/app-update'));
-  assert.deepEqual([same.body.sent, net.st.sent.length], [false, 1]);
-
-  // Release nuova ma senza allegati ancora: resta la precedente, niente avviso
+  // Una versione nuova lo stesso giorno: aspetta il giorno dopo
   fake.gh.tags.push('app-v3.15');
   fake.gh.codes['app-v3.15'] = 29950000;
-  fake.gh.noAssets.add('app-v3.15');
-  again();
-  assert.equal((await withNet(fake, () => t.call('POST', '/app-update'))).body.sent, false);
+  await later(3);
+  assert.equal(net.st.sent.length, 1);
 
-  // FCM non risponde: la versione non si segna, al giro dopo si riprova
+  // Senza allegati ancora: resta la precedente, niente avviso. FCM non risponde: ci riprova il giro dopo
+  fake.gh.noAssets.add('app-v3.15');
+  await later(20);                                 // le 9:17
+  assert.equal(net.st.sent.length, 1);
   fake.gh.noAssets.delete('app-v3.15');
+  const ok = net.st.reply;
   net.st.reply = () => new Response('{}', { status: 503 });
-  again();
-  assert.equal((await withNet(fake, () => t.call('POST', '/app-update'))).body.sent, false);
-  net.st.reply = () => new Response(JSON.stringify({ name: 'projects/bp-test/messages/2' }));
-  again();
-  // Il cron orario (non quello di Brevo) fa lo stesso controllo
-  await withNet(fake, () => worker.scheduled({ cron: '17 * * * *' }, t.env));
+  await later(1);
+  assert.equal(t.env.DB.raw.prepare("SELECT v FROM kv WHERE k = 'app_update'").get().v, '29900000');
+  net.st.reply = ok;
+  await later(1);
   const last = net.st.sent[net.st.sent.length - 1];
   assert.deepEqual([last.topic, last.data.code, last.data.name], ['app-update', '29950000', '3.15']);
-  assert.equal(t.env.DB.raw.prepare("SELECT v FROM kv WHERE k = 'app_update'").get().v, '29950000');
+
+  // Stessa versione: nessun secondo avviso
+  const sent = net.st.sent.length;
+  await later(24);
+  assert.equal(net.st.sent.length, sent);
 
   // Chi non ha un server scarica da qui la stessa app
   const get = await withNet(fake, () => t.call('GET', '/app/BunkerPlex.apk'));
   assert.deepEqual([get.status, get.to], [302, 'https://github.com/xFra96/bunkerplex/releases/download/app-v3.15/BunkerPlex.apk']);
 
   // Il cron settimanale di Brevo non manda avvisi
-  const before = net.st.sent.length;
-  again();
+  fake.gh.tags.push('app-v3.16');
+  fake.gh.codes['app-v3.16'] = 29960000;
   await withNet(fake, () => worker.scheduled({ cron: '0 6 * * 1' }, t.env));
-  assert.equal(net.st.sent.length, before);
+  assert.equal(net.st.sent.length, sent);
 });
 
 test('il server collegato con il codice manda gli avvisi al telefono del proprietario', async () => {
