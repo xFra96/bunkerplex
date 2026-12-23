@@ -20,7 +20,8 @@ from catalogo import file_tracks, get_item, get_video, quality, subtitle_files
 # ---- Quanto puo' ricevere un amico -------------------------------------------------
 # La decide chi condivide (Francesco 09/12): i video viaggiano sulla sua linea di casa.
 # Sopra il tetto il video arriva convertito; sotto, il file com'e'. Vale per gli ospiti
-# su questo server, da qualsiasi app guardino.
+# da fuori casa, da qualsiasi app guardino. Sulla stessa rete del server la linea non c'entra:
+# l'originale si vede meglio, parte prima e non fa lavorare il PC.
 GUEST_QUALITIES = ("720", "1080", "orig")
 
 
@@ -32,7 +33,7 @@ def guest_quality():
 def guest_cap_height(u=None):
     """L'altezza massima per chi chiede (0 = nessun tetto)."""
     u = CURRENT.get() if u is None else u
-    if u is None or not u.get("guest"):
+    if u is None or not u.get("guest") or u.get("lan"):
         return 0
     q = guest_quality()
     return 0 if q == "orig" else int(q)

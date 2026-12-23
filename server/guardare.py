@@ -164,7 +164,7 @@ def guest_cap(out, r):
     out["quality"] = f"{cap}p"
     out["guest_quality"] = str(cap)
     out["orig_ok"] = False
-    # Come per gli amici di prima: il browser lo capisce da 'browser_direct', l'app TV
+    # Il browser lo capisce da 'browser_direct'; l'app Android, se la qualita' automatica non va,
     # prova 'url', trova un file che non e' un video e passa da sola alla conversione
     out.update(browser_direct=False, url="/api/friend/convert", vcodec="h264", bits=8, hdr=False)
     return out
