@@ -105,7 +105,8 @@ def thumb(item_id: int):
         if not pic:
             raise HTTPException(404)
         target.write_bytes(pic)
-    return FileResponse(target, headers={"Cache-Control": "public, max-age=86400"})
+    # Vary: la Home la richiede anche per leggerne il colore, e la copia tenuta dal browser non le andrebbe
+    return FileResponse(target, headers={"Cache-Control": "public, max-age=86400", "Vary": "Origin"})
 
 
 @app.get("/api/frame/{item_id}")
