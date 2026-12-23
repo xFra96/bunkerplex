@@ -11560,12 +11560,14 @@ def public_listener():
 
 def public_sync():
     """Accende o spegne il Funnel come chiesto (dentro tailnet_loop, Tailscale acceso)."""
-    want = public_wanted()
     try:
         st = json.loads(tailnet_cli("funnel", "status", "--json", timeout=15).stdout or "{}")
     except (ValueError, OSError, subprocess.SubprocessError):
         st = {}
     active = any(st.get("AllowFunnel") or {})
+    if active and not public["at"]:      # il server si e' appena riavviato: qualcuno lo stava usando da fuori
+        public_need(10 * 60)
+    want = public_wanted()
     if want and not active:
         out = tailnet_cli("funnel", "--bg", "--yes", f"http://127.0.0.1:{PUBLIC_PORT}", timeout=60)
         if out.returncode:

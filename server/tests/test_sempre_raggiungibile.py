@@ -93,6 +93,24 @@ class SempreRaggiungibile(unittest.TestCase):
             self.assertTrue(app.wake_tick.is_set())      # lo si dice subito
             app.wake_tick.clear()
 
+    def test_un_riavvio_non_taglia_chi_guarda_da_fuori(self):
+        fatte = []
+
+        def cli(*args, **k):
+            fatte.append(args[0])
+            out = {"funnel": '{"AllowFunnel": {"pc:443": true}}', "status": "{}"}
+            return mock.Mock(stdout=out.get(args[0], ""), returncode=0)
+        for appena_partito in (True, False):
+            with mock.patch.dict(app.public, {"on": False, "until": 0.0, "at": 0.0 if appena_partito else 1.0}), \
+                    self.linked([1]), mock.patch.object(app, "tailnet_cli", cli), \
+                    mock.patch.object(app, "tailnet_on", return_value=True):
+                fatte.clear()
+                app.public_sync()
+                self.assertEqual(app.public["on"], appena_partito)      # acceso da prima: resta per un po'
+                self.assertEqual("serve" in fatte, not appena_partito)  # e poi, se nessuno lo usa, si spegne
+        app.wake_tick.clear()
+        app.tailnet_wake.clear()
+
     def test_senza_rete_riprova_con_calma(self):
         self.assertEqual(self.chiedi(False, app.accounts.CloudOffline("rete"))[1], app.WAKE_EVERY)
 

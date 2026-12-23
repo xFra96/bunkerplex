@@ -161,6 +161,7 @@ function enterApp(r) {
 }
 
 var actions = {
+  redraw: function () { render(); },
   quizpick: function (v) {
     var st = quizState();
     quizNext(st);

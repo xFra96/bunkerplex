@@ -558,7 +558,7 @@ function pollActivity() {
   clearTimeout(act.timer);
   var busy = (act.info && act.info.scanning) || (act.upd && act.upd.phase) || activityOpen();
   act.timer = setTimeout(pollActivity, busy ? 3000 : 20000);
-  if (player) return;
+  if (player || document.hidden) return;
   if (activityOpen() && modal.classList.contains('friendsnow') && Date.now() - friendsWatchingAt > 15000) loadFriendsWatching();
   api('/info').then(function (i) {
     var wasScanning = act.info && act.info.scanning;
@@ -571,3 +571,4 @@ function pollActivity() {
     return want ? api('/update').then(function (u) { act.upd = u; act.lastUpd = Date.now(); }, function () {}) : null;
   }).then(renderActivity, function () { /* server spento un attimo: si riprova */ });
 }
+document.addEventListener('visibilitychange', function () { if (!document.hidden) pollActivity(); });

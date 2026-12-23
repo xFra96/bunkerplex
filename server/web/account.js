@@ -5,7 +5,7 @@
 // entra lo prende con tutto quello che ha. Con piu' account, «Chi guarda?».
 // Le preferenze di visione seguono l'account su ogni dispositivo, tranne cio' che
 // dipende dal dispositivo stesso (lento o no, aspetto da TV).
-var auth = null;                     // {on, cloud, user, profiles, offline, setup}
+var auth = null;                     // {cloud, user, profiles, offline, setup}
 var LOCAL_ONLY = ['slow', 'tv'];             // dipendono dal dispositivo
 var PLAYER_LOCAL = ['volume', 'muted'];      // il volume di una TV non va sul PC
 var prefsTimer = 0;
@@ -13,10 +13,10 @@ var conflicts = null;                // primo accesso: impostazioni di qui diver
 
 function loadAuth() {
   if (CENTRAL && !C.base) {
-    auth = { on: true, cloud: true, central: true, user: null, profiles: [] };
+    auth = { cloud: true, central: true, user: null, profiles: [] };
     return Promise.resolve(auth);
   }
-  return api('/auth/state').then(function (a) { auth = a; return a; }, function () { auth = { on: false }; return auth; });
+  return api('/auth/state').then(function (a) { auth = a; return a; });      // (non risponde: chi era entrato lo resta)
 }
 
 function without(obj, keys) {

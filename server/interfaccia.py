@@ -13,6 +13,7 @@ PARTS = (
     "account",          # chi e' entrato, le preferenze, la pagina dell'account
     "accesso",          # le pagine d'ingresso, le schede dei server, il codice in due passaggi
     "centrale",         # PWA centrale: servizio account, scelta e apertura del server
+    "raggiungere",      # da casa o da Internet: dove risponde un server, e ritrovarlo
     "collegare",        # la TV col codice, un server nuovo, l'aspetto dei propri server
     "sicurezza",        # Google, verifica in due passaggi, impronta
     "centrale-azioni",  # i pulsanti della PWA centrale

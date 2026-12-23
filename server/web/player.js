@@ -58,7 +58,8 @@ function warmPlayer() {
   }, 2000);
 }
 
-// Da un episodio al prossimo restano lo schermo intero, la velocita' scelta e lo spegnimento automatico
+// Da un episodio al prossimo restano lo schermo intero, la velocita' scelta e lo spegnimento
+// automatico; riaprendo lo stesso titolo anche la lingua e i sottotitoli
 var sitting = null;
 // La finestra sopra le altre resta aperta: ci sta l'ultimo fotogramma dell'episodio finito, finche' non
 // parte quello dopo. (Il suo <video> non si puo' togliere dalla pagina ne' spostare: si chiuderebbe,
@@ -145,6 +146,7 @@ function startPlayer(p) {
   };
   p.intro_start = p.intro_start || 0; p.intro_end = p.intro_end || 0; p.credits = p.credits || 0;
   p.recap_start = p.recap_start || 0; p.recap_end = p.recap_end || 0;
+  st.subLabel = function () { return st.sub >= 0 ? p.subs[st.sub].label : ''; };
   // Sottotitoli scelti negli altri episodi della serie (o film della saga)
   var memo = p.group ? langMemo()[p.group] || {} : {};
   if (memo.sub) {
@@ -156,6 +158,8 @@ function startPlayer(p) {
       }, 2500);
     }
   }
+  // Lo stesso titolo riaperto (vedi playAgain): lingua e sottotitoli restano quelli
+  if (was.id === p.id) st.sub = p.subs.map(function (s) { return s.label; }).indexOf(was.sub);
   function noteSub() {
     var s = st.sub >= 0 ? p.subs[st.sub] : null;
     rememberLang(p.group, 'sub', s && s.lang && !s.forced
@@ -449,6 +453,7 @@ function startPlayer(p) {
     if (st.opening) st.still = v.muted = true; else v.pause();
   }
   function goOn() {
+    if (st.stale) { playAgain(st, st.at); return null; }
     st.still = false;
     v.muted = !!prefs.muted;
     st.lastMove = Date.now();
@@ -490,6 +495,7 @@ function startPlayer(p) {
         h.on(H.Events.MANIFEST_PARSED, function () { h.startLevel = h.firstLevel; });
         h.on(H.Events.ERROR, function (e, d) {
           if (!d || !d.fatal || player !== st || st.hls !== h) return;
+          if (d.type === H.ErrorTypes.NETWORK_ERROR && !(d.response && d.response.code)) { recover(); return; }      // nessuna risposta
           if (d.type === H.ErrorTypes.NETWORK_ERROR && (st.hlsRetry = (st.hlsRetry || 0) + 1) <= 3) { h.startLoad(); return; }
           if (d.type === H.ErrorTypes.MEDIA_ERROR && !st.hlsMedia) { st.hlsMedia = true; h.recoverMediaError(); return; }
           abrFallback('hls.js ' + d.details + (d.response && d.response.code ? ' HTTP ' + d.response.code : ''));
@@ -617,6 +623,7 @@ function startPlayer(p) {
 
   // Riapre il video dal punto in cui era: per quando si blocca o cade il collegamento.
   function recover(message) {
+    if (st.finding) return;            // si sta gia' cercando il server
     if (st.recov >= 3) {
       st.fatal = true;
       playlog('fermo dopo 3 tentativi');
@@ -627,9 +634,21 @@ function startPlayer(p) {
     st.recov++;
     st.recovAt = Date.now();
     st.loaded = false;
-    load(st.at);
     setNote(message || RECONNECT);
+    // Prima si guarda dove risponde il server: se e' da un'altra parte il video si riapre (vedi moved)
+    st.finding = true;
+    cLost();
+    cReady().then(function () {
+      st.finding = false;
+      if (player === st && !st.stale) load(st.at);
+    }, function () {
+      st.finding = false;
+      st.recov = 3;
+      if (player === st) recover();
+    });
   }
+  // (in pausa si riapre al Play, vedi goOn)
+  st.moved = function () { st.stale = true; if (!halted()) playAgain(st, st.at); };
 
   function report(ended) {
     if (st.done || (!ended && pos() < 5)) return;
@@ -1402,6 +1421,8 @@ function startPlayer(p) {
       return;
     }
     if (now - st.lastMove > 3000 && !note.textContent) setNote(LOADING);
+    // Fermo da 5 secondi: il server risponde ancora li'? (Se e' da un'altra parte il video si riapre)
+    if (now - st.lastMove > 5000 && st.looked !== st.lastMove) { st.looked = st.lastMove; cLost(); }
     if (now - st.lastMove > (st.transcoding ? 25000 : 15000)) recover();
   }, 1000);
 
@@ -1488,7 +1509,7 @@ function startPlayer(p) {
   // tracce col video, da 3.107). Il lettore della TV la cambia da se', dopo la partenza.
   if (p.audios && !v.isAvplay) {
     st.audios = p.audios;
-    st.audio = Math.max(0, rememberedAudio());
+    st.audio = was.id === p.id ? was.audio : Math.max(0, rememberedAudio());
   }
   // Si parte subito quando la velocita' della linea non serve a decidere: in casa (tranne un file
   // molto pesante su un Wi-Fi che potrebbe non reggerlo), o se l'originale qui non si legge
@@ -1671,7 +1692,7 @@ function stopPlayer() {
   if (!player) return;
   var st = player, goesOn = /^#\/play\//.test(location.hash);      // un altro episodio, o si esce?
   player = null;
-  sitting = goesOn ? { rate: st.rate, sleepAt: st.sleepAt } : null;
+  sitting = goesOn ? { id: st.id, rate: st.rate, sleepAt: st.sleepAt, audio: st.audio, sub: st.subLabel() } : null;
   castMedia.sig = '';           // se c'e' una TV collegata si riprende i comandi
   mediaKeys();
   st.report();
