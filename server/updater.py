@@ -174,12 +174,12 @@ def stale():
 
 
 def agent():
-    """True se sul PC e' acceso l'aiutante che puo' ricostruire Docker."""
+    """L'aiutante che sul PC puo' ricostruire Docker, come si e' presentato ({at, ip, ...}); vuoto se e' spento."""
     a = _read_json(AGENT_FILE)
     try:
-        return abs(time.time() - float(a.get("at") or 0)) < AGENT_FRESH
+        return a if abs(time.time() - float(a.get("at") or 0)) < AGENT_FRESH else {}
     except (AttributeError, TypeError, ValueError):
-        return False
+        return {}
 
 
 def _git_commits(branch):
@@ -464,11 +464,11 @@ def _check():
         # La copia di sviluppo la aggiorna git, cioe' l'aiutante sul PC. Se il
         # commit di GitHub e' gia' qui (anche solo scaricato) non c'e' niente da fare:
         # un commit locale non ancora pubblicato non e' un aggiornamento.
-        code = agent() and sha not in _git_commits(cfg["branch"])
+        code = bool(agent()) and sha not in _git_commits(cfg["branch"])
     else:
         code = _state().get("commit") != sha
     # Docker da riallineare: conta solo se c'e' l'aiutante, l'unico che puo' farlo
-    docker = agent() and stale()
+    docker = bool(agent()) and stale()
     _set(access=True, code=code, docker=docker, error="", remote=sha,
          checked_at=time.time())
     return cfg, tok, sha
@@ -874,7 +874,7 @@ def snapshot():
         "installed_at": str(state.get("date") or ""),
         "remote": out["remote"][:7],
         "has_token": bool(token()),
-        "agent": agent(),
+        "agent": bool(agent()),
         "available": bool(out["code"] or out["docker"]),
         "check_hours": CHECK_HOURS,
         "push": pushed(),

@@ -20,6 +20,14 @@ async function play(id, fromStart, at, viaParty) {
   } finally { if (mark) btn.classList.remove('busy'); }
   if (fromStart) p.start = 0;
   if (at > 0 || viaParty) p.start = at;      // (insieme: dal punto della sala, anche se e' l'inizio)
+  fromHere(p);
+  if (APP) { appPlay(p); return; }
+  cache.pendingPlay = p;
+  location.hash = '#/play/' + id;
+}
+
+// Quello che il player deve sapere di qui: chi lo comanda, con chi si guarda, come si arriva al server
+function fromHere(p) {
   // Il player dell'app TV si fa vivo col server con questo nome: dal telefono lo si comanda (Guarda su)
   if (TV && castId) {
     p.cast_id = castId; p.cast_name = tvName();
@@ -36,17 +44,31 @@ async function play(id, fromStart, at, viaParty) {
   p.abr_on = !!p.abr && hereReach() === 'net';
   // In locale (stesso PC o stessa rete del server) la velocita' della linea non si mostra
   p.local = hereLocal(p);
-  if (APP) {
-    if (CENTRAL) { p.server_base = C.base; p.session = C.session; }     // il player nativo parla da se' col server
-    p.line_kbps = Math.round(lineNow() * 1000);                          // gia' misurata: non la misura lui
-    // Lingue scelte per questa serie o saga sugli altri dispositivi dell'account
-    if (p.group && langMemo()[p.group]) p.lang_memo = langMemo()[p.group];
-    tvApp.play(JSON.stringify(p));
-    return;
-  }
-  cache.pendingPlay = p;
-  location.hash = '#/play/' + id;
+  return p;
 }
+
+// Il player dell'app sta sopra la pagina e parla da se' col server
+function appPlay(p) {
+  if (CENTRAL) { p.server_base = C.base; p.session = C.session; }
+  p.line_kbps = Math.round(lineNow() * 1000);                          // gia' misurata: non la misura lui
+  // Lingue scelte per questa serie o saga sugli altri dispositivi dell'account
+  if (p.group && langMemo()[p.group]) p.lang_memo = langMemo()[p.group];
+  tvApp.play(JSON.stringify(p));
+}
+
+// Lui non lo trova piu' dov'era (si e' usciti di casa, la pausa e' stata lunga, il server si riavvia), o
+// torna sullo schermo dopo un po': lo si ritrova qui, e il video aperto riprende da li' (again)
+window.fpLost = function (o) {
+  var end = Date.now() + 75000;
+  cBack();
+  (function look() {
+    // ({}: da dove risponde adesso, non la copia di un attimo fa, vedi once)
+    api('/play/' + o.id, {}).then(function (p) { p.start = o.at; return fromHere(p); }).catch(function (e) {
+      if (e.net && Date.now() < end) { setTimeout(look, 2000); return null; }
+      return { id: o.id, error: e.message };
+    }).then(function (p) { if (p) { p.again = true; appPlay(p); } });
+  })();
+};
 
 // I sottotitoli partono spenti; solo quelli forzati (cartelli e frasi in un'altra
 // lingua) si accendono da soli: prima gli italiani, poi quelli senza lingua.

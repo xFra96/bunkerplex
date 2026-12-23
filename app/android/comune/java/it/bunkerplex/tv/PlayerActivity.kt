@@ -16,6 +16,8 @@ import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
 import android.hardware.display.DisplayManager
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -61,8 +63,10 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.audio.AudioSink
@@ -99,8 +103,14 @@ class PlayerActivity : AppCompatActivity() {
         @Volatile var castFrom: String? = null
         /** Il player ha lasciato la visione insieme: la pagina lo dimentica. */
         @Volatile var partyEnded = false
+        /** Il server non risponde piu' dov'era: {id, at} per la pagina, che lo ritrova e risponde a found(). */
+        @Volatile var onLost: ((String) -> Unit)? = null
+        /** Il player che aspetta quella risposta. */
+        @Volatile var searching: PlayerActivity? = null
+        private const val SEARCHING = "Mi ricollego al server…"
     }
 
+    @Volatile
     private lateinit var server: String
     private lateinit var playerView: PlayerView
     private lateinit var titleView: TextView
@@ -182,7 +192,9 @@ class PlayerActivity : AppCompatActivity() {
     private var sleepAt = 0L
     private var sleepAtEnd = false
     private var handAt = SystemClock.elapsedRealtime()   // l'ultima volta che qualcuno ha toccato qualcosa
+    @Volatile
     private var visible = false
+    private var hiddenAt = 0L
 
     // Comandi a schermo (vedi "Comandi a schermo" piu' sotto)
     private enum class Zone { BAR, ROW, FLOAT }
@@ -277,7 +289,7 @@ class PlayerActivity : AppCompatActivity() {
             }
             val pos = p.currentPosition
             val state = p.playbackState
-            val waiting = !p.playWhenReady || state == Player.STATE_ENDED || state == Player.STATE_IDLE ||
+            val waiting = gone || !p.playWhenReady || state == Player.STATE_ENDED || state == Player.STATE_IDLE ||
                 pendingSeek >= 0 || finished
             if (waiting || pos != lastPos) {
                 if (pos != lastPos && recoveries > 0 && now - recoveredAt > 30_000) {
@@ -309,18 +321,136 @@ class PlayerActivity : AppCompatActivity() {
             if (stuckReady && recoveries >= 2 && !audioCompat) {
                 audioCompat = true          // solo per questa visione
                 rebuildPlayer()
-            } else {
+            } else if (stuckReady) {
                 reopen(realPosition(), transcoding)
+            } else {
+                locate({ reopen(realPosition(), transcoding) })
             }
         }
+    }
+
+    // ---- Il server, quando cambia qualcosa
+    // Puo' non rispondere piu' dove rispondeva: si e' usciti di casa, il suo indirizzo pubblico si e'
+    // spento, si sta riavviando. Dove risponda adesso lo sa trovare la pagina, come per tutto il resto
+    // (raggiungere.js): il player glielo chiede, va avanti con quello che ha e riprende da dove dice lei.
+
+    private var asking = false
+    private var gone = false                        // qui non risponde: finche' non lo si ritrova non si apre niente
+    private var lostAt = 0L                         // da quando il video non riparte: dopo 90 secondi si lascia
+    private var ifHere: (() -> Unit)? = null
+    private var ifFound: (() -> Unit)? = null
+    private fun idle() = player?.playbackState == Player.STATE_IDLE
+    private fun starved() = idle() || player?.playbackState == Player.STATE_BUFFERING
+
+    /** Il server c'e' ancora? Allora `here`. Se no lo si fa ritrovare: poi `found`, o il video riparte da li'. */
+    private fun locate(here: (() -> Unit)? = null, found: (() -> Unit)? = null) {
+        if (here != null) ifHere = here
+        if (found != null) ifFound = found
+        if (asking || gone) return
+        asking = true
+        val base = server
+        thread {
+            val answers = Net.isBunkerPlex(base, 3000)
+            runOnUiThread {
+                asking = false
+                if (player == null || isFinishing) return@runOnUiThread
+                if (!answers) { askPage(true); return@runOnUiThread }
+                val go = ifHere
+                ifHere = null
+                ifFound = null
+                go?.invoke()
+            }
+        }
+    }
+
+    /** Lo si chiede alla pagina, una volta sola. notHere: dov'era non risponde, prima si aspetta lei. */
+    private fun askPage(notHere: Boolean) {
+        if (notHere) {
+            gone = true
+            if (server.startsWith("https://")) Net.lost = server
+        }
+        if (starved() || ifFound != null) showOsd(SEARCHING, 90_000)
+        if (searching === this) return
+        searching = this
+        val now = SystemClock.elapsedRealtime()
+        if (lostAt == 0L) lostAt = now
+        handler.postDelayed(noAnswer, if (onLost == null) 0 else maxOf(0, lostAt + 90_000 - now))      // (la pagina cerca per 75 secondi)
+        onLost?.invoke(JSONObject().put("id", data.optInt("id")).put("at", realPosition() / 1000.0).toString())
+    }
+
+    private val noAnswer = Runnable {
+        found(server, JSONObject().put("error", "Il PC non risponde: controlla che sia acceso e riprova"))
+    }
+
+    private fun stopSearching() {
+        ifHere = null
+        ifFound = null
+        if (searching !== this) return
+        searching = null
+        gone = false
+        Net.lost = ""
+        handler.removeCallbacks(noAnswer)
+    }
+
+    /** La pagina ha ritrovato il server, e questo e' il video da li'. O non si puo' riprendere (error). */
+    fun found(base: String, d: JSONObject) = runOnUiThread {
+        if (searching !== this || player == null || isFinishing) return@runOnUiThread
+        val go = ifFound
+        val stopped = idle() || ifHere != null
+        val waits = stopped || gone && starved()
+        stopSearching()
+        hideOsd.run()
+        val id = data.optInt("id")
+        when {
+            d.has("error") -> {
+                lostAt = 0
+                if (stopped || go != null) quit(d.optString("error"))       // (se no il video va)
+            }
+            base == server && !waits && go == null -> {
+                lostAt = 0
+                if (pendingSeek >= 0) handler.post(applySeek)
+            }
+            else -> {
+                if (base != server) recoveries = 0
+                server = base
+                d.optString("session").let { if (it.isNotEmpty()) Net.session = it }
+                abrOff = false          // la linea e' un'altra: la qualita' si sceglie di nuovo
+                origOff = false
+                origFor = -1
+                if (go != null) go()
+                else if (d.optInt("id") == id) { data = d; rebuildPlayer() }
+                else playNext(id, realPosition(), "Riprendo la riproduzione…", true)     // intanto era cambiato episodio
+            }
+        }
+    }
+
+    /** Cambia la rete (si esce di casa, o si rientra): il server ora puo' rispondere da un'altra parte. */
+    private val netWatch = object : ConnectivityManager.NetworkCallback() {
+        private var was: Network? = null
+        override fun onAvailable(network: Network) {
+            val changed = was != null && was != network
+            was = network
+            if (changed) handler.post { if (visible) askPage(false) }
+        }
+    }
+    private val networks by lazy { getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager }
+
+    private fun quit(message: String) {
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+        finish()
     }
 
     /** Il flusso convertito non si puo' riprendere "dal byte X": se cade si riapre
      *  dal punto giusto (lo fa onPlayerError), senza i tentativi automatici che
      *  farebbero rifare al PC tutta la conversione dall'inizio. */
     private val loadPolicy = object : DefaultLoadErrorHandlingPolicy() {
-        override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long =
-            if (transcoding) C.TIME_UNSET else super.getRetryDelayMsFor(loadErrorInfo)
+        override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+            // Il video va avanti con quello che e' gia' arrivato: intanto si guarda se il server c'e' ancora
+            val e = loadErrorInfo.exception
+            if (e is HttpDataSource.HttpDataSourceException && e !is HttpDataSource.InvalidResponseCodeException)
+                handler.post { if (visible) locate() }
+            return if (transcoding) C.TIME_UNSET else super.getRetryDelayMsFor(loadErrorInfo)
+        }
 
         override fun getMinimumLoadableRetryCount(dataType: Int): Int =
             if (transcoding) 0 else super.getMinimumLoadableRetryCount(dataType)
@@ -363,14 +493,16 @@ class PlayerActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        val base = intent.getStringExtra("server")
+        // Android puo' aver chiuso l'app mentre stava sotto le altre: si torna al punto dov'era, in pausa
+        val from = savedInstanceState ?: intent.extras
+        val base = from?.getString("server")
         if (base == null) {
             finish()
             return
         }
         server = base
-        JSONObject(intent.getStringExtra("data") ?: "{}").optString("session").let { if (it.isNotEmpty()) Net.session = it }
+        val first = JSONObject(from.getString("data") ?: "{}")
+        first.optString("session").let { if (it.isNotEmpty()) Net.session = it }
         audioCompat = prefs.getBoolean("p_audio_compat", false)
         if (touch) {
             // Sul telefono il video si guarda in orizzontale e a tutto schermo
@@ -384,8 +516,8 @@ class PlayerActivity : AppCompatActivity() {
             override fun handleOnBackPressed() = onBack()
         })
 
-        val first = JSONObject(intent.getStringExtra("data") ?: "{}")
         open(first, null, false)
+        if (savedInstanceState != null) player?.pause()
         showControls(Zone.BAR)        // all'avvio titolo ed episodio, poi si nascondono da soli
         castId = first.optString("cast_id")
         castName = first.optString("cast_name").ifBlank { "TV" }
@@ -394,6 +526,14 @@ class PlayerActivity : AppCompatActivity() {
         castSid = first.optString("cast_sid")
         startCastLink()
         startParty(first.optJSONObject("party"))
+        if (Build.VERSION.SDK_INT >= 24) networks.registerDefaultNetworkCallback(netWatch)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (player == null) return
+        outState.putString("server", server)
+        outState.putString("data", data.put("start", realPosition() / 1000.0).toString())
     }
 
     // ---- Guardare insieme: con un amico, a distanza. Ogni secondo e mezzo il player dice alla
@@ -683,30 +823,8 @@ class PlayerActivity : AppCompatActivity() {
 
     /** Lingua o sottotitoli scelti dal telefono (per posizione nell'elenco mandato). */
     private fun castTrack(audio: Boolean, i: Int) {
-        if (audio) {
-            if (transcoding || abrMode) {
-                if (i in serverAudios.indices && i != serverAudio) {
-                    serverTracks.getOrNull(i)?.let { rememberAudio(it.optString("title"), it.optString("lang"), it.optInt("channels")) }
-                    serverAudio = i
-                    reopen(realPosition(), transcoding)
-                }
-            } else {
-                val audios = trackList(C.TRACK_TYPE_AUDIO)
-                audios.getOrNull(i)?.let {
-                    val f = it.group.getTrackFormat(it.index)
-                    rememberAudio(f.label, f.language, f.channelCount)
-                    selectTrack(C.TRACK_TYPE_AUDIO, it)
-                    showOsd("Audio: " + it.label, 2500)
-                }
-            }
-        } else {
-            val texts = trackList(C.TRACK_TYPE_TEXT)
-            val late = lateSubs().getOrNull(i - texts.size)
-            if (late != null) loadLateSub(late) else {
-                selectTrack(C.TRACK_TYPE_TEXT, texts.getOrNull(i))
-                showOsd(if (i in texts.indices) "Sottotitoli: " + texts[i].label else "Sottotitoli disattivati", 2500)
-            }
-        }
+        val name = if (audio) chooseAudio(i) else chooseSub(i) ?: "Sottotitoli disattivati"
+        if (name != null) showOsd(name, 2500)
         castSnap = castState().toString()
     }
 
@@ -715,15 +833,17 @@ class PlayerActivity : AppCompatActivity() {
         castOn = true
         castSnap = castState().toString()
         handler.post(castTick)
-        castLoop(api("/api/cast/app/poll"), "", 300)
-        if (castCloud.isNotEmpty()) castLoop(castCloud, castAuth, 1500)
+        castLoop({ api("/api/cast/app/poll") }, "", 300)
+        if (castCloud.isNotEmpty()) castLoop({ castCloud }, castAuth, 1500)
     }
 
-    private fun castLoop(url: String, auth: String, pause: Long) {
+    private fun castLoop(url: () -> String, auth: String, pause: Long) {
         thread {
             while (castOn) {
                 try {
-                    val res = JSONObject(Net.post(url, castSnap, 8000, auth))
+                    // Nascosto (un'altra app, la TV in standby) non si comanda
+                    if (!visible) { Thread.sleep(500); continue }
+                    val res = JSONObject(Net.post(url(), castSnap, 8000, auth))
                     val n = if (auth.isEmpty()) res.optInt("remotes", remotesN) else remotesN
                     if (n != remotesN) runOnUiThread { showRemotes(n) }
                     val cmds = res.optJSONArray("commands")
@@ -832,13 +952,15 @@ class PlayerActivity : AppCompatActivity() {
             .setTargetBufferBytes(budget)
             .setBackBuffer(20_000, true)
             .build()
-        // La conversione su un PC lento puo' metterci un po' a mandare i primi dati
-        val http = DefaultHttpDataSource.Factory()
-            .setConnectTimeoutMs(10_000)
-            .setReadTimeoutMs(30_000)
+        // La conversione su un PC lento puo' metterci un po' a mandare i primi dati. Un file cosi' com'e' no: se dopo
+        // una pausa il collegamento e' morto lo si rifa' finche' c'e' scorta (20 secondi), senza che il video si fermi
+        val http = DefaultHttpDataSource.Factory().setConnectTimeoutMs(10_000)
+        val wire = DataSource.Factory {
+            http.setReadTimeoutMs(if (transcoding || abrMode) 30_000 else 10_000).createDataSource()
+        }
         // Il video arriva solo a chi e' entrato con un account: si usa il suo gettone
         if (Net.session.isNotEmpty()) http.setDefaultRequestProperties(mapOf("X-BP-Session" to Net.session))
-        val sources = DefaultMediaSourceFactory(DefaultDataSource.Factory(this, http))
+        val sources = DefaultMediaSourceFactory(DefaultDataSource.Factory(this, wire))
             .setLoadErrorHandlingPolicy(loadPolicy)
             // Sottotitoli ASS degli anime: senza i disegni, che apparivano come "m 0 0 l..."
             .setSubtitleParserFactory(AssDrawingsFilter())
@@ -887,7 +1009,10 @@ class PlayerActivity : AppCompatActivity() {
         val goes = old.playWhenReady
         dropPlayer()
         buildPlayer()
-        autoSubs = true      // il lettore nuovo parte coi sottotitoli spenti: si rimettono i forzati
+        // Il lettore nuovo non sa che lingua e sottotitoli erano stati scelti: si rimettono (o i forzati)
+        autoSubs = true
+        audioRestored = false
+        subRestored = false
         player?.setPlaybackSpeed(speed)
         player?.playWhenReady = goes
         reopen(at, transcoding)
@@ -903,7 +1028,6 @@ class PlayerActivity : AppCompatActivity() {
         // I comandi di Media3 non servono: quelli a schermo sono nostri (vedi "Comandi a schermo")
         playerView = PlayerView(this)
         playerView.useController = false
-        playerView.keepScreenOn = true
         playerView.isFocusable = false
         root.addView(playerView, FrameLayout.LayoutParams(-1, -1))
 
@@ -1192,6 +1316,11 @@ class PlayerActivity : AppCompatActivity() {
 
     /** Avvia un video. startMs = null usa il punto salvato sul server. */
     private fun open(d: JSONObject, startMs: Long?, useTranscode: Boolean) {
+        if (gone) {                    // il server si sta cercando: ci pensa found(), da questo punto
+            pendingSeek = startMs ?: realPosition()
+            player?.playWhenReady = true
+            return
+        }
         // «Voci chiare» si ricorda per film o serie: se per questo video e' diversa da
         // come e' fatto il lettore, si rifà il lettore
         if (player != null && vociOn(d) != vociBuilt) {
@@ -1206,6 +1335,7 @@ class PlayerActivity : AppCompatActivity() {
             serverTracks = listOf()
             audioRestored = false
             subRestored = false
+            alone = JSONObject()
             audioOut = "tv"
             endedAt = -1
             recoveries = 0
@@ -1410,9 +1540,18 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private val listener = object : Player.Listener {
+        // In pausa o a film finito lo schermo si puo' spegnere, come con ogni altra app
+        override fun onEvents(player: Player, events: Player.Events) {
+            val on = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+            if (player.playWhenReady && player.playbackState != Player.STATE_ENDED) window.addFlags(on) else window.clearFlags(on)
+        }
+
         override fun onPlaybackStateChanged(state: Int) {
             if (state == Player.STATE_ENDED) onEnded()
-            if (state == Player.STATE_READY) partyReady()
+            if (state == Player.STATE_READY) {
+                lostAt = 0
+                partyReady()
+            }
             // Originale online: alla seconda pausa per caricare in un minuto, qualita' adattiva
             val p = player
             if (state == Player.STATE_BUFFERING && origMode && p != null && p.playWhenReady &&
@@ -1432,6 +1571,7 @@ class PlayerActivity : AppCompatActivity() {
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            if (gone) { showOsd(SEARCHING, 90_000); return }
             playlog(error.errorCodeName + (generateSequence(error.cause) { it.cause }.lastOrNull()
                 ?.let { ": " + it.javaClass.simpleName + " " + (it.message ?: "") } ?: ""))
             val at = realPosition()
@@ -1449,11 +1589,11 @@ class PlayerActivity : AppCompatActivity() {
                 network && recoveries < 4 -> {
                     recoveries++
                     recoveredAt = SystemClock.elapsedRealtime()
-                    showOsd("Collegamento perso: riprovo…", 4000)
+                    showOsd(SEARCHING, 4000)
                     val id = data.optInt("id")
                     handler.postDelayed({
-                        if (player != null && !isFinishing && data.optInt("id") == id) reopen(at, transcoding)
-                    }, 1200L * recoveries)
+                        if (player != null && !isFinishing && data.optInt("id") == id) locate({ reopen(at, transcoding) })
+                    }, 1200L * (recoveries - 1))
                 }
                 // L'elenco adattivo non va (server vecchio, formato): il percorso di sempre
                 abrMode -> {
@@ -1466,12 +1606,8 @@ class PlayerActivity : AppCompatActivity() {
                     origMode = false
                     reopen(at, false)
                 }
-                network || missing -> {
-                    val message = if (missing) "Il PC non trova il file: controlla che il disco sia collegato"
-                    else "Il PC non risponde: controlla che sia acceso e riprova"
-                    Toast.makeText(this@PlayerActivity, message, Toast.LENGTH_LONG).show()
-                    finish()
-                }
+                network || missing -> quit(if (missing) "Il PC non trova il file: controlla che il disco sia collegato"
+                    else "Il video non arriva: controlla la connessione e riprova")
                 hiccup && !softRetried -> {
                     softRetried = true
                     recoveredAt = SystemClock.elapsedRealtime()
@@ -1496,8 +1632,7 @@ class PlayerActivity : AppCompatActivity() {
                 }
                 else -> {
                     playlog("Impossibile riprodurre: provato tutto", true)
-                    Toast.makeText(this@PlayerActivity, "Impossibile riprodurre questo video", Toast.LENGTH_LONG).show()
-                    finish()
+                    quit("Impossibile riprodurre questo video")
                 }
             }
         }
@@ -2050,14 +2185,55 @@ class PlayerActivity : AppCompatActivity() {
         }
     }
 
-    /** Al prossimo episodio (o film). fromCard: dalla scheda dei titoli di coda, quindi questo e' visto. */
-    private fun goNext(next: Int, fromCard: Boolean) {
+    /** A un altro episodio (o film). fromCard: dalla scheda dei titoli di coda, quindi questo e' visto. */
+    private fun goNext(next: Int, fromCard: Boolean, startMs: Long? = 0L, message: String = "Avvio il successivo") {
         if (next <= 0) return
         report(fromCard)
         finished = true
         hideCard()
         player?.pause()
-        playNext(next)
+        playNext(next, startMs, message)
+    }
+
+    private fun rows(a: JSONArray?) = (0 until (a?.length() ?: 0)).mapNotNull { a?.optJSONObject(it) }
+
+    /** Gli episodi della serie, dalla stagione che si guarda: se ne sceglie un altro senza uscire. */
+    private fun showEpisodes() {
+        val id = data.optInt("id")
+        thread {
+            val show = try { JSONObject(Net.get(api("/api/shows/${data.optInt("show_id")}"))) } catch (_: Exception) { JSONObject() }
+            runOnUiThread {
+                if (isFinishing || data.optInt("id") != id) return@runOnUiThread
+                val seasons = rows(show.optJSONArray("seasons"))
+                val at = seasons.indexOfFirst { s -> rows(s.optJSONArray("episodes")).any { it.optInt("id") == id } }
+                if (seasons.isEmpty()) showOsd("Non riesco a leggere gli episodi: riprova", 3000)
+                else pickEpisode(show.optString("title"), seasons, maxOf(0, at))
+            }
+        }
+    }
+
+    private fun pickEpisode(title: String, seasons: List<JSONObject>, at: Int) {
+        val names = seasons.map { s -> s.optInt("season").let { if (it == 0) "Speciali" else "Stagione $it" } }
+        val eps = rows(seasons[at].optJSONArray("episodes"))
+        val labels = eps.map { e ->
+            val left = e.optDouble("duration", 0.0) - e.optDouble("position", 0.0)
+            "${e.optInt("episode")}. ${e.optString("title")}" + when {
+                e.optBoolean("offline") -> "  ·  non disponibile"
+                e.optBoolean("watched") -> "  ·  visto"
+                e.optDouble("position", 0.0) > 20 && left > 0 -> "  ·  mancano ${(left / 60).toInt().coerceAtLeast(1)} min"
+                else -> ""
+            }
+        }
+        val more = if (seasons.size > 1) listOf("Altre stagioni…") else listOf()
+        pick("$title · ${names[at]}", labels + more, eps.indexOfFirst { it.optInt("id") == data.optInt("id") }) { i ->
+            val e = eps.getOrNull(i)
+            when {
+                e == null -> pick("Stagioni", names, at) { pickEpisode(title, seasons, it) }
+                e.optBoolean("offline") -> showOsd("Il file di questo episodio adesso non c'è", 3000)
+                e.optInt("id") != data.optInt("id") ->
+                    goNext(e.optInt("id"), false, null, "Avvio l'episodio ${e.optInt("episode")}")
+            }
+        }
     }
 
     /** Salto immediato (senza aspettare altri tasti): «Salta intro». */
@@ -2140,15 +2316,18 @@ class PlayerActivity : AppCompatActivity() {
     private fun sagaLabel(saga: JSONObject): String =
         "«${saga.optString("title")}»" + (if (saga.optInt("year") > 0) " (${saga.optInt("year")})" else "")
 
+    /** startMs null = dal punto dove lo si era lasciato. */
     private fun playNext(next: Int, startMs: Long? = 0L, message: String = "Avvio il successivo", fromParty: Boolean = false) {
         thread {
             try {
                 val info = JSONObject(Net.get(api("/api/play/$next")))
+                val at = startMs ?: (info.optDouble("start", 0.0) * 1000).toLong()
                 // Online con la qualita' automatica anche l'episodio dopo
                 if (data.optBoolean("abr_on") && info.optString("abr").isNotEmpty()) info.put("abr_on", true)
                 if (data.optBoolean("local")) info.put("local", true)
                 runOnUiThread {
                     if (!isFinishing && player != null) {
+                        stopSearching()        // ha risposto
                         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
                         // Ogni nuovo episodio riparte come la prima volta: sottotitoli spenti,
                         // salvo quelli forzati
@@ -2162,13 +2341,13 @@ class PlayerActivity : AppCompatActivity() {
                         // Le lingue arrivate dall'account valgono anche per gli episodi dopo
                         if (info.optString("group") == data.optString("group") && data.has("lang_memo"))
                             info.put("lang_memo", data.optJSONObject("lang_memo"))
-                        open(info, startMs, false)
+                        open(info, at, false)
                         // Insieme: l'episodio dopo (o il titolo scelto) vale per tutti
-                        if (!fromParty) partyAct("item", startMs ?: 0L, info)
+                        if (!fromParty) partyAct("item", at, info)
                     }
                 }
             } catch (_: Exception) {
-                runOnUiThread { finish() }
+                runOnUiThread { locate({ finish() }, { playNext(next, startMs, message, fromParty) }) }
             }
         }
     }
@@ -2328,13 +2507,48 @@ class PlayerActivity : AppCompatActivity() {
         p.trackSelectionParameters = b.build()
     }
 
+    /** La lingua scelta qui o dal telefono, per posto nell'elenco: vale anche per gli altri episodi. Torna cosa dire. */
+    private fun chooseAudio(i: Int): String? {
+        if (transcoding || abrMode) {
+            val t = serverTracks.getOrNull(i) ?: return null
+            rememberAudio(t.optString("title"), t.optString("lang"), t.optInt("channels"))
+            if (i != serverAudio) {
+                serverAudio = i
+                reopen(realPosition(), transcoding)
+            }
+            return "Audio: " + serverAudios[i]
+        }
+        val t = trackList(C.TRACK_TYPE_AUDIO).getOrNull(i) ?: return null
+        val f = t.group.getTrackFormat(t.index)
+        rememberAudio(f.label, f.language, f.channelCount)
+        selectTrack(C.TRACK_TYPE_AUDIO, t)
+        return "Audio: " + t.label
+    }
+
+    /** Lo stesso per i sottotitoli (-1: nessuno). */
+    private fun chooseSub(i: Int): String? {
+        val texts = trackList(C.TRACK_TYPE_TEXT)
+        val late = lateSubs().getOrNull(i - texts.size)
+        if (late != null) {
+            rememberSub(late.optString("lang"), late.optString("label"), late.optBoolean("forced"))
+            loadLateSub(late)
+            return "Sottotitoli: " + late.optString("label")
+        }
+        val t = texts.getOrNull(i)
+        rememberSub(t?.let { it.group.getTrackFormat(it.index) })
+        selectTrack(C.TRACK_TYPE_TEXT, t)
+        return t?.let { "Sottotitoli: " + it.label }
+    }
+
     private fun pick(title: String, labels: List<String>, checked: Int, onPick: (Int) -> Unit) {
-        AlertDialog.Builder(this).setTitle(title)
+        val list = AlertDialog.Builder(this).setTitle(title)
             .setSingleChoiceItems(labels.toTypedArray(), checked) { dialog, i ->
                 dialog.dismiss()
                 onPick(i)
             }
-            .show()
+            .show().listView
+        // Un elenco lungo si apre sulla voce in uso, con quelle prima in vista
+        list.post { if (checked > 0) list.setSelectionFromTop(checked, dp(96)) }
     }
 
     private val subSizes = listOf(0.7f to "Piccoli", 1f to "Normali", 1.35f to "Grandi", 1.75f to "Molto grandi")
@@ -2592,21 +2806,21 @@ class PlayerActivity : AppCompatActivity() {
             "lang:show:" + data.optString("title").trim().lowercase(Locale.ROOT) else null
     }
 
+    private var alone = JSONObject()       // un film senza saga: solo per questa visione
+
     private fun memo(): JSONObject {
-        val raw = groupKey()?.let { prefs.getString(it, null) }
-        val mine = try { raw?.let { JSONObject(it) } } catch (_: Exception) { null }
-        return mine ?: JSONObject()
+        val key = groupKey() ?: return alone
+        return try { JSONObject(prefs.getString(key, null) ?: "{}") } catch (_: Exception) { JSONObject() }
     }
 
     private fun remember(what: String, value: JSONObject?) {
-        val key = groupKey() ?: return
         val m = memo()
         if (value == null) m.remove(what) else m.put(what, value)
         // Se qui non c'era ancora niente, si tiene il resto di quanto arrivato dall'account
         data.optJSONObject("lang_memo")?.let { web ->
             for (k in listOf("audio", "sub")) if (k != what && !m.has(k) && web.has(k)) m.put(k, web.get(k))
         }
-        prefs.edit().putString(key, m.toString()).apply()
+        groupKey()?.let { prefs.edit().putString(it, m.toString()).apply() }
     }
 
     private fun rememberAudio(label: String?, language: String?, channels: Int) {
@@ -2765,32 +2979,14 @@ class PlayerActivity : AppCompatActivity() {
 
     /** Lingua audio e sottotitoli: nelle Opzioni e nel bottone «Audio e sottotitoli». */
     private fun audioSubItems(items: MutableList<Pair<String, () -> Unit>>) {
-        if (transcoding || abrMode) {
-            if (serverAudios.size > 1) {
-                items.add("Lingua audio:  " + serverAudios.getOrElse(serverAudio) { "" } to {
-                    pick("Lingua audio", serverAudios, serverAudio) { i ->
-                        serverTracks.getOrNull(i)?.let {
-                            rememberAudio(it.optString("title"), it.optString("lang"), it.optInt("channels"))
-                        }
-                        if (i != serverAudio) {
-                            serverAudio = i
-                            reopen(realPosition(), transcoding)
-                        }
-                    }
-                })
-            }
-        } else {
-            val audios = trackList(C.TRACK_TYPE_AUDIO)
-            if (audios.size > 1) {
-                val current = audios.indexOfFirst { it.selected }
-                items.add("Lingua audio:  " + (audios.getOrNull(current)?.label ?: "") to {
-                    pick("Lingua audio", audios.map { it.label }, current) { i ->
-                        val f = audios[i].group.getTrackFormat(audios[i].index)
-                        rememberAudio(f.label, f.language, f.channelCount)
-                        selectTrack(C.TRACK_TYPE_AUDIO, audios[i])
-                    }
-                })
-            }
+        val tracks = trackList(C.TRACK_TYPE_AUDIO)
+        val fromPc = transcoding || abrMode
+        val audios = if (fromPc) serverAudios else tracks.map { it.label }
+        val heard = if (fromPc) serverAudio else tracks.indexOfFirst { it.selected }
+        if (audios.size > 1) {
+            items.add("Lingua audio:  " + (audios.getOrNull(heard) ?: "") to {
+                pick("Lingua audio", audios, heard) { i -> chooseAudio(i) }
+            })
         }
 
         val texts = trackList(C.TRACK_TYPE_TEXT)
@@ -2803,15 +2999,7 @@ class PlayerActivity : AppCompatActivity() {
                 val labels = listOf("Nessuno") + texts.map { it.label } + late.map { it.optString("label") } +
                     (if (online) listOf(if (hasOnline) "Cambia o cerca altri su internet…" else "Cerca su internet…") else listOf())
                 pick("Sottotitoli", labels, current + 1) { i ->
-                    if (i > texts.size + late.size) { findSubs(); return@pick }
-                    late.getOrNull(i - 1 - texts.size)?.let {
-                        rememberSub(it.optString("lang"), it.optString("label"), it.optBoolean("forced"))
-                        loadLateSub(it)
-                        return@pick
-                    }
-                    val t = if (i == 0) null else texts[i - 1]
-                    rememberSub(t?.let { it.group.getTrackFormat(it.index) })
-                    selectTrack(C.TRACK_TYPE_TEXT, t)
+                    if (i > texts.size + late.size) findSubs() else chooseSub(i - 1)
                 }
             })
             items.add("Stile dei sottotitoli" to { showSubStyle() })
@@ -2866,6 +3054,7 @@ class PlayerActivity : AppCompatActivity() {
         val p = player ?: return
         hideControls()
         val items = mutableListOf<Pair<String, () -> Unit>>()
+        if (data.optInt("show_id") > 0) items.add("Episodi" to { showEpisodes() })
 
         // Qualita': sempre automatica; fuori casa si puo' forzare per questa visione
         val online = data.optBoolean("abr_on") && data.optString("abr").isNotEmpty() && data.optString("friend").isBlank()
@@ -3278,6 +3467,14 @@ class PlayerActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        // Dopo un minuto o piu', come la pagina (cBack): si puo' essere usciti di casa, o rientrati. Dopo quasi
+        // un'ora il suo indirizzo pubblico puo' essersi spento: fermi finche' la pagina non l'ha riacceso
+        val away = if (hiddenAt > 0) SystemClock.elapsedRealtime() - hiddenAt else 0
+        if (away > 60_000 && !isFinishing) {
+            val off = away > 50 * 60_000 && server.startsWith("https://")
+            if (off) player?.stop()
+            askPage(off)
+        }
         visible = true
         handler.postDelayed(ticker, 10_000)
         lastMoveAt = SystemClock.elapsedRealtime()
@@ -3288,6 +3485,7 @@ class PlayerActivity : AppCompatActivity() {
 
     override fun onStop() {
         visible = false
+        hiddenAt = SystemClock.elapsedRealtime()
         handler.removeCallbacks(ticker)
         handler.removeCallbacks(watchdog)
         handler.removeCallbacks(uiTick)
@@ -3299,6 +3497,8 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        stopSearching()
+        try { networks.unregisterNetworkCallback(netWatch) } catch (_: Exception) {}       // (mai registrato)
         stopCastLink()
         stopParty()
         resumeAfterSwitch = false

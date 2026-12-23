@@ -834,23 +834,24 @@ function startPlayer(p) {
     return m + ' min' + (r ? ' ' + r + ' s' : '');
   }
 
-  function openNext(id) {
+  function openNext(id, resume) {
     return api('/play/' + id).then(function (n) {
+      if (!resume) n.start = 0;
       // Insieme: l'episodio dopo vale per tutti
       if (st.party && party && party.code === st.party) {
         party.item = n.id; partySave();
-        partyAct({ act: 'item', item: n.id, title: n.title, subtitle: n.subtitle || '', pos: 0 });
+        partyAct({ act: 'item', item: n.id, title: n.title, subtitle: n.subtitle || '', pos: n.start });
       }
-      n.start = 0; cache.pendingPlay = n; location.replace('#/play/' + n.id);
+      cache.pendingPlay = n; location.replace('#/play/' + n.id);
     });
   }
-  function goTo(id) {
+  function goTo(id, resume) {
     if (!id) return;
     report();
     st.done = true;
     if (st.card) hideCard();
     setIntro(false);
-    openNext(id).catch(function (e) { st.done = false; toast(e.message); });
+    openNext(id, resume).catch(function (e) { st.done = false; toast(e.message); });
   }
   function goNext() { goTo(p.next || (p.saga && p.saga.id)); }
   function sagaLabel() { return '«' + p.saga.title + '»' + (p.saga.year ? ' (' + p.saga.year + ')' : ''); }
@@ -1105,11 +1106,30 @@ function startPlayer(p) {
     });
   }
 
+  // Gli episodi della serie, dalla stagione che si guarda: se ne sceglie un altro senza uscire
+  function episodes() {
+    api('/shows/' + p.show_id).then(function (s) {
+      if (player !== st) return;
+      (function list(x) {
+        var rows = x.episodes.map(function (e) {
+          return { value: e.id, label: e.episode + '. ' + e.title, count: e.offline ? esc(offWhy(e)) : e.watched ? 'visto' :
+            e.position > 20 ? 'mancano ' + fmtDur(e.duration - e.position) : fmtDur(e.duration) };
+        });
+        if (s.seasons.length > 1) rows.push({ value: 0, label: 'Altre stagioni…' });
+        choose(s.title + ' · ' + seasonName(x.season), rows, p.id, function (id) {
+          if (id && id !== p.id) goTo(id, true);
+          if (!id) pickSeason(s, x.season, function (n) { list(s.seasons.filter(function (y) { return y.season === n; })[0]); });
+        });
+      })(s.seasons.filter(function (x) { return x.episodes.some(function (e) { return e.id === p.id; }); })[0] || s.seasons[0]);
+    }).catch(function (e) { toast(e.message); });
+  }
+
   // Solo quello che serve durante la visione; cio' che si sceglie una volta sola sta in
   // «Preferenze». Niente doppioni dei bottoni (Successivo, Finestra, il tempo sulla barra).
   function menu() {
     var o = [];
     function add(label, value, fn) { o.push({ value: String(o.length), label: label, count: value, fn: fn }); }
+    if (p.show_id) add('Episodi', undefined, episodes);
     if (st.audios.length > 1) {
       add('Lingua audio', esc(st.audios[st.audio] ? st.audios[st.audio].label : ''), function () {
         choose('Lingua audio', st.audios.map(function (a) {

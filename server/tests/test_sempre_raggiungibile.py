@@ -246,6 +246,19 @@ class SempreRaggiungibile(unittest.TestCase):
                 mock.patch.object(app, "friends_shared", return_value=False):
             self.assertEqual(app.heartbeat_body(1)["lan"], "http://192.168.1.5:32500")
 
+    def test_il_router_cambia_l_indirizzo_del_pc(self):
+        """Conta quello che dice adesso l'aiutante, poi quello con cui aprono in casa, poi quello dell'installazione."""
+        def lan(aiutante, visto=""):
+            with mock.patch.dict(os.environ, {"BUNKERPLEX_LAN_IP": "192.168.1.5"}), mock.patch.dict(app.lan, {"ip": visto}), \
+                    mock.patch.object(app.updater, "_read_json", return_value=aiutante):
+                return app.lan_url()
+        ora = time.time()
+        self.assertEqual(lan({"at": ora, "ip": "192.168.1.9"}, "192.168.1.7"), "http://192.168.1.9:32500")
+        self.assertEqual(lan({"at": ora - 600, "ip": "192.168.1.9"}, "192.168.1.7"), "http://192.168.1.7:32500")   # spento
+        self.assertEqual(lan({"at": ora}), "http://192.168.1.5:32500")          # un aiutante di prima: non lo dice
+        self.assertEqual(lan(None), "http://192.168.1.5:32500")
+        self.assertEqual(lan({"at": ora, "ip": "203.0.113.9"}), "http://192.168.1.5:32500")   # non e' una rete di casa
+
 
 if __name__ == "__main__":
     unittest.main()

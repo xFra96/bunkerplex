@@ -24,8 +24,14 @@ object Net {
     @Volatile
     var session: String = ""
 
+    /** L'indirizzo pubblico di un server che il player sta facendo ritrovare: finche' non si sa se e' acceso non
+     *  gli si chiede niente, perche' di un nome spento il telefono si ricorda «inesistente» per minuti. */
+    @Volatile
+    var lost: String = ""
+
     /** auth = false per i siti esterni (GitHub): il gettone dell'account resta tra app e server. */
     private fun open(url: String, auth: Boolean = true): HttpURLConnection {
+        if (lost.isNotEmpty() && url.startsWith(lost)) throw IOException("il server si sta cercando")
         val c = URL(url).openConnection() as HttpURLConnection
         if (auth && session.isNotEmpty()) c.setRequestProperty("X-BP-Session", session)
         if (!auth) c.setRequestProperty("User-Agent", "BunkerPlex")
@@ -74,7 +80,7 @@ object Net {
     /** Misura la velocita' scaricando dati a vuoto, 0 se non riesce. Conta la seconda meta': all'inizio
      *  ogni collegamento va piano. Bastano 1,5 MB in un secondo, al massimo 2,5 secondi. */
     fun speedKbps(url: String): Int {
-        val c = open(url)
+        val c = try { open(url) } catch (_: IOException) { return 0 }
         c.connectTimeout = 3000
         c.readTimeout = 2500
         val times = mutableListOf<Pair<Long, Long>>()       // (quando, byte arrivati fin li')

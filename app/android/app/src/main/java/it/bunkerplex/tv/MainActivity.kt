@@ -22,6 +22,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.speech.RecognizerIntent
 import android.view.KeyEvent
+import android.view.View
 import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -38,6 +39,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.content.IntentCompat
 import androidx.core.content.pm.PackageInfoCompat
+import androidx.lifecycle.Lifecycle
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
@@ -65,6 +67,10 @@ class MainActivity : AppCompatActivity() {
         private const val APP_SETTINGS = "file:///android_asset/appsettings.html"
         /** Richiesta del permesso delle notifiche (Android 13+) */
         private const val NOTICE_PERMISSION = 42
+
+        /** Per gli avvisi: l'app gia' aperta, non una seconda copia sopra al video (che si chiude, il punto resta salvato) */
+        fun intent(c: Context): Intent = Intent(c, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
     }
 
     private lateinit var web: WebView
@@ -175,6 +181,14 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Una sola copia dell'app. Partita da un avviso, da «Apri» dopo un aggiornamento o dal browser, e poi
+        // toccata fra le app, Android ne apre un'altra sopra: si torna a quella che c'e' gia', video compreso
+        if (!isTaskRoot) {
+            finish()
+            if (intent.action != Intent.ACTION_MAIN)       // la ricerca dell'Assistente passa a lei
+                startActivity(Intent(intent).setClass(this, MainActivity::class.java).setFlags(intent(this).flags))
+            return
+        }
         web = WebView(this)
         web.setBackgroundColor(Color.parseColor("#06100b"))
         web.isFocusable = true
@@ -189,6 +203,8 @@ class MainActivity : AppCompatActivity() {
         // BunkerPlex con l'account (pagina https del servizio) parla col server di casa in http
         web.settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
         web.addJavascriptInterface(Bridge(), "BunkerPlexTV")
+
+        PlayerActivity.onLost = { runOnUiThread { awake(true); js("window.fpLost&&fpLost($it)") } }
 
         Posters.init(this)
         // Accesso a Samsung fatto: dalla pagina «Installa sulla TV» si torna alla PWA, che
@@ -612,9 +628,18 @@ class MainActivity : AppCompatActivity() {
         super.onPause()
     }
 
+    /** Sotto al player la pagina dorme, coi suoi orologi rallentati: la si sveglia finche' cerca il server (fpLost). */
+    private fun awake(yes: Boolean) {
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return      // e' lei sullo schermo
+        if (yes) web.onResume() else web.onPause()
+        web.dispatchWindowVisibilityChanged(if (yes) View.VISIBLE else View.GONE)
+    }
+
     override fun onDestroy() {
+        if (!::web.isInitialized) { super.onDestroy(); return }      // la seconda copia, chiusa appena nata
         try { unregisterReceiver(installResult) } catch (_: Exception) {}
         Notices.changed = null
+        PlayerActivity.onLost = null
         CastService.onAction = null
         CastService.hide(this)
         lanPool.shutdownNow()
@@ -706,9 +731,16 @@ class MainActivity : AppCompatActivity() {
         fun play(page: String) {
             // Il player parla col server di casa direttamente (in http), non tramite la pagina
             val json = LanProxy.unwrap(page, Remote.cloud(this@MainActivity))
+            val data = JSONObject(json)
             // Con l'account la pagina dice lei il server (server_base); altrimenti quello aperto
-            val chosen = try { org.json.JSONObject(json).optString("server_base") } catch (_: Exception) { "" }
-            val base = chosen.ifEmpty { null } ?: active ?: server ?: return
+            val base = data.optString("server_base").ifEmpty { null } ?: active ?: server
+            // Il player aperto non trovava piu' il server: ecco cosa dice la pagina (fpLost), e continua lui
+            if (data.optBoolean("again")) {
+                PlayerActivity.searching?.found(base ?: "", data)
+                runOnUiThread { awake(false) }
+                return
+            }
+            if (base == null) return
             runOnUiThread {
                 // OK premuto due volte di fila: un player solo
                 val now = SystemClock.elapsedRealtime()

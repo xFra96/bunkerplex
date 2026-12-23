@@ -126,6 +126,17 @@ function shuffleEps(s) {
   return (regular.length ? regular : all).map(function (o) { return o.e; });
 }
 
+function seasonName(n) { return n === 0 ? 'Speciali' : 'Stagione ' + n; }
+
+// Le stagioni, con quanti episodi ha ciascuna e quanti restano da vedere
+function pickSeason(s, current, fn) {
+  openPicker('Stagioni', s.seasons.map(function (x) {
+    var left = x.episodes.filter(function (e) { return !e.watched; }).length;
+    return { value: x.season, label: seasonName(x.season),
+      count: x.episodes.length + ' ep.' + (left === 0 ? ' · visti' : left < x.episodes.length ? ' · ' + left + ' da vedere' : '') };
+  }), current, fn);
+}
+
 async function show(id) {
   var s = await cached('/shows/' + id);
   cache.navLib = s.library_id;
@@ -166,7 +177,6 @@ async function show(id) {
   }).join('') : '';
 
   // Stagioni: un menu a tendina «Stagione 2 ▾»; con una stagione sola basta il titolo
-  var seasonName = function (n) { return n === 0 ? 'Speciali' : 'Stagione ' + n; };
   var seasonSeen = season && season.episodes.length && season.episodes.every(function (e) { return e.watched; });
   var left = season ? season.episodes.filter(function (e) { return !e.watched; }).length : 0;
   var epHead = season ? '<div class="ephead">' +
