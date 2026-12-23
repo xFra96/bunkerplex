@@ -173,6 +173,7 @@ var IC = {
   refresh: '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4h-4"/></svg>',
   az: '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 17.5 7 6.5l3.5 11M4.8 13.5h4.4M13.5 7h6l-6 10.5h6"/></svg>',
   play: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.2v15.6L20.5 12z"/></svg>',
+  trailer: '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="4"/><path d="M10 9l5 3-5 3z"/></svg>',
   pause: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4.5h4.2v15H6zM13.8 4.5H18v15h-4.2z"/></svg>',
   check: '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>',
   plus: '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
@@ -4468,6 +4469,13 @@ function favButton(x) {
   return sheetBtn(x.fav ? IC.check : IC.plus, 'Da vedere', 'fav', x.kind + ':' + x.id + ':' + (x.fav ? 0 : 1), 'fav', x.fav);
 }
 
+// Il trailer serve a decidere: c'e' finche' il titolo non e' cominciato. Si apre YouTube (nell'app
+// Samsung non si puo')
+function trailerBtn(x, begun) {
+  return x.trailer && !begun && !TIZEN_APP
+    ? sheetBtn(IC.trailer, 'Trailer', 'gopen', 'https://www.youtube.com/watch?v=' + encodeURIComponent(x.trailer), 'trailer') : '';
+}
+
 // Le azioni che si usano di rado, in un elenco solo: e' lo stesso menu ⋯ delle locandine
 function moreBtn(x) {
   cardData.sheet = x;
@@ -4616,6 +4624,7 @@ async function item(id) {
         '<button class="btn primary f" data-act="play" data-arg="' + x.id + '" data-key="play">' + IC.play +
           (resume ? 'Riprendi da ' + fmtTime(x.position) : 'Riproduci') + '</button>' +
         (resume ? sheetBtn(IC.undo, 'Dall\'inizio', 'playstart', x.id, 'restart') : '') +
+        trailerBtn(x, x.watched || resume) +
         (isEp ? '' : favButton(x)) +
         sheetBtn(IC.eye, x.watched ? 'Visto' : 'Segna visto', 'watched', x.id + ':' + (x.watched ? 0 : 1), 'watched', x.watched) +
         (x.offline ? '' : castBtn(x.id)) +
@@ -5930,6 +5939,7 @@ async function show(id) {
       '<div class="actions sheetacts">' +
         (up ? '<button class="btn primary f" data-act="play" data-arg="' + up.id + '" data-key="play">' + IC.play +
           (up.position > 20 ? 'Riprendi' : 'Riproduci') + ' S' + up.season + ' · E' + up.episode + '</button>' : '') +
+        trailerBtn(s, s.unwatched < s.episodes || (up && up.position > 20)) +
         favButton(s) +
         (shuffleEps(s).length > 1 ? sheetBtn(IC.shuffle, 'A caso', 'randomep', s.id, 'randomep') : '') +
         (up && !up.offline ? castBtn(up.id) : '') +
@@ -11886,6 +11896,7 @@ var actions = {
     location.hash = '#/google';
   },
   gnew: function () { cache.gflow = null; render(); },
+  // Un sito fuori dall'app: Google, YouTube
   gopen: function (url) {
     if (APP && tvApp.openUrl) openOutside(url);
     else window.open(url, '_blank', 'noopener');

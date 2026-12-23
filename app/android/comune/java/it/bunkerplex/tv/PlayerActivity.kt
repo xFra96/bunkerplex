@@ -1475,7 +1475,7 @@ class PlayerActivity : AppCompatActivity() {
         val position = realPosition()
         videoCopy = keepVideo
         val at = if (position < 1000) (data.optDouble("start", 0.0) * 1000).toLong() else position
-        Toast.makeText(this, "Formato non supportato dalla TV: lo converto al volo…", Toast.LENGTH_LONG).show()
+        Toast.makeText(this, "Questo dispositivo non legge il formato: lo converto al volo…", Toast.LENGTH_LONG).show()
         open(data, at, true)
     }
 
@@ -2808,7 +2808,7 @@ class PlayerActivity : AppCompatActivity() {
             AlertDialog.Builder(this).setTitle("Dolby Vision")
                 .setMessage(
                     "Spegnilo se l'immagine mostra strisce velate o strappate, di solito sotto le bande nere: " +
-                        "il video passa in HDR10, che quasi non si distingue. Vale per tutti i video su questa TV."
+                        "il video passa in HDR10, che quasi non si distingue. Vale per tutti i video su questo dispositivo."
                 )
                 .setPositiveButton(if (noDv) "Riaccendi" else "Spegni") { _, _ ->
                     prefs.edit().putBoolean("p_no_dv", !noDv).apply()

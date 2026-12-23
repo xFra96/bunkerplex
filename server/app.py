@@ -768,6 +768,8 @@ def init_db():
                           # frc_parts = i voti 0-10 dei singoli criteri (JSON)
                           ("items", "frc INT"), ("items", "frc_parts TEXT"),
                           ("shows", "frc INT"), ("shows", "frc_parts TEXT"),
+                          # Trailer su YouTube (vedi trailer_of): '' = non c'e', NULL = non ancora chiesto
+                          ("items", "trailer TEXT"), ("shows", "trailer TEXT"),
                           # Per i filtri delle raccolte (vedi tracks_fill): hdr = '' (niente),
                           # 'HDR10', 'HLG', 'DV' (anche 'DV,HDR10'); lingue audio e sottotitoli del
                           # file come codici ISO separati da virgole. NULL = file non ancora letto
@@ -1280,7 +1282,24 @@ def frc_from_tmdb(m, kind, imdb=None):
                      rating, votes, int(date[:4]) if date[:4].isdigit() else None)
 
 
-def frc_save(con, table, row_id, m, kind):
+def trailer_of(m):
+    """L'id YouTube del trailer: in italiano se c'e', se no in inglese; '' se TMDB non ne ha.
+    Tra piu' trailer il primo uscito: i successivi di una serie raccontano le stagioni dopo."""
+    videos = [v for v in (m.get("videos") or {}).get("results") or []
+              if v.get("site") == "YouTube" and v.get("type") in ("Trailer", "Teaser") and v.get("key")]
+    videos.sort(key=lambda v: (v.get("iso_639_1") != TMDB_LANG[:2], v["type"] != "Trailer",
+                               not v.get("official"), v.get("published_at") or ""))
+    return videos[0]["key"] if videos else ""
+
+
+# Cio' che si chiede a TMDB insieme alla scheda, per il trailer e l'FRC Meter
+EXTRAS = {"movie": "credits,keywords,release_dates,videos", "show": "credits,keywords,content_ratings,videos"}
+VIDEO_LANGS = TMDB_LANG[:2] + ",en"
+
+
+def extras_save(con, table, row_id, m, kind):
+    """Trailer e FRC Meter, da una scheda TMDB scaricata con EXTRAS."""
+    con.execute(f"UPDATE {table} SET trailer=? WHERE id=?", (trailer_of(m), row_id))
     try:
         row = con.execute(f"SELECT imdb_rating, imdb_votes FROM {table} WHERE id=?", (row_id,)).fetchone()
         val, parts = frc_from_tmdb(m, kind, (row["imdb_rating"], row["imdb_votes"]) if row else None)
@@ -1291,9 +1310,9 @@ def frc_save(con, table, row_id, m, kind):
                 (val, json.dumps(parts), row_id))
 
 
-def frc_fill(limit=600):
-    """Calcola l'FRC Meter dei titoli che ancora non l'hanno (quelli gia' in catalogo
-    prima che esistesse): qualche decina per giro di scansione, senza fretta."""
+def extras_fill(limit=600):
+    """Trailer e FRC Meter dei titoli che ancora non li hanno (quelli gia' in catalogo
+    prima che esistessero): in sottofondo, senza fretta."""
     con = db()
     try:
         if (config.get("frc_version") or 0) < FRC_VERSION:   # calcolo cambiato: si rifanno tutti
@@ -1303,20 +1322,20 @@ def frc_fill(limit=600):
             with config_lock:
                 config["frc_version"] = FRC_VERSION
                 save_config()
-        todo = [("shows", "tv", r["id"], r["tmdb_id"]) for r in con.execute(
-            "SELECT id, tmdb_id FROM shows WHERE tmdb_id IS NOT NULL AND frc IS NULL LIMIT ?", (limit,))]
-        todo += [("items", "movie", r["id"], r["tmdb_id"]) for r in con.execute(
-            "SELECT id, tmdb_id FROM items WHERE kind='movie' AND tmdb_id IS NOT NULL AND frc IS NULL "
-            "LIMIT ?", (limit,))]
+        missing = "tmdb_id IS NOT NULL AND (frc IS NULL OR trailer IS NULL) LIMIT ?"
+        todo = [("shows", "show", *r) for r in con.execute("SELECT id, tmdb_id FROM shows WHERE " + missing, (limit,))]
+        todo += [("items", "movie", *r) for r in con.execute(
+            "SELECT id, tmdb_id FROM items WHERE kind='movie' AND " + missing, (limit,))]
         for table, kind, row_id, tmdb_id in todo[:limit]:
-            extra = "release_dates" if kind == "movie" else "content_ratings"
             try:
-                m = tmdb(f"/{kind}/{tmdb_id}", append_to_response="keywords,credits," + extra)
+                m = tmdb(f"/{'movie' if kind == 'movie' else 'tv'}/{tmdb_id}", append_to_response=EXTRAS[kind],
+                         include_video_language=VIDEO_LANGS)
+                extras_save(con, table, row_id, m, kind)
             except urllib.error.HTTPError as ex:
-                if ex.code == 404:     # non piu' su TMDB: non si riprova a ogni giro
-                    con.execute(f"UPDATE {table} SET frc=-1 WHERE id=?", (row_id,))
-                continue
-            frc_save(con, table, row_id, m, "movie" if kind == "movie" else "show")
+                if ex.code != 404:
+                    continue
+                # Non piu' su TMDB: non si riprova a ogni giro
+                con.execute(f"UPDATE {table} SET frc=-1, trailer='' WHERE id=?", (row_id,))
             con.commit()
             time.sleep(0.1)
     finally:
@@ -1375,7 +1394,7 @@ def set_collection(con, item_id, movie):
 
 def apply_movie(con, item_id, tmdb_id):
     """Scarica la scheda completa di un film e la salva."""
-    m = tmdb(f"/movie/{tmdb_id}", append_to_response="credits,keywords,release_dates")
+    m = tmdb(f"/movie/{tmdb_id}", append_to_response=EXTRAS["movie"], include_video_language=VIDEO_LANGS)
     overview = m.get("overview") or ""
     if not overview:
         try:
@@ -1403,7 +1422,7 @@ def apply_movie(con, item_id, tmdb_id):
          ", ".join(directors), json.dumps(actors, ensure_ascii=False),
          round(m.get("vote_average") or 0, 1), cast_people(credits), time.time(),
          m.get("release_date") or None, m.get("imdb_id") or "", m.get("imdb_id") or "", item_id))
-    frc_save(con, "items", item_id, m, "movie")
+    extras_save(con, "items", item_id, m, "movie")
     con.commit()                  # la saga puo' voler scaricare: il database non resta bloccato intanto
     set_collection(con, item_id, m)
 
@@ -1431,8 +1450,8 @@ def show_poster(m):
 
 
 def apply_show(con, show_id, tmdb_id):
-    m = tmdb(f"/tv/{tmdb_id}", append_to_response="credits,external_ids,images,keywords,content_ratings",
-             include_image_language=TMDB_LANG[:2] + ",en,null")
+    m = tmdb(f"/tv/{tmdb_id}", append_to_response=EXTRAS["show"] + ",external_ids,images",
+             include_image_language=TMDB_LANG[:2] + ",en,null", include_video_language=VIDEO_LANGS)
     overview = m.get("overview") or ""
     if not overview:
         try:
@@ -1461,7 +1480,7 @@ def apply_show(con, show_id, tmdb_id):
          m.get("status") or None, (m.get("next_episode_to_air") or {}).get("air_date") or None,
          m.get("last_air_date") or None, (m.get("external_ids") or {}).get("imdb_id") or "",
          (m.get("external_ids") or {}).get("imdb_id") or "", show_id))
-    frc_save(con, "shows", show_id, m, "show")
+    extras_save(con, "shows", show_id, m, "show")
     con.execute("UPDATE items SET meta_done=0 WHERE show_id=?", (show_id,))
 
 
@@ -2547,7 +2566,8 @@ def reclassify_catalog():
             con.execute(
                 "UPDATE items SET kind='episode', show_id=?, season=?, episode=?, title=?, "
                 "original_title=NULL, year=NULL, overview=NULL, tagline=NULL, poster=NULL, backdrop=NULL, "
-                "tmdb_id=NULL, imdb_id=NULL, imdb_rating=NULL, frc=NULL, frc_parts=NULL, poster_pick=NULL, genres=NULL, director=NULL, actors=NULL, people=NULL, rating=NULL, "
+                "tmdb_id=NULL, imdb_id=NULL, imdb_rating=NULL, frc=NULL, frc_parts=NULL, trailer=NULL, poster_pick=NULL, "
+                "genres=NULL, director=NULL, actors=NULL, people=NULL, rating=NULL, "
                 "collection_id=NULL, meta_done=0 WHERE id=?",
                 (show_ids[key], season, number, ep_title, it["id"]))
             (IMG / f"thumb_{it['id']}.jpg").unlink(missing_ok=True)
@@ -2749,9 +2769,9 @@ def scan_loop():
         except Exception as ex:   # IMDb non raggiungibile: si riprova al prossimo giro
             print("Voti IMDb non scaricati:", repr(ex), flush=True)
         try:
-            frc_fill()
+            extras_fill()
         except Exception as ex:   # TMDB non raggiungibile: si riprova al prossimo giro
-            print("FRC Meter non calcolati:", repr(ex), flush=True)
+            print("Trailer e FRC Meter non scaricati:", repr(ex), flush=True)
         try:
             tracks_fill()
         except Exception as ex:
@@ -8678,6 +8698,7 @@ def show_detail(show_id: int):
             raise HTTPException(404, "Serie non trovata")
         d = show_json(con, s)
         d["cast"] = people_json(s["people"])
+        d["trailer"] = s["trailer"] or ""
         eps = [item_json(r, s) for r in con.execute(
             "SELECT * FROM items WHERE show_id=? ORDER BY season, episode, path", (show_id,))]
         seasons = {}
@@ -8702,6 +8723,7 @@ def item_detail(item_id: int):
         show = get_show(con, r["show_id"]) if r["show_id"] else None
         d = item_json(r, show)
         d["cast"] = people_json(r["people"])
+        d["trailer"] = r["trailer"] or ""
         d["collection"] = None
         if r["collection_id"]:
             saga = collection_rows(con, r["collection_id"])

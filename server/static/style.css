@@ -258,9 +258,9 @@ html.tv .rows .card.wide { width: 46vh; }
 .btn.on:focus { color: var(--bg); }
 /* Scheda di un titolo: il pulsante grande e pochi altri. Sul telefono, sotto quello grande, una riga sola di icone col nome */
 .sheetacts .btn { margin-right: .5rem; }
-.sheetacts .btn:not(.primary) { padding-left: 1.15rem; padding-right: 1.15rem; }
+.sheetacts .btn:not(.primary) { padding-left: 1rem; padding-right: 1rem; }
 @media (max-width: 720px) {
-  .sheetacts .btn, .sheetacts .btn:not(.primary) { flex: 1 1 0; flex-direction: column; gap: .35rem; margin: .5rem 0 0; padding: .45rem 0; border-radius: var(--r); background: none; font-size: .78rem; font-weight: 600; white-space: nowrap; }
+  .sheetacts .btn, .sheetacts .btn:not(.primary) { flex: 1 1 0; flex-direction: column; gap: .35rem; margin: .5rem 0 0; padding: .45rem 0; border-radius: var(--r); background: none; font-size: clamp(.68rem, 3.1vw, .78rem); font-weight: 600; white-space: nowrap; }
   .sheetacts .btn .ic { width: 1.6rem; height: 1.6rem; margin: 0; }
   .sheetacts .btn.primary { flex: 1 0 100%; flex-direction: row; justify-content: center; gap: .55rem; margin: 0; padding: .85rem 1rem; border-radius: 2rem; background: var(--accent); font-size: 1.08rem; font-weight: 700; }
 }
