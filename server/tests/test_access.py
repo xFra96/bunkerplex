@@ -184,7 +184,7 @@ class VerificaDalServizio(unittest.TestCase):
             if risposte.get("no"):
                 raise app.accounts.CloudError(403, "Non siete più amici")
             return {"claims": {"jti": "abc"}}
-        with mock.patch.object(app, "ec", None), mock.patch.object(app.accounts, "call", side_effect=cloud):
+        with mock.patch.object(app.firme, "ec", None), mock.patch.object(app.accounts, "call", side_effect=cloud):
             self.assertEqual(app.access_claims(self.k.token())["role"], "owner")
             risposte["no"] = True
             self.assertIsNone(app.access_claims(self.k.token(jti="nuovo")))

@@ -8,6 +8,7 @@ import asyncio
 import calendar
 import collections
 import concurrent.futures
+import contextvars
 import ctypes
 import datetime
 import difflib
@@ -55,24 +56,19 @@ from fastapi.routing import APIRoute
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 
-import contextvars
-
-try:
-    import pgs          # sottotitoli PGS dei Blu-ray letti come testo
-except ImportError:     # file del programma incompleti: solo senza quella funzione
-    pgs = None
-
 import accounts
 import backup
 import cast
-import sigle
-import samsunginstall
-import tvinstall
+import firme
 import ingresso
 import interfaccia
-import registro
-import updater
 import migrazioni
+import pgs
+import registro
+import samsunginstall
+import sigle
+import tvinstall
+import updater
 from accounts import CURRENT
 
 VERSION = "1.2"
@@ -4673,7 +4669,6 @@ def auth_state():
 # per entrare senza password. Con il PIN serve il PIN (o il biglietto del servizio).
 
 MAX_PROFILES = 5                 # oltre al principale
-PROFILE_FIELDS = ("name", "avatar", "color", "pin")
 
 
 def profile_name(raw):
@@ -4973,36 +4968,9 @@ async def profiles_delete(pid: int):
 
 def profile_ticket_ok(ticket, cloud_uid, pid):
     """Il biglietto del servizio per quel profilo (POST /profiles/<id>/open) e' valido?"""
-    if not ticket or len(ticket) > 2000 or ticket.count(".") != 2:
-        return False
-    try:
-        h, p, s = ticket.split(".")
-        head, claims, sig = json.loads(b64url(h)), json.loads(b64url(p)), b64url(s)
-    except Exception:
-        return False
-    if (not isinstance(head, dict) or not isinstance(claims, dict) or head.get("alg") != "ES256"
-            or claims.get("iss") != "bunkerplex" or claims.get("typ") != "profile"
-            or str(claims.get("sub")) != str(cloud_uid) or claims.get("pid") != pid
-            or not isinstance(claims.get("exp"), (int, float)) or claims["exp"] < time.time()):
-        return False
-    pub = access_key(str(head.get("kid") or ""))
-    if pub is not None:
-        if len(sig) != 64:
-            return False
-        try:
-            pub.verify(encode_dss_signature(int.from_bytes(sig[:32], "big"), int.from_bytes(sig[32:], "big")),
-                       (h + "." + p).encode(), ec.ECDSA(hashes.SHA256()))
-            return True
-        except InvalidSignature:
-            return False
-    cred = server_cred()
-    if not cred:
-        return False
-    try:
-        res = accounts.call("POST", "/server/verify", {"token": ticket}, cred["secret"], timeout=8)
-    except Exception:
-        return False
-    return (res.get("claims") or {}).get("jti") == claims.get("jti")
+    claims = token_claims(ticket)
+    return (claims.get("typ") == "profile" and str(claims.get("sub")) == str(cloud_uid) and claims.get("pid") == pid
+            and token_signed(ticket, claims))
 
 
 def profile_unlock(u, pid, pin, ticket):
@@ -8877,8 +8845,7 @@ def save_progress(item_id, pos, dur, ended=False):
         con.commit()
         show = get_show(con, r["show_id"]) if r["kind"] == "episode" and r["show_id"] else None
         note_playing({"id": r["id"], "kind": r["kind"], "title": r["title"] or "", "year": r["year"],
-                      "show": show["title"] if show else "", "show_id": r["show_id"] if show else None,
-                      "season": r["season"], "episode": r["episode"], "lib": r["library_id"],
+                      "show": show["title"] if show else "", "season": r["season"], "episode": r["episode"],
                       # per le statistiche dell'account: id TMDB e generi (della serie, per gli episodi)
                       "tmdb": (show or r)["tmdb_id"], "genres": jlist((show or r)["genres"])},
                      pos, dur, finished)
@@ -8963,32 +8930,6 @@ def activity_send(uid, now):
             accounts.call("POST", "/server/activity", {"user": cid, "now": now}, cred["secret"])
     except Exception:
         activity_sent.pop(uid, None)            # si riprova al prossimo giro
-
-
-def watching_now(uid, libs=None):
-    """Cosa guardano adesso i profili dell'account uid (None: PC senza account).
-    libs: le raccolte che chi chiede puo' aprire (solo per quelle l'id del titolo)."""
-    if uid is not None and user_setting(uid, "share_activity") is False:
-        return []
-    t = time.time()
-    out = []
-    with now_lock:
-        rows = [v for k, v in now_playing.items() if k[0] == uid and t - v["t"] <= NOW_SECONDS]
-    rows.sort(key=lambda v: v["since"])
-    for v in rows:
-        w = v["what"]
-        d = {"title": str(w.get("title") or "")[:120], "kind": w.get("kind") if w.get("kind") in ("movie", "episode") else "movie",
-             "show": str(w.get("show") or "")[:120], "paused": v["paused"],
-             "position": int(v["pos"]), "duration": int(v["dur"] or 0)}
-        for k in ("year", "season", "episode"):
-            if isinstance(w.get(k), int):
-                d[k] = w[k]
-        if libs is None or w.get("lib") in libs:
-            d["id"] = w["id"]
-            if w.get("show_id"):
-                d["show_id"] = w["show_id"]
-        out.append(d)
-    return out
 
 
 @app.post("/api/watched/{item_id}")
@@ -9272,8 +9213,6 @@ def esub_ready(r):
 
 def ocr_ok():
     """tesseract c'e' (se manca, nel container si prova a installarlo una volta)."""
-    if not pgs:
-        return False
     if pgs.tesseract():
         return True
     with esub_lock:
@@ -11137,26 +11076,14 @@ async def auth_access(request: Request):
 # se c'e' il pacchetto cryptography; nelle immagini Docker di prima lo fa il servizio
 # account (POST /server/verify, con la credenziale del server).
 
-try:
-    from cryptography.exceptions import InvalidSignature
-    from cryptography.hazmat.primitives import hashes
-    from cryptography.hazmat.primitives.asymmetric import ec
-    from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
-except ImportError:
-    ec = None
-
 access_keys = {"at": 0.0, "keys": {}}
 access_seen = {}                 # impronta del gettone -> (dati, scadenza)
-
-
-def b64url(text):
-    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
 
 
 def access_key(kid):
     """La chiave pubblica del servizio account con quel kid (None se non c'e' o se
     manca cryptography). Una chiave nuova si va a prendere al massimo una volta al minuto."""
-    if ec is None or not kid:
+    if firme.ec is None or not kid:
         return None
     if kid not in access_keys["keys"] and time.time() - access_keys["at"] > 60:
         access_keys["at"] = time.time()
@@ -11165,58 +11092,59 @@ def access_key(kid):
             keys = {}
             for k in res.get("keys") or []:
                 if isinstance(k, dict) and k.get("kty") == "EC" and k.get("crv") == "P-256" and k.get("kid"):
-                    x, y = (int.from_bytes(b64url(k[c]), "big") for c in ("x", "y"))
-                    keys[str(k["kid"])] = ec.EllipticCurvePublicNumbers(x, y, ec.SECP256R1()).public_key()
+                    keys[str(k["kid"])] = firme.public_key(k["x"], k["y"])
             access_keys["keys"] = keys
         except Exception as ex:
             print("Chiavi dei gettoni non lette dal servizio account:", repr(ex), flush=True)
     return access_keys["keys"].get(kid)
 
 
+def token_claims(token):
+    """Cosa dice un gettone del servizio account non scaduto ({} se non lo e'). La firma la guarda token_signed."""
+    if not isinstance(token, str) or len(token) > 2000 or token.count(".") != 2:
+        return {}
+    try:
+        head, claims = (json.loads(firme.b64url(x)) for x in token.split(".")[:2])
+        if head["alg"] == "ES256" and claims["iss"] == "bunkerplex" and claims["exp"] > time.time():
+            return claims
+    except Exception:
+        pass
+    return {}
+
+
+def token_signed(token, claims):
+    """Il gettone l'ha firmato davvero il servizio account? Si guarda qui; senza cryptography si chiede a lui."""
+    signed, _, sig = token.rpartition(".")
+    pub = access_key(str(json.loads(firme.b64url(signed.split(".")[0])).get("kid") or ""))
+    if pub is not None:
+        return firme.es256_ok(pub, signed.encode(), sig)
+    cred = server_cred()
+    if not cred:
+        return False
+    try:
+        res = accounts.call("POST", "/server/verify", {"token": token}, cred["secret"], timeout=8)
+    except Exception:
+        return False
+    return bool(claims.get("jti")) and (res.get("claims") or {}).get("jti") == claims["jti"]
+
+
 def access_claims(token):
     """I dati di un gettone d'accesso valido per questo server, o None."""
-    if not token or len(token) > 2000 or token.count(".") != 2:
-        return None
     key = token_hash(token)
     hit = access_seen.get(key)
     if hit and hit[1] > time.time():
         return hit[0]
-    try:
-        h, p, s = token.split(".")
-        head, claims, sig = json.loads(b64url(h)), json.loads(b64url(p)), b64url(s)
-    except Exception:
-        return None
-    if not isinstance(head, dict) or not isinstance(claims, dict) or head.get("alg") != "ES256":
-        return None
-    exp = claims.get("exp")
-    if (claims.get("iss") != "bunkerplex" or claims.get("sid") != pc_id() or claims.get("role") not in ("owner", "friend")
-            or not isinstance(exp, (int, float)) or exp < time.time() or not str(claims.get("sub") or "").isdigit()):
+    claims = token_claims(token)
+    if (claims.get("sid") != pc_id() or claims.get("role") not in ("owner", "friend")
+            or not str(claims.get("sub") or "").isdigit()):
         return None
     cred = server_cred()
     owner = cred["owner"] if cred else cloud_id_of(server_owner())
-    if owner is None or claims.get("own") != owner:
+    if owner is None or claims.get("own") != owner or not token_signed(token, claims):
         return None
-    pub = access_key(str(head.get("kid") or ""))
-    if pub is not None:
-        if len(sig) != 64:
-            return None
-        try:
-            pub.verify(encode_dss_signature(int.from_bytes(sig[:32], "big"), int.from_bytes(sig[32:], "big")),
-                       (h + "." + p).encode(), ec.ECDSA(hashes.SHA256()))
-        except InvalidSignature:
-            return None
-    else:
-        if not cred:
-            return None
-        try:
-            res = accounts.call("POST", "/server/verify", {"token": token}, cred["secret"], timeout=8)
-        except Exception:
-            return None
-        if (res.get("claims") or {}).get("jti") != claims.get("jti"):
-            return None
     if len(access_seen) > 500:
         access_seen.clear()
-    access_seen[key] = (claims, exp)
+    access_seen[key] = (claims, claims["exp"])
     return claims
 
 
@@ -11332,7 +11260,7 @@ def secure_name():
 def secure_cert_info():
     """(scadenza, nomi) del certificato salvato, o None."""
     kf, cf = secure_files()
-    if ec is None or not kf.exists() or not cf.exists():
+    if firme.ec is None or not kf.exists() or not cf.exists():
         return None
     from cryptography import x509
     try:
@@ -11346,10 +11274,10 @@ def secure_cert_info():
 def secure_request(cred):
     """Chiede un certificato nuovo al servizio account (ci vuole al massimo qualche minuto)."""
     from cryptography import x509
-    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.x509.oid import NameOID
     name = secure_name()
-    key = ec.generate_private_key(ec.SECP256R1())
+    key = firme.ec.generate_private_key(firme.ec.SECP256R1())
     csr = (x509.CertificateSigningRequestBuilder()
            .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)]))
            .add_extension(x509.SubjectAlternativeName([x509.DNSName(name)]), critical=False)
@@ -11380,7 +11308,7 @@ def secure_request(cred):
 
 def secure_check():
     """Certificato presente, giusto e non in scadenza; poi la porta https accesa."""
-    if not SECURE_PORT or ec is None:
+    if not SECURE_PORT or firme.ec is None:
         return
     cred = server_cred()
     if not cred or not secure["domain"]:
@@ -12384,16 +12312,6 @@ def publish_presence(uid, token):
             claim_state.update(need=True)
         else:
             print("Presenza nel servizio account:", ex.detail, flush=True)
-
-
-def look_of(raw):
-    """L'aspetto di un server dal servizio account: icona (nome) e indirizzo dell'immagine."""
-    if not isinstance(raw, dict):
-        return {"icon": "", "image": ""}
-    icon = str(raw.get("icon") or "")
-    image = str(raw.get("image") or "")
-    return {"icon": icon if re.fullmatch(r"[a-z]{1,12}", icon) else "",
-            "image": image if image.startswith("https://") else ""}
 
 
 def profile_token():
