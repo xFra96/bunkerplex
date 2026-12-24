@@ -164,6 +164,14 @@ def set_collection(con, item_id, movie):
                 (c["id"] if c else None, item_id))
 
 
+def card_poster(row, m, best):
+    """La locandina di una scheda: quella accanto al file, quella scelta a mano (se la scheda e' ancora
+    dello stesso titolo), o la migliore di TMDB."""
+    if (row["poster"] or "").startswith("local_"):
+        return row["poster"]
+    return fetch_image(row["tmdb_id"] == m["id"] and row["poster_pick"] or best, "w500")
+
+
 def apply_movie(con, item_id, tmdb_id):
     """Scarica la scheda completa di un film e la salva."""
     m = tmdb(f"/movie/{tmdb_id}", append_to_response=EXTRAS["movie"], include_video_language=VIDEO_LANGS)
@@ -177,19 +185,15 @@ def apply_movie(con, item_id, tmdb_id):
     directors = [c["name"] for c in credits.get("crew", []) if c.get("job") == "Director"]
     actors = [c["name"] for c in credits.get("cast", [])[:8]]
     row = con.execute("SELECT poster, year, title, poster_pick, tmdb_id FROM items WHERE id=?", (item_id,)).fetchone()
-    if row["tmdb_id"] != m["id"]:     # abbinato a un altro film: la scelta di prima non vale piu'
-        con.execute("UPDATE items SET poster_pick=NULL WHERE id=?", (item_id,))
-        row = dict(row, poster_pick=None)
-    poster = row["poster"] if (row["poster"] or "").startswith("local_") \
-        else fetch_image(row["poster_pick"] or m.get("poster_path"), "w500")
     con.execute(
-        "UPDATE items SET title=?, original_title=?, year=?, overview=?, tagline=?, poster=?, "
-        "backdrop=?, tmdb_id=?, genres=?, director=?, actors=?, rating=?, people=?, meta_done=1, "
+        "UPDATE items SET title=?, original_title=?, year=?, overview=?, tagline=?, poster=?, backdrop=?, "
+        "poster_pick=CASE WHEN tmdb_id IS ? THEN poster_pick END, "
+        "tmdb_id=?, genres=?, director=?, actors=?, rating=?, people=?, meta_done=1, "
         "meta_at=?, meta_tries=0, released=?, imdb_rating=CASE WHEN imdb_id IS ? THEN imdb_rating END, "
         "imdb_id=? WHERE id=?",
         (m.get("title") or row["title"], m.get("original_title"),
          _year(m.get("release_date"), row["year"]), overview, m.get("tagline") or "",
-         poster, fetch_image(m.get("backdrop_path"), "w1280"), m["id"],
+         card_poster(row, m, m.get("poster_path")), fetch_image(m.get("backdrop_path"), "w1280"), m["id"], m["id"],
          json.dumps([g["name"] for g in m.get("genres", [])], ensure_ascii=False),
          ", ".join(directors), json.dumps(actors, ensure_ascii=False),
          round(m.get("vote_average") or 0, 1), cast_people(credits), time.time(),
@@ -232,19 +236,15 @@ def apply_show(con, show_id, tmdb_id):
             pass
     actors = [c["name"] for c in (m.get("credits") or {}).get("cast", [])[:8]]
     row = con.execute("SELECT poster, year, title, poster_pick, tmdb_id FROM shows WHERE id=?", (show_id,)).fetchone()
-    if row["tmdb_id"] != m["id"]:     # abbinata a un'altra serie: la scelta di prima non vale piu'
-        con.execute("UPDATE shows SET poster_pick=NULL WHERE id=?", (show_id,))
-        row = dict(row, poster_pick=None)
-    poster = row["poster"] if (row["poster"] or "").startswith("local_") \
-        else fetch_image(row["poster_pick"] or show_poster(m), "w500")
     con.execute(
         "UPDATE shows SET title=?, original_title=?, year=?, overview=?, poster=?, backdrop=?, "
+        "poster_pick=CASE WHEN tmdb_id IS ? THEN poster_pick END, "
         "tmdb_id=?, genres=?, director=?, actors=?, rating=?, people=?, meta_done=1, "
         "meta_at=?, meta_tries=0, status=?, next_air=?, last_air=?, "
         "imdb_rating=CASE WHEN imdb_id IS ? THEN imdb_rating END, imdb_id=? WHERE id=?",
         (m.get("name") or row["title"], m.get("original_name"),
-         _year(m.get("first_air_date"), row["year"]), overview, poster,
-         fetch_image(m.get("backdrop_path"), "w1280"), m["id"],
+         _year(m.get("first_air_date"), row["year"]), overview, card_poster(row, m, show_poster(m)),
+         fetch_image(m.get("backdrop_path"), "w1280"), m["id"], m["id"],
          json.dumps([g["name"] for g in m.get("genres", [])], ensure_ascii=False),
          ", ".join(c["name"] for c in m.get("created_by", [])),
          json.dumps(actors, ensure_ascii=False),
@@ -291,6 +291,7 @@ def map_absolute(con, show):
 def enrich_episodes(con, show):
     try:
         map_absolute(con, show)
+        con.commit()
     except urllib.error.HTTPError:
         pass
     todo = con.execute(
@@ -302,10 +303,10 @@ def enrich_episodes(con, show):
                    tmdb(f"/tv/{show['tmdb_id']}/season/{season}").get("episodes", [])}
         except urllib.error.HTTPError:
             eps = {}
-        for r in todo:
-            if r["season"] != season:
-                continue
-            e = eps.get(r["episode"])
+        mine = [(r, eps.get(r["episode"])) for r in todo if r["season"] == season]
+        # prima tutte le immagini, poi si scrive: intanto il catalogo resta libero per chi guarda
+        stills = {r["id"]: fetch_image(e.get("still_path"), "w300") for r, e in mine if e}
+        for r, e in mine:
             if e:
                 name = e.get("name") or ""
                 if (not name or GENERIC_EP.match(name.strip())) and r["title"]:
@@ -313,8 +314,7 @@ def enrich_episodes(con, show):
                 con.execute(
                     "UPDATE items SET title=?, overview=?, poster=?, tmdb_id=?, rating=?, meta_done=1, "
                     "meta_at=?, meta_tries=0, released=? WHERE id=?",
-                    (name, e.get("overview"),
-                     fetch_image(e.get("still_path"), "w300"), e.get("id"),
+                    (name, e.get("overview"), stills[r["id"]], e.get("id"),
                      round(e.get("vote_average") or 0, 1), time.time(), e.get("air_date") or None, r["id"]))
             else:                   # TMDB non ha ancora questo episodio: si riprova piu' avanti
                 not_found(con, "items", r["id"])
@@ -685,7 +685,7 @@ def tmdb_changes(con, now):
         for tid in changed:
             found += con.execute(f"UPDATE {table} SET meta_at=0 WHERE tmdb_id=? {kind} AND meta_done=1 "
                                  f"AND COALESCE(meta_at, 0) < ?", (tid, now - CHANGES_GAP)).rowcount
-    con.commit()
+        con.commit()
     with config_lock:
         config["tmdb_changes_at"] = now
         save_config()

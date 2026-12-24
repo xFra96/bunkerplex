@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse
 
 import accounts
 from accounts import CURRENT
-from base import app, config, config_lock, DATA_PROBLEM, db, save_config, SERVER_NAME, token_hash
+from base import app, background, config, config_lock, DATA_PROBLEM, db, save_config, SERVER_NAME, token_hash
 
 
 # ---- Account -----------------------------------------------------------------------
@@ -192,6 +192,15 @@ def session_user(token):
     return session_by_id(session_id(token), token)
 
 
+def session_seen(token):
+    con = db(raw=True)
+    try:
+        con.execute("UPDATE user_sessions SET last_seen=? WHERE token=?", (time.time(), token))
+        con.commit()
+    finally:
+        con.close()
+
+
 def session_by_id(key, token=""):
     known = user_cache.get(key)
     if not known or time.time() - known[1] > 30:
@@ -205,11 +214,10 @@ def session_by_id(key, token=""):
                             "AND COALESCE(u.disabled, 0)=0 AND (u.id=COALESCE((" + owner_sql() + "), u.id) "
                             "OR COALESCE(u.guest, 0)=1)",
                             (key, key + "g")).fetchone()     # le impronte che cominciano con key ("g" viene dopo "f")
-            if r and time.time() - (r["last_seen"] or 0) > 3600:
-                con.execute("UPDATE user_sessions SET last_seen=? WHERE token=?", (time.time(), r["token"]))
-                con.commit()
         finally:
             con.close()
+        if r and time.time() - (r["last_seen"] or 0) > 3600:
+            background(session_seen, r["token"])      # a parte: qui passano tutte le richieste, e una scrittura puo' aspettare
         if len(user_cache) > 500:
             user_cache.clear()
         known = user_cache[key] = (dict(r) if r else None, time.time())
