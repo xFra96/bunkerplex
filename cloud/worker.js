@@ -35,7 +35,7 @@
 // certificato Samsung delle TV (vedi «Certificato Samsung»); senza, parte entro 5 minuti.
 
 const BREVO_CRON = '0 6 * * 1';   // come in wrangler.toml
-const MAX_ROWS = 40;          // righe per richiesta (il piano gratuito ha 50 query a chiamata)
+const MAX_ROWS = 40;          // righe per richiesta
 const LOCK_FAILS = 5;         // password sbagliate prima del blocco
 const LOCK_SECONDS = 300;
 
@@ -90,6 +90,10 @@ function fail(status, detail) {
 }
 
 const now = () => Date.now() / 1000;
+
+// «Uno di questi» in una domanda al database: la lista e' un parametro solo (JSON.stringify), quanto
+// lunga si vuole. Un ? per voce no: D1 ne accetta al massimo 100 per domanda.
+const IN_LIST = 'IN (SELECT value FROM json_each(?))';
 
 // Una domanda che aspetta la risposta (?wait=secondi): si risponde appena `check` e' vero. Chi chiede
 // lo sa subito, senza richiamare di continuo (il piano gratis regge 100.000 richieste al giorno, per
@@ -278,44 +282,31 @@ async function watchlistArrivals(env, srv, added) {
     added = added.filter((k) => !there.has(k));
     if (!added.length) return 0;
   }
-  const fids = await friendIds(env, srv.owner_id);
-  if (!fids.length) return 0;
-  const t = now();
+  // Chi li ha in «Da vedere», in uno qualsiasi dei suoi profili (il principale sta in state, gli altri in
+  // pstate): si segnano come annunciati e tornano solo quelli da annunciare adesso
+  const who = srv.owner.username;
+  const fids = JSON.stringify(await friendIds(env, srv.owner_id)), keys = JSON.stringify(added);
+  const rows = (await env.DB.prepare('INSERT INTO watch_alerts(user_id, k, t) SELECT user_id, k, ? FROM (' +
+    `SELECT user_id, k FROM state WHERE fav > 0 AND user_id ${IN_LIST} AND k ${IN_LIST} UNION ` +
+    `SELECT user_id, k FROM pstate WHERE fav > 0 AND user_id ${IN_LIST} AND k ${IN_LIST}) WHERE true ` +
+    'ON CONFLICT(user_id, k) DO UPDATE SET t = excluded.t WHERE t < excluded.t - ? RETURNING user_id, k')
+    .bind(now(), fids, keys, fids, keys, WATCH_ALERT_DAYS * 86400).all()).results;
+  if (!rows.length) return 0;
+  const meta = await titlesFor(env, [...new Set(rows.map((r) => r.k))]);
+  const name = (k, max) => cleanText((meta[k] && meta[k].title) || (k[0] === 's' ? 'Una serie' : 'Un film'), max);
   let sent = 0;
-  for (let i = 0; i < added.length; i += 90) {
-    const part = added.slice(i, i + 90);
-    const marks = part.map(() => '?').join(',');
-    const ids = fids.map(() => '?').join(',');
-    // «Da vedere» di ogni profilo dell'amico (principale in state, gli altri in pstate)
-    const rows = (await env.DB.prepare('SELECT user_id, k FROM state WHERE fav > 0 AND user_id IN (' + ids + ') AND k IN (' + marks + ') ' +
-      'UNION SELECT user_id, k FROM pstate WHERE fav > 0 AND user_id IN (' + ids + ') AND k IN (' + marks + ')')
-      .bind(...fids, ...part, ...fids, ...part).all()).results;
-    if (!rows.length) continue;
-    const by = new Map();
-    for (const r of rows) (by.get(r.user_id) || by.set(r.user_id, new Set()).get(r.user_id)).add(r.k);
-    const meta = await titlesFor(env, [...new Set(rows.map((r) => r.k))]);
-    const who = srv.owner.username;
-    for (const [uid, set] of by) {
-      const keys = [...set];
-      const old = new Set((await env.DB.prepare('SELECT k FROM watch_alerts WHERE user_id = ? AND t > ? AND k IN (' +
-        keys.map(() => '?').join(',') + ')').bind(uid, t - WATCH_ALERT_DAYS * 86400, ...keys).all()).results.map((r) => r.k));
-      const fresh = keys.filter((k) => !old.has(k));
-      if (!fresh.length) continue;
-      await env.DB.batch(fresh.map((k) => env.DB.prepare('INSERT INTO watch_alerts(user_id, k, t) VALUES(?,?,?) ' +
-        'ON CONFLICT(user_id, k) DO UPDATE SET t = excluded.t').bind(uid, k, t)));
-      const name = (k) => (meta[k] && meta[k].title) || (k[0] === 's' ? 'Una serie' : 'Un film');
-      if (fresh.length <= WATCH_ALERT_MAX) {
-        for (const k of fresh) {
-          await notifySafe(env, uid, 'watchlist', '«' + cleanText(name(k), 60) + '» è arrivato',
-            'Era nella tua lista «Da vedere»: ora lo trovi da ' + who + '.', srv.owner_id, titleLink(srv.sid, k));
-          sent++;
-        }
-      } else {
-        const list = fresh.slice(0, 4).map((k) => cleanText(name(k), 40)).join(', ');
-        await notifySafe(env, uid, 'watchlist', fresh.length + ' titoli da vedere sono arrivati',
-          'Da ' + who + ': ' + list + (fresh.length > 4 ? ' e altri.' : '.'), srv.owner_id, '#/lista/watch');
-        sent++;
-      }
+  for (const uid of new Set(rows.map((r) => r.user_id))) {
+    const fresh = rows.filter((r) => r.user_id === uid).map((r) => r.k);
+    if (fresh.length > WATCH_ALERT_MAX) {
+      await notifySafe(env, uid, 'watchlist', fresh.length + ' titoli da vedere sono arrivati', 'Da ' + who + ': ' +
+        fresh.slice(0, 4).map((k) => name(k, 40)).join(', ') + (fresh.length > 4 ? ' e altri.' : '.'), srv.owner_id, '#/lista/watch');
+      sent++;
+      continue;
+    }
+    for (const k of fresh) {
+      await notifySafe(env, uid, 'watchlist', '«' + name(k, 60) + '» è arrivato',
+        'Era nella tua lista «Da vedere»: ora lo trovi da ' + who + '.', srv.owner_id, titleLink(srv.sid, k));
+      sent++;
     }
   }
   return sent;
@@ -326,8 +317,7 @@ async function watchlistArrivals(env, srv, added) {
 // mentre si guarda): tra una notizia e l'altra il punto del titolo e' andato avanti
 // di tanti secondi, ed e' tempo guardato (mai piu' del tempo passato davvero, cosi'
 // i salti in avanti non contano). Si tiene un totale per giorno, ora e titolo, all'ora
-// italiana. Le vede chi le ha e, se l'account mostra agli amici cosa guarda
-// (share_activity), anche gli amici: lo stesso interruttore spegne entrambe le cose.
+// italiana. Le vede solo chi le ha (e l'amministratore).
 
 const ROME_PARTS = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Rome', year: 'numeric', month: '2-digit', day: '2-digit',
   hour: '2-digit', hourCycle: 'h23' });
@@ -522,41 +512,10 @@ async function adminStats(env, days) {
   };
 }
 
-// La classifica: tu e gli amici che mostrano cosa guardano, nel periodo
-async function statsBoard(env, user, days) {
-  const since = statsSince(days, now());
-  // Le statistiche sono personali (15/12/2026): qui c'e' solo l'account stesso
-  const rows = (await env.DB.prepare(
-    'SELECT w.user_id, w.kind, w.k, w.title, w.show, SUM(w.secs) AS secs, MAX(w.done) AS done FROM watch_log w ' +
-    'WHERE w.day >= ? AND w.user_id = ? GROUP BY w.user_id, w.k LIMIT 50000'
-  ).bind(since, user.id).all()).results;
-  const people = new Map([[user.id, { id: user.id, username: user.username, me: true, shared: true }]]);
-  const acc = new Map();
-  for (const r of rows) {
-    const a = acc.get(r.user_id) || { secs: 0, movies: 0, episodes: 0, shows: new Map() };
-    a.secs += r.secs;
-    if (r.done) { if (r.kind === 'episode') a.episodes++; else a.movies++; }
-    const name = r.kind === 'episode' ? (r.show || r.title) : r.title;
-    a.shows.set(name, (a.shows.get(name) || 0) + r.secs);
-    acc.set(r.user_id, a);
-  }
-  const out = [];
-  for (const p of people.values()) {
-    const a = acc.get(p.id);
-    const fav = a ? [...a.shows].sort((x, y) => y[1] - x[1])[0] : null;
-    out.push({ ...p, secs: a && p.shared ? Math.round(a.secs) : 0, movies: a && p.shared ? a.movies : 0,
-      episodes: a && p.shared ? a.episodes : 0, top: fav && p.shared ? fav[0] : '' });
-  }
-  out.sort((x, y) => (y.shared - x.shared) || (y.secs - x.secs) || x.username.localeCompare(y.username));
-  return out;
-}
-
 async function statsRoutes(request, env, url, path, method, user) {
-  if (path !== '/stats' && path !== '/stats/friends') return null;
+  if (path !== '/stats') return null;
   const d = Number(url.searchParams.get('days') ?? 30);
   const days = STATS_PERIODS.includes(d) ? d : 30;
-  if (path === '/stats/friends' && method === 'GET') return json({ days, people: await statsBoard(env, user, days) });
-  if (path !== '/stats') return null;
   if (method === 'DELETE') {
     await env.DB.prepare('DELETE FROM watch_log WHERE user_id = ?').bind(user.id).run();
     return json({ ok: true });
@@ -588,14 +547,12 @@ function avatarUrl(origin, id, av) {
   return av ? origin + '/avatars/' + id + '.jpg?v=' + Math.round(av) : '';
 }
 
-// id -> {avatar, bio} di tutti gli account chiesti (null = tutti)
-async function publicProfiles(env, origin, ids) {
-  const rows = ids
-    ? (ids.length ? (await env.DB.prepare('SELECT user_id, av, bio FROM user_profiles WHERE user_id IN (' + ids.map(() => '?').join(',') + ')')
-      .bind(...ids).all()).results : [])
-    : (await env.DB.prepare('SELECT user_id, av, bio FROM user_profiles').all()).results;
+// id -> {avatar, bio} di tutti gli account
+async function publicProfiles(env, origin) {
   const out = new Map();
-  for (const r of rows) out.set(r.user_id, { avatar: avatarUrl(origin, r.user_id, r.av), bio: r.bio || '' });
+  for (const r of (await env.DB.prepare('SELECT user_id, av, bio FROM user_profiles').all()).results) {
+    out.set(r.user_id, { avatar: avatarUrl(origin, r.user_id, r.av), bio: r.bio || '' });
+  }
   return out;
 }
 
@@ -632,8 +589,7 @@ async function meProfileRoutes(request, env, path, method, user) {
     return json({ ok: true, avatar: avatarUrl(origin, user.id, av), bio: bio || '' });
   }
   if (method === 'GET') {
-    const p = (await publicProfiles(env, origin, [user.id])).get(user.id) || { avatar: '', bio: '' };
-    return json(p);
+    return json((await publicProfiles(env, origin)).get(user.id) || { avatar: '', bio: '' });
   }
   return null;
 }
@@ -702,7 +658,7 @@ async function socialEvents(env, me, who, days, limit) {
   for (const e of list) e.episodes.sort((a, b) => (a.season - b.season) || (a.episode - b.episode));
   // Locandine (dai titoli gia' noti, pochi nuovi alla volta da TMDB)
   const keys = [...new Set(list.filter((e) => e.tmdb).map((e) => (e.kind === 'show' ? 's' : 'm') + e.tmdb))];
-  const meta = keys.length ? await titlesFor(env, keys) : {};
+  const meta = await titlesFor(env, keys);
   for (const e of list) {
     const m = e.tmdb ? meta[(e.kind === 'show' ? 's' : 'm') + e.tmdb] : null;
     e.poster = m && m.poster ? 'https://image.tmdb.org/t/p/w342' + m.poster : null;
@@ -711,14 +667,9 @@ async function socialEvents(env, me, who, days, limit) {
   return list;
 }
 
-// Foto (e descrizione) degli account dentro le risposte del social: ogni oggetto con
-// user.id riceve user.avatar; gli oggetti account (con id e username) direttamente
+// La foto degli account nelle voci del social
 function socialDecorate(prof, items) {
-  const put = (u) => { if (u && u.id != null) { const p = prof.get(u.id); u.avatar = p ? p.avatar : ''; } };
-  for (const it of items) {
-    if (!it) continue;
-    put(it.user);
-  }
+  for (const { user } of items) user.avatar = (prof.get(user.id) || {}).avatar || '';
   return items;
 }
 
@@ -751,7 +702,7 @@ async function socialCommon(env, me, other) {
     "FROM state a JOIN state b ON b.k = a.k AND b.user_id = ? AND b.w = 1 WHERE a.user_id = ? AND a.w = 1 AND (a.k LIKE 'm%' OR a.k LIKE 'e%:%') " +
     'GROUP BY g ORDER BY at DESC LIMIT 200').bind(other, me).all()).results;
   const top = rows.slice(0, 18).map((r) => r.g);
-  const meta = top.length ? await titlesFor(env, top) : {};
+  const meta = await titlesFor(env, top);
   return {
     movies: rows.filter((r) => r.g[0] === 'm').length, shows: rows.filter((r) => r.g[0] === 's').length,
     titles: top.map((k) => {
@@ -809,7 +760,7 @@ async function socialRoutes(request, env, url, path, method, user) {
     return json({ online: await socialOnline(env, user.id) });
   }
   const origin = new URL(request.url).origin;
-  const prof = await publicProfiles(env, origin, null);
+  const prof = await publicProfiles(env, origin);
   // Le attivita' di tutti: chi sta guardando adesso e le visioni finite
   if (path === '/social/feed' && method === 'GET') {
     const watching = await watchingNow(env, user.id);
@@ -821,8 +772,7 @@ async function socialRoutes(request, env, url, path, method, user) {
     }
     // Le locandine di cosa si sta guardando (dai titoli gia' noti)
     const keyOf = (w) => (w.tmdb ? (w.kind === 'episode' ? 's' : 'm') + w.tmdb : '');
-    const lk = [...new Set(live.map(keyOf).filter(Boolean))];
-    const lmeta = lk.length ? await titlesFor(env, lk) : {};
+    const lmeta = await titlesFor(env, [...new Set(live.map(keyOf).filter(Boolean))]);
     for (const w of live) {
       const m = lmeta[keyOf(w)];
       if (m && m.poster) w.poster = 'https://image.tmdb.org/t/p/w342' + m.poster;
@@ -980,7 +930,7 @@ async function castRoutes(request, env, path, method, user) {
         if (mine) { take.push(d); drop.push(c.id); } else if (snap.source === 'player') break;
         else drop.push(c.id);
       }
-      if (drop.length) await env.DB.prepare(`DELETE FROM cast_cmds WHERE id IN (${drop.map(() => '?').join(',')})`).bind(...drop).run();
+      if (drop.length) await env.DB.prepare(`DELETE FROM cast_cmds WHERE id ${IN_LIST}`).bind(JSON.stringify(drop)).run();
       return take.length ? take : null;
     }, CAST_SILENT);
     return json({ commands: commands || [], remotes: 0 });
@@ -1261,9 +1211,9 @@ async function liveRoute(request, env, path, method, user) {
 const REQUEST_OPEN_MAX = 30;        // richieste aperte per account
 const REQUEST_KEEP_DAYS = 60;       // quelle chiuse si tengono 2 mesi
 // I server di un utente che condivide con gli altri, col loro catalogo condiviso
-async function sharedServersOf(env, uid) {
-  return (await env.DB.prepare('SELECT s.sid, s.name, k.shared AS keys FROM servers s LEFT JOIN catalogs k ON k.sid = s.sid ' +
-    'WHERE s.user_id = ? AND s.friends = 1').bind(uid).all()).results;
+async function sharedServersOf(env, uids) {
+  return (await env.DB.prepare('SELECT s.user_id, s.sid, s.name, k.shared AS keys FROM servers s LEFT JOIN catalogs k ON k.sid = s.sid ' +
+    `WHERE s.friends = 1 AND s.user_id ${IN_LIST}`).bind(JSON.stringify(uids)).all()).results;
 }
 function serverWith(servers, k) {
   return servers.find((s) => s.keys && (' ' + s.keys + ' ').includes(' ' + k + ' ')) || null;
@@ -1367,28 +1317,23 @@ async function requestRoutes(request, env, url, path, method, user) {
     const rows = (await env.DB.prepare('SELECT r.* FROM requests r JOIN users u ON u.id = r.from_id WHERE u.disabled = 0 AND (' +
       "r.from_id = ? OR r.state = 'open' OR r.by_id = ? OR r.id IN (SELECT rid FROM request_takers WHERE user_id = ?)) " +
       'ORDER BY r.t DESC LIMIT 300').bind(user.id, user.id, user.id).all()).results;
-    const takers = {};
-    if (rows.length) {
-      const ids = rows.map((r) => r.id);
-      for (const x of (await env.DB.prepare('SELECT rid, user_id FROM request_takers WHERE rid IN (' + ids.map(() => '?').join(',') +
-        ') ORDER BY t').bind(...ids).all()).results) (takers[x.rid] || (takers[x.rid] = [])).push(x.user_id);
-    }
-    const uids = [...new Set(rows.flatMap((r) => [r.from_id, r.by_id].concat(takers[r.id] || [])).filter(Boolean))];
-    const names = {};
-    if (uids.length) {
-      for (const u of (await env.DB.prepare('SELECT id, username FROM users WHERE id IN (' + uids.map(() => '?').join(',') + ')')
-        .bind(...uids).all()).results) names[u.id] = u.username;
-    }
+    const takers = {}, names = {};
+    for (const x of (await env.DB.prepare(`SELECT rid, user_id FROM request_takers WHERE rid ${IN_LIST} ORDER BY t`)
+      .bind(JSON.stringify(rows.map((r) => r.id))).all()).results) (takers[x.rid] || (takers[x.rid] = [])).push(x.user_id);
+    const uids = new Set(rows.flatMap((r) => [r.from_id, r.by_id].concat(takers[r.id] || [])));
+    for (const u of (await env.DB.prepare(`SELECT id, username FROM users WHERE id ${IN_LIST}`)
+      .bind(JSON.stringify([...uids])).all()).results) names[u.id] = u.username;
     const meta = await titlesFor(env, [...new Set(rows.map((r) => r.k))]);
     const out = rows.map((r) => requestJson(r, meta, names, takers));
-    // Dove guardare quelle evase: il server di chi l'ha inserito
-    for (const r of out) {
-      if (r.from.id !== user.id || r.state !== 'done' || !r.by) continue;
-      const servers = await sharedServersOf(env, r.by.id);
-      const s = servers.find((x) => x.sid === r.sid && serverWith([x], r.k)) || serverWith(servers, r.k);
+    const mine = (r) => r.from.id === user.id;
+    // Dove guardare le mie, una volta evase: il server di chi l'ha inserito
+    const done = out.filter((r) => mine(r) && r.state === 'done' && r.by);
+    const shared = done.length ? await sharedServersOf(env, done.map((r) => r.by.id)) : [];
+    for (const r of done) {
+      const theirs = shared.filter((s) => s.user_id === r.by.id);
+      const s = serverWith(theirs.filter((x) => x.sid === r.sid), r.k) || serverWith(theirs, r.k);
       r.where = s ? { sid: s.sid, owner: r.by.id, name: s.name || 'PC' } : null;
     }
-    const mine = (r) => r.from.id === user.id;
     return json({ sent: out.filter(mine), others: out.filter((r) => !mine(r)), friends: await requestFriends(env, user) });
   }
 
@@ -1443,7 +1388,7 @@ async function requestRoutes(request, env, url, path, method, user) {
       return json({ ok: true });
     }
     if (act === 'done' && took) {
-      const s = serverWith(await sharedServersOf(env, user.id), r.k);
+      const s = serverWith(await sharedServersOf(env, [user.id]), r.k);
       await requestClose(env, r, user.id, s ? s.sid : null, s ? (s.name || 'PC') : '');
       return json({ ok: true });
     }
@@ -1725,7 +1670,6 @@ async function backupRoutes(request, env, srv, path, method) {
 }
 
 // Il server ha gia' la sua credenziale: allora i suoi dati li scrive solo lui
-// Il server ha gia' la sua credenziale: allora i suoi dati li scrive solo lui
 async function hasCredential(env, uid, sid) {
   return !!await env.DB.prepare('SELECT 1 FROM server_creds WHERE sid = ? AND owner_id = ?').bind(sid, uid).first();
 }
@@ -1889,9 +1833,9 @@ async function profileRoutes(request, env, url, path, method, user) {
 // account: un segno di ruolo, impostazioni, profili e avvisi del proprietario; state e profiles: fin
 // dove arrivano (rev) i suoi visti, quelli degli ospiti passati di li' e quelli dei suoi profili
 async function serverNews(env, owner, guests) {
-  const ids = [owner, ...(Array.isArray(guests) ? guests : []).filter(Number.isInteger)].slice(0, 90);
+  const ids = [owner, ...(Array.isArray(guests) ? guests : []).filter(Number.isInteger)];
   const accounts = (await env.DB.prepare('SELECT u.id, (SELECT MAX(rev) FROM state WHERE user_id = u.id) AS rev FROM users u ' +
-    `WHERE u.disabled = 0 AND u.id IN (${ids.map(() => '?').join(',')})`).bind(...ids).all()).results;
+    `WHERE u.disabled = 0 AND u.id ${IN_LIST}`).bind(JSON.stringify(ids)).all()).results;
   const profiles = (await env.DB.prepare('SELECT id, main, name, avatar, color, pin_hash, ' +
     '(SELECT MAX(rev) FROM pstate WHERE user_id = p.user_id AND pid = p.id) AS rev FROM profiles p WHERE user_id = ? ORDER BY id')
     .bind(owner).all()).results;
@@ -1984,11 +1928,8 @@ async function tmdbTitle(env, k) {
 
 async function titlesFor(env, keys, hints) {
   const out = {};
-  for (let i = 0; i < keys.length; i += 80) {
-    const part = keys.slice(i, i + 80);
-    const rows = await env.DB.prepare('SELECT * FROM titles WHERE k IN (' + part.map(() => '?').join(',') + ')').bind(...part).all();
-    for (const r of rows.results) out[r.k] = r;
-  }
+  if (!keys.length) return out;
+  for (const r of (await env.DB.prepare(`SELECT * FROM titles WHERE k ${IN_LIST}`).bind(JSON.stringify(keys)).all()).results) out[r.k] = r;
   // Quelli che mancano (o senza locandina da piu' di un giorno): pochi alla volta
   const todo = keys.filter((k) => !out[k] || (!out[k].poster && now() - out[k].t > 86400)).slice(0, 12);
   const found = await Promise.all(todo.map((k) => tmdbTitle(env, k)));
@@ -2051,8 +1992,8 @@ async function listRoutes(request, env, url, path, method, user) {
     const watch = await watchKeys(env, user, pid);
     const lists = (await env.DB.prepare('SELECT * FROM lists WHERE user_id = ? AND pid = ? ORDER BY updated DESC')
       .bind(user.id, pid).all()).results;
-    const items = lists.length ? (await env.DB.prepare('SELECT list_id, k, added FROM list_items WHERE list_id IN (' +
-      lists.map(() => '?').join(',') + ') ORDER BY added DESC').bind(...lists.map((l) => l.id)).all()).results : [];
+    const items = (await env.DB.prepare(`SELECT list_id, k, added FROM list_items WHERE list_id ${IN_LIST} ORDER BY added DESC`)
+      .bind(JSON.stringify(lists.map((l) => l.id))).all()).results;
     const keys = [...new Set([...watch.map((w) => w[0]), ...items.map((i) => i.k)])];
     const meta = await titlesFor(env, keys);
     const out = [{ id: 'watch', name: 'Da vedere', items: watch.map(([k, fav]) => listItemJson(k, fav, meta)) }];
@@ -2312,8 +2253,8 @@ async function looksFor(env, origin, sids) {
   const list = [...new Set(sids)].filter((x) => /^[0-9a-f]{8}$/.test(x));
   const map = new Map();
   if (!list.length) return map;
-  const rows = await env.DB.prepare('SELECT sid, icon, v, image IS NOT NULL AS has FROM server_look WHERE sid IN (' +
-    list.map(() => '?').join(',') + ')').bind(...list).all();
+  const rows = await env.DB.prepare(`SELECT sid, icon, v, image IS NOT NULL AS has FROM server_look WHERE sid ${IN_LIST}`)
+    .bind(JSON.stringify(list)).all();
   for (const r of rows.results) {
     map.set(r.sid, { icon: r.icon || '', image: r.has ? origin + '/servers/' + r.sid + '/image?v=' + Math.floor(r.v) : '' });
   }
@@ -3970,12 +3911,9 @@ async function noticesRead(env, uid, seen) {
 
 // Segna letti alcuni avvisi (ids) o tutti quelli dell'account
 async function markRead(env, uid, b) {
-  const ids = b.all || !Array.isArray(b.ids) ? [] : b.ids.map(Number).filter((n) => Number.isInteger(n) && n > 0).slice(0, 100);
-  if (b.all || ids.length) {
-    const r = await env.DB.prepare('UPDATE notices SET read = 1 WHERE user_id = ? AND read = 0' +
-      (b.all ? '' : ` AND id IN (${ids.map(() => '?').join(',')})`)).bind(uid, ...ids).run();
-    if (r.meta.changes) await noticesRead(env, uid);
-  }
+  const all = env.DB.prepare('UPDATE notices SET read = 1 WHERE user_id = ? AND read = 0' + (b.all ? '' : ` AND id ${IN_LIST}`));
+  const r = await (b.all ? all.bind(uid) : all.bind(uid, JSON.stringify(Array.isArray(b.ids) ? b.ids.map(Number) : []))).run();
+  if (r.meta.changes) await noticesRead(env, uid);
   return env.DB.prepare('SELECT COUNT(*) n FROM notices WHERE user_id = ? AND read = 0').bind(uid).first('n');
 }
 
@@ -4987,7 +4925,7 @@ async function route(request, env) {
     }
     const out = rows.results.map((r) => ({ id: r.id, username: r.username, t: r.created, status: 'ok', servers: byUser.get(r.id) || [] }));
     const watching = await watchingNow(env, user.id);
-    const prof = await publicProfiles(env, new URL(request.url).origin, null);
+    const prof = await publicProfiles(env, new URL(request.url).origin);
     for (const f of out) { f.now = watching.get(f.id) || []; f.avatar = (prof.get(f.id) || {}).avatar || ''; }
     return json({ friends: out });
   }
@@ -5310,9 +5248,8 @@ async function adminUserDetail(env, u, mine) {
     one('SELECT bio, av, (avatar IS NOT NULL) has_avatar FROM user_profiles WHERE user_id = ?', id),
     one('SELECT COUNT(*) n FROM totp_trust WHERE user_id = ? AND exp > ?', id, now())
   ]);
-  const health = owned.length
-    ? (await env.DB.prepare('SELECT sid, up_since, disks, disk_low FROM server_health WHERE sid IN (' + owned.map(() => '?').join(',') + ')')
-      .bind(...owned.map((c) => c.sid)).all()).results : [];
+  const health = (await env.DB.prepare(`SELECT sid, up_since, disks, disk_low FROM server_health WHERE sid ${IN_LIST}`)
+    .bind(JSON.stringify(owned.map((c) => c.sid))).all()).results;
   const pubBySid = new Map(published.map((p) => [p.sid, p]));
   return {
     user: {

@@ -22,8 +22,13 @@ function fakeD1() {
   for (const f of readdirSync(join(here, 'migrations')).filter((n) => n.endsWith('.sql')).sort()) {
     db.exec(readFileSync(join(here, 'migrations', f), 'utf8'));
   }
+  // I limiti di D1 che SQLite da solo non ha: oltre, la domanda fallisce
   const stmt = (sql, args = []) => ({
-    bind: (...a) => stmt(sql, a),
+    bind: (...a) => {
+      if (a.length > 100) throw new Error('too many SQL variables');
+      if (a.some((x) => x === undefined)) throw new Error('D1_TYPE_ERROR: Type \'undefined\' not supported');
+      return stmt(sql, a);
+    },
     first: async (col) => {
       const r = db.prepare(sql).get(...args);
       if (!r) return null;
@@ -1491,7 +1496,7 @@ test("sta guardando: il server lo dice, gli amici lo vedono; l'account lo spegne
   assert.equal(fr3.find((f) => f.username === 'bob').now.length, 0);
 });
 
-test('statistiche: il tempo guardato tra due notizie del server, tue e degli amici che le mostrano', async () => {
+test('statistiche: il tempo guardato tra due notizie del server, solo le proprie', async () => {
   const t = await twoFriends();
   const annaPc = await t.login('anna', 'server', 'PC di Anna');
   const cred = (await t.call('POST', `/servers/${SID}/claim`, { name: 'PC Anna' }, annaPc)).body.credential;
@@ -1526,10 +1531,8 @@ test('statistiche: il tempo guardato tra due notizie del server, tue e degli ami
   assert.equal(st.series[6].secs, st.total);
   assert.equal(st.hours.reduce((a, b) => a + b, 0), st.total);
   assert.equal(st.user.me, true);
-  // Le statistiche sono personali: anna non vede quelle di bob, nella classifica c'e' solo lei
+  // Le statistiche sono personali: anna non vede quelle di bob
   const at = await t.login('anna', 'app');
-  const board = (await t.call('GET', '/stats/friends?days=30', undefined, at)).body.people;
-  assert.deepEqual(board.map((p) => [p.username, p.secs]), [['anna', 0]]);
   assert.equal((await t.call('GET', `/stats?user=${t.bob}&days=30`, undefined, at)).status, 403);
   // ma lui le sue le vede sempre, e le puo' cancellare
   assert.equal((await t.call('GET', '/stats?days=0', undefined, bt)).body.total, 165);
@@ -1813,6 +1816,43 @@ test('novità degli amici: avviso quando un titolo «Da vedere» arriva sul serv
   await t.call('PUT', '/notices/prefs', { watchlist: false }, bob);
   await t.call('POST', '/server/catalog', { own: ['m1', 's20', 'm30'], shared: ['m1', 's20', 'm30'] }, cred);
   assert.equal(mine().length, 1);
+});
+
+// D1 accetta 100 parametri per domanda (vedi fakeD1): qui le voci sono molte di piu'
+test('elenchi lunghi: titoli arrivati insieme, liste, richieste e avvisi letti oltre i limiti del database', async () => {
+  const t = await twoFriends();
+  const cred = (await t.call('POST', `/servers/${SID}/claim`, { name: 'PC Anna' }, await t.login('anna', 'server'))).body.credential;
+  await t.call('POST', '/server/heartbeat', { name: 'Cinema di Anna', friends: true }, cred);
+  const bob = await t.login('bob', 'app');
+  const raw = t.env.DB.raw;
+  const many = Array.from({ length: 150 }, (_, i) => 'm' + (1000 + i));
+  for (const k of many) raw.prepare('INSERT INTO titles(k, title, year, poster, t) VALUES(?,?,2000,\'/x.jpg\',?)').run(k, 'Film ' + k, Date.now());
+  for (const k of many) raw.prepare('INSERT INTO state(user_id, k, fav, t, rev) VALUES(?,?,1,1,1)').run(t.bob, k);
+  assert.equal((await t.call('GET', '/me/lists', undefined, bob)).body.lists[0].items.filter((i) => i.title).length, 150);
+  // Tutti insieme sul server di anna: un avviso solo, e una volta sola
+  await t.call('POST', '/server/catalog', { own: ['m1'], shared: ['m1'] }, cred);
+  const notes = () => raw.prepare("SELECT id, title FROM notices WHERE user_id = ? AND kind = 'watchlist'").all(t.bob);
+  await t.call('POST', '/server/catalog', { own: many, shared: many }, cred);
+  assert.deepEqual(notes().map((n) => n.title), ['150 titoli da vedere sono arrivati']);
+  raw.exec("UPDATE catalogs SET ever = '', shared = 'm1'");
+  await t.call('POST', '/server/catalog', { own: many, shared: many }, cred);
+  assert.equal(notes().length, 1, 'gia\' annunciati da poco');
+  raw.exec('UPDATE watch_alerts SET t = t - 61 * 86400');
+  raw.exec("UPDATE catalogs SET ever = '', shared = 'm1'");
+  await t.call('POST', '/server/catalog', { own: many, shared: many }, cred);
+  assert.equal(notes().length, 2, 'dopo due mesi si riannuncia');
+  // Richieste: 150 di bob, evase da anna, tutte con chi le aveva prese e dove guardarle
+  const ins = raw.prepare("INSERT INTO requests(from_id, to_id, k, note, state, by_id, sid, created, t) VALUES(?,0,?,'','done',?,?,?,?)");
+  for (const k of many) {
+    const id = ins.run(t.bob, k, t.anna, SID, Date.now() / 1000, Date.now() / 1000).lastInsertRowid;
+    raw.prepare('INSERT INTO request_takers(rid, user_id, t) VALUES(?,?,1)').run(id, t.anna);
+  }
+  const { sent } = (await t.call('GET', '/requests', undefined, bob)).body;
+  assert.deepEqual([sent.length, sent.every((r) => r.title && r.takers[0].name === 'anna' && r.where.sid === SID)], [150, true]);
+  // Avvisi letti
+  for (let i = 0; i < 150; i++) raw.prepare("INSERT INTO notices(user_id, kind, title, body, t) VALUES(?,'friends','x','',1)").run(t.bob);
+  const ids = raw.prepare('SELECT id FROM notices WHERE user_id = ?').all(t.bob).map((n) => n.id);
+  assert.equal((await t.call('POST', '/notices/read', { ids }, bob)).body.unread, 0);
 });
 
 test('guardare insieme: invito, entrata, comandi condivisi e orologio della sala', async () => {
