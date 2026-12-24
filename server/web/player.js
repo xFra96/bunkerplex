@@ -144,6 +144,7 @@ function startPlayer(p) {
   };
   p.intro_start = p.intro_start || 0; p.intro_end = p.intro_end || 0; p.credits = p.credits || 0;
   p.recap_start = p.recap_start || 0; p.recap_end = p.recap_end || 0;
+  p.chapters = p.chapters || [];                       // (un server di prima non li dice)
   st.subLabel = function () { return st.sub >= 0 ? p.subs[st.sub].label : ''; };
   // Lingua e sottotitoli: si parte gia' con quelli giusti. Lo stesso titolo riaperto (vedi reopen) tiene i suoi
   var from = startTracks(p);

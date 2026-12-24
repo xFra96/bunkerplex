@@ -23,12 +23,19 @@
     }).catch(function (e) { toast(e.message); });
   }
 
+  function chapters() {
+    choose('Capitoli', p.chapters.map(function (c, i) {
+      return { value: i, label: chapterName(i), count: fmtTime(c[0]) };
+    }), chapterAt(shown()), function (i) { playFrom(p.chapters[i][0]); });
+  }
+
   // Solo quello che serve durante la visione; cio' che si sceglie una volta sola sta in
   // «Preferenze». Niente doppioni dei bottoni (Successivo, Finestra, il tempo sulla barra).
   function menu() {
     var o = [];
     function add(label, value, fn) { o.push({ value: String(o.length), label: label, count: value, fn: fn }); }
     if (p.show_id) add('Episodi', undefined, episodes);
+    if (p.chapters.length) add('Capitoli', esc(chapterName(chapterAt(shown()))), chapters);
     if (st.audios.length > 1) {
       add('Lingua audio', esc(st.audios[st.audio] ? st.audios[st.audio].label : ''), function () {
         choose('Lingua audio', st.audios.map(function (a) {

@@ -32,13 +32,13 @@
     if (d) bufEl.style.width = Math.min(100, ((st.transcoding ? st.offset : 0) + loadedTo(v.currentTime)) / d * 100) + '%';
   }
 
-  // Tacche sulla barra: inizio e fine della sigla, inizio dei titoli di coda
+  // Tacche sulla barra: i capitoli del file, inizio e fine della sigla, inizio dei titoli di coda
   function drawMarks() {
     all('.rail .cut').forEach(function (c) { c.parentNode.removeChild(c); });
     var d = dur();
     if (!d) return;
-    [p.intro_end > 0 && p.intro_start > 1 ? p.intro_start : 0, p.intro_end,
-     p.recap_end > 0 && p.recap_start > 1 ? p.recap_start : 0, p.recap_end, p.credits].forEach(function (t) {
+    p.chapters.map(function (c) { return c[0]; }).concat([p.intro_end > 0 && p.intro_start > 1 ? p.intro_start : 0, p.intro_end,
+     p.recap_end > 0 && p.recap_start > 1 ? p.recap_start : 0, p.recap_end, p.credits]).forEach(function (t) {
       if (t > 0 && t < d) railEl.insertAdjacentHTML('beforeend', '<i class="cut" style="left:' + (t / d * 100) + '%"></i>');
     });
   }
@@ -46,11 +46,18 @@
     if (p.intro_end > 0 && t >= p.intro_start && t < p.intro_end) return 'Sigla';
     if (p.recap_end > 0 && t >= p.recap_start && t < p.recap_end) return 'Riassunto';
     if (p.credits > 0 && t >= p.credits) return 'Titoli di coda';
-    return '';
+    return chapterName(chapterAt(t));
   }
+  // Il capitolo di quel punto (-1: nessuno)
+  function chapterAt(t) {
+    var i = p.chapters.length - 1;
+    while (i >= 0 && p.chapters[i][0] > t) i--;
+    return i;
+  }
+  function chapterName(i) { return i < 0 ? '' : p.chapters[i][1] || 'Capitolo ' + (i + 1); }
   function showTip(f) {
     var t = f * dur(), name = partName(t);
-    tipEl.lastChild.innerHTML = esc(fmtTime(t)) + (name ? '<small>' + name + '</small>' : '');
+    tipEl.lastChild.innerHTML = esc(fmtTime(t)) + (name ? '<small>' + esc(name) + '</small>' : '');
     st.tip = f;
     placeTip();
     track.classList.add('hover');

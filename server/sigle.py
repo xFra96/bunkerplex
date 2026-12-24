@@ -75,22 +75,11 @@ CREDITS_NAMES = re.compile(
 
 # ---- Capitoli -----------------------------------------------------------------
 
-def from_chapters(path):
+def from_chapters(chapters):
     """{'intro': (inizio, fine) | None, 'credits': inizio | None,
-    'recap': (inizio, fine) | None} dai capitoli del file."""
+    'recap': (inizio, fine) | None} dai capitoli del file (vedi chapter_list)."""
     out = {"intro": None, "credits": None, "recap": None}
-    try:
-        res = subprocess.run(["ffprobe", "-v", "error", "-show_chapters", "-of", "json", str(path)],
-                             capture_output=True, text=True, timeout=60)
-        chapters = json.loads(res.stdout or "{}").get("chapters") or []
-    except Exception:
-        return out
-    for c in chapters:
-        name = str((c.get("tags") or {}).get("title") or "")
-        try:
-            start, end = float(c.get("start_time")), float(c.get("end_time"))
-        except (TypeError, ValueError):
-            continue
+    for start, end, name in chapters:
         if out["intro"] is None and INTRO_NAMES.match(name) and 5 <= end - start <= 240:
             out["intro"] = (start, end)
         elif (out["recap"] is None and RECAP_NAMES.match(name) and 5 <= end - start <= 420
