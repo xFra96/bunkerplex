@@ -322,7 +322,7 @@ Object.assign(actions, {
     try { await cOpen(s); location.replace('#/home'); } catch (e) { /* l'errore si legge sopra l'elenco dei server */ }
     render();
   },
-  crefresh: function () { C.list = null; C.error = ''; render(); },
+  crefresh: function () { C.list = null; C.error = ''; cStuck = 0; render(); },
   srvreleasehere: function () {
     confirmBox('Cedere il server «' + (auth.pc || 'questo server') + '»? Ti mandiamo un\'email: si cede solo dopo che confermi dal link.', 'Sì, manda l\'email', function () {
       post('/server/release').then(function (r) {

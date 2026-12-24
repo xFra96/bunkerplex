@@ -211,7 +211,7 @@ async function cTvLoginPage() {
 async function cGate() {
   if (APP && !cGate.probed) {
     cGate.probed = true;
-    fetch('/', { headers: { Accept: 'application/json' }, cache: 'no-store' }).catch(cOffline);
+    fetch('/', { headers: { Accept: 'application/json' }, cache: 'no-store' }).catch(function () { if (!cKept()) cOffline(); });
   }
   // Il QR (o il codice) di un server appena installato: si conferma dopo l'accesso
   var clm = /^#\/collega\/([A-Za-z0-9-]{8,9})(?:\/([0-9a-f]{32}))?$/.exec(location.hash);
