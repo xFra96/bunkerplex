@@ -261,5 +261,40 @@ class TitoliTolti(unittest.TestCase):
         self.assertTrue((app.SUBS_DIR / str(resta) / "it.srt").exists())
 
 
+class LocandinePrima(unittest.TestCase):
+    """Un disco nuovo pieno di film: le locandine arrivano subito, non dopo aver letto tutti i file."""
+
+    setUp = TitoliTolti.setUp
+
+    def leggi(self, schede):
+        fatto = []
+        film = self.root / "Film (2001).mkv"
+        film.write_bytes(b"x")
+        os.utime(film, (1, 1))
+        libs = [{"id": 1, "name": "Film", "folders": [str(self.root)], "owner": 7}]
+        with mock.patch.object(app, "get_libraries", return_value=libs), \
+                mock.patch.dict(app.config, {"libraries": libs}), \
+                mock.patch.object(app, "tmdb_key", return_value="k"), \
+                mock.patch.object(app, "fetch_cards", side_effect=lambda con: (fatto.append("locandine"), schede(con))), \
+                mock.patch.object(app, "probe", side_effect=lambda path: fatto.append("file") or
+                                  {**app.UNREADABLE, "duration": 60, "vcodec": "h264"}), \
+                mock.patch.object(app, "fetch_details", side_effect=lambda con: fatto.append("dettagli")), \
+                mock.patch.object(app, "queue_notice"):
+            app.scan()
+        return fatto, app.state["message"]
+
+    def test_ordine(self):
+        self.assertEqual(self.leggi(lambda con: None), (["locandine", "file", "dettagli"], ""))
+
+    def test_senza_internet_i_file_si_leggono_lo_stesso(self):
+        def cade(con):
+            con.execute("UPDATE items SET title='a meta'")      # una scrittura rimasta aperta
+            raise OSError("rete assente")
+        fatto, messaggio = self.leggi(cade)
+        self.assertEqual(fatto, ["locandine", "file"])
+        self.assertIn("TMDB non raggiungibile", messaggio)
+        self.assertEqual(tuple(self.con.execute("SELECT title, vcodec FROM items").fetchone()), ("Film", "h264"))
+
+
 if __name__ == "__main__":
     unittest.main()
