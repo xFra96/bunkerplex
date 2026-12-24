@@ -11,7 +11,7 @@
       a ? 'Audio: ' + a.label : '',
       (function () { var t = qualityText(); return 'Qualità automatica' + [t.res, t.hdr ? 'HDR' : '', t.bw].filter(Boolean).map(function (x) { return ' · ' + x; }).join(''); })(),
       st.abr ? 'Convertito sul PC, la qualità segue la connessione' : !st.transcoding ? 'Riproduzione diretta del file' :
-        (st.vcopy || (p.vcodec === 'h264' && p.bits === 8) ? 'Conversione leggera (video originale)' : 'Conversione completa sul PC')
+        copied() && !st.height ? 'Conversione leggera (video originale)' : 'Conversione completa sul PC'
     ].filter(Boolean);
     openPicker(p.title + (p.subtitle ? ' — ' + p.subtitle : '') + ' · ' + lines.join(' · '), [{ value: 'ok', label: 'Chiudi' }], 'ok', wake);
   }

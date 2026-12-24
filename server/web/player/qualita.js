@@ -9,10 +9,9 @@
   }
   // Online l'originale, se questo dispositivo ne sa leggere il video: il file com'e', o con il
   // video copiato dal PC in un contenitore che il browser legge (quasi nessun lavoro, e parte prima)
-  function canOrig() {
-    return !!p.orig_ok && p.kbps > 0 && !v.isAvplay &&
-      (!!p.browser_direct || st.vcopy || (p.vcodec === 'h264' && p.bits === 8 && p.quality !== '4K'));
-  }
+  function canOrig() { return !!p.orig_ok && p.kbps > 0 && !v.isAvplay && (!!p.browser_direct || copied()); }
+  // Convertendo, il PC puo' lasciare il video com'e' e cambiare solo contenitore e audio
+  function copied() { return st.vcopy || p.vcodec === 'h264' && p.bits === 8 && p.quality !== '4K'; }
   // Il video passa dal PC: contenitore, lingua o misura diversi da quelli del file (la lingua il lettore
   // delle TV Samsung la cambia da se')
   function viaPc() { return !p.browser_direct || st.audio > 0 && !v.isAvplay || st.height > 0 || !!st.forced; }

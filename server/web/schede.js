@@ -56,7 +56,7 @@ function progressBar(x) {
 
 function stars(x, short) {
   if (!x.rating) return '';
-  var n = x.rating.toFixed(1).replace('.', ',');
+  var n = fmtDec(x.rating);
   return short ? 'voto ' + n : '<span class="star">' + n + ' su 10</span>';
 }
 
@@ -64,7 +64,7 @@ function stars(x, short) {
 // toccarla non deve far uscire dall'app.
 function imdbLink(x) {
   if (!/^tt\d+$/.test(x.imdb || '')) return '';
-  var v = x.imdb_rating ? ' ' + x.imdb_rating.toFixed(1).replace('.', ',') : '';
+  var v = x.imdb_rating ? ' ' + fmtDec(x.imdb_rating) : '';
   return '<span class="tag">IMDb' + v + '</span>';
 }
 

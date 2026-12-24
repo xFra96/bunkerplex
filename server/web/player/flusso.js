@@ -77,8 +77,7 @@
         tracks();
         v.defaultPlaybackRate = st.rate;
         v.playbackRate = st.rate;
-        var pr2 = v.play();
-        if (pr2 && pr2.catch) pr2.catch(function () { if (id === st.loadId && v.paused && st.opening) setNote('Premi Play per avviare'); });
+        begun(id, v.play());
       }).catch(function () { if (player === st && id === st.loadId) abrFallback(); });
       return;
     }
@@ -149,8 +148,15 @@
     v.defaultPlaybackRate = st.rate;
     v.playbackRate = st.rate;
     if (st.waitSrc === id || st.still && !st.opening) return;
-    var pr = v.play();
-    if (pr && pr.catch) pr.catch(function () { if (id === st.loadId && v.paused && st.opening) setNote('Premi Play per avviare'); });
+    begun(id, v.play());
+  }
+  // Certi browser non fanno partire un video da solo: aspettano un tocco (e l'avvio non si misura piu')
+  function begun(id, pr) {
+    if (pr && pr.catch) pr.catch(function () {
+      if (id !== st.loadId || !v.paused || !st.opening) return;
+      p.pressed = 0;
+      setNote('Premi Play per avviare');
+    });
   }
 
   // Salto: dalla barra si va subito. Coi tasti di solito se ne preme piu' d'uno: si aspetta che si
@@ -182,15 +188,25 @@
     seekTo(t);
   }
 
-  // Il problema finisce nel registro del server («Problemi di riproduzione»)
-  function playlog(error, next) {
-    post('/playlog/' + p.id, {
-      mode: (st.abr ? 'qualità automatica' : st.orig || !st.transcoding ? 'file originale' : 'conversione' + (st.vcopy ? ' (video copiato)' : '')) +
+  // Al registro del server: che dispositivo e' questo e in che modo gli arriva il video
+  function tell(path, more) {
+    post('/playlog/' + p.id + path, Object.assign({
+      mode: (st.abr ? 'qualità automatica' : !st.transcoding ? 'file originale' : 'conversione' + (copied() && !st.height ? ' (video copiato)' : '')) +
         (st.height ? ' ' + st.height + 'p' : '') + (v.isAvplay ? ' · lettore Samsung' : HLS ? ' · HLS' : ''),
-      error: error, next: next, fatal: !next, at: Math.round(st.at || 0),
       device: UA.os + (UA.browser ? ' · ' + UA.browser : '') + (UA.model ? ' · ' + UA.model : '') + (TIZEN_VER ? ' · Tizen ' + TIZEN_VER : ''),
       screen: Math.round(screen.width * (window.devicePixelRatio || 1)) + 'x' + Math.round(screen.height * (window.devicePixelRatio || 1))
-    }).catch(function () {});
+    }, more)).catch(function () {});
+  }
+
+  // Un problema («Problemi di riproduzione»)
+  function playlog(error, next) {
+    tell('', { error: error, next: next, fatal: !next, at: Math.round(st.at || 0) });
+  }
+
+  // C'e' l'immagine: quanto ci ha messo dal tocco su Play («Avvio dei video»)
+  function started() {
+    if (p.pressed && !document.hidden) tell('/start', { seconds: (Date.now() - p.pressed) / 1000, net: hereReach() === 'net' });
+    p.pressed = 0;
   }
 
   // Il collegamento di prima non vale piu': il server risponde da un'altra parte, o e' caduto in

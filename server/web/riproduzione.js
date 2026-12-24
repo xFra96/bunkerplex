@@ -18,6 +18,7 @@ async function play(id, fromStart, at, viaParty) {
     if (e.data && e.data.missing) missingBox(e.data.missing); else toast(e.message);
     return;
   } finally { if (mark) btn.classList.remove('busy'); }
+  p.pressed = play.at;
   if (fromStart) p.start = 0;
   if (at > 0 || viaParty) p.start = at;      // (insieme: dal punto della sala, anche se e' l'inizio)
   fromHere(p);

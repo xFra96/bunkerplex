@@ -3,11 +3,13 @@
 Ogni volta che un video non parte, si ferma o va convertito per forza, resta una riga
 con chi guardava, da quale dispositivo, cosa si e' provato e l'errore vero: quello del
 player (lo manda l'app o il browser) e quello di ffmpeg (la conversione sul PC).
-Le righe con "info" non sono problemi: dicono quale video si e' aperto e come arrivava.
+Le righe con "info" non sono problemi: dicono quale video si e' aperto, come arrivava e quanto
+ci ha messo a partire.
 Sta in DATA/registro-video.jsonl, una riga JSON per evento, le piu' vecchie si tolgono
 da sole; ogni riga esce anche nel log del server (docker logs bunkerplex).
 """
 import json
+import statistics
 import tempfile
 import threading
 import time
@@ -58,6 +60,17 @@ def rows(data, limit=200, problems=False):
         if len(out) >= limit:
             break
     return out
+
+
+def starts(data, days=30):
+    """Quanto ci mettono i video a partire (secondi dal tocco su Play alla prima immagine), per
+    dispositivo e per strada: il tempo di mezzo e il peggiore."""
+    since, found = time.time() - days * 86400, {}
+    for x in rows(data, KEEP):
+        if x["ev"] == "video partito" and x["t"] > since:
+            found.setdefault((x.get("device", ""), bool(x.get("net"))), []).append(x["seconds"])
+    return sorted(({"device": device, "net": net, "count": len(s), "seconds": round(statistics.median(s), 1),
+                    "worst": max(s)} for (device, net), s in found.items()), key=lambda x: -x["count"])
 
 
 def stderr_file():
