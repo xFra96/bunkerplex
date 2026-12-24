@@ -16,7 +16,7 @@ from base import _year, config, config_lock, db, IMG, save_config, SUBS_DIR
 from utenti import server_cred, tmdb_key
 from dischi import broken, display_path, drive_roots, get_libraries, has_content, is_offline, moved_folder
 from video import probe, UNREADABLE
-from nomi import classify, local_art, parse_title, show_key, store_local_art, walk_videos
+from nomi import classify, EP_PIECE, local_art, parse_title, show_key, store_local_art, walk_videos
 from schede import (
     apply_movie, apply_show, cast_people, enrich_episodes, extras_fill, find_movie, find_show, find_tmdb,
     folder_candidates, GOOD_MATCH, kept_as_is, library_root, merge_duplicate_show, name_score, not_found,
@@ -89,6 +89,23 @@ def drop_orphans(con):
         for old in folder.iterdir() if folder.is_dir() else ():
             if old.name.isdigit() and int(old.name) not in alive:
                 shutil.rmtree(old, ignore_errors=True)
+
+
+def mark_pieces(con):
+    """Due file con lo stesso episodio nel nome sono due copie, a meno che si chiamino «part 1» e
+    «part 2»: allora sono i pezzi della stessa puntata, da vedere uno dopo l'altro (piece)."""
+    groups = {}
+    for r in con.execute("SELECT id, path, show_id, season, episode, piece FROM items WHERE kind='episode' "
+                         "AND (piece>0 OR (show_id, season, episode) IN (SELECT show_id, season, episode FROM items "
+                         "WHERE kind='episode' GROUP BY show_id, season, episode HAVING COUNT(*) > 1))"):
+        groups.setdefault((r["show_id"], r["season"], r["episode"]), []).append(r)
+    for g in groups.values():
+        found = [EP_PIECE.search(Path(r["path"]).stem) for r in g]
+        pieces = [int(m.group(1)) if m else 0 for m in found]
+        if 0 in pieces or len(set(pieces)) < 2:
+            pieces = [0] * len(g)
+        con.executemany("UPDATE items SET piece=? WHERE id=? AND piece<>?",
+                        [(n, r["id"], n) for r, n in zip(g, pieces)])
 
 
 def scan():
@@ -205,6 +222,7 @@ def scan():
         con.execute("DELETE FROM shows WHERE id NOT IN "
                     "(SELECT DISTINCT show_id FROM items WHERE show_id IS NOT NULL)")
         con.execute("DELETE FROM aliases WHERE show_id NOT IN (SELECT id FROM shows)")
+        mark_pieces(con)
         con.commit()
 
         state["message"] = "Analizzo i file video..."

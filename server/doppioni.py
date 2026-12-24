@@ -15,11 +15,12 @@ from dischi import display_path
 from scansione import scan_async
 
 # Lo stesso film (stessa scheda TMDB) o lo stesso episodio (serie, stagione, episodio)
-# in piu' file. La campanella lo segnala a chi gestisce il server; dalla pagina
-# «Doppioni» si sceglie quale copia togliere. I dischi sono collegati a Docker in
-# sola lettura: il file lo sposta nel Cestino di Windows l'aiutante sul PC
-# (strumenti\Agente.ps1), cosi' si puo' sempre recuperare. Un gruppo si puo' anche
-# ignorare (es. versione estesa e versione al cinema).
+# in piu' file; i pezzi di una puntata divisa non sono copie (vedi mark_pieces).
+# La campanella lo segnala a chi gestisce il server; dalla pagina «Doppioni» si
+# sceglie quale copia togliere. I dischi sono collegati a Docker in sola lettura:
+# il file lo sposta nel Cestino di Windows l'aiutante sul PC (strumenti\Agente.ps1),
+# cosi' si puo' sempre recuperare. Un gruppo si puo' anche ignorare (es. versione
+# estesa e versione al cinema).
 TRASH_REQUEST = updater.TOOLS / "richiesta-cestino.json"
 TRASH_RESULT = updater.TOOLS / "esito-cestino.json"
 trash_lock = threading.Lock()
@@ -29,20 +30,25 @@ def duplicate_groups(con):
     ignored = set(config.get("dup_ignore") or [])
     groups = {}
     for r in con.execute(
-            "SELECT i.id, i.kind, i.path, i.title, i.year, i.tmdb_id, i.show_id, i.season, i.episode, i.size, "
+            "SELECT i.id, i.kind, i.path, i.title, i.year, i.tmdb_id, i.show_id, i.season, i.episode, i.piece, i.size, "
             "i.width, i.height, i.vcodec, i.duration, i.library_id, s.title AS show FROM items i "
             "LEFT JOIN shows s ON s.id = i.show_id WHERE (i.kind='movie' AND i.tmdb_id IN "
             "(SELECT tmdb_id FROM items WHERE kind='movie' AND tmdb_id IS NOT NULL GROUP BY tmdb_id HAVING COUNT(*) > 1)) "
             "OR (i.kind='episode' AND i.season IS NOT NULL AND i.episode IS NOT NULL AND "
-            "(i.show_id, i.season, i.episode) IN (SELECT show_id, season, episode FROM items WHERE kind='episode' "
-            "AND season IS NOT NULL AND episode IS NOT NULL GROUP BY show_id, season, episode HAVING COUNT(*) > 1)) "
+            "(i.show_id, i.season, i.episode, i.piece) IN (SELECT show_id, season, episode, piece FROM items WHERE "
+            "kind='episode' AND season IS NOT NULL AND episode IS NOT NULL "
+            "GROUP BY show_id, season, episode, piece HAVING COUNT(*) > 1)) "
             "ORDER BY i.id"):
-        key = f"m{r['tmdb_id']}" if r["kind"] == "movie" else f"e{r['show_id']}-{r['season']}-{r['episode']}"
+        if r["kind"] == "movie":
+            key, title = f"m{r['tmdb_id']}", r["title"] + (f" ({r['year']})" if r["year"] else "")
+        else:
+            key = f"e{r['show_id']}-{r['season']}-{r['episode']}"
+            title = f"{r['show']} · stagione {r['season']}, episodio {r['episode']}"
+            if r["piece"]:
+                key, title = f"{key}-{r['piece']}", f"{title}, parte {r['piece']}"
         if key in ignored:
             continue
         if key not in groups:
-            title = (r["title"] + (f" ({r['year']})" if r["year"] else "")) if r["kind"] == "movie" \
-                else f"{r['show']} · stagione {r['season']}, episodio {r['episode']}"
             groups[key] = {"key": key, "title": title, "items": []}
         groups[key]["items"].append(r)
     return [g for g in groups.values() if len(g["items"]) > 1]
@@ -90,7 +96,7 @@ async def duplicates_list():
 async def duplicates_ignore(request: Request):
     manager_only()
     key = str((await read_json(request)).get("key") or "")
-    if not re.fullmatch(r"m\d+|e\d+-\d+-\d+", key):
+    if not re.fullmatch(r"m\d+|e\d+-\d+-\d+(-\d)?", key):
         raise HTTPException(400, "Richiesta non valida")
     with config_lock:
         lst = config.setdefault("dup_ignore", [])

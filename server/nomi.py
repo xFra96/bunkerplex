@@ -29,6 +29,8 @@ SEASON_DIR = re.compile(r"^(?:(?:season|stagione|staffel|serie|s)\s*(\d{1,2})|"
 # o dentro un file .nfo (Kodi, Plex, Jellyfin): e' la chiave piu' sicura per abbinare la scheda
 IMDB_ID = re.compile(r"(?<![a-z0-9])(tt\d{7,9})(?!\d)", re.I)
 SEASON_TAIL = re.compile(r"\s+(?:s\d{1,2}|(?:season|stagione|staffel|serie)\s*\d{1,2}|complet[ae])\b.*$", re.I)
+# Una puntata divisa in piu' file: 'S03E10 part 1', 'S07E22 - Parte 2', 'S01E01.pt2'
+EP_PIECE = re.compile(r"(?<![a-z0-9])(?:part|parte|pt|cd)[\s._-]*([1-9])(?!\d)", re.I)
 EP_WORD = re.compile(r"(?:^|[\s._\-\[(])(?:ep|episodio|episode|puntata)[\s._-]*(\d{1,3})(?!\d)", re.I)
 
 

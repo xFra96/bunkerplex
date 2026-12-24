@@ -298,12 +298,13 @@ def push_state(uid, token, profile=None, guest=None):
         rows, done_items, done_shows = [], [], []
         for r in con.execute(
                 "SELECT u.item_id, u.position, u.watched, u.last_played, u.fav, u.t, i.kind, i.tmdb_id, "
-                "i.season, i.episode, s.tmdb_id AS show_tmdb FROM user_items u JOIN items i ON i.id=u.item_id "
+                "i.season, i.episode, i.piece, s.tmdb_id AS show_tmdb FROM user_items u JOIN items i ON i.id=u.item_id "
                 "LEFT JOIN shows s ON s.id=i.show_id WHERE u.user_id=? AND u.dirty=1", (uid,)).fetchall():
             key = None
             if r["kind"] == "movie" and r["tmdb_id"]:
                 key = f"m{r['tmdb_id']}"
-            elif r["kind"] == "episode" and r["show_tmdb"] and r["season"] is not None and r["episode"] is not None:
+            # (i pezzi di una puntata divisa no: nell'account avrebbero lo stesso nome)
+            elif r["show_tmdb"] and r["season"] is not None and r["episode"] is not None and not r["piece"]:
                 key = f"e{r['show_tmdb']}:{r['season']}:{r['episode']}"
             done_items.append((uid, r["item_id"], r["t"]))
             if key:
@@ -373,7 +374,7 @@ def apply_cloud_state(uid):
         con.execute(
             "INSERT INTO user_items(user_id, item_id, position, watched, last_played, fav, t, dirty) "
             f"SELECT ?, i.id, {pos}, c.w, c.lp, 0, c.t, 0 FROM cloud_state c JOIN shows s ON s.tmdb_id=c.a "
-            "JOIN items i ON i.show_id=s.id AND i.season=c.b AND i.episode=c.c "
+            "JOIN items i ON i.show_id=s.id AND i.season=c.b AND i.episode=c.c AND i.piece=0 "
             "WHERE c.user_id=? AND c.kind='e' "
             "ON CONFLICT(user_id, item_id) DO UPDATE SET position=excluded.position, watched=excluded.watched, "
             "last_played=excluded.last_played, t=excluded.t, dirty=0 WHERE excluded.t > user_items.t",
