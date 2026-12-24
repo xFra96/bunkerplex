@@ -99,7 +99,6 @@ function reqAsk(t) {
 Object.assign(actions, {
   reqsearch: reqSearch,
   reqpick: function (k) { var t = (cache.reqFound || {})[k]; if (t) reqAsk(t); },
-  reqask: function (key) { var i = cardData[key]; if (i) reqAsk({ k: i.k, title: i.title, year: i.year }); },
   reqfind: function () {
     var q = document.getElementById('q');
     cache.reqQuery = q ? q.value : '';

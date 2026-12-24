@@ -20,7 +20,7 @@ from base import (
 from utenti import (
     account_token, adopt_legacy, auth_on, cloud, cloud_link, cloud_ping, cloud_status, drop_profile_state,
     friends_shared, is_manager, link_local, manager_only, mark_cloud, media_key, open_session, owner_only_error,
-    owner_row, password_token, pc_name, profile_locked, put_user_setting, server_cred, server_owner, SESSION_COOKIE, session_id,
+    owner_row, pc_name, profile_locked, put_user_setting, server_cred, server_owner, SESSION_COOKIE, session_id,
     sync_soon, user_cache, user_setting, with_session)
 from pubblico import from_internet
 from servizio import access_claims, claim_info, drop_server_cred, ensure_cred_owner
@@ -205,12 +205,9 @@ def auth_state(request: Request):
         user = None
         if me:
             linked = me["cloud_id"] is not None
-            user = dict(user_json(me), tv_quick=bool(me["tv_quick"]),
-                        # online: il server parla al servizio per lui; password: anche come lui
-                        online=linked and bool(account_token(me["id"])[0]), password=linked and bool(me["token"]),
-                        manager=is_manager(u),
-                        google=me["google"] or "", email=me["email"] or "",
-                        last_sync=me["last_sync"] or 0,
+            user = dict(user_json(me),
+                        online=linked and bool(account_token(me["id"])[0]),      # il server parla al servizio per lui
+                        manager=is_manager(u), last_sync=me["last_sync"] or 0,
                         # «Chi guarda?» dopo il login: i profili dell'account e quello scelto qui
                         watchers=profiles_of(con, me), watcher=u.get("profile"),
                         home=bool(u.get("home")))
@@ -491,13 +488,7 @@ async def auth_password(request: Request):
         payload["new_username"] = name
     v_old = await asyncio.to_thread(accounts.verifier, row["name"], old)
     v_new = await asyncio.to_thread(accounts.verifier, name, new)
-    try:
-        await cloud("POST", "/password", {"verifier": v_old, "new_verifier": v_new, **payload}, row["token"])
-    except HTTPException as ex:
-        if ex.status_code == 401 and "password" in str(ex.detail).lower():
-            raise HTTPException(400, "La password provvisoria non è giusta" if row["must_change"]
-                                else "La password attuale non è giusta")
-        raise
+    await cloud("POST", "/password", {"verifier": v_old, "new_verifier": v_new, **payload}, row["token"])
     vsalt = secrets.token_hex(16)
     con = db(raw=True)
     try:
@@ -685,69 +676,7 @@ def auth_resolve(body: dict = JSON_BODY):
     return {"ok": True}
 
 
-# ---- Il proprio account ------------------------------------------------------------
-
-# Sicurezza dell'accesso (Impostazioni → Account) anche da qui: la verifica in due
-# passaggi sta nel servizio account; il server la chiede con il gettone dell'account
-# di chi e' entrato. «Conferma che sei tu» con la password: la verifica si calcola qui
-# (la password non va al servizio).
-SEC_PATHS = re.compile(r"^(sec|reauth|2fa|2fa/(setup|enable|disable|recovery|trust))$")
-
-
-@app.api_route("/api/auth/sec/{path:path}", methods=["GET", "POST", "PATCH", "DELETE"])
-async def auth_security(path: str, request: Request):
-    u = CURRENT.get()
-    if u is None or not u["linked"]:
-        raise HTTPException(400, "Qui non sei entrato con un account")
-    if not SEC_PATHS.match(path):
-        raise HTTPException(404, "Non trovato")
-    token = password_token(u["id"])
-    body = None if request.method in ("GET", "DELETE") else await read_json(request)
-    if path == "reauth" and body and body.get("password"):
-        body = {"verifier": await asyncio.to_thread(accounts.verifier, u["name"], str(body["password"]))}
-    try:
-        res = await asyncio.to_thread(accounts.call, request.method, "/" + path, body, token, 15)
-    except accounts.CloudError as ex:
-        # Passa anche i campi in piu' (es. «reauth»: prima conferma che sei tu)
-        return JSONResponse({**(ex.data or {}), "detail": ex.detail},
-                            status_code=ex.status if ex.status in (400, 401, 403, 404, 409, 429) else 502)
-    except accounts.CloudOffline:
-        raise HTTPException(503, "Il servizio account non risponde: riprova tra poco")
-    return res
-
-
-@app.delete("/api/auth/google")
-async def auth_google_unlink():
-    u = CURRENT.get()
-    if u is None or not u["linked"]:
-        raise HTTPException(400, "Qui non sei entrato con un account")
-    await cloud("DELETE", "/google", None, password_token(u["id"]))
-    con = db(raw=True)
-    try:
-        con.execute("UPDATE users SET google=NULL WHERE id=?", (u["id"],))
-        con.commit()
-    finally:
-        con.close()
-    return {"ok": True}
-
-
-@app.put("/api/auth/email")
-async def auth_email(request: Request):
-    """La propria email per entrare con email e password (vuota: la toglie)."""
-    u = CURRENT.get()
-    if u is None or not u["linked"]:
-        raise HTTPException(400, "Qui non sei entrato con un account")
-    body = await read_json(request)
-    res = await cloud("PUT", "/email", {"email": str(body.get("email") or "").strip()}, password_token(u["id"]))
-    email = (res.get("user") or {}).get("email") or ""
-    con = db(raw=True)
-    try:
-        con.execute("UPDATE users SET email=? WHERE id=?", (email.lower() or None, u["id"]))
-        con.commit()
-    finally:
-        con.close()
-    return {"ok": True, "email": email}
-
+# ---- Il proprio account (password, email, Google e verifica in due passaggi si cambiano nell'app)
 
 # Preferenze di visione (animazioni, locandine, sottotitoli, velocita'...): nell'account
 PREF_KEYS = ("device", "player", "langs")    # langs: lingua audio e sottotitoli per serie o saga

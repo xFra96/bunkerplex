@@ -88,7 +88,6 @@ def ensure_identity():
             # Prima si entrava scegliendo il nome, senza password, da qualunque telefono
             # di casa: si chiudono tutti gli ingressi, ogni dispositivo rientra con la password
             con.execute("DELETE FROM user_sessions")
-            con.execute("UPDATE users SET tv_quick=0")
             with config_lock:
                 config["login_per_device"] = 1
                 save_config()
@@ -110,7 +109,7 @@ def ensure_identity():
             if rest:
                 sync_soon()
             return
-        uid = con.execute("INSERT INTO users(name, created, last_login, tv_quick) VALUES(?,?,?,1)",
+        uid = con.execute("INSERT INTO users(name, created, last_login) VALUES(?,?,?)",
                           (DEFAULT_USER, time.time(), time.time())).lastrowid
         con.commit()
     finally:
@@ -606,7 +605,7 @@ def linked_id():
 
 # Il server parla al servizio con la sua credenziale, che ha da quando e' collegato. Il gettone dell'account
 # c'e' solo se qui il proprietario ha scritto la password, e sparisce se la cambia altrove: serve per
-# le cose dell'account (password, email, Google, telefoni con le notifiche), mai per quelle del server.
+# i telefoni con le notifiche, mai per le cose del server. L'account si cambia dall'app, che parla col servizio.
 def user_token(uid):
     con = db(raw=True)
     try:

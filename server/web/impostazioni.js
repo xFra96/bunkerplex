@@ -95,7 +95,7 @@ function syncState() {
   // Ospite sul server di un amico: qui non si sincronizza niente, e va bene cosi'
   if (u.guest) return { state: 'ok', text: 'Ospite di ' + (auth.owner || 'un altro utente') };
   if (u.must_change) return { state: 'warn', text: 'Scegli la tua password per sincronizzare' };
-  if (!u.online) return { state: 'warn', text: 'Ridai la password per sincronizzare' };
+  if (!u.online) return { state: 'warn', text: 'Rientra con il tuo account per sincronizzare' };
   if (auth.offline) {
     return { state: 'warn', text: 'Offline · si sincronizza quando torna la rete' + (u.last_sync ? ' (ultima volta ' + whenDate(u.last_sync) + ')' : '') };
   }

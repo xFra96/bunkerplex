@@ -250,6 +250,7 @@ async function cGate() {
   if (cl !== null && cPendingAt('#/collega', cClaimLeave)) { lockScreen(true); return cClaimPage(cl); }
   if (location.hash === '#/nuovo-server' && !TVLOGIN) { lockScreen(true); return cAddServerPage(); }
   if (location.hash === '#/sicurezza' && !TVLOGIN) { lockScreen(true); return secPage(); }
+  if (location.hash === '#/password' && !TVLOGIN && !C.user.no_password) { lockScreen(true); return cPasswordPage(); }
   // «Chi guarda?» subito dopo l'accesso, con i profili dell'account (come Netflix), poi il server
   // (l'elenco dei server serve subito dopo: parte insieme, e intanto si cerca quello di sempre)
   if (!C.base && !C.list) cloud('GET', '/servers').then(function (r) { cPrepare(r.servers || []); }, function () {});

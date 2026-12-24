@@ -268,17 +268,16 @@ function tvCodePage() {
     '<button class="btn primary f" data-act="tvcodego" data-key="tvcodego">Collega</button></div></div>' + smartTvHowto(auth && auth.central));
 }
 
-// «Entra con Google» (link: collega Google all'account). Google si apre nel browser
+// «Entra con Google». Google si apre nel browser
 // (dentro l'app con il browser del telefono: Google non accetta le finestre delle app);
 // sulla TV si inquadra il QR col telefono. Intanto si chiede al server se ha finito.
-async function googlePage(link) {
+async function googlePage() {
   var g = cache.gflow;
-  if (!g || g.link !== link || Date.now() - g.at > (g.ttl - 60) * 1000) {
+  if (!g || Date.now() - g.at > (g.ttl - 60) * 1000) {
     // hint: l'email gia' scritta (Google propone quell'account); back: dove tornare dopo
-    g = await post('/auth/google', { link: link, device: devName(), hint: cache.gHint || '',
+    g = await post('/auth/google', { device: devName(), hint: cache.gHint || '',
       back: (TIZEN_APP ? SITE + '/' : location.origin + location.pathname) + '#/home' });
     g.at = Date.now();
-    g.link = link;
     cache.gflow = g;
   }
   var here = location.hash;
@@ -301,12 +300,6 @@ async function googlePage(link) {
       clearInterval(cache.gTimer);
       cache.gflow = null;
       cache.gHint = '';
-      if (r.linked) {
-        toast('Google collegato: d\'ora in poi puoi entrare con ' + (r.google || 'Google'));
-        auth = null;
-        location.replace('#/settings/account');
-        return;
-      }
       toast('Entrato come ' + r.user.name);
       enterApp(r);
     }, function (e) {
@@ -321,26 +314,25 @@ async function googlePage(link) {
   cache.gError = '';
   if (err) { g.note = err; g.hard = true; }
   var canOpen = !APP || (tvApp && typeof tvApp.openUrl === 'function');
-  var back = link || (auth && auth.user) ? '#/settings/account' : '#/home';
+  var back = auth && auth.user ? '#/settings/account' : '#/home';
   var addr = g.short.replace(/^https:\/\//, '');
   var codeHtml = esc(g.code.slice(0, 4)) + '<i></i>' + esc(g.code.slice(5));
   var status = '<div class="gstatus" id="gstatus"><i></i><span></span></div>';
   setTimeout(function () { gStatusShow(g); }, 0);
 
   var openBtn = canOpen ? '<button class="gbtn f" data-autofocus data-act="gopen" data-arg="' + esc(g.url) + '" data-key="gopen">' + GOOGLE_G +
-    '<span>' + (link ? 'Scegli l\'account da collegare' : 'Scegli l\'account Google') + '</span></button>' : '';
+    '<span>Scegli l\'account Google</span></button>' : '';
   var other = '<div class="gqr">' + (g.svg ? '<div class="qrtile" role="img" aria-label="Codice QR per entrare con Google">' + g.svg + '</div>' : '') +
     '<p>' + (canOpen ? 'Oppure inquadra il QR col telefono, o apri ' : 'Inquadra il QR col telefono, oppure apri ') +
     '<b class="num">' + esc(addr) + '</b> e scrivi</p><div class="tvcode small num">' + codeHtml + '</div></div>';
-  if (!link && !(auth && auth.user)) {
+  if (!(auth && auth.user)) {
     return authShell('<h1>Continua con Google</h1>' +
       '<p class="authsub">Con l\'account Google collegato al tuo BunkerPlex (da Impostazioni → Account) o indicato dall\'amministratore</p>' +
       status + openBtn + (canOpen ? '<div class="author"><span>oppure dal telefono</span></div>' : '') + other +
       '<a class="authlink f"' + (canOpen ? '' : ' data-autofocus') + ' href="#/home" data-key="gback">Torna all\'accesso</a>', false);
   }
-  return '<div class="page"><div class="panel login wide"><h1>' + (link ? 'Collega Google' : 'Entra con Google') + '</h1>' +
-    '<p>' + (link ? 'Scegli l\'account Google da collegare: poi entri con quello, senza password, su ogni PC, TV e telefono.'
-      : 'Scegli il tuo account Google: deve essere già collegato al tuo account BunkerPlex (da Impostazioni → Account) o indicato dall\'amministratore.') + '</p>' +
+  return '<div class="page"><div class="panel login wide"><h1>Entra con Google</h1>' +
+    '<p>Scegli il tuo account Google: deve essere già collegato al tuo account BunkerPlex (da Impostazioni → Account) o indicato dall\'amministratore.</p>' +
     status + openBtn + other +
     '<div class="actions"><a class="btn f"' + (canOpen ? '' : ' data-autofocus') + ' href="' + back + '" data-key="gback">Indietro</a></div></div></div>';
 }
@@ -389,51 +381,20 @@ function accountArea(i) {
     return settingsShell('account', 'Account', '', who + watchersPanel(u) + join);
   }
 
-  // Entrati da casa senza Internet non c'e' niente da ridare: si aspetta la rete
-  var relogin = u.password || u.home ? '' : '<div class="panel"><h2>Ridai la password</h2>' +
-    '<p>Qui la password del tuo account non è mai stata scritta, o è cambiata su un altro dispositivo. Funziona tutto lo stesso; ' +
-    'per cambiare da qui password, email e accesso con Google ' + (TVLOGIN ? 'rientra dal telefono.</p>' +
-      '<div class="actions"><a class="btn primary f" href="#/tvlogin" data-key="tvrelogin">Entra dal telefono</a></div>'
-      : 'scrivi la password.</p>' + accountForm(u.name, true)) + '</div>';
   var tvlink = TVLOGIN || u.guest ? '' : '<div class="panel"><h2>Collega una TV</h2><p>Sulla TV compare un codice: scrivilo qui e la TV entra con il tuo account. ' +
     'Anche Samsung, LG e le altre senza Android, dal loro browser: in <b>Collega una TV</b> trovi come.</p>' +
     '<div class="actions"><a class="btn primary f" href="#/tv" data-key="totv">Collega una TV</a></div></div>';
   // Cosa segue l'account (chiavi, preferenze, visti, raccolte) lo dice la riga sotto il
   // nome; Amministrazione sta nella Panoramica: qui solo quello che si fa con l'account
-  return settingsShell('account', 'Account', '', who + relogin + watchersPanel(u) + tvlink +
+  return settingsShell('account', 'Account', '', who + watchersPanel(u) + tvlink +
     '<div class="panel"><h2>Accesso</h2>' +
-      '<p class="kvnote">Ogni dispositivo (browser, telefono, TV) entra con la sua password. Chiavi, preferenze, visti, liste e raccolte ti seguono su ogni PC.</p>' +
-      '<div class="actions">' +
-        (TVLOGIN || !u.password ? '' : '<a class="btn f" href="#/password" data-key="pwchange">Cambia password</a>') +
-      '</div>' + emailPanel(u) + googlePanel(u) + bioPanel() + (u.linked && !TVLOGIN ? secBox() : '') +
+      '<p class="kvnote">Password, email, Google e verifica in due passaggi si cambiano nell\'app, sul telefono o sul PC.</p>' +
+      bioPanel() +
       (u.manager ? '<h2 style="margin-top:1.2rem">Senza Internet</h2>' +
         swRow('Chi è in casa entra senza password', auth.home_offline !== false,
           'data-act="homeoff" data-arg="' + (auth.home_offline !== false ? 0 : 1) + '" data-key="homeoff"',
           'Solo quando questo PC non raggiunge Internet, solo dalla rete di casa, e senza cambiare le impostazioni') : '') +
       '</div>' + leave);
-}
-
-// Email dell'account: per entrare con email e password al posto del nome utente
-function emailPanel(u) {
-  if (!u.password && !u.email) return '';
-  var head = '<h2 style="margin-top:1.2rem">Email</h2>' +
-    (u.email ? '<p>Puoi entrare anche con <b>' + esc(u.email) + '</b> e la tua password.</p>'
-      : '<p>Aggiungi la tua email: poi su ogni PC, TV e telefono entri con email e password, oltre che col nome utente.</p>');
-  if (!u.password || TVLOGIN) return head;
-  return head + '<div class="joined"><input class="field f" id="uemail" data-key="uemail" type="email" autocomplete="email" autocapitalize="none" maxlength="120" placeholder="nome@esempio.it" value="' + esc(fieldValue('uemail') || u.email || '') + '">' +
-    '<button class="btn f" data-act="emailsave" data-key="emailsave">Salva</button></div>';
-}
-
-// Accesso con Google dell'account: collegato o da collegare
-function googlePanel(u) {
-  if (!auth.google && !u.google) return '';
-  if (u.google) {
-    return '<h2 style="margin-top:1.2rem">Google</h2><p>Puoi entrare con <b>' + esc(u.google) + '</b>, senza password.</p>' +
-      '<div class="actions"><button class="btn f" data-act="gunlink" data-key="gunlink">Scollega Google</button></div>';
-  }
-  if (!u.password || TVLOGIN) return '';
-  return '<h2 style="margin-top:1.2rem">Google</h2><p>Collega il tuo account Google: poi su ogni PC, TV e telefono entri con quello, senza scrivere la password.</p>' +
-    '<div class="actions"><a class="btn f" href="#/google/link" data-key="glink">Collega Google</a></div>';
 }
 
 // Segnale fisso in basso: account, ma il servizio non si raggiunge
@@ -453,11 +414,11 @@ function markOffline() {
 
 Object.assign(actions, {
   setup: function () {
-    var name = fieldValue('lname').trim(), pass = fieldValue('lpass');
-    if (!name || !pass) { toast('Scrivi nome utente e password'); return; }
-    if (pass !== fieldValue('lpass2')) { toast('Le due password non sono uguali'); return; }
-    toast('Creo l\'account…');
-    post('/auth/setup', { username: name, password: pass, device: devName() }).then(enterApp, function (e) { toast(e.message); });
+    var name = fieldValue('lname').trim();
+    if (!name) { authErr('Scrivi il nome utente'); return; }
+    var pass = newPassword('lpass', 'lpass2');
+    if (!pass) return;
+    return post('/auth/setup', { username: name, password: pass, device: devName() }).then(enterApp, function (e) { authErr(e.message); });
   },
   profile: function (id) {
     post('/auth/profile', { id: +id, device: devName() }).then(enterApp, function (e) {
@@ -471,51 +432,31 @@ Object.assign(actions, {
     cache.whoMode = cache.whoMode === mode ? '' : mode;
     render();
   },
-  emailsave: function () {
-    var email = fieldValue('uemail').trim();
-    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { toast('Email non valida'); return; }
-    send('PUT', '/auth/email', { email: email }).then(function (j) {
-      toast(j.email ? 'Ora puoi entrare anche con ' + j.email : 'Email tolta');
-      auth = null;
-      render();
-    }, function (e) { toast(e.message); });
-  },
   resetsend: function () {
     var email = (fieldValue('remail') || (cache.reset && cache.reset.email) || '').trim();
-    if (email.indexOf('@') < 1) { toast('Scrivi l\'email del tuo account'); return; }
-    toast('Mando il codice…');
-    post('/auth/reset/start', { email: email }).then(function () {
+    if (email.indexOf('@') < 1) { authErr('Scrivi l\'email del tuo account'); return; }
+    return post('/auth/reset/start', { email: email }).then(function () {
       cache.reset = { email: email, sent: true };
       toast('Codice mandato: guarda la tua email');
       render();
-    }, function (e) { toast(e.message); });
+    }, function (e) { authErr(e.message); });
   },
   resetagain: function () {
     cache.reset = { email: cache.reset && cache.reset.email };
-    actions.resetsend();
+    return actions.resetsend();
   },
   resetdone: function () {
-    var r = cache.reset || {}, code = fieldValue('rcode').replace(/\D/g, ''), pw = fieldValue('pnew');
-    if (code.length !== 6) { toast('Il codice ha 6 cifre: lo trovi nell\'email'); return; }
-    if (!pw) { toast('Scegli la password nuova'); return; }
-    if (pw !== fieldValue('pnew2')) { toast('Le due password nuove non sono uguali'); return; }
-    toast('Salvo…');
-    post('/auth/reset/finish', { email: r.email, code: code, password: pw, device: devName() }).then(function (res) {
+    var r = cache.reset || {}, code = fieldValue('rcode').replace(/\D/g, '');
+    if (code.length !== 6) { authErr('Il codice ha 6 cifre: lo trovi nell\'email'); return; }
+    var pw = newPassword('pnew', 'pnew2');
+    if (!pw) return;
+    return post('/auth/reset/finish', { email: r.email, code: code, password: pw, device: devName() }).then(function (res) {
       cache.reset = null;
       toast('Password cambiata: sei entrato');
       return enterApp(res);
     }, function (e) {
       if (loginFailed(e)) { cache.reset = null; location.replace('#/home'); return; }
-      toast(e.message);
-    });
-  },
-  gunlink: function () {
-    confirmBox('Scollegare Google dal tuo account? Per entrare servirà di nuovo la password.', 'Sì, scollega', function () {
-      send('DELETE', '/auth/google').then(function () {
-        toast('Google scollegato');
-        auth = null;
-        render();
-      }, function (e) { toast(e.message); });
+      authErr(e.message);
     });
   },
   resolve: function (keep) {

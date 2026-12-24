@@ -40,7 +40,7 @@ function markRail(h) {
   else if (h.indexOf('#/lib/') === 0) active = '#/lib/' + h.slice(6).split('?')[0];
   else if ((h.indexOf('#/item/') === 0 || h.indexOf('#/show/') === 0) && cache.navLib) active = '#/lib/' + cache.navLib;
   else if (h.indexOf('#/newlib') === 0) active = '#/newlib';
-  else if (h === '#/settings/account' || h === '#/password') active = '#/settings/account';
+  else if (h === '#/settings/account') active = '#/settings/account';
   else if (/^#\/(settings|browse|rename|match|accounts)/.test(h)) active = '#/settings';
   var links = rail.querySelectorAll('.railitem');
   for (var i = 0; i < links.length; i++) links[i].classList.toggle('on', links[i].getAttribute('href') === active);
