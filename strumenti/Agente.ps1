@@ -129,6 +129,20 @@ function Run-Update($id) {
 # il file sparirebbe per sempre) e mai dentro la cartella di BunkerPlex
 $videoExt = '\.(mkv|mp4|m4v|avi|mov|wmv|ts|m2ts|mts|webm|mpg|mpeg|flv|ogv|3gp|vob|divx|xvid)$'
 
+# Quanto puo' pesare un file per entrare nel Cestino del suo disco: uno piu' grande, o con il Cestino
+# spento, Windows lo cancellerebbe per sempre senza dirlo. Se la misura non e' scritta vale quella
+# di Windows: il 10% dei primi 40 GB del disco e il 5% del resto.
+function Bin-Room($drive) {
+    try {
+        $id = (Get-Volume -DriveLetter $drive.Name.Substring(0, 1) -ErrorAction Stop).UniqueId -replace '.*({.*}).*', '$1'
+        $k = Get-ItemProperty -LiteralPath "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\$id" -ErrorAction Stop
+        if ($k.NukeOnDelete -eq 1) { return 0 }
+        if ($k.MaxCapacity) { return [long]$k.MaxCapacity * 1MB }
+    } catch { }
+    if ($drive.TotalSize -gt 40GB) { return 4GB + ($drive.TotalSize - 40GB) * 0.05 }
+    return $drive.TotalSize * 0.1
+}
+
 function Run-Trash {
     $id = ''
     $files = @()
@@ -150,6 +164,9 @@ function Run-Trash {
         try {
             $drive = New-Object System.IO.DriveInfo ($p.Substring(0, 1))
             if ($drive.DriveType -ne 'Fixed') { $msg = "Il disco $($p.Substring(0, 2)) non ha il Cestino: elimina il file a mano"; break }
+            if ((Get-Item -LiteralPath $p -Force).Length -gt (Bin-Room $drive)) {
+                $msg = "Il file non entra nel Cestino di $($p.Substring(0, 2)) e Windows lo cancellerebbe per sempre: elimina il file a mano"; break
+            }
             [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($p, 'OnlyErrorDialogs', 'SendToRecycleBin')
             $done += $p
         } catch {

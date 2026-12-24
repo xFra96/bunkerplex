@@ -263,15 +263,17 @@ async function duplicatesPage() {
   }
   cache.dups = d.groups;
   var groups = d.groups.map(function (g) {
-    var best = g.items.slice().sort(function (a, b) { return (b.width || 0) - (a.width || 0) || b.size - a.size; })[0];
+    var best = g.items.slice().sort(function (a, b) { return a.broken - b.broken || (b.width || 0) - (a.width || 0) || b.size - a.size; })[0];
     var rows = g.items.map(function (x) {
       var what = [x.width ? x.width + '×' + x.height : '', (x.vcodec || '').toUpperCase(), x.size ? fmtSize(x.size) : '',
         x.duration ? fmtTime(x.duration) : '', x.library].filter(Boolean).join(' · ');
       var btn = !x.exists ? '<small class="nodot">non raggiungibile ora</small>'
+        : x.keep ? '<small>l\'unica che si può guardare</small>'
         : !x.trash ? '<small>da eliminare a mano</small>'
         : '<button class="btn danger f" data-act="duptrash" data-arg="' + x.id + '" data-key="dupt-' + x.id + '">Sposta nel Cestino</button>';
       return '<div class="lib"><div class="head"><div class="name"><b>' + esc(x.path) + '</b><small>' + esc(what) +
-        (x === best ? ' · <span class="okdot">la migliore</span>' : '') + '</small></div>' + btn + '</div></div>';
+        (x.broken ? ' · <span class="reddot">rovinata</span>' : x === best ? ' · <span class="okdot">la migliore</span>' : '') +
+        '</small></div>' + btn + '</div></div>';
     }).join('');
     return '<div class="panel"><h2>' + esc(g.title) + '</h2>' + rows +
       '<div class="actions"><button class="btn f" data-act="dupignore" data-arg="' + esc(g.key) + '" data-key="dupi-' + esc(g.key) + '">Non è un doppione: ignora</button></div></div>';

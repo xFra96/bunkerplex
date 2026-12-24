@@ -11,7 +11,7 @@ from fastapi import HTTPException, Request
 import updater
 from base import app, config, config_lock, db, in_thread, read_json, save_config
 from utenti import manager_only
-from dischi import display_path
+from dischi import display_path, is_offline
 from scansione import scan_async
 
 # Lo stesso film (stessa scheda TMDB) o lo stesso episodio (serie, stagione, episodio)
@@ -62,6 +62,13 @@ def duplicates_count():
         con.close()
 
 
+def only_good(copies):
+    """Il numero dell'unica copia che adesso si puo' guardare, quando le altre sono rovinate o su un
+    disco scollegato: quella resta dov'e'."""
+    good = [r["id"] for r in copies if r["vcodec"] != "" and os.path.isfile(r["path"])]
+    return good[0] if len(good) == 1 else None
+
+
 def windows_path(path):
     """/host/g/Video/x.mkv -> G:\\Video\\x.mkv (None se non e' su un disco di Windows)."""
     p = display_path(path)
@@ -82,11 +89,17 @@ async def duplicates_list():
             names = {lib["id"]: lib.get("name") or "" for lib in config.get("libraries") or []}
         out = []
         for g in groups:
+            # una copia appena tolta sparisce subito, senza aspettare che si rileggano le raccolte
+            copies = [r for r in g["items"] if os.path.isfile(r["path"]) or is_offline(r["path"])]
+            if len(copies) < 2:
+                continue
+            keep = only_good(copies)
             out.append({"key": g["key"], "title": g["title"], "items": [{
                 "id": r["id"], "path": display_path(r["path"]), "size": r["size"] or 0,
                 "width": r["width"], "height": r["height"], "vcodec": r["vcodec"] or "",
                 "duration": r["duration"] or 0, "library": names.get(r["library_id"], ""),
-                "exists": os.path.isfile(r["path"]), "trash": bool(windows_path(r["path"]))} for r in g["items"]]})
+                "broken": r["vcodec"] == "", "keep": r["id"] == keep,
+                "exists": os.path.isfile(r["path"]), "trash": bool(windows_path(r["path"]))} for r in copies]})
         return {"groups": out, "agent": bool(updater.agent())}
 
     return await in_thread(work)
@@ -110,7 +123,7 @@ async def duplicates_ignore(request: Request):
 @app.post("/api/duplicates/trash")
 async def duplicates_trash(request: Request):
     """Sposta nel Cestino di Windows una copia di un doppione: solo se un'altra
-    copia dello stesso titolo resta al suo posto."""
+    copia dello stesso titolo resta al suo posto, e mai l'unica buona."""
     manager_only()
     item = (await read_json(request)).get("id")
     if not isinstance(item, int) or isinstance(item, bool):
@@ -131,6 +144,8 @@ async def duplicates_trash(request: Request):
         others = [r for r in group["items"] if r["id"] != item and os.path.isfile(r["path"])]
         if not others:
             raise HTTPException(409, "L'altra copia non è raggiungibile adesso: non tolgo l'unica rimasta")
+        if item == only_good(group["items"]):
+            raise HTTPException(409, "L'altra copia è rovinata: non tolgo l'unica che si può guardare")
         win = windows_path(target["path"])
         if not win:
             raise HTTPException(409, "Questo file non sta su un disco di Windows: eliminalo a mano")
