@@ -139,6 +139,9 @@ class PlayerActivity : AppCompatActivity() {
     private var abrOff = false         // non e' andata: per questa visione il percorso di sempre
     private var abrName = newName()
     private var abrHeight = 0
+    // Quanto va la linea: lo conta dal video che arriva, partendo dalla velocita' gia' misurata verso il server.
+    // Senza, il lettore ne immagina al massimo 4 Mbit/s: da fuori casa ogni video cominciava a 480p
+    private lateinit var meter: DefaultBandwidthMeter
     // Riquadro della qualita' (sempre automatica): ultimo testo mostrato e quando e' partito il video
     private var qualityShown = ""
     private var qualityRes = ""
@@ -149,7 +152,7 @@ class PlayerActivity : AppCompatActivity() {
     private var origMode = false
     private var origOff = false
     private var origFor = -1
-    // Qualita' scelta a mano per questa visione: "" automatica, "orig" originale, "720" 720p
+    // Qualita' scelta a mano per questa visione: "" automatica, "orig" originale, "720" automatica fino a 720p
     private var qPick = ""
     private var qPickFor = -1
     private var origStalls = mutableListOf<Long>()
@@ -520,7 +523,7 @@ class PlayerActivity : AppCompatActivity() {
             immersive()
         }
         buildLayout()
-        buildPlayer()
+        buildPlayer(first)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() = onBack()
@@ -531,6 +534,7 @@ class PlayerActivity : AppCompatActivity() {
         showControls(Zone.BAR)        // all'avvio titolo ed episodio, poi si nascondono da soli
         castId = first.optString("cast_id")
         castName = first.optString("cast_name").ifBlank { "TV" }
+        castHome = first.optBoolean("cast_home", true)
         castCloud = first.optString("cast_cloud")
         castAuth = first.optString("cast_auth")
         castSid = first.optString("cast_sid")
@@ -773,17 +777,49 @@ class PlayerActivity : AppCompatActivity() {
     private val lanIp by lazy { Net.lanIp() }
     private var castId = ""
     private var castName = "TV"
-    // Anche col servizio account: i telefoni dello stesso account la comandano da ovunque
+    private var castHome = true         // fuori casa, o sul server di un altro, il server non ha comandi per questa TV
+    @Volatile private var castSnap = "{}"
+    @Volatile private var castOn = false
+    // Anche col servizio account: i telefoni dello stesso account la comandano da ovunque. Qui la
+    // chiamata aspetta i comandi (il servizio regge un numero limitato di chiamate al giorno); se
+    // intanto cambia qualcosa se ne fa una nuova: vale l'ultima, quella di prima torna a mani vuote
     private var castCloud = ""
     private var castAuth = ""
     private var castSid = ""
-    @Volatile private var castSnap = "{}"
-    @Volatile private var castOn = false
+    private var castTold: JSONObject? = null      // cosa dice l'ultima chiamata, e da quando
+    private var castToldAt = 0L
+    private var castNext = 0L                     // quando rifarla, se non cambia niente
 
     private val castTick = object : Runnable {
         override fun run() {
-            castSnap = castState().toString()
+            val now = castState()
+            castSnap = now.toString()
+            if (castCloud.isNotEmpty() && visible && (castChanged(now) || SystemClock.elapsedRealtime() >= castNext)) castTell(now)
             handler.postDelayed(this, 1000)
+        }
+    }
+
+    private fun castChanged(now: JSONObject): Boolean {
+        val told = castTold ?: return true
+        val gone = if (told.optString("state") == "playing") (SystemClock.elapsedRealtime() - castToldAt) / 1000.0 else 0.0
+        val there = told.optDouble("position") + gone * (player?.playbackParameters?.speed ?: 1f)
+        return Math.abs(now.optDouble("position") - there) > 3 ||
+            listOf("item", "state", "audio", "sub", "volume", "audios", "subs").any { now.optString(it) != told.optString(it) }
+    }
+
+    private fun castTell(me: JSONObject) {
+        val asked = SystemClock.elapsedRealtime()
+        castTold = me
+        castToldAt = asked
+        castNext = Long.MAX_VALUE
+        thread {
+            val pause = try {
+                castCommands(JSONObject(Net.post("$castCloud?wait=15", me.toString(), 25000, castAuth)))
+                if (SystemClock.elapsedRealtime() - asked < 1000) 1500 else 0
+            } catch (_: Exception) {
+                5000
+            }
+            runOnUiThread { if (castTold === me) castNext = SystemClock.elapsedRealtime() + pause }
         }
     }
 
@@ -842,25 +878,27 @@ class PlayerActivity : AppCompatActivity() {
         if (castId.isEmpty() || castOn) return
         castOn = true
         castSnap = castState().toString()
+        castTold = null
         handler.post(castTick)
-        castLoop({ api("/api/cast/app/poll") }, "", 300)
-        if (castCloud.isNotEmpty()) castLoop({ castCloud }, castAuth, 1500)
+        if (castHome) castLoop()
     }
 
-    private fun castLoop(url: () -> String, auth: String, pause: Long) {
+    private fun castCommands(res: JSONObject) {
+        val cmds = res.optJSONArray("commands") ?: return
+        if (cmds.length() > 0) runOnUiThread { for (i in 0 until cmds.length()) castCommand(cmds.getJSONObject(i)) }
+    }
+
+    private fun castLoop() {
         thread {
             while (castOn) {
                 try {
                     // Nascosto (un'altra app, la TV in standby) non si comanda
                     if (!visible) { Thread.sleep(500); continue }
-                    val res = JSONObject(Net.post(url(), castSnap, 8000, auth))
-                    val n = if (auth.isEmpty()) res.optInt("remotes", remotesN) else remotesN
+                    val res = JSONObject(Net.post(api("/api/cast/app/poll"), castSnap, 8000))
+                    val n = res.optInt("remotes", remotesN)
                     if (n != remotesN) runOnUiThread { showRemotes(n) }
-                    val cmds = res.optJSONArray("commands")
-                    if (cmds != null && cmds.length() > 0) {
-                        runOnUiThread { for (i in 0 until cmds.length()) castCommand(cmds.getJSONObject(i)) }
-                    }
-                    Thread.sleep(pause)
+                    castCommands(res)
+                    Thread.sleep(300)
                 } catch (_: Exception) {
                     try { Thread.sleep(3000) } catch (_: InterruptedException) { }
                 }
@@ -912,11 +950,19 @@ class PlayerActivity : AppCompatActivity() {
         handler.removeCallbacks(castTick)
         // Ultimo segnale: il player si chiude (sul telefono la trasmissione finisce)
         val last = JSONObject(castSnap).put("state", "stopped").put("wait", 0).toString()
-        Net.postAsync(api("/api/cast/app/poll"), last)
+        if (castHome) Net.postAsync(api("/api/cast/app/poll"), last)
         if (castCloud.isNotEmpty()) Net.postAsync(castCloud, last, castAuth)
     }
 
-    private fun buildPlayer() {
+    /** La linea fino al server (kbit/s, 0 = non si sa): misurata qui, o dalla pagina appena l'ha aperto. */
+    private fun lineKbps(d: JSONObject) = Net.line(server).let { if (it > 0) it else d.optInt("line_kbps") }
+
+    // Da kbit/s della linea alla stima del lettore, e ritorno. Lui tiene libero il 30% della linea e conta anche
+    // l'audio, il PC fa un altro conto (abr_first, server/hls.py): cosi' scelgono la stessa qualita'
+    private fun toMeter(kbps: Int) = kbps * 1100L + 280_000
+    private fun fromMeter(bps: Long) = ((bps - 280_000) / 1100).coerceAtLeast(1)
+
+    private fun buildPlayer(d: JSONObject) {
         // Prima i decodificatori della TV (video 4K/HDR in hardware, audio che conosce);
         // per l'audio che la TV non conosce subentra quello interno all'app.
         // "Audio compatibile": l'audio lo decodifica sempre l'app, per le TV la cui
@@ -932,7 +978,7 @@ class PlayerActivity : AppCompatActivity() {
         // "Voci chiare": l'audio lo decodifica l'app (anche il Dolby/DTS che andrebbe
         // alla TV o alla soundbar cosi' com'e') e il 5.1 diventa stereo con i dialoghi
         // in primo piano e il volume livellato (VociChiare).
-        val voci = vociOn(data)
+        val voci = vociOn(d)
         vociBuilt = voci
         val renderers = object : DefaultRenderersFactory(this@PlayerActivity) {
             override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink? {
@@ -975,9 +1021,12 @@ class PlayerActivity : AppCompatActivity() {
             .setLoadErrorHandlingPolicy(loadPolicy)
             // Sottotitoli ASS degli anime: senza i disegni, che apparivano come "m 0 0 l..."
             .setSubtitleParserFactory(AssDrawingsFilter())
+        val line = lineKbps(d)
+        meter = DefaultBandwidthMeter.Builder(this).apply { if (line > 0) setInitialBitrateEstimate(toMeter(line)) }.build()
         val p = ExoPlayer.Builder(this, renderers)
             .setMediaSourceFactory(sources)
             .setLoadControl(load)
+            .setBandwidthMeter(meter)
             .build()
         p.setAudioAttributes(
             AudioAttributes.Builder()
@@ -1019,7 +1068,7 @@ class PlayerActivity : AppCompatActivity() {
         val speed = old.playbackParameters.speed
         val goes = old.playWhenReady
         dropPlayer()
-        buildPlayer()
+        buildPlayer(data)
         // Il lettore nuovo non sa che lingua e sottotitoli erano stati scelti: si rimettono (o i forzati)
         autoSubs = true
         audioRestored = false
@@ -1346,7 +1395,7 @@ class PlayerActivity : AppCompatActivity() {
         if (player != null && vociOn(d) != vociBuilt) {
             data = d
             dropPlayer()
-            buildPlayer()
+            buildPlayer(d)
         }
         val p = player ?: return
         if (d.optInt("id") != data.optInt("id")) {      // un altro video: si riparte puliti
@@ -1393,7 +1442,7 @@ class PlayerActivity : AppCompatActivity() {
             origMode = false
             val kbps = d.optInt("kbps")
             if (!origOff && d.optBoolean("orig_ok") && kbps > 0) {
-                val line = Net.line(server).let { if (it > 0) it else d.optInt("line_kbps") }     // o quella misurata dalla pagina
+                val line = lineKbps(d)
                 if (line == 0) {
                     lastMoveAt = SystemClock.elapsedRealtime()
                     showOsd("Misuro la connessione…", 4000)
@@ -1405,6 +1454,7 @@ class PlayerActivity : AppCompatActivity() {
                         runOnUiThread {
                             if (player == null || isFinishing || data.optInt("id") != id) return@runOnUiThread
                             origMode = bw >= kbps * 3 / 2 + 2000
+                            if (!origMode) { dropPlayer(); buildPlayer(d) }        // uno nuovo, che parte da questa velocita'
                             open(d, startMs, false)
                         }
                     }
@@ -1452,7 +1502,9 @@ class PlayerActivity : AppCompatActivity() {
         val uri: String
         if (useAbr) {
             offsetMs = 0
-            uri = abs(d.optString("abr")) + "/$abrName-1/master.m3u8?audio=$serverAudio"
+            // Con la linea e il punto il PC comincia subito a preparare quello che il lettore sta per chiedere
+            uri = abs(d.optString("abr")) + "/$abrName-1/master.m3u8?audio=$serverAudio&bw=" + fromMeter(meter.bitrateEstimate) +
+                "&at=" + String.format(Locale.US, "%.1f", start / 1000.0) + (if (qPick == "720") "&top=720" else "")
         } else if (convert) {
             offsetMs = start
             uri = abs(d.optString("transcode")) + "?start=" + String.format(Locale.US, "%.1f", start / 1000.0) +
@@ -1493,10 +1545,6 @@ class PlayerActivity : AppCompatActivity() {
 
         val item = MediaItem.Builder().setUri(uri).setSubtitleConfigurations(subs)
             .apply { if (useAbr) setMimeType(MimeTypes.APPLICATION_M3U8) }.build()
-        // 720p scelto a mano: l'elenco a piu' qualita' non sale oltre
-        p.trackSelectionParameters = p.trackSelectionParameters.buildUpon().apply {
-            if (qPick == "720") setMaxVideoSize(1280, 720) else clearVideoSizeConstraints()
-        }.build()
         p.setMediaItem(item, if (transcoding) 0L else start)
         p.prepare()
         p.playWhenReady = true
@@ -1649,14 +1697,21 @@ class PlayerActivity : AppCompatActivity() {
             }
         }
 
+        // Quanto ci ha messo dal tocco su Play («Avvio dei video» nelle impostazioni del server)
+        override fun onRenderedFirstFrame() {
+            val pressed = data.optLong("pressed")
+            if (pressed <= 0) return
+            data.remove("pressed")
+            tell("/start", JSONObject().put("seconds", (System.currentTimeMillis() - pressed) / 1000.0).put("net", !data.optBoolean("local")))
+        }
+
         // Qualita' automatica: accanto al titolo quella che arriva adesso (vedi showQuality)
         override fun onVideoSizeChanged(videoSize: VideoSize) {
             if (videoSize.height <= 0) return
             showQuality()
             if (qualityView.visibility == View.VISIBLE) subRow.visibility = View.VISIBLE
             if (!abrMode) return
-            val cls = maxOf(videoSize.height, videoSize.width * 9 / 16)       // 1920x800 e' un 1080p
-            abrHeight = listOf(480, 720, 1080).minByOrNull { kotlin.math.abs(it - cls) } ?: cls
+            abrHeight = heightOf(videoSize.width, videoSize.height)
         }
 
         override fun onTracksChanged(tracks: Tracks) {
@@ -1711,15 +1766,18 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     /** Il problema finisce nel registro del server («Problemi di riproduzione»). */
-    private fun playlog(error: String, fatal: Boolean = false) {
+    private fun playlog(error: String, fatal: Boolean = false) =
+        tell("", JSONObject().put("error", error).put("fatal", fatal).put("at", realPosition() / 1000))
+
+    /** Al registro del server: che dispositivo e' questo e in che modo gli arriva il video. */
+    private fun tell(path: String, more: JSONObject) {
         val mode = when {
             abrMode -> "qualità automatica" + (if (abrHeight > 0) " ${abrHeight}p" else "")
             !transcoding -> "file originale"
             else -> "conversione" + (if (videoCopy) " (video copiato)" else "") + ", audio $audioOut"
         }
         val screen = resources.displayMetrics
-        Net.postAsync(api("/api/playlog/${data.optInt("id")}"), JSONObject()
-            .put("mode", mode).put("error", error).put("fatal", fatal).put("at", realPosition() / 1000)
+        Net.postAsync(api("/api/playlog/${data.optInt("id")}$path"), more.put("mode", mode)
             .put("device", "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} · Android ${android.os.Build.VERSION.RELEASE}")
             .put("screen", "${screen.widthPixels}x${screen.heightPixels}").toString())
     }
@@ -2330,9 +2388,10 @@ class PlayerActivity : AppCompatActivity() {
 
     /** startMs null = dal punto dove lo si era lasciato. */
     private fun playNext(next: Int, startMs: Long? = 0L, message: String = "Avvio il successivo", fromParty: Boolean = false) {
+        val pressed = System.currentTimeMillis()
         thread {
             try {
-                val info = JSONObject(Net.get(api("/api/play/$next")))
+                val info = JSONObject(Net.get(api("/api/play/$next"))).put("pressed", pressed)
                 val at = startMs ?: (info.optDouble("start", 0.0) * 1000).toLong()
                 // Online con la qualita' automatica anche l'episodio dopo
                 if (data.optBoolean("abr_on") && info.optString("abr").isNotEmpty()) info.put("abr_on", true)
@@ -3024,8 +3083,8 @@ class PlayerActivity : AppCompatActivity() {
             val canOrig = data.optBoolean("orig_ok") && data.optInt("kbps") > 0
             val picks = mutableListOf("" to "Automatica")
             if (canOrig) picks.add("orig" to "Originale (serve una linea veloce)")
-            picks.add("720" to "720p (linea lenta)")
-            val label = when (qPick) { "orig" -> "Originale"; "720" -> "720p"; else -> "Automatica" }
+            picks.add("720" to "Fino a 720p (consuma meno dati)")
+            val label = when (qPick) { "orig" -> "Originale"; "720" -> "Fino a 720p"; else -> "Automatica" }
             items.add("Qualità:  $label" to {
                 pick("Qualità di questa visione", picks.map { it.second }, picks.indexOfFirst { it.first == qPick }.coerceAtLeast(0)) { i ->
                     qPick = picks[i].first
@@ -3146,6 +3205,12 @@ class PlayerActivity : AppCompatActivity() {
             .show()
     }
 
+    /** La risoluzione come la si chiama di solito: 1920x800 e' un 1080p. */
+    private fun heightOf(w: Int, h: Int): Int {
+        val cls = maxOf(h, w * 9 / 16)
+        return listOf(360, 480, 720, 1080, 2160).minBy { kotlin.math.abs(it - cls) }
+    }
+
     // La qualita' accanto al titolo, sempre automatica: la risoluzione che arriva adesso,
     // HDR se il video arriva HDR allo schermo e la velocita' stimata dal lettore (dopo
     // qualche secondo di video: prima e' solo una stima a caso). Quando la risoluzione
@@ -3154,15 +3219,12 @@ class PlayerActivity : AppCompatActivity() {
         qualityAt = SystemClock.elapsedRealtime()
         val f = player?.videoFormat
         val res = if (f != null && f.height > 0) {
-            val cls = maxOf(f.height, f.width * 9 / 16)
-            when (listOf(480, 720, 1080, 2160).minByOrNull { kotlin.math.abs(it - cls) }) {
-                2160 -> "4K"; 1080 -> "1080p"; 720 -> "720p"; else -> "480p"
-            }
+            heightOf(f.width, f.height).let { if (it == 2160) "4K" else "${it}p" }
         } else fallback.ifBlank { data.optString("quality") }
         val hdr = f?.colorInfo?.colorTransfer.let { it == C.COLOR_TRANSFER_ST2084 || it == C.COLOR_TRANSFER_HLG }
         // In locale (flag "local" dalla pagina) la velocita' non si mostra
         val bps = if (!data.optBoolean("local") && qualityAt - openedAt > 5000 && (player?.totalBufferedDuration ?: 0L) > 0)
-            DefaultBandwidthMeter.getSingletonInstance(this).bitrateEstimate else 0L
+            meter.bitrateEstimate else 0L
         val mb = bps / 1e6
         val bw = if (mb >= 1) String.format(Locale.ITALY, if (mb < 10) "%.1f" else "%.0f", mb) + " Mbit/s" else ""
         val key = "$res|$hdr|$bw"
