@@ -74,7 +74,7 @@ async function gate() {
       try {
         await post('/auth/home', { device: devName() });
         await loadAuth();
-        if (auth.user) { toast('Senza Internet: entrato da casa come ' + auth.user.name); await afterLogin([]); }
+        if (auth.user) { toast('Senza Internet: entrato da casa come ' + auth.user.name); afterLogin(); }
       } catch (e) { /* si entra come sempre */ }
     }
     if (!noAuto && !auth.user && only && only.quick && !gate.tried) {
@@ -82,7 +82,7 @@ async function gate() {
       try {
         await post('/auth/profile', { id: only.id, device: devName() });
         await loadAuth();
-        if (auth.user) await afterLogin([]);
+        if (auth.user) afterLogin();
       } catch (e) { /* si mostra «Chi guarda?» */ }
     }
     if (!auth.user) {

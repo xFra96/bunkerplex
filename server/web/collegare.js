@@ -254,6 +254,7 @@ async function cGate() {
   // «Chi guarda?» subito dopo l'accesso, con i profili dell'account (come Netflix), poi il server
   // (l'elenco dei server serve subito dopo: parte insieme, e intanto si cerca quello di sempre)
   if (!C.base && !C.list) cloud('GET', '/servers').then(function (r) { cPrepare(r.servers || []); }, function () {});
+  if (!prefsAt) prefsSync(true);
   await cProfiles(false);
   if (C.profiles) {
     if (location.hash === '#/profili' || location.hash === '#/chi') {

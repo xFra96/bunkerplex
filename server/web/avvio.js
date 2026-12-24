@@ -12,7 +12,7 @@ function toCentral() {
 toCentral().then(function (gone) { return gone ? new Promise(function () {}) : loadAuth(); }).then(function () {
   // Il riquadro in alto a destra parte insieme alla pagina, non dopo
   if (!CENTRAL) pollActivity();
-  if (auth.user && !auth.user.must_change) return afterLogin([]).then(render);
+  if (auth.user && !auth.user.must_change) afterLogin();
   render();
 }, render).then(function () {
   if (!act.timer) pollActivity();

@@ -385,7 +385,7 @@ function enterApp(r) {
   cache.whoMode = '';
   libsLoadedAt = 0;
   return loadAuth().then(function () {
-    if (auth.user && !auth.user.must_change) return afterLogin(r && r.conflicts);
+    if (auth.user && !auth.user.must_change) afterLogin(r && r.conflicts);
   }).then(function () {
     if (r && r.offline) toast('Entrato senza Internet: si sincronizza appena torna la rete');
     else if (wasLocal && auth.user && auth.user.linked) toast('Fatto: sei entrato con il tuo account, sto sincronizzando');

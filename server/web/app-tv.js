@@ -308,6 +308,9 @@ async function samsungAppPanel() {
 function localStorageGet(k) {
   try { return localStorage.getItem(k); } catch (e) { return null; }
 }
+function localStorageSet(k, v) {
+  try { localStorage.setItem(k, v); } catch (e) { /* niente */ }
+}
 
 // ---- Certificato Samsung delle TV (in Amministrazione)
 // Le Samsung piu' nuove vogliono l'app firmata da Samsung con la TV nel certificato:
