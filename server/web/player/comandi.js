@@ -140,7 +140,7 @@
   function action(name) {
     hand();
     wake();
-    if (name === 'exit') history.back();
+    if (name === 'exit') goBack();
     else if (name === 'toggle') {
       var on = st.fatal || halted();
       if (on) goOn(); else halt();
@@ -163,7 +163,7 @@
     else if (name === 'credits') watchCredits();
     else if (name === 'cardgo') {
       if (p.next || p.saga) goNext();
-      else { report(true); st.done = true; hideCard(); history.back(); }    // «Fine»: visto, si esce
+      else { report(true); st.done = true; hideCard(); goBack(); }    // «Fine»: visto, si esce
     }
     else if (name === 'remain') {
       prefs.remain = !prefs.remain;

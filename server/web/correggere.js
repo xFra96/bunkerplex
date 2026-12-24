@@ -55,11 +55,11 @@ Object.assign(actions, {
   posterpick: function (arg) {
     toast('Cambio la locandina…');
     post('/poster', { kind: cache.posters.kind, id: +cache.posters.id, path: arg })
-      .then(function () { toast('Locandina cambiata'); history.back(); }, function (e) { toast(e.message); });
+      .then(function () { toast('Locandina cambiata'); goBack(); }, function (e) { toast(e.message); });
   },
   matchpick: function (arg) {
     toast('Aggiorno la scheda…');
     post('/match', { kind: cache.match.kind, id: +cache.match.id, tmdb_id: +arg })
-      .then(function () { toast('Scheda aggiornata'); history.back(); }, function (e) { toast(e.message); });
+      .then(function () { toast('Scheda aggiornata'); goBack(); }, function (e) { toast(e.message); });
   }
 });

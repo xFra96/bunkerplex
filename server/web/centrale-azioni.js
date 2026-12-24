@@ -289,7 +289,7 @@ Object.assign(actions, {
       cSave();
       if (first) { render(); return; }
       toast('Password cambiata');
-      history.back();
+      goBack();
     } catch (e) { authErr(e.message); }
   },
   // Un titolo che sta su un altro server (sid:chiave): si apre quello e si va alla scheda

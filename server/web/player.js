@@ -249,7 +249,7 @@ function startPlayer(p) {
     if (st.card && autoNext()) {
       st.done = true;
       hideCard();
-      openNext(p.next).catch(function () { history.back(); });
+      openNext(p.next).catch(function () { goBack(); });
       return;
     }
     st.done = true;
@@ -260,7 +260,7 @@ function startPlayer(p) {
       var left = 10;
       var startNext = function () {
         clearInterval(st.countdown);
-        openNext(p.next).catch(function () { history.back(); });
+        openNext(p.next).catch(function () { goBack(); });
       };
       var heading = function () {
         return 'Prossimo episodio tra ' + left + ' s' + (p.next_label ? ' — ' + p.next_label : '');
@@ -271,7 +271,7 @@ function startPlayer(p) {
         { value: 'no', label: 'Torna alla scheda' }
       ], null, function (answer) {
         clearInterval(st.countdown);
-        if (answer === 'go') startNext(); else if (answer === 'no') history.back();
+        if (answer === 'go') startNext(); else if (answer === 'no') goBack();
       });
       modalState.countdown = true;
       st.countdown = setInterval(function () {
@@ -287,10 +287,10 @@ function startPlayer(p) {
         { value: 'go', label: 'Guarda ' + sagaLabel() },
         { value: 'no', label: 'Torna alla scheda' }
       ], null, function (answer) {
-        if (answer !== 'go') { history.back(); return; }
-        openNext(p.saga.id).catch(function () { history.back(); });
+        if (answer !== 'go') { goBack(); return; }
+        openNext(p.saga.id).catch(function () { goBack(); });
       });
-    } else history.back();
+    } else goBack();
   });
 
   // Col mouse un clic mette in pausa e il doppio clic va a schermo intero. Col dito
@@ -473,7 +473,7 @@ function startPlayer(p) {
       if (c.cmd === 'pause') { if (!halted()) action('toggle'); }
       else if (c.cmd === 'play') { if (halted()) action('toggle'); }
       else if (c.cmd === 'seek') seekTo(+c.to || 0);
-      else if (c.cmd === 'stop') history.back();
+      else if (c.cmd === 'stop') goBack();
       else if (c.cmd === 'load') { play.at = 0; play(c.item, false, c.at); }
       else if (c.cmd === 'audio' && st.audios[c.i]) { keepAudio(p, c.i); setAudio(c.i); toast('Audio: ' + st.audios[c.i].label); }
       else if (c.cmd === 'sub') {

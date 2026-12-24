@@ -224,7 +224,7 @@ function castDrop() {
   return location.hash !== '#/cast' ? Promise.resolve() : new Promise(function (ok) {
     window.addEventListener('hashchange', ok, { once: true });
     setTimeout(ok, 500);           // (aperto da solo: prima non c'e' niente)
-    history.back();
+    goBack();
   });
 }
 
@@ -635,7 +635,13 @@ function acctCtl(b) {
     if (!s || !s.next_item) return Promise.resolve({});
     c = { cmd: 'load', sid: s.sid || C.sid, item: s.next_item, at: 0 };
   } else if (['play', 'pause', 'stop'].indexOf(a) < 0) return Promise.resolve({});
-  return acctCmd(b.device, c);
+  return acctCmd(b.device, c).catch(function (e) {
+    var tv = acctTv(b.device);           // non e' arrivato: quello che si era dato per fatto non vale (acctGuess)
+    if (tv) tv.guess = 0;
+    live.seen = '';
+    live();
+    throw e;
+  });
 }
 
 // La TV parte subito; titolo e locandina per il telecomando arrivano intanto
@@ -871,8 +877,7 @@ function castControl(what, to) {
   if (what === 'next') toast('Episodio successivo…');
   renderCastBar();
   renderCastRemote();
-  var acct = isAcct(body.device);
-  if (acct) {
+  if (isAcct(body.device)) {
     var now = { state: s.state, position: s.position };
     if (body.action === 'volume' && s.volume !== null) now.volume = Math.max(0, Math.min(100, s.volume + body.to));
     if (body.action === 'audio' || body.action === 'sub') now[body.action] = body.to;
@@ -888,10 +893,7 @@ function castControl(what, to) {
       toast('Volume ' + r.volume + '%');
     }
     castPoll();
-  }, function (e) {
-    toast(e.message);
-    if (acct) { live.seen = ''; live(); } else castPoll();
-  });
+  }, function (e) { toast(e.message); castPoll(); });
 }
 
 // Con che lingua e sottotitoli parte un titolo sulla TV: vedi startTracks (se il server non risponde, decide lui)
@@ -962,7 +964,7 @@ function castRemotePage() {
         var b = e.target.closest('[data-cr]');
         if (!b) return;
         var what = b.getAttribute('data-cr');
-        if (what === 'close') history.back();
+        if (what === 'close') goBack();
         else if (what === 'menu') castMenu();
         else if (what === 'tracks') castTracks();
         else if (what === 'episodes') castEpisodes();

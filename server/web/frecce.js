@@ -428,10 +428,9 @@ document.addEventListener('keydown', function (e) {
     if (settingsBack()) return;
     if (rail.contains(document.activeElement) || (document.activeElement && document.activeElement.closest && document.activeElement.closest('#activity'))) { focusView(); return; }
     // Nell'app Samsung, dalla Home o dall'accesso (scelta del server compresa) l'app si chiude
-    if ((TV_WRAP || TIZEN_APP) && (currentHash === '#/home' || currentHash === '#/login')) {
+    if ((TV_WRAP || TIZEN_APP) && firstPage(currentHash) && firstPage(location.hash)) {
       if (TIZEN_APP) appExit(); else window.parent.postMessage({ bp: 'exit' }, '*');
-    }
-    else if (currentHash !== '#/home') history.back();
+    } else goBack();
   }
 });
 

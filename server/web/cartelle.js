@@ -141,7 +141,7 @@ Object.assign(actions, {
     var input = document.getElementById('libname');
     if (!input || !input.value.trim()) { toast('Scrivi un nome'); return; }
     send('PATCH', '/libraries/' + cache.rename, { name: input.value.trim() }).then(function () {
-      return loadLibs(true).then(function () { toast('Nome cambiato'); history.back(); });
+      return loadLibs(true).then(function () { toast('Nome cambiato'); goBack(); });
     }).catch(function (e) { toast(e.message); });
   },
   dellib: function (id) {
@@ -179,12 +179,12 @@ Object.assign(actions, {
     location.replace(target);
   },
   usefolder: function () {
-    addFolder(cache.browse.path).then(function () { history.back(); }, function (e) { toast(e.message); });
+    addFolder(cache.browse.path).then(function () { goBack(); }, function (e) { toast(e.message); });
   },
   pastefolder: function () {
     var input = document.getElementById('pastepath');
     if (!input || !input.value.trim()) { toast('Incolla prima il percorso'); return; }
-    addFolder(input.value.trim()).then(function () { history.back(); }, function (e) { toast(e.message); });
+    addFolder(input.value.trim()).then(function () { goBack(); }, function (e) { toast(e.message); });
   },
   scan: function () {
     post('/scan').then(function () { toast('Controllo le cartelle…'); scanWatch = true; setTimeout(pollActivity, 400); });

@@ -220,7 +220,7 @@ window.fpBack = function () {
   if (!player && settingsBack()) return true;                         // Impostazioni: area → elenco → barra
   // Dalla Home Indietro chiude l'app: prima si chiede conferma (serve un'app che
   // sappia chiudersi su richiesta; con una versione vecchia si esce come prima)
-  if (!player && currentHash === '#/home' && APP && typeof tvApp.exit === 'function') {
+  if (!player && currentHash === '#/home' && firstPage(location.hash) && APP && typeof tvApp.exit === 'function') {
     confirmBox('Vuoi uscire da BunkerPlex?', 'Esci', function () { tvApp.exit(); });
     return true;
   }
