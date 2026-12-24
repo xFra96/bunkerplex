@@ -1662,6 +1662,14 @@ class PlayerActivity : AppCompatActivity() {
             }
         }
 
+        // Quanto ci ha messo dal tocco su Play («Avvio dei video» nelle impostazioni del server)
+        override fun onRenderedFirstFrame() {
+            val pressed = data.optLong("pressed")
+            if (pressed <= 0) return
+            data.remove("pressed")
+            tell("/start", JSONObject().put("seconds", (System.currentTimeMillis() - pressed) / 1000.0).put("net", !data.optBoolean("local")))
+        }
+
         // Qualita' automatica: accanto al titolo quella che arriva adesso (vedi showQuality)
         override fun onVideoSizeChanged(videoSize: VideoSize) {
             if (videoSize.height <= 0) return
@@ -1723,15 +1731,18 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     /** Il problema finisce nel registro del server («Problemi di riproduzione»). */
-    private fun playlog(error: String, fatal: Boolean = false) {
+    private fun playlog(error: String, fatal: Boolean = false) =
+        tell("", JSONObject().put("error", error).put("fatal", fatal).put("at", realPosition() / 1000))
+
+    /** Al registro del server: che dispositivo e' questo e in che modo gli arriva il video. */
+    private fun tell(path: String, more: JSONObject) {
         val mode = when {
             abrMode -> "qualità automatica" + (if (abrHeight > 0) " ${abrHeight}p" else "")
             !transcoding -> "file originale"
             else -> "conversione" + (if (videoCopy) " (video copiato)" else "") + ", audio $audioOut"
         }
         val screen = resources.displayMetrics
-        Net.postAsync(api("/api/playlog/${data.optInt("id")}"), JSONObject()
-            .put("mode", mode).put("error", error).put("fatal", fatal).put("at", realPosition() / 1000)
+        Net.postAsync(api("/api/playlog/${data.optInt("id")}$path"), more.put("mode", mode)
             .put("device", "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} · Android ${android.os.Build.VERSION.RELEASE}")
             .put("screen", "${screen.widthPixels}x${screen.heightPixels}").toString())
     }
@@ -2342,9 +2353,10 @@ class PlayerActivity : AppCompatActivity() {
 
     /** startMs null = dal punto dove lo si era lasciato. */
     private fun playNext(next: Int, startMs: Long? = 0L, message: String = "Avvio il successivo", fromParty: Boolean = false) {
+        val pressed = System.currentTimeMillis()
         thread {
             try {
-                val info = JSONObject(Net.get(api("/api/play/$next")))
+                val info = JSONObject(Net.get(api("/api/play/$next"))).put("pressed", pressed)
                 val at = startMs ?: (info.optDouble("start", 0.0) * 1000).toLong()
                 // Online con la qualita' automatica anche l'episodio dopo
                 if (data.optBoolean("abr_on") && info.optString("abr").isNotEmpty()) info.put("abr_on", true)
