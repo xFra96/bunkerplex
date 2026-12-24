@@ -50,9 +50,11 @@ def file_info(r):
     if r["tracks"] is not None and size == r["size"]:
         return r
     info = probe(r["path"])
-    if info is None:
-        return r                 # non si salva niente: il disco potrebbe tornare
+    if not info:
+        return r
     info["size"] = size
+    if not info["vcodec"]:
+        broken[r["id"]] = None   # al suo posto e' arrivata una copia rovinata (vedi read_broken)
     con = db(raw=True)
     try:
         save_probe(con, r["id"], info)

@@ -52,11 +52,10 @@ def cast_media(user, item_id, kind, audio=None):
     tok = CURRENT.set(user)
     con = db()
     try:
-        r = get_item(con, item_id)
+        r = file_info(get_item(con, item_id))
         gone = missing_file(r)
         if gone:
             raise cast.CastError(gone["message"])
-        r = file_info(r)
         show = get_show(con, r["show_id"]) if r["show_id"] else None
         title, subtitle, poster = r["title"] or "", str(r["year"] or ""), r["poster"]
         if r["kind"] == "episode":

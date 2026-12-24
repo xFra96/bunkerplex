@@ -9,7 +9,6 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from itertools import islice
 from pathlib import Path
 
 import accounts
@@ -17,7 +16,7 @@ import updater
 from base import _year, config, config_lock, db, IMG, save_config, SUBS_DIR
 from utenti import server_cred, tmdb_key
 from dischi import broken, display_path, drive_roots, get_libraries, has_content, moved_folder
-from video import has_holes, probe, READER, UNREADABLE
+from video import has_holes, probe, READER
 from nomi import classify, EP_PIECE, local_art, parse_title, show_key, store_local_art, walk_videos
 from schede import (
     apply_movie, apply_show, cast_people, enrich_episodes, extras_fill, find_movie, find_show, find_tmdb,
@@ -60,7 +59,9 @@ def read_broken():
             if broken.get(r["id"]) == now:
                 continue
             info = probe(r["path"])
-            if info and info["vcodec"]:
+            if not info:
+                continue
+            if info["vcodec"]:
                 save_probe(con, r["id"], dict(info, size=st.st_size))
                 broken.pop(r["id"], None)
             else:
@@ -69,16 +70,21 @@ def read_broken():
         con.close()
 
 
-def reread(limit=400):
-    """I file entrati in catalogo quando probe() guardava meno cose (READER) si rileggono, qualche
-    centinaio per giro. Quelli su un disco scollegato aspettano che torni."""
+def reread():
+    """I file entrati in catalogo quando probe() guardava meno cose (READER) si rileggono, una volta sola e
+    quando nessuno guarda. Quelli su un disco scollegato aspettano che torni."""
     con = db(raw=True)
     try:
         old = con.execute("SELECT id, path FROM items WHERE reader<? ORDER BY added_at DESC", (READER,)).fetchall()
-        for r in islice((r for r in old if os.path.exists(r["path"])), limit):
-            if updater.busy():               # qualcuno sta guardando: niente lavoro in piu'
+        for r in old:
+            if updater.busy():
                 break
-            save_probe(con, r["id"], probe(r["path"]) or UNREADABLE)
+            if not os.path.exists(r["path"]):
+                continue
+            info = probe(r["path"])
+            save_probe(con, r["id"], info or {"reader": READER})
+            if not info:                     # il disco e' in difficolta': gli altri file al prossimo giro
+                break
     finally:
         con.close()
     if old:
@@ -126,7 +132,9 @@ def read_files():
         todo = con.execute("SELECT id, path FROM items WHERE duration IS NULL").fetchall()
         for n, r in enumerate(todo, 1):
             state["message"] = f"Analizzo i file video... {n} di {len(todo)}"
-            save_probe(con, r["id"], probe(r["path"]) or UNREADABLE)
+            info = probe(r["path"])
+            if info:
+                save_probe(con, r["id"], info)
     finally:
         con.close()
     read_broken()

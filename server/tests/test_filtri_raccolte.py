@@ -93,7 +93,7 @@ class Tracce(unittest.TestCase):
         p = os.path.join(self.dir, "rotto.mkv")
         with open(p, "w") as f:
             f.write("niente")
-        self.assertIsNone(app.probe(p))
+        self.assertEqual(app.probe(p)["vcodec"], "")
 
 
 class Serie(unittest.TestCase):
