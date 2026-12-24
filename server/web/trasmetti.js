@@ -6,11 +6,11 @@
 // navighi, telecomando a tutto schermo con lingua, sottotitoli e volume). Il server
 // comanda le TV (server/cast.py). Dentro l'app della TV non serve: si guarda gia' li'.
 
-// Trasmettere ha senso solo nella rete di casa del server (le TV sono li'): fuori casa
-// (Tailscale, Internet) niente icona, anche se a casa ci sono TV accese
-// Da amico (ospite sul server di un amico) le TV di quella casa non sono le tue: mai.
+// Telefoni e TV si trovano attraverso il server solo nella sua rete di casa, e solo se si e' di
+// casa: da ospite o da fuori (Internet) le TV di quella casa non sono le tue, mai.
 // Il server lo controlla anche lui (cast_here): se dice here:false l'icona sparisce.
-function castPlace() { return !TV && !TVLOOK && !(CENTRAL && C.role === 'friend') && !guestHere() && hereReach() !== 'net'; }
+function castHome() { return !(CENTRAL && C.role === 'friend') && !guestHere() && hereReach() !== 'net'; }
+function castPlace() { return !TV && !TVLOOK && castHome(); }
 // Le TV le trova e le comanda il server (quelle della sua casa)...
 function castServer() { return castPlace() && castState.here !== false; }
 // ...o, dove il server non c'entra (server di un amico, fuori casa), il telefono:
@@ -1061,7 +1061,7 @@ function tvLanIp() {
 // allora la riapre lui quando un telefono trasmette, invece di aspettarla
 function castGone() {
   if (!castId || !auth || !auth.user) return;
-  post('/cast/app/poll', { id: castId, name: tvName(), source: 'web', state: 'gone', ip: tvLanIp(), wait: 0 }).catch(function () {});
+  if (castHome()) post('/cast/app/poll', { id: castId, name: tvName(), source: 'web', state: 'gone', ip: tvLanIp(), wait: 0 }).catch(function () {});
   if (acctTvOk() && !player) cloud('POST', '/cast/tv', { id: castId, source: 'web', state: 'gone' }).catch(function () {});
 }
 if (castId) {
@@ -1089,9 +1089,10 @@ function castRemotesBadge(n) {
   if (n > was) toast(n === 1 ? 'Telefono collegato' : 'Telefono collegato · ' + n + ' in tutto');
 }
 
+// (col video aperto i comandi li prende il player)
 function castListen() {
   if (!castId) return;
-  if (document.visibilityState !== 'visible' || !auth || !auth.user || (CENTRAL && C.role === 'friend') || guestHere()) { setTimeout(castListen, 3000); return; }
+  if (document.visibilityState !== 'visible' || player || !auth || !auth.user || !castHome()) { setTimeout(castListen, 1000); return; }
   post('/cast/app/poll', { id: castId, name: tvName(), source: 'web', state: 'idle', ip: tvLanIp() }).then(function (r) {
     castRemotesBadge(r.remotes || 0);
     (r.commands || []).forEach(function (c) {
