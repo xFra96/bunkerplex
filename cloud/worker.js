@@ -35,9 +35,9 @@
 // certificato Samsung delle TV (vedi «Certificato Samsung»); senza, parte entro 5 minuti.
 
 const BREVO_CRON = '0 6 * * 1';   // come in wrangler.toml
-const MAX_ROWS = 40;          // righe per richiesta (il piano gratuito ha 50 query a chiamata)
-const LOCK_FAILS = 5;         // password sbagliate prima del blocco
-const LOCK_SECONDS = 300;
+const MAX_ROWS = 40;          // righe per richiesta
+const TRIES = 5;              // password, codici o PIN sbagliati ogni TRY_WINDOW secondi (vedi attempt)
+const TRY_WINDOW = 300;
 
 export default {
   async fetch(request, env) {
@@ -69,8 +69,9 @@ export default {
     }
     await announceApp(env).catch(() => null);
     await pruneBackups(env).catch(() => null);
-    // Le TV spente da un giorno: chi aspetta su /live le rilegge a ogni occhiata
-    await env.DB.prepare('DELETE FROM cast_tvs WHERE t < ?').bind(now() - 86400).run();
+    // Le TV spente da un giorno (chi aspetta su /live le rilegge a ogni occhiata) e i tentativi scaduti
+    await env.DB.batch([env.DB.prepare('DELETE FROM cast_tvs WHERE t < ?').bind(now() - 86400),
+      env.DB.prepare('DELETE FROM tries WHERE until < ?').bind(now())]);
   }
 };
 
@@ -90,6 +91,10 @@ function fail(status, detail) {
 }
 
 const now = () => Date.now() / 1000;
+
+// «Uno di questi» in una domanda al database: la lista e' un parametro solo (JSON.stringify), quanto
+// lunga si vuole. Un ? per voce no: D1 ne accetta al massimo 100 per domanda.
+const IN_LIST = 'IN (SELECT value FROM json_each(?))';
 
 // Una domanda che aspetta la risposta (?wait=secondi): si risponde appena `check` e' vero. Chi chiede
 // lo sa subito, senza richiamare di continuo (il piano gratis regge 100.000 richieste al giorno, per
@@ -161,14 +166,14 @@ const KIND_LABEL = { server: 'Server', pwa: 'App web', tv: 'TV', app: 'App', bro
 async function authServer(request, env) {
   const m = /^Bearer s_([0-9a-f]{8})_([0-9a-f]{64})$/.exec(request.headers.get('Authorization') || '');
   if (!m) fail(401, 'Credenziale del server mancante');
-  const c = await env.DB.prepare('SELECT * FROM server_creds WHERE sid = ?').bind(m[1]).first();
+  const c = await env.DB.prepare('SELECT c.*, u.username AS owner_name, u.disabled FROM server_creds c ' +
+    'LEFT JOIN users u ON u.id = c.owner_id WHERE c.sid = ?').bind(m[1]).first();
   if (!c && await env.DB.prepare('SELECT 1 FROM server_released WHERE sid = ?').bind(m[1]).first()) {
     throw new Reply(json({ detail: 'Il proprietario ha ceduto questo server: si adotta di nuovo', released: true }, 410));
   }
   if (!c || !sameString(c.secret_hash, await sha256(m[2]))) fail(401, 'Credenziale del server non valida: va ripresa');
-  const owner = await env.DB.prepare('SELECT id, username, disabled FROM users WHERE id = ?').bind(c.owner_id).first();
-  if (!owner || owner.disabled) fail(403, "L'account del proprietario è disattivato");
-  return { ...c, owner };
+  if (!c.owner_name || c.disabled) fail(403, "L'account del proprietario è disattivato");
+  return { ...c, owner: { id: c.owner_id, username: c.owner_name } };
 }
 
 function cleanUrl(raw) {
@@ -278,44 +283,31 @@ async function watchlistArrivals(env, srv, added) {
     added = added.filter((k) => !there.has(k));
     if (!added.length) return 0;
   }
-  const fids = await friendIds(env, srv.owner_id);
-  if (!fids.length) return 0;
-  const t = now();
+  // Chi li ha in «Da vedere», in uno qualsiasi dei suoi profili (il principale sta in state, gli altri in
+  // pstate): si segnano come annunciati e tornano solo quelli da annunciare adesso
+  const who = srv.owner.username;
+  const fids = JSON.stringify(await friendIds(env, srv.owner_id)), keys = JSON.stringify(added);
+  const rows = (await env.DB.prepare('INSERT INTO watch_alerts(user_id, k, t) SELECT user_id, k, ? FROM (' +
+    `SELECT user_id, k FROM state WHERE fav > 0 AND user_id ${IN_LIST} AND k ${IN_LIST} UNION ` +
+    `SELECT user_id, k FROM pstate WHERE fav > 0 AND user_id ${IN_LIST} AND k ${IN_LIST}) WHERE true ` +
+    'ON CONFLICT(user_id, k) DO UPDATE SET t = excluded.t WHERE t < excluded.t - ? RETURNING user_id, k')
+    .bind(now(), fids, keys, fids, keys, WATCH_ALERT_DAYS * 86400).all()).results;
+  if (!rows.length) return 0;
+  const meta = await titlesFor(env, [...new Set(rows.map((r) => r.k))]);
+  const name = (k, max) => cleanText((meta[k] && meta[k].title) || (k[0] === 's' ? 'Una serie' : 'Un film'), max);
   let sent = 0;
-  for (let i = 0; i < added.length; i += 90) {
-    const part = added.slice(i, i + 90);
-    const marks = part.map(() => '?').join(',');
-    const ids = fids.map(() => '?').join(',');
-    // «Da vedere» di ogni profilo dell'amico (principale in state, gli altri in pstate)
-    const rows = (await env.DB.prepare('SELECT user_id, k FROM state WHERE fav > 0 AND user_id IN (' + ids + ') AND k IN (' + marks + ') ' +
-      'UNION SELECT user_id, k FROM pstate WHERE fav > 0 AND user_id IN (' + ids + ') AND k IN (' + marks + ')')
-      .bind(...fids, ...part, ...fids, ...part).all()).results;
-    if (!rows.length) continue;
-    const by = new Map();
-    for (const r of rows) (by.get(r.user_id) || by.set(r.user_id, new Set()).get(r.user_id)).add(r.k);
-    const meta = await titlesFor(env, [...new Set(rows.map((r) => r.k))]);
-    const who = srv.owner.username;
-    for (const [uid, set] of by) {
-      const keys = [...set];
-      const old = new Set((await env.DB.prepare('SELECT k FROM watch_alerts WHERE user_id = ? AND t > ? AND k IN (' +
-        keys.map(() => '?').join(',') + ')').bind(uid, t - WATCH_ALERT_DAYS * 86400, ...keys).all()).results.map((r) => r.k));
-      const fresh = keys.filter((k) => !old.has(k));
-      if (!fresh.length) continue;
-      await env.DB.batch(fresh.map((k) => env.DB.prepare('INSERT INTO watch_alerts(user_id, k, t) VALUES(?,?,?) ' +
-        'ON CONFLICT(user_id, k) DO UPDATE SET t = excluded.t').bind(uid, k, t)));
-      const name = (k) => (meta[k] && meta[k].title) || (k[0] === 's' ? 'Una serie' : 'Un film');
-      if (fresh.length <= WATCH_ALERT_MAX) {
-        for (const k of fresh) {
-          await notifySafe(env, uid, 'watchlist', '«' + cleanText(name(k), 60) + '» è arrivato',
-            'Era nella tua lista «Da vedere»: ora lo trovi da ' + who + '.', srv.owner_id, titleLink(srv.sid, k));
-          sent++;
-        }
-      } else {
-        const list = fresh.slice(0, 4).map((k) => cleanText(name(k), 40)).join(', ');
-        await notifySafe(env, uid, 'watchlist', fresh.length + ' titoli da vedere sono arrivati',
-          'Da ' + who + ': ' + list + (fresh.length > 4 ? ' e altri.' : '.'), srv.owner_id, '#/lista/watch');
-        sent++;
-      }
+  for (const uid of new Set(rows.map((r) => r.user_id))) {
+    const fresh = rows.filter((r) => r.user_id === uid).map((r) => r.k);
+    if (fresh.length > WATCH_ALERT_MAX) {
+      await notifySafe(env, uid, 'watchlist', fresh.length + ' titoli da vedere sono arrivati', 'Da ' + who + ': ' +
+        fresh.slice(0, 4).map((k) => name(k, 40)).join(', ') + (fresh.length > 4 ? ' e altri.' : '.'), srv.owner_id, '#/lista/watch');
+      sent++;
+      continue;
+    }
+    for (const k of fresh) {
+      await notifySafe(env, uid, 'watchlist', '«' + name(k, 60) + '» è arrivato',
+        'Era nella tua lista «Da vedere»: ora lo trovi da ' + who + '.', srv.owner_id, titleLink(srv.sid, k));
+      sent++;
     }
   }
   return sent;
@@ -326,8 +318,7 @@ async function watchlistArrivals(env, srv, added) {
 // mentre si guarda): tra una notizia e l'altra il punto del titolo e' andato avanti
 // di tanti secondi, ed e' tempo guardato (mai piu' del tempo passato davvero, cosi'
 // i salti in avanti non contano). Si tiene un totale per giorno, ora e titolo, all'ora
-// italiana. Le vede chi le ha e, se l'account mostra agli amici cosa guarda
-// (share_activity), anche gli amici: lo stesso interruttore spegne entrambe le cose.
+// italiana. Le vede solo chi le ha (e l'amministratore).
 
 const ROME_PARTS = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Rome', year: 'numeric', month: '2-digit', day: '2-digit',
   hour: '2-digit', hourCycle: 'h23' });
@@ -522,41 +513,10 @@ async function adminStats(env, days) {
   };
 }
 
-// La classifica: tu e gli amici che mostrano cosa guardano, nel periodo
-async function statsBoard(env, user, days) {
-  const since = statsSince(days, now());
-  // Le statistiche sono personali (15/12/2026): qui c'e' solo l'account stesso
-  const rows = (await env.DB.prepare(
-    'SELECT w.user_id, w.kind, w.k, w.title, w.show, SUM(w.secs) AS secs, MAX(w.done) AS done FROM watch_log w ' +
-    'WHERE w.day >= ? AND w.user_id = ? GROUP BY w.user_id, w.k LIMIT 50000'
-  ).bind(since, user.id).all()).results;
-  const people = new Map([[user.id, { id: user.id, username: user.username, me: true, shared: true }]]);
-  const acc = new Map();
-  for (const r of rows) {
-    const a = acc.get(r.user_id) || { secs: 0, movies: 0, episodes: 0, shows: new Map() };
-    a.secs += r.secs;
-    if (r.done) { if (r.kind === 'episode') a.episodes++; else a.movies++; }
-    const name = r.kind === 'episode' ? (r.show || r.title) : r.title;
-    a.shows.set(name, (a.shows.get(name) || 0) + r.secs);
-    acc.set(r.user_id, a);
-  }
-  const out = [];
-  for (const p of people.values()) {
-    const a = acc.get(p.id);
-    const fav = a ? [...a.shows].sort((x, y) => y[1] - x[1])[0] : null;
-    out.push({ ...p, secs: a && p.shared ? Math.round(a.secs) : 0, movies: a && p.shared ? a.movies : 0,
-      episodes: a && p.shared ? a.episodes : 0, top: fav && p.shared ? fav[0] : '' });
-  }
-  out.sort((x, y) => (y.shared - x.shared) || (y.secs - x.secs) || x.username.localeCompare(y.username));
-  return out;
-}
-
 async function statsRoutes(request, env, url, path, method, user) {
-  if (path !== '/stats' && path !== '/stats/friends') return null;
+  if (path !== '/stats') return null;
   const d = Number(url.searchParams.get('days') ?? 30);
   const days = STATS_PERIODS.includes(d) ? d : 30;
-  if (path === '/stats/friends' && method === 'GET') return json({ days, people: await statsBoard(env, user, days) });
-  if (path !== '/stats') return null;
   if (method === 'DELETE') {
     await env.DB.prepare('DELETE FROM watch_log WHERE user_id = ?').bind(user.id).run();
     return json({ ok: true });
@@ -588,14 +548,12 @@ function avatarUrl(origin, id, av) {
   return av ? origin + '/avatars/' + id + '.jpg?v=' + Math.round(av) : '';
 }
 
-// id -> {avatar, bio} di tutti gli account chiesti (null = tutti)
-async function publicProfiles(env, origin, ids) {
-  const rows = ids
-    ? (ids.length ? (await env.DB.prepare('SELECT user_id, av, bio FROM user_profiles WHERE user_id IN (' + ids.map(() => '?').join(',') + ')')
-      .bind(...ids).all()).results : [])
-    : (await env.DB.prepare('SELECT user_id, av, bio FROM user_profiles').all()).results;
+// id -> {avatar, bio} di tutti gli account
+async function publicProfiles(env, origin) {
   const out = new Map();
-  for (const r of rows) out.set(r.user_id, { avatar: avatarUrl(origin, r.user_id, r.av), bio: r.bio || '' });
+  for (const r of (await env.DB.prepare('SELECT user_id, av, bio FROM user_profiles').all()).results) {
+    out.set(r.user_id, { avatar: avatarUrl(origin, r.user_id, r.av), bio: r.bio || '' });
+  }
   return out;
 }
 
@@ -632,8 +590,7 @@ async function meProfileRoutes(request, env, path, method, user) {
     return json({ ok: true, avatar: avatarUrl(origin, user.id, av), bio: bio || '' });
   }
   if (method === 'GET') {
-    const p = (await publicProfiles(env, origin, [user.id])).get(user.id) || { avatar: '', bio: '' };
-    return json(p);
+    return json((await publicProfiles(env, origin)).get(user.id) || { avatar: '', bio: '' });
   }
   return null;
 }
@@ -702,7 +659,7 @@ async function socialEvents(env, me, who, days, limit) {
   for (const e of list) e.episodes.sort((a, b) => (a.season - b.season) || (a.episode - b.episode));
   // Locandine (dai titoli gia' noti, pochi nuovi alla volta da TMDB)
   const keys = [...new Set(list.filter((e) => e.tmdb).map((e) => (e.kind === 'show' ? 's' : 'm') + e.tmdb))];
-  const meta = keys.length ? await titlesFor(env, keys) : {};
+  const meta = await titlesFor(env, keys);
   for (const e of list) {
     const m = e.tmdb ? meta[(e.kind === 'show' ? 's' : 'm') + e.tmdb] : null;
     e.poster = m && m.poster ? 'https://image.tmdb.org/t/p/w342' + m.poster : null;
@@ -711,14 +668,9 @@ async function socialEvents(env, me, who, days, limit) {
   return list;
 }
 
-// Foto (e descrizione) degli account dentro le risposte del social: ogni oggetto con
-// user.id riceve user.avatar; gli oggetti account (con id e username) direttamente
+// La foto degli account nelle voci del social
 function socialDecorate(prof, items) {
-  const put = (u) => { if (u && u.id != null) { const p = prof.get(u.id); u.avatar = p ? p.avatar : ''; } };
-  for (const it of items) {
-    if (!it) continue;
-    put(it.user);
-  }
+  for (const { user } of items) user.avatar = (prof.get(user.id) || {}).avatar || '';
   return items;
 }
 
@@ -751,7 +703,7 @@ async function socialCommon(env, me, other) {
     "FROM state a JOIN state b ON b.k = a.k AND b.user_id = ? AND b.w = 1 WHERE a.user_id = ? AND a.w = 1 AND (a.k LIKE 'm%' OR a.k LIKE 'e%:%') " +
     'GROUP BY g ORDER BY at DESC LIMIT 200').bind(other, me).all()).results;
   const top = rows.slice(0, 18).map((r) => r.g);
-  const meta = top.length ? await titlesFor(env, top) : {};
+  const meta = await titlesFor(env, top);
   return {
     movies: rows.filter((r) => r.g[0] === 'm').length, shows: rows.filter((r) => r.g[0] === 's').length,
     titles: top.map((k) => {
@@ -809,7 +761,7 @@ async function socialRoutes(request, env, url, path, method, user) {
     return json({ online: await socialOnline(env, user.id) });
   }
   const origin = new URL(request.url).origin;
-  const prof = await publicProfiles(env, origin, null);
+  const prof = await publicProfiles(env, origin);
   // Le attivita' di tutti: chi sta guardando adesso e le visioni finite
   if (path === '/social/feed' && method === 'GET') {
     const watching = await watchingNow(env, user.id);
@@ -821,8 +773,7 @@ async function socialRoutes(request, env, url, path, method, user) {
     }
     // Le locandine di cosa si sta guardando (dai titoli gia' noti)
     const keyOf = (w) => (w.tmdb ? (w.kind === 'episode' ? 's' : 'm') + w.tmdb : '');
-    const lk = [...new Set(live.map(keyOf).filter(Boolean))];
-    const lmeta = lk.length ? await titlesFor(env, lk) : {};
+    const lmeta = await titlesFor(env, [...new Set(live.map(keyOf).filter(Boolean))]);
     for (const w of live) {
       const m = lmeta[keyOf(w)];
       if (m && m.poster) w.poster = 'https://image.tmdb.org/t/p/w342' + m.poster;
@@ -980,7 +931,7 @@ async function castRoutes(request, env, path, method, user) {
         if (mine) { take.push(d); drop.push(c.id); } else if (snap.source === 'player') break;
         else drop.push(c.id);
       }
-      if (drop.length) await env.DB.prepare(`DELETE FROM cast_cmds WHERE id IN (${drop.map(() => '?').join(',')})`).bind(...drop).run();
+      if (drop.length) await env.DB.prepare(`DELETE FROM cast_cmds WHERE id ${IN_LIST}`).bind(JSON.stringify(drop)).run();
       return take.length ? take : null;
     }, CAST_SILENT);
     return json({ commands: commands || [], remotes: 0 });
@@ -1261,9 +1212,9 @@ async function liveRoute(request, env, path, method, user) {
 const REQUEST_OPEN_MAX = 30;        // richieste aperte per account
 const REQUEST_KEEP_DAYS = 60;       // quelle chiuse si tengono 2 mesi
 // I server di un utente che condivide con gli altri, col loro catalogo condiviso
-async function sharedServersOf(env, uid) {
-  return (await env.DB.prepare('SELECT s.sid, s.name, k.shared AS keys FROM servers s LEFT JOIN catalogs k ON k.sid = s.sid ' +
-    'WHERE s.user_id = ? AND s.friends = 1').bind(uid).all()).results;
+async function sharedServersOf(env, uids) {
+  return (await env.DB.prepare('SELECT s.user_id, s.sid, s.name, k.shared AS keys FROM servers s LEFT JOIN catalogs k ON k.sid = s.sid ' +
+    `WHERE s.friends = 1 AND s.user_id ${IN_LIST}`).bind(JSON.stringify(uids)).all()).results;
 }
 function serverWith(servers, k) {
   return servers.find((s) => s.keys && (' ' + s.keys + ' ').includes(' ' + k + ' ')) || null;
@@ -1367,28 +1318,23 @@ async function requestRoutes(request, env, url, path, method, user) {
     const rows = (await env.DB.prepare('SELECT r.* FROM requests r JOIN users u ON u.id = r.from_id WHERE u.disabled = 0 AND (' +
       "r.from_id = ? OR r.state = 'open' OR r.by_id = ? OR r.id IN (SELECT rid FROM request_takers WHERE user_id = ?)) " +
       'ORDER BY r.t DESC LIMIT 300').bind(user.id, user.id, user.id).all()).results;
-    const takers = {};
-    if (rows.length) {
-      const ids = rows.map((r) => r.id);
-      for (const x of (await env.DB.prepare('SELECT rid, user_id FROM request_takers WHERE rid IN (' + ids.map(() => '?').join(',') +
-        ') ORDER BY t').bind(...ids).all()).results) (takers[x.rid] || (takers[x.rid] = [])).push(x.user_id);
-    }
-    const uids = [...new Set(rows.flatMap((r) => [r.from_id, r.by_id].concat(takers[r.id] || [])).filter(Boolean))];
-    const names = {};
-    if (uids.length) {
-      for (const u of (await env.DB.prepare('SELECT id, username FROM users WHERE id IN (' + uids.map(() => '?').join(',') + ')')
-        .bind(...uids).all()).results) names[u.id] = u.username;
-    }
+    const takers = {}, names = {};
+    for (const x of (await env.DB.prepare(`SELECT rid, user_id FROM request_takers WHERE rid ${IN_LIST} ORDER BY t`)
+      .bind(JSON.stringify(rows.map((r) => r.id))).all()).results) (takers[x.rid] || (takers[x.rid] = [])).push(x.user_id);
+    const uids = new Set(rows.flatMap((r) => [r.from_id, r.by_id].concat(takers[r.id] || [])));
+    for (const u of (await env.DB.prepare(`SELECT id, username FROM users WHERE id ${IN_LIST}`)
+      .bind(JSON.stringify([...uids])).all()).results) names[u.id] = u.username;
     const meta = await titlesFor(env, [...new Set(rows.map((r) => r.k))]);
     const out = rows.map((r) => requestJson(r, meta, names, takers));
-    // Dove guardare quelle evase: il server di chi l'ha inserito
-    for (const r of out) {
-      if (r.from.id !== user.id || r.state !== 'done' || !r.by) continue;
-      const servers = await sharedServersOf(env, r.by.id);
-      const s = servers.find((x) => x.sid === r.sid && serverWith([x], r.k)) || serverWith(servers, r.k);
+    const mine = (r) => r.from.id === user.id;
+    // Dove guardare le mie, una volta evase: il server di chi l'ha inserito
+    const done = out.filter((r) => mine(r) && r.state === 'done' && r.by);
+    const shared = done.length ? await sharedServersOf(env, done.map((r) => r.by.id)) : [];
+    for (const r of done) {
+      const theirs = shared.filter((s) => s.user_id === r.by.id);
+      const s = serverWith(theirs.filter((x) => x.sid === r.sid), r.k) || serverWith(theirs, r.k);
       r.where = s ? { sid: s.sid, owner: r.by.id, name: s.name || 'PC' } : null;
     }
-    const mine = (r) => r.from.id === user.id;
     return json({ sent: out.filter(mine), others: out.filter((r) => !mine(r)), friends: await requestFriends(env, user) });
   }
 
@@ -1443,7 +1389,7 @@ async function requestRoutes(request, env, url, path, method, user) {
       return json({ ok: true });
     }
     if (act === 'done' && took) {
-      const s = serverWith(await sharedServersOf(env, user.id), r.k);
+      const s = serverWith(await sharedServersOf(env, [user.id]), r.k);
       await requestClose(env, r, user.id, s ? s.sid : null, s ? (s.name || 'PC') : '');
       return json({ ok: true });
     }
@@ -1522,14 +1468,16 @@ async function serverRoutes(request, env, path, method) {
       env.DB.prepare('UPDATE server_creds SET last_seen = ?, name = ?, version = ?, secure_port = ?, machine = COALESCE(?, machine), ' +
         'build = ? WHERE sid = ?')
         .bind(t, name, String(b.version || '').slice(0, 40), securePort, cleanMachine(b.machine) || null, cleanBuild(b), srv.sid),
-      env.DB.prepare("INSERT INTO servers(user_id, sid, name, url, lan, public, friends, pin, t, ip, token_hash) VALUES(?,?,?,'',?,?,?,'',?,?,NULL) " +
-        "ON CONFLICT(user_id, sid) DO UPDATE SET name = excluded.name, url = '', lan = excluded.lan, " +
-        "public = excluded.public, friends = excluded.friends, pin = '', t = excluded.t, ip = excluded.ip, token_hash = NULL")
+      // Arriva ogni tre minuti da ogni server, e le scritture al giorno sono contate: solo se cambia qualcosa
+      env.DB.prepare("INSERT INTO servers(user_id, sid, name, url, lan, public, friends, pin, t, ip) VALUES(?,?,?,'',?,?,?,'',?,?) " +
+        'ON CONFLICT(user_id, sid) DO UPDATE SET name = excluded.name, lan = excluded.lan, public = excluded.public, ' +
+        'friends = excluded.friends, t = excluded.t, ip = excluded.ip ' +
+        'WHERE (name, lan, public, friends, ip) IS NOT (excluded.name, excluded.lan, excluded.public, excluded.friends, excluded.ip)')
         .bind(srv.owner_id, srv.sid, name, lan, pub, b.friends === true ? 1 : 0, t, netKey(request))
     ]);
-    // Il nome nella rete di casa (per il certificato valido): dall'indirizzo lan
     // Salute: tornato acceso dopo un avviso, dischi quasi pieni (vedi checkServers)
     await serverHealth(env, srv, name, b.disks).catch(() => null);
+    // Il nome nella rete di casa (per il certificato valido): dall'indirizzo lan
     const names = await syncServerDns(env, srv.sid, lan ? new URL(lan).hostname : '');
     return json({ ok: true, owner: { id: srv.owner.id, username: srv.owner.username },
       domain: certOn(env) ? env.SERVER_DOMAIN : '', names, news: await serverNews(env, srv.owner_id, b.guests) });
@@ -1542,9 +1490,9 @@ async function serverRoutes(request, env, path, method) {
     const q = new URL(request.url).searchParams;
     if (q.has('on')) {
       const on = q.get('on') !== '1' ? 0 : q.get('open') === '1' ? FUNNEL_OPEN : 1;
-      // Si scrive solo se cambia o sta per scadere: il server chiama di continuo
+      // Il server chiama di continuo: si scrive solo se cambia, o se e' acceso e sta per scadere (spento vale finche' non cambia)
       await env.DB.prepare('UPDATE server_creds SET funnel_seen = ?, funnel_on = ? WHERE sid = ? AND (funnel_on IS NOT ? OR funnel_seen < ?)')
-        .bind(now(), on, srv.sid, on, now() - FUNNEL_FRESH / 2).run();
+        .bind(now(), on, srv.sid, on, on ? now() - FUNNEL_FRESH / 2 : 1).run();
     }
     return json({ wake: await waiting(request, async () => {
       const r = await env.DB.prepare('SELECT wake FROM server_creds WHERE sid = ?').bind(srv.sid).first();
@@ -1725,7 +1673,6 @@ async function backupRoutes(request, env, srv, path, method) {
 }
 
 // Il server ha gia' la sua credenziale: allora i suoi dati li scrive solo lui
-// Il server ha gia' la sua credenziale: allora i suoi dati li scrive solo lui
 async function hasCredential(env, uid, sid) {
   return !!await env.DB.prepare('SELECT 1 FROM server_creds WHERE sid = ? AND owner_id = ?').bind(sid, uid).first();
 }
@@ -1743,8 +1690,6 @@ const MAX_PROFILES = 5;            // oltre al principale
 const PROFILE_TTL = 30 * 86400;
 const PROFILE_AVATARS = ['', 'cat', 'fox', 'panda', 'frog', 'lion', 'penguin', 'octopus', 'unicorn', 'rocket', 'ball', 'game', 'film'];
 const PROFILE_COLORS = ['', '#e50914', '#f5a623', '#2ecc71', '#1abc9c', '#3498db', '#9b59b6', '#e84393', '#7f8c8d'];
-const PIN_FAILS = 5;
-const PIN_LOCK = 300;
 
 function profileJson(user, r) {
   const main = !r || !!r.main;
@@ -1802,7 +1747,7 @@ async function profileFields(b, user, id) {
   return out;
 }
 
-// Il PIN di un profilo: 4 cifre, impronta legata ad account e profilo; dopo 5 errori 5 minuti di blocco
+// Il PIN di un profilo: 4 cifre, impronta legata ad account e profilo
 const pinHash = (uid, pid, pin) => sha256('bunkerplex-pin:' + uid + ':' + pid + ':' + pin);
 
 async function profileTicket(env, user, id) {
@@ -1843,9 +1788,9 @@ async function profileRoutes(request, env, url, path, method, user) {
         .bind(user.id, f.name || null, f.avatar || '', f.color || '', f.pin_hash || null, now()).run();
     } else if (Object.keys(f).length) {
       const cols = Object.keys(f);
-      await env.DB.prepare('UPDATE profiles SET ' + cols.map((c) => c + ' = ?').join(', ') +
-        (f.pin_hash !== undefined ? ', pin_fails = 0, pin_locked = 0' : '') + ' WHERE id = ?')
+      await env.DB.prepare('UPDATE profiles SET ' + cols.map((c) => c + ' = ?').join(', ') + ' WHERE id = ?')
         .bind(...cols.map((c) => f[c]), row.id).run();
+      if (f.pin_hash !== undefined) await forgive(env, 'pin', row.id).run();
     }
     const profiles = await profilesOf(env, user);
     return json({ ok: true, profile: profiles.find((p) => p.id === id), profiles });
@@ -1869,15 +1814,8 @@ async function profileRoutes(request, env, url, path, method, user) {
     const id = Number(om[1]);
     const row = await profileRow(env, user, id);
     if (row && row.pin_hash) {
-      if (row.pin_locked > now()) fail(429, 'Troppi PIN sbagliati: riprova tra qualche minuto');
-      const pin = String((await body(request)).pin || '');
-      if (!sameString(await pinHash(user.id, id, pin), row.pin_hash)) {
-        const fails = row.pin_fails + 1;
-        const locked = fails >= PIN_FAILS ? now() + PIN_LOCK : 0;
-        await env.DB.prepare('UPDATE profiles SET pin_fails = ?, pin_locked = ? WHERE id = ?').bind(locked ? 0 : fails, locked, row.id).run();
-        fail(pin ? 401 : 412, pin ? 'PIN sbagliato' : 'Questo profilo ha un PIN');
-      }
-      if (row.pin_fails) await env.DB.prepare('UPDATE profiles SET pin_fails = 0 WHERE id = ?').bind(row.id).run();
+      const pin = String((await body(request)).pin || '') || fail(412, 'Questo profilo ha un PIN');
+      if (await attempt(env, 'pin', row.id, async () => sameString(await pinHash(user.id, id, pin), row.pin_hash))) fail(401, 'PIN sbagliato');
     }
     return json({ ok: true, ticket: await profileTicket(env, user, id), exp: Math.floor(now()) + PROFILE_TTL,
       profile: profileJson(user, row) });
@@ -1889,15 +1827,16 @@ async function profileRoutes(request, env, url, path, method, user) {
 // account: un segno di ruolo, impostazioni, profili e avvisi del proprietario; state e profiles: fin
 // dove arrivano (rev) i suoi visti, quelli degli ospiti passati di li' e quelli dei suoi profili
 async function serverNews(env, owner, guests) {
-  const ids = [owner, ...(Array.isArray(guests) ? guests : []).filter(Number.isInteger)].slice(0, 90);
-  const accounts = (await env.DB.prepare('SELECT u.id, (SELECT MAX(rev) FROM state WHERE user_id = u.id) AS rev FROM users u ' +
-    `WHERE u.disabled = 0 AND u.id IN (${ids.map(() => '?').join(',')})`).bind(...ids).all()).results;
-  const profiles = (await env.DB.prepare('SELECT id, main, name, avatar, color, pin_hash, ' +
-    '(SELECT MAX(rev) FROM pstate WHERE user_id = p.user_id AND pid = p.id) AS rev FROM profiles p WHERE user_id = ? ORDER BY id')
-    .bind(owner).all()).results;
-  // Le impostazioni portano l'ora del dispositivo che le salva, anche indietro: la somma cambia sempre, l'ultima no
-  const mine = await env.DB.prepare('SELECT username, admin, must_change, (SELECT SUM(t) FROM settings WHERE user_id = u.id) AS settings, ' +
-    `${NOTICES_SIGN} AS notices FROM users u WHERE id = ?`).bind(owner, owner, owner).first();
+  const ids = [owner, ...(Array.isArray(guests) ? guests : []).filter(Number.isInteger)];
+  const [accounts, profiles, [mine]] = (await env.DB.batch([
+    env.DB.prepare('SELECT u.id, (SELECT MAX(rev) FROM state WHERE user_id = u.id) AS rev FROM users u ' +
+      `WHERE u.disabled = 0 AND u.id ${IN_LIST}`).bind(JSON.stringify(ids)),
+    env.DB.prepare('SELECT id, main, name, avatar, color, pin_hash, ' +
+      '(SELECT MAX(rev) FROM pstate WHERE user_id = p.user_id AND pid = p.id) AS rev FROM profiles p WHERE user_id = ? ORDER BY id').bind(owner),
+    // Le impostazioni portano l'ora del dispositivo che le salva, anche indietro: la somma cambia sempre, l'ultima no
+    env.DB.prepare('SELECT username, admin, must_change, (SELECT SUM(t) FROM settings WHERE user_id = u.id) AS settings, ' +
+      `${NOTICES_SIGN} AS notices FROM users u WHERE id = ?`).bind(owner, owner, owner)
+  ])).map((r) => r.results);
   const revs = (rows) => Object.fromEntries(rows.map((r) => [r.id, r.rev || 0]));
   const state = revs(accounts);
   // off: gli ospiti che non hanno piu' un account attivo (disattivato o eliminato): escono anche da quel server
@@ -1984,11 +1923,8 @@ async function tmdbTitle(env, k) {
 
 async function titlesFor(env, keys, hints) {
   const out = {};
-  for (let i = 0; i < keys.length; i += 80) {
-    const part = keys.slice(i, i + 80);
-    const rows = await env.DB.prepare('SELECT * FROM titles WHERE k IN (' + part.map(() => '?').join(',') + ')').bind(...part).all();
-    for (const r of rows.results) out[r.k] = r;
-  }
+  if (!keys.length) return out;
+  for (const r of (await env.DB.prepare(`SELECT * FROM titles WHERE k ${IN_LIST}`).bind(JSON.stringify(keys)).all()).results) out[r.k] = r;
   // Quelli che mancano (o senza locandina da piu' di un giorno): pochi alla volta
   const todo = keys.filter((k) => !out[k] || (!out[k].poster && now() - out[k].t > 86400)).slice(0, 12);
   const found = await Promise.all(todo.map((k) => tmdbTitle(env, k)));
@@ -2051,8 +1987,8 @@ async function listRoutes(request, env, url, path, method, user) {
     const watch = await watchKeys(env, user, pid);
     const lists = (await env.DB.prepare('SELECT * FROM lists WHERE user_id = ? AND pid = ? ORDER BY updated DESC')
       .bind(user.id, pid).all()).results;
-    const items = lists.length ? (await env.DB.prepare('SELECT list_id, k, added FROM list_items WHERE list_id IN (' +
-      lists.map(() => '?').join(',') + ') ORDER BY added DESC').bind(...lists.map((l) => l.id)).all()).results : [];
+    const items = (await env.DB.prepare(`SELECT list_id, k, added FROM list_items WHERE list_id ${IN_LIST} ORDER BY added DESC`)
+      .bind(JSON.stringify(lists.map((l) => l.id))).all()).results;
     const keys = [...new Set([...watch.map((w) => w[0]), ...items.map((i) => i.k)])];
     const meta = await titlesFor(env, keys);
     const out = [{ id: 'watch', name: 'Da vedere', items: watch.map(([k, fav]) => listItemJson(k, fav, meta)) }];
@@ -2312,8 +2248,8 @@ async function looksFor(env, origin, sids) {
   const list = [...new Set(sids)].filter((x) => /^[0-9a-f]{8}$/.test(x));
   const map = new Map();
   if (!list.length) return map;
-  const rows = await env.DB.prepare('SELECT sid, icon, v, image IS NOT NULL AS has FROM server_look WHERE sid IN (' +
-    list.map(() => '?').join(',') + ')').bind(...list).all();
+  const rows = await env.DB.prepare(`SELECT sid, icon, v, image IS NOT NULL AS has FROM server_look WHERE sid ${IN_LIST}`)
+    .bind(JSON.stringify(list)).all();
   for (const r of rows.results) {
     map.set(r.sid, { icon: r.icon || '', image: r.has ? origin + '/servers/' + r.sid + '/image?v=' + Math.floor(r.v) : '' });
   }
@@ -2884,27 +2820,46 @@ async function auth(request, env) {
   return u;
 }
 
+// Un tentativo di indovinare (what: che cosa, id: di chi): al massimo TRIES sbagliati ogni TRY_WINDOW secondi.
+// Si conta prima di guardare se e' giusto, in una mossa sola: vale anche per quelli mandati tutti insieme.
+// Torna quanti sono gli sbagliati finora; 0 = giusto, e il conto riparte.
+async function attempt(env, what, id, check) {
+  const t = now();
+  const n = await env.DB.prepare('INSERT INTO tries(what, id, n, until) VALUES(?,?,1,?) ON CONFLICT(what, id) DO UPDATE SET ' +
+    'n = CASE WHEN until > ? THEN n + 1 ELSE 1 END, until = CASE WHEN until > ? THEN until ELSE excluded.until END ' +
+    'WHERE until <= ? OR n < ? RETURNING n').bind(what, id, t + TRY_WINDOW, t, t, t, TRIES).first('n');
+  if (!n) fail(429, 'Troppi tentativi sbagliati: riprova tra qualche minuto');
+  if (!await check()) return n;
+  await forgive(env, what, id).run();
+  return 0;
+}
+const forgive = (env, what, id) => env.DB.prepare('DELETE FROM tries WHERE what = ? AND id = ?').bind(what, id);
+
 async function checkPassword(env, user, verifier) {
-  if (user.locked_until > now()) {
-    fail(429, 'Troppe password sbagliate: riprova tra qualche minuto');
-  }
-  const ok = sameString(await sha256(user.salt + verifier), user.hash);
-  if (!ok) {
-    const fails = user.fails + 1;
-    const locked = fails >= LOCK_FAILS ? now() + LOCK_SECONDS : 0;
-    await env.DB.prepare('UPDATE users SET fails = ?, locked_until = ? WHERE id = ?')
-      .bind(locked ? 0 : fails, locked, user.id).run();
-    await userLog(env, user.id, locked ? 'locked' : 'login_fail', locked ? 'Bloccato per 5 minuti dopo ' + LOCK_FAILS + ' tentativi' : 'Tentativo ' + fails);
-    fail(401, 'Nome utente o password sbagliati');
-  }
-  if (user.fails || user.locked_until) {
-    await env.DB.prepare('UPDATE users SET fails = 0, locked_until = 0 WHERE id = ?').bind(user.id).run();
-  }
+  const wrong = await attempt(env, 'password', user.id, async () => sameString(await sha256(user.salt + verifier), user.hash));
+  if (!wrong) return;
+  await userLog(env, user.id, wrong < TRIES ? 'login_fail' : 'locked', wrong < TRIES ? 'Tentativo ' + wrong : 'Bloccato per qualche minuto dopo ' + TRIES + ' tentativi');
+  fail(401, 'Nome utente o password sbagliati');
 }
 
 async function passwordFields(verifier) {
   const salt = randomHex(16);
   return { salt, hash: await sha256(salt + verifier) };
+}
+
+// Una password nuova (verifier null: nessuna, l'account entra con Google). Chi era entrato con quella di prima
+// rientra, tranne `keep` (la sessione che la cambia); codici, link e dispositivi ricordati di prima non valgono piu'.
+async function setPassword(env, user, verifier, { username = user.username, must_change = 0, keep = '' } = {}) {
+  const pw = await passwordFields(verifier || randomHex(32));
+  const no_password = verifier ? 0 : 1;
+  await env.DB.batch([
+    env.DB.prepare('UPDATE users SET username = ?, salt = ?, hash = ?, must_change = ?, no_password = ? WHERE id = ?')
+      .bind(username, pw.salt, pw.hash, must_change, no_password, user.id),
+    env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?').bind(user.id, keep),
+    ...['activations', 'magic_links', 'reset_codes', 'totp_trust'].map((t) => env.DB.prepare('DELETE FROM ' + t + ' WHERE user_id = ?').bind(user.id)),
+    forgive(env, 'password', user.id)
+  ]);
+  return { ...user, username, must_change, no_password };
 }
 
 // ---- Tailscale (rete di BunkerPlex)
@@ -3039,11 +2994,10 @@ async function needReauth(env, u) {
 // confermare chi sei; ogni cambio arriva anche via email.
 //
 // /login (e /magic/finish, /reset/finish) con la 2FA accesa non danno il gettone ma
-// {need_2fa, ticket}: il gettone arriva da /login/2fa {ticket, code} (5 minuti, 5 tentativi).
+// {need_2fa, ticket}: il gettone arriva da /login/2fa {ticket, code} (5 minuti).
 
 const TOTP_STEP = 30;
 const TOTP_TICKET_TTL = 300;
-const TOTP_TRIES = 5;
 const RECOVERY_CODES = 10;
 const TRUST_TTL = 30 * 86400;    // «Ricorda questo dispositivo»: niente codice per 30 giorni
 const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
@@ -3111,7 +3065,8 @@ async function newRecovery(env, userId) {
 }
 
 // Il codice dell'app o uno di recupero (che si consuma). true se va bene.
-async function secondFactor(env, u, raw) {
+const secondFactor = async (env, u, raw) => !await attempt(env, 'code', u.id, () => codeOk(env, u, raw));
+async function codeOk(env, u, raw) {
   const step = await totpMatch(u.totp_secret, raw, u.totp_step);
   if (step) {
     // Il passo usato: solo se nessun'altra richiesta l'ha appena preso
@@ -3162,13 +3117,10 @@ async function totpRoutes(request, env, url, path, method) {
     const b = await body(request);
     const th = await sha256(String(b.ticket || ''));
     const t = await env.DB.prepare('SELECT * FROM login_2fa WHERE ticket_hash = ?').bind(th).first();
-    if (!t || t.exp < now() || t.tries >= TOTP_TRIES) fail(401, 'Tempo scaduto: rientra con la password');
+    if (!t || t.exp < now()) fail(401, 'Tempo scaduto: rientra con la password');
     const u = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(t.user_id).first();
     if (!u || !u.totp_on) fail(401, 'Tempo scaduto: rientra con la password');
-    if (!(await secondFactor(env, u, b.code))) {
-      await env.DB.prepare('UPDATE login_2fa SET tries = tries + 1 WHERE ticket_hash = ?').bind(th).run();
-      fail(401, t.tries + 1 >= TOTP_TRIES ? 'Troppi codici sbagliati: rientra con la password' : 'Codice sbagliato: riprova');
-    }
+    if (!(await secondFactor(env, u, b.code))) fail(401, 'Codice sbagliato: riprova');
     await env.DB.prepare('DELETE FROM login_2fa WHERE ticket_hash = ?').bind(th).run();
     const out = { token: await newSession(env, u, b.device || t.device, b.kind || t.kind), user: userJson(u) };
     if (b.remember) {
@@ -3425,7 +3377,6 @@ function b64urlJson(part) {
 // di casa calcola la verifica sul nome utente, che prima chiede a /resolve.
 
 const RESET_TTL = 900;        // il codice vale 15 minuti
-const RESET_TRIES = 5;        // codici sbagliati prima che scada
 const RESET_GAP = 60;         // un'email al minuto al massimo per account
 
 const resetOn = (env) => !!env.BREVO_API_KEY;
@@ -3540,7 +3491,7 @@ async function resetStart(env, email, origin) {
   const a = new Uint32Array(1);
   crypto.getRandomValues(a);
   const code = String(a[0] % 1000000).padStart(6, '0');
-  await env.DB.prepare('INSERT OR REPLACE INTO reset_codes(user_id, code_hash, exp, tries, sent) VALUES(?,?,?,0,?)')
+  await env.DB.prepare('INSERT OR REPLACE INTO reset_codes(user_id, code_hash, exp, sent) VALUES(?,?,?,?)')
     .bind(user.id, await sha256(user.id + ':' + code), now() + RESET_TTL, now()).run();
   const shown = code.slice(0, 3) + ' ' + code.slice(3);
   const link = mailLink(origin, 'reset', { email, code });
@@ -3598,20 +3549,9 @@ async function resetFinish(env, email, rawCode, verifier) {
   const user = await userForEmail(env, email);
   if (!user || code.length !== 6) bad();
   const row = await env.DB.prepare('SELECT * FROM reset_codes WHERE user_id = ?').bind(user.id).first();
-  if (!row || row.exp < now() || row.tries >= RESET_TRIES) bad();
-  if (!sameString(await sha256(user.id + ':' + code), row.code_hash)) {
-    await env.DB.prepare('UPDATE reset_codes SET tries = tries + 1 WHERE user_id = ?').bind(user.id).run();
-    bad();
-  }
-  const pw = await passwordFields(verifier);
-  await env.DB.batch([
-    env.DB.prepare('UPDATE users SET salt = ?, hash = ?, must_change = 0, fails = 0, locked_until = 0, no_password = 0 WHERE id = ?')
-      .bind(pw.salt, pw.hash, user.id),
-    // Con la password nuova gli altri server collegati devono rientrare
-    env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(user.id),
-    env.DB.prepare('DELETE FROM reset_codes WHERE user_id = ?').bind(user.id)
-  ]);
-  return { ...user, must_change: 0, no_password: 0 };
+  if (!row || row.exp < now()) bad();
+  if (await attempt(env, 'reset', user.id, async () => sameString(await sha256(user.id + ':' + code), row.code_hash))) bad();
+  return setPassword(env, user, verifier);
 }
 
 async function flowByCode(env, code) {
@@ -3970,12 +3910,9 @@ async function noticesRead(env, uid, seen) {
 
 // Segna letti alcuni avvisi (ids) o tutti quelli dell'account
 async function markRead(env, uid, b) {
-  const ids = b.all || !Array.isArray(b.ids) ? [] : b.ids.map(Number).filter((n) => Number.isInteger(n) && n > 0).slice(0, 100);
-  if (b.all || ids.length) {
-    const r = await env.DB.prepare('UPDATE notices SET read = 1 WHERE user_id = ? AND read = 0' +
-      (b.all ? '' : ` AND id IN (${ids.map(() => '?').join(',')})`)).bind(uid, ...ids).run();
-    if (r.meta.changes) await noticesRead(env, uid);
-  }
+  const all = env.DB.prepare('UPDATE notices SET read = 1 WHERE user_id = ? AND read = 0' + (b.all ? '' : ` AND id ${IN_LIST}`));
+  const r = await (b.all ? all.bind(uid) : all.bind(uid, JSON.stringify(Array.isArray(b.ids) ? b.ids.map(Number) : []))).run();
+  if (r.meta.changes) await noticesRead(env, uid);
   return env.DB.prepare('SELECT COUNT(*) n FROM notices WHERE user_id = ? AND read = 0').bind(uid).first('n');
 }
 
@@ -4771,14 +4708,7 @@ async function route(request, env) {
       const other = await env.DB.prepare('SELECT id FROM users WHERE username = ? AND id <> ?').bind(username, user.id).first();
       if (other) fail(409, 'Questo nome è già di un altro account: scegline un altro');
     }
-    const pw = await passwordFields(cleanVerifier(b.verifier));
-    await env.DB.batch([
-      env.DB.prepare('UPDATE users SET username = ?, salt = ?, hash = ?, must_change = 0, fails = 0, locked_until = 0 WHERE id = ?')
-        .bind(username, pw.salt, pw.hash, user.id),
-      env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(user.id),
-      env.DB.prepare('DELETE FROM activations WHERE user_id = ?').bind(user.id)
-    ]);
-    const fresh = { ...user, username, must_change: 0 };
+    const fresh = await setPassword(env, user, cleanVerifier(b.verifier), { username });
     return json({ token: await newSession(env, fresh, b.device, b.kind), user: userJson(fresh) });
   }
 
@@ -4854,7 +4784,7 @@ async function route(request, env) {
   if (path === '/password' && method === 'POST') {
     const b = await body(request);
     await checkPassword(env, user, cleanVerifier(b.verifier));
-    const pw = await passwordFields(cleanVerifier(b.new_verifier));
+    const verifier = cleanVerifier(b.new_verifier);
     // Primo accesso di un invitato: insieme alla password sceglie il suo nome (la verifica
     // nuova il server di casa la calcola gia' su questo nome)
     let username = user.username;
@@ -4867,15 +4797,9 @@ async function route(request, env) {
     } else if (pendingName(user.username)) {
       fail(400, 'Scegli il tuo nome');
     }
-    await env.DB.batch([
-      env.DB.prepare('UPDATE users SET username = ?, salt = ?, hash = ?, must_change = 0 WHERE id = ?').bind(username, pw.salt, pw.hash, user.id),
-      // Gli altri server collegati devono rientrare con la password nuova
-      env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?').bind(user.id, user.token_hash)
-    ]);
-    // Password nuova: i dispositivi ricordati per la verifica in due passaggi chiedono di nuovo il codice
-    await env.DB.prepare('DELETE FROM totp_trust WHERE user_id = ?').bind(user.id).run();
+    const fresh = await setPassword(env, user, verifier, { username, keep: user.token_hash });
     await userLog(env, user.id, 'password', username !== user.username ? 'Primo accesso: ha scelto il nome «' + username + '»' : 'Password cambiata');
-    return json({ ok: true, user: userJson({ ...user, username, must_change: 0 }) });
+    return json({ ok: true, user: userJson(fresh) });
   }
 
   // Invitato entrato con Google: sceglie solo il nome. Da qui entra con Google (la
@@ -4889,13 +4813,9 @@ async function route(request, env) {
       const other = await env.DB.prepare('SELECT id FROM users WHERE username = ? AND id <> ?').bind(username, user.id).first();
       if (other) fail(409, 'Questo nome è già di un altro account: scegline un altro');
     }
-    const pw = await passwordFields(randomHex(32));
-    await env.DB.prepare('UPDATE users SET username = ?, salt = ?, hash = ?, must_change = 0, no_password = 1 WHERE id = ?')
-      .bind(username, pw.salt, pw.hash, user.id).run();
-    return json({ ok: true, user: userJson({ ...user, username, must_change: 0, no_password: 1 }) });
+    return json({ ok: true, user: userJson(await setPassword(env, user, null, { username, keep: user.token_hash })) });
   }
 
-  // L'email con cui l'account entra (vuota: la toglie; resta il nome utente)
   // «Mostra agli amici cosa stai guardando»: vale per l'account, su ogni server
   if (path === '/me/activity' && method === 'PUT') {
     const on = !!(await body(request)).on;
@@ -4904,6 +4824,7 @@ async function route(request, env) {
     return json({ ok: true, user: userJson({ ...user, share_activity: on ? 1 : 0 }) });
   }
 
+  // L'email con cui l'account entra (vuota: la toglie; resta il nome utente)
   if (path === '/email' && method === 'PUT') {
     const email = cleanEmail((await body(request)).email);
     if (email) await emailFree(env, email, user.id);
@@ -4987,7 +4908,7 @@ async function route(request, env) {
     }
     const out = rows.results.map((r) => ({ id: r.id, username: r.username, t: r.created, status: 'ok', servers: byUser.get(r.id) || [] }));
     const watching = await watchingNow(env, user.id);
-    const prof = await publicProfiles(env, new URL(request.url).origin, null);
+    const prof = await publicProfiles(env, new URL(request.url).origin);
     for (const f of out) { f.now = watching.get(f.id) || []; f.avatar = (prof.get(f.id) || {}).avatar || ''; }
     return json({ friends: out });
   }
@@ -5133,8 +5054,9 @@ async function route(request, env) {
         one('SELECT COUNT(*) n FROM servers')
       ]);
       const srv = (await env.DB.prepare(
-        'SELECT s.user_id, u.username, s.sid, s.name, s.url, s.lan, s.friends, s.t FROM servers s JOIN users u ON u.id = s.user_id ' +
-        'ORDER BY s.t DESC LIMIT 200').all()).results;
+        'SELECT s.user_id, u.username, s.sid, s.name, s.url, s.lan, s.friends, COALESCE(c.last_seen, s.t) AS t FROM servers s ' +
+        'JOIN users u ON u.id = s.user_id LEFT JOIN server_creds c ON c.sid = s.sid AND c.owner_id = s.user_id ' +
+        'ORDER BY t DESC LIMIT 200').all()).results;
       return json({
         counts: { users, admins, base: users - admins, disabled, temp, sessions, active, servers },
         servers: srv.map((r) => ({ ...r, friends: !!r.friends })),
@@ -5233,13 +5155,7 @@ async function route(request, env) {
       if (m[2] === '/password' && method === 'POST') {
         // Password provvisoria nuova: al prossimo accesso va cambiata; i server collegati escono
         const b = await body(request);
-        const pw = await passwordFields(cleanVerifier(b.verifier));
-        await env.DB.batch([
-          env.DB.prepare('UPDATE users SET salt = ?, hash = ?, must_change = 1, fails = 0, locked_until = 0, no_password = 0 WHERE id = ?')
-            .bind(pw.salt, pw.hash, id),
-          env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id),
-          env.DB.prepare('DELETE FROM reset_codes WHERE user_id = ?').bind(id)
-        ]);
+        await setPassword(env, target, cleanVerifier(b.verifier), { must_change: 1 });
         // Con l'email dell'account la password provvisoria parte da sola (invito rimandato)
         const to = target.email || target.google_email;
         const plain = tempPlain(b.password);
@@ -5282,7 +5198,7 @@ async function adminUserDetail(env, u, mine) {
   const parse = (t) => { try { return JSON.parse(t); } catch (e) { return null; } };
 
   const [log, sessions, profiles, owned, published, pushDevs, castTvs, samsung, activity, totals, recent,
-    stateN, pstateN, lists, reqOut, reqIn, notices, backups, prof, totp] = await Promise.all([
+    stateN, pstateN, lists, reqOut, reqIn, notices, backups, prof, totp, wrong] = await Promise.all([
     rows('SELECT id, t, ev, detail, ip, place FROM user_log WHERE user_id = ? ORDER BY id DESC LIMIT 300', id),
     rows('SELECT rowid AS id, * FROM sessions WHERE user_id = ? ORDER BY last_seen DESC', id),
     rows('SELECT id, name, main, created FROM profiles WHERE user_id = ? ORDER BY main DESC, id', id),
@@ -5308,18 +5224,18 @@ async function adminUserDetail(env, u, mine) {
     rows('SELECT kind, title, body, t FROM notices WHERE user_id = ? ORDER BY id DESC LIMIT 60', id),
     one('SELECT COUNT(*) n, COALESCE(SUM(size), 0) size, MAX(t) last FROM backups WHERE owner_id = ?', id),
     one('SELECT bio, av, (avatar IS NOT NULL) has_avatar FROM user_profiles WHERE user_id = ?', id),
-    one('SELECT COUNT(*) n FROM totp_trust WHERE user_id = ? AND exp > ?', id, now())
+    one('SELECT COUNT(*) n FROM totp_trust WHERE user_id = ? AND exp > ?', id, now()),
+    one("SELECT n, until FROM tries WHERE what = 'password' AND id = ? AND until > ?", id, now())
   ]);
-  const health = owned.length
-    ? (await env.DB.prepare('SELECT sid, up_since, disks, disk_low FROM server_health WHERE sid IN (' + owned.map(() => '?').join(',') + ')')
-      .bind(...owned.map((c) => c.sid)).all()).results : [];
+  const health = (await env.DB.prepare(`SELECT sid, disk_low FROM server_health WHERE sid ${IN_LIST}`)
+    .bind(JSON.stringify(owned.map((c) => c.sid))).all()).results;
   const pubBySid = new Map(published.map((p) => [p.sid, p]));
   return {
     user: {
       id, username: u.username, email: u.email || '', google: u.google_email || '', google_linked: !!u.google_sub,
       admin: !!u.admin, disabled: !!u.disabled, must_change: !!u.must_change, invited: pendingName(u.username),
       created: u.created, no_password: !!u.no_password, totp: !!u.totp_on, totp_trusted: totp ? totp.n : 0,
-      share_activity: u.share_activity !== 0, fails: u.fails || 0, locked_until: u.locked_until > now() ? u.locked_until : 0,
+      share_activity: u.share_activity !== 0, fails: wrong ? wrong.n : 0, locked_until: wrong && wrong.n >= TRIES ? wrong.until : 0,
       bio: prof ? prof.bio || '' : '', avatar: prof && prof.has_avatar ? '/avatars/' + id + '.jpg?v=' + Math.round(prof.av || 0) : ''
     },
     log,
@@ -5544,7 +5460,7 @@ async function sendFcmTopic(env, sa, topic, payload) {
 // Spento: il cron ogni 10 minuti guarda l'ultima presenza (il server la manda ogni
 // ~3 minuti). Si avvisa una volta per spegnimento, e solo per i server che erano
 // accesi di continuo da almeno ALWAYS_ON: chi spegne il PC la sera non riceve nulla.
-// Dischi: il server manda nella presenza lo spazio dei dischi che usa (disks); un
+// Dischi: il server manda nella presenza lo spazio dei dischi che usa; un
 // disco avvisa una volta quando scende sotto la soglia, e di nuovo solo dopo essere
 // tornato sopra quella di «a posto» (cosi' non avvisa a ogni oscillazione).
 const HEALTH_CRON = '*/10 * * * *';
@@ -5598,10 +5514,12 @@ async function serverHealth(env, srv, name, rawDisks) {
     }
     low = next;
   }
-  await env.DB.prepare('INSERT INTO server_health(sid, up_since, down_sent, disks, disk_low) VALUES(?,?,0,?,?) ' +
-    'ON CONFLICT(sid) DO UPDATE SET up_since = excluded.up_since, down_sent = 0, ' +
-    'disks = COALESCE(excluded.disks, server_health.disks), disk_low = excluded.disk_low')
-    .bind(srv.sid, upSince, disks ? JSON.stringify(disks) : null, JSON.stringify(low)).run();
+  const lowText = JSON.stringify(low);
+  if (!h || h.up_since !== upSince || h.down_sent || h.disk_low !== lowText) {
+    await env.DB.prepare('INSERT INTO server_health(sid, up_since, down_sent, disk_low) VALUES(?,?,0,?) ' +
+      'ON CONFLICT(sid) DO UPDATE SET up_since = excluded.up_since, down_sent = 0, disk_low = excluded.disk_low')
+      .bind(srv.sid, upSince, lowText).run();
+  }
   for (const [title, text] of alerts) await notifySafe(env, srv.owner_id, 'health', title, text, null, '#/server');
 }
 
