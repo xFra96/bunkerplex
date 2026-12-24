@@ -119,7 +119,7 @@ def probe(path):
         pass
     info.update(acodec=audio[0]["codec"] if audio else "", hdr=",".join(hdr), alangs=",".join(alangs),
                 slangs=",".join(slangs), tracks=json.dumps({"audio": audio, "subs": subs}, separators=(",", ":")))
-    return info
+    return info if info["vcodec"] else dict(UNREADABLE)      # senza immagini anche la durata non vuol dire niente
 
 
 def is_hdr(r):

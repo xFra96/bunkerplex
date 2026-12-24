@@ -1616,7 +1616,10 @@ test('le pagine aperte fanno una domanda sola: chi e\' online, gli inviti e le T
   const bob = await t.login('bob', 'app');
   const anna = await t.login('anna', 'app');
   const live = async (seen, wait = 20) => (await t.call('GET', '/live?wait=' + wait + '&seen=' + encodeURIComponent(seen || ''), undefined, bob)).body;
-  const say = (b) => t.call('POST', '/cast/tv?wait=0', { id: 'tv1', name: 'TV', source: 'player', state: 'playing', sid: SID, item: 7, position: 10, ...b }, tv);
+  const say = async (b) => {
+    await new Promise((go) => setTimeout(go, 2));     // il segno e' l'ora in millesimi: due notizie nello stesso sarebbero una sola
+    return t.call('POST', '/cast/tv?wait=0', { id: 'tv1', name: 'TV', source: 'player', state: 'playing', sid: SID, item: 7, position: 10, ...b }, tv);
+  };
   const back = (s) => t.env.DB.raw.prepare('UPDATE cast_tvs SET t = t - ?').run(s);
   let r = await live('');
   assert.deepEqual([r.online, r.invites, r.tvs], [[], [], []]);

@@ -196,6 +196,18 @@ class FileRovinati(unittest.TestCase):
             app.flush_new_titles(force=True)
             avviso.assert_called_once()
 
+    def test_solo_audio(self):
+        """Senza immagini non e' un film. La durata letta da un file cosi' diceva 20 ore: in catalogo si corregge."""
+        path = os.path.join(self.dir, "solo_audio.mkv")
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=d=2", path], check=True)
+        n = self.titolo("solo_audio.mkv")
+        self.assertEqual(self.riga(n)["duration"], 0)
+        self.con.execute("UPDATE items SET duration=73625 WHERE id=?", (n,))
+        self.con.commit()
+        app.read_broken()
+        self.assertTrue(app.missing_file(self.riga(n))["broken"])
+        self.assertEqual(self.riga(n)["duration"], 0)
+
     def test_filmini_mjpeg_e_copertine(self):
         # le vecchie fotocamere fanno video a immagini jpeg: sono video
         avi = os.path.join(self.dir, "vacanze.avi")

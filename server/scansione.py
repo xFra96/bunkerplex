@@ -61,8 +61,8 @@ def read_broken():
             info = probe(r["path"])
             if not info:
                 continue
+            save_probe(con, r["id"], dict(info, size=st.st_size))
             if info["vcodec"]:
-                save_probe(con, r["id"], dict(info, size=st.st_size))
                 broken.pop(r["id"], None)
             else:
                 broken[r["id"]] = now
