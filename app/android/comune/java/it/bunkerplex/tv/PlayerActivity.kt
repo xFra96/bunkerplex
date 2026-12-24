@@ -776,17 +776,48 @@ class PlayerActivity : AppCompatActivity() {
     private val lanIp by lazy { Net.lanIp() }
     private var castId = ""
     private var castName = "TV"
-    // Anche col servizio account: i telefoni dello stesso account la comandano da ovunque
+    @Volatile private var castSnap = "{}"
+    @Volatile private var castOn = false
+    // Anche col servizio account: i telefoni dello stesso account la comandano da ovunque. Qui la
+    // chiamata aspetta i comandi (il servizio regge un numero limitato di chiamate al giorno); se
+    // intanto cambia qualcosa se ne fa una nuova: vale l'ultima, quella di prima torna a mani vuote
     private var castCloud = ""
     private var castAuth = ""
     private var castSid = ""
-    @Volatile private var castSnap = "{}"
-    @Volatile private var castOn = false
+    private var castTold: JSONObject? = null      // cosa dice l'ultima chiamata, e da quando
+    private var castToldAt = 0L
+    private var castNext = 0L                     // quando rifarla, se non cambia niente
 
     private val castTick = object : Runnable {
         override fun run() {
-            castSnap = castState().toString()
+            val now = castState()
+            castSnap = now.toString()
+            if (castCloud.isNotEmpty() && visible && (castChanged(now) || SystemClock.elapsedRealtime() >= castNext)) castTell(now)
             handler.postDelayed(this, 1000)
+        }
+    }
+
+    private fun castChanged(now: JSONObject): Boolean {
+        val told = castTold ?: return true
+        val gone = if (told.optString("state") == "playing") (SystemClock.elapsedRealtime() - castToldAt) / 1000.0 else 0.0
+        val there = told.optDouble("position") + gone * (player?.playbackParameters?.speed ?: 1f)
+        return Math.abs(now.optDouble("position") - there) > 3 ||
+            listOf("item", "state", "audio", "sub", "volume", "audios", "subs").any { now.optString(it) != told.optString(it) }
+    }
+
+    private fun castTell(me: JSONObject) {
+        val asked = SystemClock.elapsedRealtime()
+        castTold = me
+        castToldAt = asked
+        castNext = Long.MAX_VALUE
+        thread {
+            val pause = try {
+                castCommands(JSONObject(Net.post("$castCloud?wait=15", me.toString(), 25000, castAuth)))
+                if (SystemClock.elapsedRealtime() - asked < 1000) 1500 else 0
+            } catch (_: Exception) {
+                5000
+            }
+            runOnUiThread { if (castTold === me) castNext = SystemClock.elapsedRealtime() + pause }
         }
     }
 
@@ -845,25 +876,27 @@ class PlayerActivity : AppCompatActivity() {
         if (castId.isEmpty() || castOn) return
         castOn = true
         castSnap = castState().toString()
+        castTold = null
         handler.post(castTick)
-        castLoop({ api("/api/cast/app/poll") }, "", 300)
-        if (castCloud.isNotEmpty()) castLoop({ castCloud }, castAuth, 1500)
+        castLoop()
     }
 
-    private fun castLoop(url: () -> String, auth: String, pause: Long) {
+    private fun castCommands(res: JSONObject) {
+        val cmds = res.optJSONArray("commands") ?: return
+        if (cmds.length() > 0) runOnUiThread { for (i in 0 until cmds.length()) castCommand(cmds.getJSONObject(i)) }
+    }
+
+    private fun castLoop() {
         thread {
             while (castOn) {
                 try {
                     // Nascosto (un'altra app, la TV in standby) non si comanda
                     if (!visible) { Thread.sleep(500); continue }
-                    val res = JSONObject(Net.post(url(), castSnap, 8000, auth))
-                    val n = if (auth.isEmpty()) res.optInt("remotes", remotesN) else remotesN
+                    val res = JSONObject(Net.post(api("/api/cast/app/poll"), castSnap, 8000))
+                    val n = res.optInt("remotes", remotesN)
                     if (n != remotesN) runOnUiThread { showRemotes(n) }
-                    val cmds = res.optJSONArray("commands")
-                    if (cmds != null && cmds.length() > 0) {
-                        runOnUiThread { for (i in 0 until cmds.length()) castCommand(cmds.getJSONObject(i)) }
-                    }
-                    Thread.sleep(pause)
+                    castCommands(res)
+                    Thread.sleep(300)
                 } catch (_: Exception) {
                     try { Thread.sleep(3000) } catch (_: InterruptedException) { }
                 }
