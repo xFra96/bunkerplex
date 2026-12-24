@@ -931,7 +931,8 @@ async function castTvs(request, env, user) {
     .bind(user.id, t - CAST_ONLINE).all()).results;
   const net = castNet(request), lan = castLan(new URL(request.url).searchParams.get('lan'));
   return rows.map((r) => {
-    const { net: tnet, lan: tlan, since, ...d } = JSON.parse(r.data);
+    const { net: tnet, lan: tlan, ...d } = JSON.parse(r.data);
+    delete d.since;
     const near = !!((net && tnet === net) || (lan && tlan === lan));
     return { id: r.id, name: r.name, age: Math.round((t - r.t) * 10) / 10, ...d, near };
   }).filter((x) => x.state !== 'gone');
