@@ -534,6 +534,7 @@ class PlayerActivity : AppCompatActivity() {
         showControls(Zone.BAR)        // all'avvio titolo ed episodio, poi si nascondono da soli
         castId = first.optString("cast_id")
         castName = first.optString("cast_name").ifBlank { "TV" }
+        castHome = first.optBoolean("cast_home", true)
         castCloud = first.optString("cast_cloud")
         castAuth = first.optString("cast_auth")
         castSid = first.optString("cast_sid")
@@ -776,6 +777,7 @@ class PlayerActivity : AppCompatActivity() {
     private val lanIp by lazy { Net.lanIp() }
     private var castId = ""
     private var castName = "TV"
+    private var castHome = true         // fuori casa, o sul server di un altro, il server non ha comandi per questa TV
     @Volatile private var castSnap = "{}"
     @Volatile private var castOn = false
     // Anche col servizio account: i telefoni dello stesso account la comandano da ovunque. Qui la
@@ -878,7 +880,7 @@ class PlayerActivity : AppCompatActivity() {
         castSnap = castState().toString()
         castTold = null
         handler.post(castTick)
-        castLoop()
+        if (castHome) castLoop()
     }
 
     private fun castCommands(res: JSONObject) {
@@ -948,7 +950,7 @@ class PlayerActivity : AppCompatActivity() {
         handler.removeCallbacks(castTick)
         // Ultimo segnale: il player si chiude (sul telefono la trasmissione finisce)
         val last = JSONObject(castSnap).put("state", "stopped").put("wait", 0).toString()
-        Net.postAsync(api("/api/cast/app/poll"), last)
+        if (castHome) Net.postAsync(api("/api/cast/app/poll"), last)
         if (castCloud.isNotEmpty()) Net.postAsync(castCloud, last, castAuth)
     }
 
