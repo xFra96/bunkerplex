@@ -46,8 +46,8 @@
     if (!hereLocal(p) && (abrOk() || canOrig() || st.abr || st.orig)) {
       var picks = [{ value: '', label: 'Automatica' }];
       if (canOrig()) picks.push({ value: 'orig', label: 'Originale (serve una linea veloce)' });
-      picks.push({ value: '720', label: '720p (linea lenta)' });
-      add('Qualità', st.pick === 'orig' ? 'Originale' : st.pick === '720' ? '720p' : 'Automatica', function () {
+      picks.push({ value: '720', label: 'Fino a 720p (consuma meno dati)' });
+      add('Qualità', st.pick === 'orig' ? 'Originale' : st.pick === '720' ? 'Fino a 720p' : 'Automatica', function () {
         choose('Qualità di questa visione', picks, st.pick || '', setPick);
       });
     }

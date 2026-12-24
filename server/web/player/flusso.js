@@ -57,7 +57,11 @@
         h.on(H.Events.ERROR, function (e, d) {
           if (!d || !d.fatal || player !== st || st.hls !== h) return;
           if (d.type === H.ErrorTypes.NETWORK_ERROR && !(d.response && d.response.code)) { recover(); return; }      // nessuna risposta
-          if (d.type === H.ErrorTypes.NETWORK_ERROR && (st.hlsRetry = (st.hlsRetry || 0) + 1) <= 3) { h.startLoad(); return; }
+          // Un pezzo si richiede. L'elenco no: hls.js non lo rilegge
+          if (d.type === H.ErrorTypes.NETWORK_ERROR && !/^manifest/.test(d.details) && (st.hlsRetry = (st.hlsRetry || 0) + 1) <= 3) {
+            h.startLoad();
+            return;
+          }
           if (d.type === H.ErrorTypes.MEDIA_ERROR && !st.hlsMedia) {
             var still = halted();
             st.hlsMedia = true;

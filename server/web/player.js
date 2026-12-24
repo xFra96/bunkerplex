@@ -30,7 +30,9 @@ function measureBw() {
       ctl.abort();
       var half = seen.filter(function (x) { return x.got >= got / 2; })[0];
       var sec = half ? (seen[seen.length - 1].t - half.t) / 1000 : 0;
-      resolve(sec > 0.01 ? (got - half.got) * 8 / 1e6 / sec : 0);
+      // In 2,5 secondi e' arrivato poco o niente: la linea si sa com'e', lentissima
+      var least = performance.now() - t0 > 2400 ? Math.max(0.1, got * 8 / 1e6 / 2.5) : 0;
+      resolve(sec > 0.01 ? (got - half.got) * 8 / 1e6 / sec : least);
     }
     timer = setTimeout(done, 2500);
     ask('/bwtest?kb=4096&r=' + Date.now(), { signal: ctl.signal, cache: 'no-store' }).then(function (r) {
@@ -173,13 +175,8 @@ function startPlayer(p) {
       abrFallback(why);
     } else if (st.orig) {             // l'originale online non va: qualita' adattiva
       playlog(why, 'qualità automatica');
-      st.orig = false;
-      st.origOff = true;
-      st.abr = abrOk();
-      st.transcoding = !st.abr;
-      st.loaded = false;
-      showQuality();
-      load(st.at);
+      st.forced = true;
+      leaveOrig(st.bw, st.at);
     } else if (!st.transcoding) {     // il browser non legge il file: si passa alla conversione
       playlog(why, 'conversione');
       st.transcoding = true;
