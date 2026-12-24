@@ -88,7 +88,6 @@ async function render() {
   var token = ++renderToken;
   pageWaits = true;
   ssPending();
-  if (CENTRAL && C.token) pollOnline();
   var h = location.hash;
   if (!h || h === '#' || h === '#/') h = '#/home';
   // Da una notifica (#/avviso/<dove>): si tiene da parte e si apre appena si è entrati
@@ -273,7 +272,7 @@ setTimeout(checkServerUpdate, 1500);
 setInterval(checkServerUpdate, 30 * 60 * 1000);
 
 // Interfaccia nuova: quando il server si aggiorna da solo (o la PWA centrale cambia)
-// le schede gia' aperte tengono in memoria quella vecchia. Ogni 5 minuti, e quando si
+// le schede gia' aperte tengono in memoria quella vecchia. Ogni quarto d'ora, e quando si
 // torna sulla scheda, si guarda se app.js e' cambiato (ETag / Last-Modified): se si',
 // si ricarica la pagina, ma mai durante un video, con una finestra aperta o mentre si scrive.
 // Dove l'interfaccia e' salvata sul dispositivo guarda sw.js, che scarica la nuova e avvisa (bpNew).
@@ -307,7 +306,7 @@ function checkUiStamp() {
   }).catch(function () {});
 }
 setTimeout(checkUiStamp, 3000);
-setInterval(checkUiStamp, 5 * 60 * 1000);
+setInterval(checkUiStamp, 15 * 60 * 1000);
 document.addEventListener('visibilitychange', function () { if (!document.hidden) checkUiStamp(); });
 // Rimandata (video, finestra aperta...): appena si cambia pagina
 window.addEventListener('hashchange', function () { if (uiStamp.stale) setTimeout(checkUiStamp, 0); });

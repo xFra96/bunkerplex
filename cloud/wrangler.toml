@@ -22,13 +22,13 @@ keep_vars = true
 [build]
 command = "python3 ../server/interfaccia.py ../server/static/app.js"
 
-# La PWA: l'interfaccia dei server (server/static), servita dal Worker (vedi
-# pwaAsset in worker.js). run_worker_first: decide sempre il Worker (GET / e' anche
-# lo stato del servizio per i server).
+# La PWA: l'interfaccia dei server (server/static). La pagina passa dal Worker (vedi pwaPage
+# in worker.js: GET / e' anche lo stato del servizio per i server), i file con «!» li da'
+# Cloudflare da solo: sono gratis e senza limite, le chiamate al Worker no (100.000 al giorno).
 [assets]
 directory = "../server/static"
 binding = "ASSETS"
-run_worker_first = true
+run_worker_first = ["/*", "!/index.html", "!/app.js", "!/style.css", "!/sw.js", "!/manifest.json", "!/icons/*", "!/vendor/*"]
 
 [[d1_databases]]
 binding = "DB"

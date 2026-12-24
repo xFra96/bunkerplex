@@ -248,6 +248,7 @@ def heartbeat_body(uid):
 
 
 def heartbeat(body, cred):
+    """La presenza. Il servizio risponde anche con cosa c'e' di nuovo nell'account (vedi sincronia.py)."""
     res = accounts.call("POST", "/server/heartbeat", body, cred["secret"])
     domain = str(res.get("domain") or "")
     if not re.fullmatch(r"[a-z0-9.-]{3,200}", domain):
@@ -256,14 +257,15 @@ def heartbeat(body, cred):
     secure.update(domain=domain, names=res.get("names") if isinstance(res.get("names"), dict) else {})
     if new and domain:
         secure_wake.set()           # dominio nuovo: si chiede il certificato
+    return res.get("news")
 
 
-def publish_presence(uid, token):
-    """Presenza con la credenziale del server.
+def publish_presence(uid, token, guests=()):
+    """Presenza con la credenziale del server. Torna le novita' dell'account (None: non si sa).
     token: gettone dell'account, o la credenziale stessa (s_...) quando il proprietario
-    e' entrato solo dalla PWA o dalla TV."""
+    e' entrato solo dalla PWA o dalla TV. guests: gli ospiti di cui si vogliono le novita'."""
     if uid != server_owner():
-        return
+        return None
     me = cloud_id_of(uid)
     cred = server_cred()
     user_token = token if token and not token.startswith("s_") else None
@@ -273,18 +275,19 @@ def publish_presence(uid, token):
             cred = None
         if not cred:
             if not user_token:
-                return
+                return None
             cred = claim_cred(user_token)
-        body = heartbeat_body(uid)
+        body = dict(heartbeat_body(uid), guests=list(guests))
         try:
-            heartbeat(body, cred)
+            news = heartbeat(body, cred)
         except accounts.CloudError as ex:
             if ex.status != 401 or not user_token:
                 raise
             set_server_cred(None)                    # credenziale persa o ripresa: si riprende
             cred = claim_cred(user_token)
-            heartbeat(body, cred)
+            news = heartbeat(body, cred)
         claim_state.update(need=False)
+        return news
     except accounts.CloudError as ex:
         if ex.status == 410:                         # il proprietario l'ha ceduto: si riadotta
             release_local()
@@ -292,6 +295,7 @@ def publish_presence(uid, token):
             claim_state.update(need=True)
         else:
             print("Presenza nel servizio account:", ex.detail, flush=True)
+        return None
 
 
 # ---- Collegamento all'account ------------------------------------------------------

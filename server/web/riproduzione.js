@@ -24,7 +24,8 @@ async function play(id, fromStart, at, viaParty) {
   fromHere(p);
   if (APP) { appPlay(p); return; }
   cache.pendingPlay = p;
-  location.hash = '#/play/' + id;
+  // Mandato dal telefono mentre se ne guarda un altro: ne prende il posto (Indietro non torna a quello)
+  if (player) location.replace('#/play/' + id); else location.hash = '#/play/' + id;
 }
 
 // Quello che il player deve sapere di qui: chi lo comanda, con chi si guarda, come si arriva al server

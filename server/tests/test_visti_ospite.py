@@ -28,10 +28,10 @@ class Percorsi(unittest.TestCase):
         with mock.patch.object(app.accounts, "call", finto), \
                 mock.patch.object(app, "push_state", lambda uid, tok, profile=None, guest=None:
                                   finto("POST", app.state_path(profile, guest), {}, tok)), \
-                mock.patch.object(app, "pull_state", lambda uid, tok, profile=None, guest=None:
+                mock.patch.object(app, "pull_state", lambda uid, tok, profile=None, guest=None, there=None:
                                   finto("GET", app.state_path(profile, guest), None, tok)), \
                 mock.patch.object(app, "apply_cloud_state", lambda uid: None):
-            app.sync_guest_state(5, 42, "segreto")
+            app.sync_state(5, "segreto", None, guest=42)
         self.assertEqual(chiamate, [("POST", "/server/state?user=42", "segreto"),
                                     ("GET", "/server/state?user=42", "segreto")])
 

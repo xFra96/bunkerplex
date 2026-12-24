@@ -113,7 +113,6 @@ function markMe() {
   if (nr) nr.hidden = !reqOn();
   var nf = document.getElementById('navsocial');
   if (nf) nf.hidden = !(CENTRAL && C.token);
-  if (CENTRAL && C.token) pollOnline();
   renderOnlineBadge();
   var el = document.getElementById('navme');
   if (!el) return;

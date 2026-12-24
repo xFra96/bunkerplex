@@ -69,6 +69,8 @@ export default {
     }
     await announceApp(env).catch(() => null);
     await pruneBackups(env).catch(() => null);
+    // Le TV spente da un giorno: chi aspetta su /live le rilegge a ogni occhiata
+    await env.DB.prepare('DELETE FROM cast_tvs WHERE t < ?').bind(now() - 86400).run();
   }
 };
 
@@ -89,15 +91,20 @@ function fail(status, detail) {
 
 const now = () => Date.now() / 1000;
 
-// Una domanda che aspetta la risposta (?wait=secondi, al massimo 25): si guarda ogni secondo
-// (o ogni `every` millisecondi: le letture del database sono al massimo 50 a richiesta) e si
-// risponde appena `check` e' vero. Chi chiede lo sa subito, con meno richieste.
-async function waiting(request, check, every = 1000) {
-  const end = now() + Math.min(25, Number(new URL(request.url).searchParams.get('wait')) || 0);
-  for (;;) {
+// Una domanda che aspetta la risposta (?wait=secondi): si risponde appena `check` e' vero. Chi chiede
+// lo sa subito, senza richiamare di continuo (il piano gratis regge 100.000 richieste al giorno, per
+// tutti). Ogni sguardo al database costa mezzo millisecondo di calcolo e una richiesta ne ha 10:
+// quindi si guarda LOOKS volte, a intervalli uguali. Chi ha fretta chiede un'attesa piu' corta.
+// `silent`: quanto aspetta chi non dice wait.
+const LOOKS = 12;
+async function waiting(request, check, silent = 0) {
+  const q = new URL(request.url).searchParams;
+  const wait = Math.min(60, q.has('wait') ? Number(q.get('wait')) || 0 : silent);
+  const every = Math.max(0.5, wait / LOOKS);
+  for (let left = wait; ; left -= every) {
     const ok = await check();
-    if (ok || now() >= end) return ok;
-    await new Promise((go) => setTimeout(go, every));
+    if (ok || left < 0.01) return ok;
+    await new Promise((go) => setTimeout(go, every * 1000));
   }
 }
 const SUBS_DAY_MAX = 10;            // download Subdl con la chiave comune, per account al giorno
@@ -781,13 +788,13 @@ function socialBadges(c) {
   return b.map(([id, name, desc, got]) => ({ id, name, desc, got: !!got }));
 }
 
-// Chi e' online adesso: ogni app aperta con l'account bussa qui ogni minuto (e insieme
-// chiede quanti sono online). Conta chi ha bussato negli ultimi 3 minuti o sta guardando;
-// chi nasconde cosa guarda non compare.
+// Chi e' online adesso: ogni app aperta con l'account lo dice da sola (vedi liveRoute). Conta chi
+// si e' fatto vivo negli ultimi 3 minuti o sta guardando; chi nasconde cosa guarda non compare.
 const ONLINE_WINDOW = 180;
-async function socialOnline(env, me) {
-  await env.DB.prepare('CREATE TABLE IF NOT EXISTS presence(user_id INTEGER PRIMARY KEY, t REAL NOT NULL)').run();
+async function socialHere(env, me) {
   await env.DB.prepare('INSERT INTO presence(user_id, t) VALUES(?, ?) ON CONFLICT(user_id) DO UPDATE SET t = excluded.t').bind(me, now()).run();
+}
+async function socialOnline(env, me) {
   const rows = (await env.DB.prepare('SELECT p.user_id FROM presence p JOIN users u ON u.id = p.user_id ' +
     'WHERE p.t > ? AND u.disabled = 0 AND u.share_activity = 1 AND u.id != ?').bind(now() - ONLINE_WINDOW, me).all()).results;
   const ids = new Set(rows.map((r) => r.user_id));
@@ -797,7 +804,10 @@ async function socialOnline(env, me) {
 
 async function socialRoutes(request, env, url, path, method, user) {
   if (!path.startsWith('/social/')) return null;
-  if (path === '/social/online' && method === 'GET') return json({ online: await socialOnline(env, user.id) });
+  if (path === '/social/online' && method === 'GET') {        // le pagine aperte da prima di /live
+    await socialHere(env, user.id);
+    return json({ online: await socialOnline(env, user.id) });
+  }
   const origin = new URL(request.url).origin;
   const prof = await publicProfiles(env, origin, null);
   // Le attivita' di tutti: chi sta guardando adesso e le visioni finite
@@ -880,6 +890,7 @@ async function socialRoutes(request, env, url, path, method, user) {
 // anche da iPhone, fuori casa o sul server di un amico, senza passare da un server.
 // La TV dice cosa sta facendo (pagine: 'web', player: 'player') e prende i comandi.
 const CAST_ONLINE = 45;           // secondi: oltre, la TV e' spenta o chiusa
+const CAST_SILENT = 3;            // le app Android fino alla 3.39 non dicono ?wait=: si aspetta poco, sennò il telefono sa tardi cosa fa la TV
 const CAST_CMD_TTL = 60;          // un comando non preso entro un minuto non vale piu'
 const CAST_CMDS = ['load', 'play', 'pause', 'seek', 'stop', 'volume', 'audio', 'sub'];
 const castId = (raw) => String(raw || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
@@ -913,10 +924,25 @@ function castSnap(b) {
       ip: /^\d{1,3}(\.\d{1,3}){3}$/.test(String(b.tz.ip || '')) ? String(b.tz.ip) : '' } : null };
 }
 
+// Le TV dell'account accese, per il telefono. age: da quanti secondi la TV l'ha detto
+async function castTvs(request, env, user) {
+  const t = now();
+  const rows = (await env.DB.prepare('SELECT id, name, data, t FROM cast_tvs WHERE user_id = ? AND t > ? ORDER BY name')
+    .bind(user.id, t - CAST_ONLINE).all()).results;
+  const net = castNet(request), lan = castLan(new URL(request.url).searchParams.get('lan'));
+  return rows.map((r) => {
+    const { net: tnet, lan: tlan, ...d } = JSON.parse(r.data);
+    delete d.since;
+    const near = !!((net && tnet === net) || (lan && tlan === lan));
+    return { id: r.id, name: r.name, age: Math.round((t - r.t) * 10) / 10, ...d, near };
+  }).filter((x) => x.state !== 'gone');
+}
+
 async function castRoutes(request, env, path, method, user) {
   if (!path.startsWith('/cast/')) return null;
   const t = now();
-  // La TV: stato e comandi in attesa
+  // La TV: dice cosa sta facendo e aspetta i comandi (?wait=). Quando qualcosa cambia richiama
+  // subito: vale sempre l'ultima chiamata, quella di prima finisce a mani vuote.
   if (path === '/cast/tv' && method === 'POST') {
     const b = await body(request);
     const id = castId(b.id);
@@ -927,44 +953,40 @@ async function castRoutes(request, env, path, method, user) {
     const row = await env.DB.prepare('SELECT data, t FROM cast_tvs WHERE user_id = ? AND id = ?').bind(user.id, id).first();
     const old = row ? JSON.parse(row.data) : null;
     // Le pagine non coprono il player che sta andando (l'app ha il player davanti)
-    const covered = old && old.source === 'player' && snap.source === 'web' && old.state !== 'stopped' && t - row.t < 30;
-    const same = old && JSON.stringify({ ...old, position: 0 }) === JSON.stringify({ ...snap, position: 0 });
-    // Scrive solo se cambia qualcosa, o ogni tanto (la posizione la stima il telefono)
-    if (!covered && (!row || !same || t - row.t > (snap.state === 'playing' ? 5 : 25))) {
-      await env.DB.prepare('INSERT INTO cast_tvs(user_id, id, name, data, t) VALUES (?, ?, ?, ?, ?) ' +
-        'ON CONFLICT(user_id, id) DO UPDATE SET name = excluded.name, data = excluded.data, t = excluded.t')
-        .bind(user.id, id, cleanText(b.name, 60) || 'TV', JSON.stringify(snap), t).run();
+    if (old && old.source === 'player' && snap.source === 'web' && old.state !== 'stopped' && t - row.t < 30) {
+      return json({ commands: [], remotes: 0 });
     }
+    // Da quando e' cosi' (vedi /live): la posizione la stima il telefono, quindi conta solo se non
+    // e' dove se l'aspetta (un salto, il video che si ferma)
+    const flat = (d) => JSON.stringify({ ...d, position: 0, since: 0 });
+    const there = old ? old.position + (old.state === 'playing' ? t - row.t : 0) : 0;
+    snap.since = old && old.since && flat(old) === flat(snap) && Math.abs(snap.position - there) < 3 ? old.since : t;
+    await env.DB.prepare('INSERT INTO cast_tvs(user_id, id, name, data, t) VALUES (?, ?, ?, ?, ?) ' +
+      'ON CONFLICT(user_id, id) DO UPDATE SET name = excluded.name, data = excluded.data, t = excluded.t')
+      .bind(user.id, id, cleanText(b.name, 60) || 'TV', JSON.stringify(snap), t).run();
     if (snap.state === 'stopped' || snap.state === 'gone') return json({ commands: [], remotes: 0 });
-    const cmds = (await env.DB.prepare('SELECT id, data, t FROM cast_cmds WHERE user_id = ? AND tv = ? ORDER BY id')
-      .bind(user.id, id).all()).results;
-    const take = [], drop = [];
-    for (const c of cmds) {
-      const d = JSON.parse(c.data);
-      if (t - c.t > CAST_CMD_TTL) { drop.push(c.id); continue; }
-      // Un altro titolo dello stesso server lo apre il player; di un altro server le pagine
-      // (dopo lo stop del player). I comandi del player li prende solo il player.
-      const forPlayer = snap.source === 'player' && (d.cmd !== 'load' || d.sid === snap.sid);
-      const forPages = snap.source === 'web' && !covered && d.cmd === 'load';
-      if (forPlayer || forPages) { take.push(d); drop.push(c.id); } else if (snap.source === 'player') break;
-      else if (d.cmd !== 'load') drop.push(c.id);
-    }
-    if (drop.length) await env.DB.prepare(`DELETE FROM cast_cmds WHERE id IN (${drop.map(() => '?').join(',')})`).bind(...drop).run();
-    return json({ commands: take, remotes: 0 });
+    const commands = await waiting(request, async () => {
+      const cmds = (await env.DB.prepare('SELECT v.t AS last, c.id, c.data FROM cast_tvs v LEFT JOIN cast_cmds c ' +
+        'ON c.user_id = v.user_id AND c.tv = v.id AND c.t > ? WHERE v.user_id = ? AND v.id = ? ORDER BY c.id')
+        .bind(now() - CAST_CMD_TTL, user.id, id).all()).results;
+      if (!cmds.length || cmds[0].last !== t) return [];
+      const take = [], drop = [];
+      for (const c of cmds) {
+        if (!c.id) break;
+        const d = JSON.parse(c.data);
+        // Un altro titolo dello stesso server lo apre il player; di un altro server le pagine
+        // (dopo lo stop del player). I comandi del player li prende solo il player.
+        const mine = snap.source === 'player' ? d.cmd !== 'load' || d.sid === snap.sid : d.cmd === 'load';
+        if (mine) { take.push(d); drop.push(c.id); } else if (snap.source === 'player') break;
+        else drop.push(c.id);
+      }
+      if (drop.length) await env.DB.prepare(`DELETE FROM cast_cmds WHERE id IN (${drop.map(() => '?').join(',')})`).bind(...drop).run();
+      return take.length ? take : null;
+    }, CAST_SILENT);
+    return json({ commands: commands || [], remotes: 0 });
   }
-  // Il telefono: le TV dell'account accese
-  if (path === '/cast/tvs' && method === 'GET') {
-    const rows = (await env.DB.prepare('SELECT id, name, data, t FROM cast_tvs WHERE user_id = ? AND t > ? ORDER BY name')
-      .bind(user.id, t - CAST_ONLINE).all()).results;
-    await env.DB.prepare('DELETE FROM cast_tvs WHERE user_id = ? AND t < ?').bind(user.id, t - 30 * 86400).run();
-    const net = castNet(request), lan = castLan(new URL(request.url).searchParams.get('lan'));
-    const tvs = rows.map((r) => {
-      const { net: tnet, lan: tlan, ...d } = JSON.parse(r.data);
-      const near = !!((net && tnet === net) || (lan && tlan === lan));
-      return { id: r.id, name: r.name, age: Math.round((t - r.t) * 10) / 10, ...d, near };
-    });
-    return json({ tvs: tvs.filter((x) => x.state !== 'gone') });
-  }
+  // Il telefono sceglie la TV
+  if (path === '/cast/tvs' && method === 'GET') return json({ tvs: await castTvs(request, env, user) });
   const m = /^\/cast\/tvs\/([A-Za-z0-9_-]{1,40})\/cmd$/.exec(path);
   if (m && method === 'POST') {
     const b = await body(request);
@@ -980,7 +1002,10 @@ async function castRoutes(request, env, path, method, user) {
     if (b.cmd === 'seek') d.to = Math.max(0, n(b.to));
     if (b.cmd === 'volume') d.by = Math.max(-100, Math.min(100, Math.round(n(b.by))));
     if (b.cmd === 'audio' || b.cmd === 'sub') d.i = Math.max(-1, Math.min(99, Math.round(n(b.i))));
-    await env.DB.prepare('INSERT INTO cast_cmds(user_id, tv, data, t) VALUES (?, ?, ?, ?)').bind(user.id, m[1], JSON.stringify(d), t).run();
+    await env.DB.batch([
+      env.DB.prepare('DELETE FROM cast_cmds WHERE t < ?').bind(t - CAST_CMD_TTL),        // quelli di una TV spenta in quel momento
+      env.DB.prepare('INSERT INTO cast_cmds(user_id, tv, data, t) VALUES (?, ?, ?, ?)').bind(user.id, m[1], JSON.stringify(d), t)
+    ]);
     return json({ ok: true });
   }
   return null;
@@ -1084,6 +1109,23 @@ async function partyInvite(env, p, user, ids, t) {
   return sent;
 }
 
+// Gli inviti per me ancora validi
+async function partyInvites(env, user) {
+  const t = now(), out = [];
+  const rows = (await env.DB.prepare('SELECT p.*, i.t AS it FROM party_invites i JOIN parties p ON p.code = i.code ' +
+    'WHERE i.user_id = ? AND i.declined = 0 AND i.t > ? ORDER BY i.t DESC').bind(user.id, t - PARTY_WAIT * 4).all()).results;
+  for (const r of rows) {
+    const members = await partyMembers(env, r.code, t);
+    if (!members.length && t - r.it > PARTY_WAIT) continue;
+    if (members.some((m) => m.user_id === user.id)) continue;
+    const d = JSON.parse(r.data);
+    const host = await env.DB.prepare('SELECT username FROM users WHERE id = ?').bind(r.owner).first('username');
+    out.push({ code: r.code, sid: r.sid, item: d.item, title: d.title, subtitle: d.subtitle || '',
+      from: { id: r.owner, name: host || '' }, members: members.map((m) => m.name), pos: Math.round(partyPos(d, t)) });
+  }
+  return out;
+}
+
 async function partyRoutes(request, env, path, method, user) {
   if (!path.startsWith('/party')) return null;
   const t = now();
@@ -1113,22 +1155,7 @@ async function partyRoutes(request, env, path, method, user) {
     const sent = await partyInvite(env, p, user, b.invite, t);
     return json({ ...(await partyJson(env, p, user.id, t)), sent });
   }
-  // Gli inviti per me ancora validi
-  if (path === '/party/invites' && method === 'GET') {
-    const rows = (await env.DB.prepare('SELECT p.*, i.t AS it FROM party_invites i JOIN parties p ON p.code = i.code ' +
-      'WHERE i.user_id = ? AND i.declined = 0 AND i.t > ? ORDER BY i.t DESC').bind(user.id, t - PARTY_WAIT * 4).all()).results;
-    const out = [];
-    for (const r of rows) {
-      const members = await partyMembers(env, r.code, t);
-      if (!members.length && t - r.it > PARTY_WAIT) continue;
-      if (members.some((m) => m.user_id === user.id)) continue;
-      const d = JSON.parse(r.data);
-      const host = await env.DB.prepare('SELECT username FROM users WHERE id = ?').bind(r.owner).first('username');
-      out.push({ code: r.code, sid: r.sid, item: d.item, title: d.title, subtitle: d.subtitle || '',
-        from: { id: r.owner, name: host || '' }, members: members.map((m) => m.name), pos: Math.round(partyPos(d, t)) });
-    }
-    return json({ invites: out });
-  }
+  if (path === '/party/invites' && method === 'GET') return json({ invites: await partyInvites(env, user) });      // come /social/online
   const m = /^\/party\/([A-Za-z0-9]{6})(?:\/(join|tick|act|leave|decline|invite))?$/.exec(path);
   if (!m) return null;
   let p = await partyRow(env, m[1]);
@@ -1200,6 +1227,26 @@ async function partyRoutes(request, env, path, method, user) {
     fail(404, 'Questa visione insieme è finita');
   }
   return null;
+}
+
+// ---- Le pagine aperte fanno una domanda sola: chi e' online, gli inviti a guardare insieme e le TV
+// dell'account accese. Aspetta (?wait=) e risponde appena cambia qualcosa: seen e' il segno
+// dell'ultima risposta, da ridare com'e'.
+async function liveRoute(request, env, path, method, user) {
+  if (path !== '/live' || method !== 'GET') return null;
+  await socialHere(env, user.id);
+  const before = new URL(request.url).searchParams.get('seen');
+  let seen = '', r;
+  await waiting(request, async () => {
+    const t = now();
+    r = await env.DB.prepare('SELECT (SELECT group_concat(code) FROM party_invites WHERE user_id = ? AND declined = 0 AND t > ?) AS invites, ' +
+      "(SELECT group_concat(id || ' ' || json_extract(data, '$.since')) FROM cast_tvs WHERE user_id = ? AND t > ?) AS tvs")
+      .bind(user.id, t - PARTY_WAIT * 4, user.id, t - CAST_ONLINE).first();
+    seen = (r.invites || '') + '|' + (r.tvs || '');
+    return seen !== before;
+  });
+  return json({ seen, online: await socialOnline(env, user.id), invites: r.invites ? await partyInvites(env, user) : [],
+    tvs: r.tvs ? await castTvs(request, env, user) : [] });
 }
 
 // ---- Richieste: chiedere a tutti un film o una serie che non c'e'.
@@ -1484,7 +1531,7 @@ async function serverRoutes(request, env, path, method) {
     await serverHealth(env, srv, name, b.disks).catch(() => null);
     const names = await syncServerDns(env, srv.sid, lan ? new URL(lan).hostname : '');
     return json({ ok: true, owner: { id: srv.owner.id, username: srv.owner.username }, online_seconds: ONLINE_SECONDS,
-      domain: certOn(env) ? env.SERVER_DOMAIN : '', names });
+      domain: certOn(env) ? env.SERVER_DOMAIN : '', names, news: await serverNews(env, srv.owner_id, b.guests) });
   }
 
   // Qualcuno vuole aprire questo server da fuori casa (POST /servers/:sid/wake). Il server
@@ -1835,6 +1882,23 @@ async function profileRoutes(request, env, url, path, method, user) {
       profile: profileJson(user, row) });
   }
   return null;
+}
+
+// Cosa c'e' di nuovo per un server (lo sa a ogni presenza, vedi sincronia.py): rilegge solo quello.
+// account: un segno di ruolo, impostazioni, profili e avvisi del proprietario; state e profiles: fin
+// dove arrivano (rev) i suoi visti, quelli degli ospiti passati di li' e quelli dei suoi profili
+async function serverNews(env, owner, guests) {
+  const ids = [owner, ...(Array.isArray(guests) ? guests : []).filter(Number.isInteger)].slice(0, 90);
+  const accounts = (await env.DB.prepare('SELECT u.id, (SELECT MAX(rev) FROM state WHERE user_id = u.id) AS rev FROM users u ' +
+    `WHERE u.disabled = 0 AND u.id IN (${ids.map(() => '?').join(',')})`).bind(...ids).all()).results;
+  const profiles = (await env.DB.prepare('SELECT id, main, name, avatar, color, pin_hash, ' +
+    '(SELECT MAX(rev) FROM pstate WHERE user_id = p.user_id AND pid = p.id) AS rev FROM profiles p WHERE user_id = ? ORDER BY id')
+    .bind(owner).all()).results;
+  const mine = await env.DB.prepare('SELECT username, admin, must_change, (SELECT MAX(t) FROM settings WHERE user_id = u.id) AS settings, ' +
+    '(SELECT MAX(id) FROM notices WHERE user_id = u.id) AS notices FROM users u WHERE id = ?').bind(owner).first();
+  const revs = (rows) => Object.fromEntries(rows.map((r) => [r.id, r.rev || 0]));
+  return { account: await sha256(JSON.stringify([mine, profiles.map(({ rev, ...p }) => p)])),
+    state: revs(accounts), profiles: revs(profiles.filter((p) => !p.main)) };
 }
 
 // Il profilo per visti e ripresa (?profile=<id>): 0 = il principale (tabella state)
@@ -2429,7 +2493,7 @@ async function userServerRoutes(request, env, path, method, user) {
       on = f && f.funnel_seen ? now() - f.funnel_seen < FUNNEL_FRESH && !!f.funnel_on : null;
       fresh = on === false || (on && f.funnel_on !== FUNNEL_OPEN && (fresh || now() - f.funnel_seen < 5));
       return on !== false;
-    }, 600);
+    });
     return json({ ok: true, on, fresh: !!fresh });
   }
 
@@ -4563,31 +4627,20 @@ async function noticeAccountRoutes(request, env, url, path, method, user) {
   fail(404, 'Non trovato');
 }
 
-// ---- La PWA: i file dell'interfaccia (server/static, vedi wrangler.toml [assets])
+// ---- La PWA: la pagina dell'interfaccia (server/static, vedi wrangler.toml [assets])
 //
 // La stessa interfaccia dei server, servita da qui: con <meta name="bp-central">
 // sa di essere la PWA centrale (accesso con l'account, scelta del server, poi
 // collegamento diretto al server). GET / con Accept: application/json resta lo
-// stato del servizio (lo chiedono i server e le app).
-
-const PWA_FILES = /^\/(app\.js|style\.css|sw\.js|manifest\.json|icons\/[A-Za-z0-9._-]+|vendor\/[A-Za-z0-9._-]+\.(js|woff2))$/;
-
-async function pwaAsset(request, env, path) {
-  if (!env.ASSETS) return null;
-  if (path === '/') {
-    if ((request.headers.get('Accept') || '').includes('application/json')) return null;
-    const res = await env.ASSETS.fetch(new Request(new URL('/', request.url), request));
-    if (!res.ok) return res;
-    const html = (await res.text()).replace('<head>', '<head>\n<meta name="bp-central" content="1">');
-    return new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' } });
-  }
-  if (!PWA_FILES.test(path) && path !== '/index.html') return null;
-  const res = await env.ASSETS.fetch(request);
-  // Il carattere lo chiedono anche pagine di altre origini (l'app Samsung, file://): i font vogliono il CORS
-  if (!path.endsWith('.woff2')) return res;
-  const out = new Response(res.body, res);
-  out.headers.set('Access-Control-Allow-Origin', '*');
-  return out;
+// stato del servizio (lo chiedono i server e le app). Gli altri file (app.js, stile,
+// icone, carattere) li da' Cloudflare senza passare di qui: non contano nelle 100.000
+// richieste al giorno del piano gratis.
+async function pwaPage(request, env, path) {
+  if (!env.ASSETS || path !== '/' || (request.headers.get('Accept') || '').includes('application/json')) return null;
+  const res = await env.ASSETS.fetch(new Request(new URL('/', request.url), request));
+  if (!res.ok) return res;
+  const html = (await res.text()).replace('<head>', '<head>\n<meta name="bp-central" content="1">');
+  return new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' } });
 }
 
 async function route(request, env) {
@@ -4596,8 +4649,8 @@ async function route(request, env) {
   const method = request.method;
 
   if (method === 'GET' || method === 'HEAD') {
-    const asset = await pwaAsset(request, env, path);
-    if (asset) return asset;
+    const page = await pwaPage(request, env, path);
+    if (page) return page;
     const av = await avatarRoute(env, path);
     if (av) return av;
   }
@@ -4848,6 +4901,8 @@ async function route(request, env) {
   if (cr) return cr;
   const wr = await partyRoutes(request, env, path, method, user);
   if (wr) return wr;
+  const lv = await liveRoute(request, env, path, method, user);
+  if (lv) return lv;
   const rq = await requestRoutes(request, env, url, path, method, user);
   if (rq) return rq;
   const us = await userServerRoutes(request, env, path, method, user);
