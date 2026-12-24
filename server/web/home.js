@@ -213,7 +213,7 @@ function recsHtml(d, reg) {
 // Un consiglio che sta su un altro server: si apre quel server, poi la scheda
 function recCard(x, at, prefix, who) {
   return '<button class="card poster f' + (at.online === false ? ' off' : '') + '" data-act="recopen" data-arg="' +
-    esc(at.sid + ':' + at.owner.id + ':' + x.k) + '" data-key="' + prefix + '-rec' + x.k + '" aria-label="' + esc(x.title + ', ' + who) + '">' +
+    esc(at.sid + ':' + x.k) + '" data-key="' + prefix + '-rec' + x.k + '" aria-label="' + esc(x.title + ', ' + who) + '">' +
     '<div class="art" style="--h:' + hue(x.title) + '">' +
       (x.poster ? '<img loading="lazy" decoding="async" src="' + esc(x.poster) + '" alt="" onerror="this.style.display=\'none\'">' : '<span class="ph">' + esc(x.title) + '</span>') +
     '</div>' +

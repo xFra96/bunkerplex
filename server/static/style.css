@@ -591,7 +591,7 @@ html.tv .pbtn kbd { display: none; }
 .pbtn.on::after { content: ""; position: absolute; top: .45rem; right: .5rem; width: .42rem; height: .42rem; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 .14rem #06100b; }
 /* Salti: il numero dei secondi dentro la freccia */
 .sk { position: relative; display: inline-flex; }
-.sk b { position: absolute; left: 0; right: 0; top: 57%; transform: translateY(-50%); font-size: .4em; font-weight: 800; line-height: 1; text-align: center; letter-spacing: -.02em; }
+.sk b { position: absolute; left: 0; right: 0; top: 57%; transform: translateY(-50%); font-size: .36em; font-weight: 800; line-height: 1; text-align: center; letter-spacing: -.02em; }
 
 /* Etichetta con nome e tasto, sopra il bottone (sotto, nella barra in alto) */
 .player [data-tip]::before {
@@ -1381,8 +1381,9 @@ body.kb .actbtn.castbtn.on:focus { box-shadow: 0 0 0 3px var(--ink); }
 /* Telecomando a tutto schermo (#/cast) */
 .castremote {
   --p-ink: var(--ink); position: relative; max-width: 34rem; margin: 0 auto;
-  display: flex; flex-direction: column; align-items: stretch; gap: 1.1rem; padding: 1rem 0 0;
+  display: flex; flex-direction: column; align-items: stretch; gap: 1.1rem; padding: 1rem var(--pad) 0;
 }
+@media (max-height: 700px) { .castremote { gap: .75rem; padding-top: .4rem; } }
 .castremote::before {
   content: ""; position: fixed; inset: 0; z-index: -1; background: var(--crbg, none) center / cover no-repeat;
   filter: blur(40px) brightness(.35); transform: scale(1.2);
@@ -1406,25 +1407,22 @@ body.kb .actbtn.castbtn.on:focus { box-shadow: 0 0 0 3px var(--ink); }
 .crctl { display: flex; justify-content: center; align-items: center; gap: 1.6rem; }
 .crctl .pbtn { width: 3.6rem; height: 3.6rem; font-size: 1.9rem; }
 .crctl .pbtn.main { width: 4.6rem; height: 4.6rem; font-size: 1.8rem; background: var(--ink); color: var(--bg); }
-.crrow { display: flex; flex-wrap: wrap; justify-content: center; gap: .6rem; }
+.crrow { display: flex; flex-wrap: wrap; justify-content: center; gap: .5rem; }
 .crbtn {
-  display: inline-flex; align-items: center; gap: .5rem; padding: .6rem 1rem; border-radius: 999px;
+  display: inline-flex; align-items: center; gap: .5rem; padding: .6rem .85rem; border-radius: 999px;
   background: #ffffff14; color: var(--ink); font-weight: 600; font-size: .92rem;
 }
 .crbtn .ic { width: 1.15rem; height: 1.15rem; }
 .crbtn:hover { background: #ffffff24; }
 .crbtn[disabled] { opacity: .4; }
 .crvol { display: inline-flex; align-items: center; gap: .2rem; padding: 0 .3rem; border-radius: 999px; background: #ffffff14; }
-.crvol .pbtn { width: 2.4rem; height: 2.4rem; font-size: 1.15rem; }
-.crvol .num { min-width: 3.6rem; text-align: center; font-size: .88rem; color: var(--ink2); }
+.crvol .pbtn { width: 2.4rem; height: 2.4rem; font-weight: 700; font-size: 1.4rem; }
+.crvol .num { display: inline-flex; align-items: center; justify-content: center; gap: .3rem; min-width: 3.3rem; font-size: .88rem; color: var(--ink2); }
+.crvol .num .ic { width: 1rem; height: 1rem; }
 .crempty { text-align: center; display: flex; flex-direction: column; align-items: center; gap: .8rem; padding: 3rem 1rem; }
 .crempty > .ic { width: 4rem; height: 4rem; color: var(--accent-text); }
 .crempty p { color: var(--ink2); max-width: 24rem; }
 body.crem #activity, body.crem #rail .railitem[data-key="nav-settings"] { display: none; }
-.castremote { padding-left: var(--pad); padding-right: var(--pad); }
-.crvol .num { display: inline-flex; align-items: center; justify-content: center; gap: .3rem; }
-.crvol .num .ic { width: 1rem; height: 1rem; }
-.crvol .pbtn { font-weight: 700; font-size: 1.4rem; }
 
 /* ---------- Impostazioni: niente filetti né barrette, più leggibili ---------- */
 .settings .stitle { font-size: 2.4rem; font-weight: 800; letter-spacing: -.025em; }

@@ -295,24 +295,8 @@ Object.assign(actions, {
       render();
     } catch (e) { toast(e.message); }
   },
-  // Un consiglio che sta su un altro server (tuo o di un amico): lo si apre e si va alla scheda
-  recopen: async function (arg) {
-    var p = String(arg).split(':');
-    await cServers(false).catch(function () {});
-    var s = cByRef(p[0] + ':' + p[1]);
-    if (!s) { toast('Questo server non è più tra quelli che puoi aprire'); return; }
-    if (s.online === false) { toast((s.name || 'Il server') + ' ora è spento'); return; }
-    if (cOpenBusy()) return;
-    try {
-      await cOpen(s);
-      var go = '#/home';
-      var hit = (await api('/bytmdb?keys=' + encodeURIComponent(p[2])).catch(function () { return {}; }))[p[2]];
-      if (hit) go = (hit.kind === 'show' ? '#/show/' : '#/item/') + hit.id;
-      else toast('Su questo server il titolo non c\'è più');
-      location.replace(go);
-    } catch (e) { /* l'errore si legge sopra l'elenco dei server */ }
-    render();
-  },
+  // Un titolo che sta su un altro server (sid:chiave): si apre quello e si va alla scheda
+  recopen: function (arg) { return noticeGo('@' + arg.replace(':', '/k/')); },
   cpick: async function (arg) {
     var s = cByRef(arg);
     if (!s || cOpenBusy()) return;

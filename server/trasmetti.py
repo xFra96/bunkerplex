@@ -250,10 +250,10 @@ async def cast_start(request: Request):
 
 @app.post("/api/cast/control")
 async def cast_control(request: Request):
-    u = cast_user(request)
+    cast_user(request)
     body = await read_json(request)
     try:
-        return await in_thread(cast.control, u["id"], str(body.get("device") or ""),
+        return await in_thread(cast.control, str(body.get("device") or ""),
                                str(body.get("action") or ""), body.get("to"))
     except cast.CastError as ex:
         raise HTTPException(400, str(ex))
@@ -302,11 +302,13 @@ async def cast_attach(request: Request):
 
 @app.get("/api/cast/status")
 def cast_status(request: Request, device: str = "", client: str = "", bye: int = 0):
-    u = cast_user(request)
+    """Che cosa sta andando sulla TV a cui il telefono e' collegato (solo su quella: ci si collega a mano)."""
+    cast_user(request)
     # Il telefono collegato a una TV lo dice a ogni controllo: la TV sa quanti telefoni ha
     if device and client:
         cast.note_remote(device, client, bool(bye))
-    return {"sessions": cast.status(u["id"], device or None)}
+    s = cast.session_on(device)
+    return {"sessions": [s.public()] if s else []}
 
 
 @app.post("/api/cast/phone")

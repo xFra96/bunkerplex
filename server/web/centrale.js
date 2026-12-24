@@ -358,6 +358,29 @@ async function cOpen(s) {
   }
 }
 
+// Il server di qualcosa scelto altrove (un avviso, un consiglio, il telefono, la visione insieme, la TV), se non e'
+// gia' quello aperto. false: non si puo', e si e' gia' detto perche'
+async function cOpenSid(sid) {
+  if (C.base && C.sid === sid) return true;
+  if (!C.token) return false;
+  var list = await cServers(true).catch(function () { return C.list || []; });
+  var s = list.filter(function (x) { return x.sid === sid; })[0];
+  if (!s) { toast('Questo server non è più tra quelli che puoi aprire'); return false; }
+  if (s.online === false) { toast((s.name || 'Il server') + ' ora è spento'); return false; }
+  if (cOpenBusy()) return false;
+  var ok = await cOpen(s).then(function () { return true; }, function () { return false; });
+  history.replaceState(null, '', location.pathname + location.search + '#/home');      // la pagina di prima era di un altro server
+  if (!ok) render();             // l'errore si legge sopra l'elenco dei server
+  return ok;
+}
+// ...e dietro al video che sta per partire resta la sua Home
+async function cOpenFor(sid) {
+  if (!sid || (C.base && C.sid === sid)) return true;
+  if (!(await cOpenSid(sid))) return false;
+  await render();
+  return true;
+}
+
 // Collegamento al server scelto: indirizzo, sessione, chiave dei video.
 // Anche il server di un amico si apre direttamente: il servizio da' un gettone
 // «friend» e quel server fa entrare l'amico come ospite (le raccolte condivise).
@@ -715,7 +738,7 @@ async function cServersPage() {
 }
 
 // Mentre si guarda l'elenco dei server: ogni 30 secondi si richiede al servizio, cosi' un
-// server che si accende compare da solo. Non mentre si scrive.
+// server che si accende compare da solo (ogni 5 minuti se nessuno tocca niente da 5). Non mentre si scrive.
 function cServersSig(list) {
   return JSON.stringify((list || []).map(function (s) { return [s.sid, s.online, s.role, s.owner && s.owner.id]; }));
 }
@@ -726,7 +749,7 @@ function cPollServers() {
   cache.cSrvPoll = setTimeout(function () {
     if (!cChoosing()) return;
     if (document.hidden || cache.cEdit) cPollServers(); else cRefresh().then(cPollServers, cPollServers);
-  }, 30000);
+  }, Date.now() - handAt > 300000 ? 300000 : 30000);
 }
 function cRefresh() {
   var before = cServersSig(C.list);

@@ -444,7 +444,7 @@ Object.assign(actions, {
     }
     var m = await cloud('POST', '/catalogs/match', { keys: [i.k], skip: C.sid || '' }).catch(function () { return { matches: {} }; });
     var on = ((m.matches || {})[i.k] || []).filter(function (w) { return w.online !== false; });
-    if (on.length) { actions.recopen(on[0].sid + ':' + on[0].owner.id + ':' + i.k); return; }
+    if (on.length) return actions.recopen(on[0].sid + ':' + i.k);
     openPicker('«' + i.title + '» non è su nessun server acceso', [
       reqOn() ? { value: 'ask', label: 'Chiedilo a tutti' } : null,
       { value: 'watch', label: 'Aggiungi a «Da vedere»' },
