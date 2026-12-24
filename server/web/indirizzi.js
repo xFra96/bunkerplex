@@ -36,7 +36,7 @@ var routes = [
   [/^#\/google(\/link)?$/, function (l) {
     if (!auth.google || TVLOGIN) { location.replace('#/settings/account'); return ''; }
     if (l && auth.user.linked) return googlePage(true);
-    if (auth.user.linked && auth.user.online) { location.replace('#/settings/account'); return ''; }
+    if (auth.user.linked && auth.user.password) { location.replace('#/settings/account'); return ''; }
     return googlePage(false);
   }],
   [/^#\/reset$/, function () {

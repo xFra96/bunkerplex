@@ -10,7 +10,8 @@ import accounts
 import updater
 from accounts import CURRENT
 from base import app, config, config_lock, db, read_json, token_hash
-from utenti import auto_update, cloud, friends_shared, is_owner, manager_only, pc_name, server_owner, user_cache
+from utenti import (
+    auto_update, cloud, friends_shared, is_owner, manager_only, password_token, pc_name, server_owner, user_cache)
 from sincronia import set_disabled
 from accesso import check_new_password, login_fields, remove_local_user
 
@@ -21,14 +22,7 @@ def admin_token():
     u = CURRENT.get()
     if u is None or not u["admin"]:
         raise HTTPException(403, "Solo l'amministratore può gestire gli account")
-    con = db(raw=True)
-    try:
-        r = con.execute("SELECT token FROM users WHERE id=?", (u["id"],)).fetchone()
-    finally:
-        con.close()
-    if not r or not r["token"]:
-        raise HTTPException(401, "Rientra con il tuo account (serve Internet) per gestire gli account")
-    return r["token"]
+    return password_token(u["id"])
 
 
 @app.get("/api/accounts")
@@ -175,8 +169,7 @@ def local_overview():
     try:
         users = [{"id": r["id"], "name": r["name"], "linked": r["cloud_id"] is not None,
                   "cloud_id": r["cloud_id"], "admin": r["cloud_id"] is not None and bool(r["admin"]),
-                  "owner": r["id"] == owner, "online": bool(r["token"]), "last_login": r["last_login"] or 0,
-                  "disabled": bool(r["disabled"]),
+                  "owner": r["id"] == owner, "last_login": r["last_login"] or 0, "disabled": bool(r["disabled"]),
                   "sessions": r["n"]}
                  for r in con.execute("SELECT u.*, (SELECT COUNT(*) FROM user_sessions s WHERE s.user_id=u.id) n "
                                       "FROM users u ORDER BY created, id")]

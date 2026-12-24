@@ -9,7 +9,7 @@ import accounts
 from accounts import CURRENT
 from base import app, db, JSON_BODY, read_json, token_hash
 from utenti import (
-    cloud_id_of, drop_profile_state, local_profile, MAX_PROFILES, profile_locked, profile_public_id, server_cred,
+    account_token, cloud_id_of, drop_profile_state, local_profile, MAX_PROFILES, profile_locked, profile_public_id,
     session_id, sync_soon, user_cache)
 from servizio import token_claims, token_signed
 from sincronia import sync_profiles
@@ -69,23 +69,6 @@ def profiles_reply(con, u, current):
     me = con.execute("SELECT id, name, cloud_id FROM users WHERE id=?", (u["id"],)).fetchone()
     return {"ok": True, "profiles": profiles_of(con, me), "current": current,
             "cloud": me["cloud_id"] is not None, "max": MAX_PROFILES + 1}
-
-
-def account_token(uid):
-    """Con che cosa parlare al servizio per questo account: il suo gettone, oppure (solo
-    per il proprietario entrato dalla PWA o dalla TV) la credenziale del server.
-    Torna (gettone, e' la credenziale) o (None, False)."""
-    con = db(raw=True)
-    try:
-        r = con.execute("SELECT token, cloud_id FROM users WHERE id=?", (uid,)).fetchone()
-    finally:
-        con.close()
-    if r and r["token"]:
-        return r["token"], False
-    cred = server_cred()
-    if r and cred and r["cloud_id"] == cred["owner"]:
-        return cred["secret"], True
-    return None, False
 
 
 def profiles_cloud_call(u, method, path, body=None):

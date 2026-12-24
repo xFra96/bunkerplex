@@ -185,7 +185,7 @@ async function adminArea() {
       return '<div class="acct">' + face(x.name, 'mid') + '<div class="ptext"><b>' + esc(x.name) + '</b>' +
         (x.owner ? '<span class="pill">Proprietario</span>' : '') +
         (x.linked ? '<span class="pill">' + (x.admin ? 'Amministratore' : 'Base') + '</span>' : '<span class="pill">Senza account</span>') +
-        (x.disabled ? '<span class="pill warn">Disattivato</span>' : x.linked && !x.online ? '<span class="pill warn">Non sincronizza</span>' : '') +
+        (x.disabled ? '<span class="pill warn">Disattivato</span>' : '') +
         '<small>Ultimo ingresso ' + ago(x.last_login) + ' · ' + x.sessions + (x.sessions === 1 ? ' accesso' : ' accessi') + '</small></div>' +
         (x.owner || x.id === auth.user.id ? '' : '<div class="pacts"><button class="btn danger f" data-act="admluser" data-arg="' + x.id + '" data-key="aluser-' + x.id + '">Togli da questo server</button></div>') +
         '</div>';
@@ -463,18 +463,12 @@ function guestQualityPanel(sh) {
   }).join('') + '</div><p class="kvnote">Da fuori casa i video passano dalla tua linea: sopra questa qualità arrivano convertiti, da qualsiasi app guardino. «Originale» manda il file com\'è (4K compreso): serve una linea veloce in uscita. Chi guarda dalla tua stessa rete vede sempre l\'originale.</p></div>';
 }
 
-// Come il server riconosce il tuo account (gruppo «Server»): il collegamento del server
-// all'account e l'ingresso di chi e' in casa quando manca Internet.
+// L'ingresso di chi e' in casa quando manca Internet (gruppo «Server»)
 function serverAccessPanel(u) {
-  if (!u || u.guest) return '';
-  var relogin = u.online || u.home ? '' : '<p><span class="nodot">●</span> Il server non riesce più a parlare con il tuo account ' +
-    '(password cambiata su un altro dispositivo). Funziona lo stesso; per riprendere la sincronizzazione scrivi la password.</p>' +
-    (TVLOGIN ? '<div class="actions"><a class="btn primary f" href="#/tvlogin" data-key="tvrelogin">Entra dal telefono</a></div>' : accountForm(u.name, true));
-  var offline = u.manager ? swRow('Senza Internet, chi è in casa entra senza password', auth.home_offline !== false,
+  if (!u || u.guest || !u.manager) return '';
+  return '<div class="panel"><h2>Accesso a questo server</h2>' + swRow('Senza Internet, chi è in casa entra senza password', auth.home_offline !== false,
     'data-act="homeoff" data-arg="' + (auth.home_offline !== false ? 0 : 1) + '" data-key="homeoff"',
-    'Solo quando questo server non raggiunge Internet, solo dalla rete di casa: si guarda e basta, le impostazioni non si cambiano') : '';
-  if (!relogin && !offline) return '';
-  return '<div class="panel"><h2>Accesso a questo server</h2>' + relogin + offline + '</div>';
+    'Solo quando questo server non raggiunge Internet, solo dalla rete di casa: si guarda e basta, le impostazioni non si cambiano') + '</div>';
 }
 
 Object.assign(actions, {
