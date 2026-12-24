@@ -140,8 +140,8 @@ def numbered_series(folder, cache, max_minutes=55):
         if len(group) < 3 or len({g[2] for g in group}) < 3:
             continue
         read = [probe(os.path.join(str(folder), g[0])) for g in group[:2]]
-        lengths = [info["duration"] for info in read if info]      # un file rovinato non dice niente
-        if lengths and all(0 < d < max_minutes * 60 for d in lengths):
+        lengths = [info["duration"] for info in read if info and info["duration"]]      # un file rovinato non dice niente
+        if lengths and max(lengths) < max_minutes * 60:
             for name, prefix, number, rest in group:
                 result[name] = (prefix, number, rest)
     cache[key] = result

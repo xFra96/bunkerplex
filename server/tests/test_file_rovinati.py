@@ -32,7 +32,7 @@ class FileRovinati(unittest.TestCase):
         path = os.path.join(self.dir, nome)
         n = self.con.execute("INSERT INTO items(kind, path, title, size) VALUES('movie',?,?,?)",
                              (path, nome, os.path.getsize(path))).lastrowid
-        app.save_probe(self.con, n, app.probe(path) or app.UNREADABLE)
+        app.save_probe(self.con, n, app.probe(path))
         return n
 
     def riga(self, n):
@@ -120,7 +120,7 @@ class FileRovinati(unittest.TestCase):
         path, _ = self.intero("buchi.mkv")
         self.assertEqual(app.probe(path)["vcodec"], "h264")
         self.buca(path, .4, .6)
-        self.assertIsNone(app.probe(path))
+        self.assertEqual(app.probe(path)["vcodec"], "")
         # un file troppo piccolo per avere un buco non e' rovinato
         corto = os.path.join(self.dir, "corto.mkv")
         with open(corto, "wb") as f:
@@ -139,6 +139,44 @@ class FileRovinati(unittest.TestCase):
         self.assertEqual([app.missing_file(self.riga(n)) is None for n in ids], [False, True])
         with mock.patch.object(app, "probe", side_effect=AssertionError("gia' riletto")):
             app.reread()
+
+    def test_il_disco_che_non_risponde(self):
+        """Un disco USB in difficolta' non fa passare per rovinati i film sani, e non blocca la rilettura."""
+        self.intero("uno.mkv")
+        shutil.copy(os.path.join(self.dir, "uno.mkv"), os.path.join(self.dir, "due.mkv"))
+        ids = [self.titolo("uno.mkv"), self.titolo("due.mkv")]
+        self.con.execute("UPDATE items SET reader=0")
+        self.con.commit()
+        muto = mock.patch("video.subprocess.run", side_effect=subprocess.TimeoutExpired("ffprobe", 60))
+        with muto as chiamate:
+            app.reread()
+        self.assertEqual(chiamate.call_count, 1)                       # si smette subito: gli altri al prossimo giro
+        self.assertEqual([self.riga(n)["vcodec"] for n in ids], ["h264", "h264"])
+        self.assertEqual([app.missing_file(self.riga(n)) for n in ids], [None, None])
+        app.reread()
+        self.assertEqual([self.riga(n)["reader"] for n in ids], [app.READER] * 2)
+        # un film appena arrivato resta da leggere, e si riprova alla lettura dopo
+        self.con.execute("UPDATE items SET duration=NULL, vcodec=NULL WHERE id=?", (ids[0],))
+        self.con.commit()
+        with muto:
+            app.read_files()
+        self.assertIsNone(self.riga(ids[0])["vcodec"])
+        app.read_files()
+        self.assertEqual(self.riga(ids[0])["vcodec"], "h264")
+
+    def test_sostituito_da_una_copia_rovinata(self):
+        """Il film era buono, al suo posto ne arriva un altro con lo stesso nome e dei pezzi mancanti."""
+        path, _ = self.intero("cambiato.mkv")
+        n = self.titolo("cambiato.mkv")
+        self.con.execute("UPDATE items SET size=? WHERE id=?", (os.path.getsize(path), n))
+        self.con.commit()
+        self.assertEqual(app.play(n)["vcodec"], "h264")
+        with open(path, "ab") as f:
+            f.write(os.urandom(4096))
+        self.buca(path, .4, .6)
+        risposta = app.play(n)
+        self.assertEqual(risposta.status_code, 404)
+        self.assertIn("rovinato", risposta.body.decode())
 
     def test_si_annuncia_quando_arriva_la_copia_buona(self):
         path, intero = self.intero("annuncio.mkv")

@@ -62,9 +62,10 @@ def has_holes(path):
 
 
 def probe(path):
-    """I dati di un video (FILE_COLS), o None se il file non si legge o gli mancano dei pezzi."""
+    """I dati di un video (FILE_COLS): UNREADABLE se il file non e' un video intero, None se il disco
+    non risponde. Allora del file non si sa niente: resta quello che se ne sapeva, e si riprova."""
     if has_holes(path):
-        return None
+        return dict(UNREADABLE)
     try:
         out = subprocess.run(
             ["ffprobe", "-v", "error", "-show_entries",
@@ -76,7 +77,7 @@ def probe(path):
     except Exception:
         return None
     if out.returncode != 0:
-        return None
+        return dict(UNREADABLE)
     info, hdr, alangs, slangs = dict(UNREADABLE), [], [], []
     audio, subs = [], []
     info["duration"] = float((data.get("format") or {}).get("duration") or 0)
