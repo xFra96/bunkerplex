@@ -167,7 +167,7 @@ async function authServer(request, env) {
   }
   if (!c || !sameString(c.secret_hash, await sha256(m[2]))) fail(401, 'Credenziale del server non valida: va ripresa');
   const owner = await env.DB.prepare('SELECT id, username, disabled FROM users WHERE id = ?').bind(c.owner_id).first();
-  if (!owner || owner.disabled) fail(403, "L'account del proprietario non è attivo");
+  if (!owner || owner.disabled) fail(403, "L'account del proprietario è disattivato");
   return { ...c, owner };
 }
 
@@ -1899,8 +1899,10 @@ async function serverNews(env, owner, guests) {
   const mine = await env.DB.prepare('SELECT username, admin, must_change, (SELECT SUM(t) FROM settings WHERE user_id = u.id) AS settings, ' +
     `${NOTICES_SIGN} AS notices FROM users u WHERE id = ?`).bind(owner, owner, owner).first();
   const revs = (rows) => Object.fromEntries(rows.map((r) => [r.id, r.rev || 0]));
+  const state = revs(accounts);
+  // off: gli ospiti che non hanno piu' un account attivo (disattivato o eliminato): escono anche da quel server
   return { account: await sha256(JSON.stringify([mine, profiles.map(({ rev, ...p }) => p)])),
-    state: revs(accounts), profiles: revs(profiles.filter((p) => !p.main)) };
+    state, off: ids.filter((id) => !(id in state)), profiles: revs(profiles.filter((p) => !p.main)) };
 }
 
 // Il profilo per visti e ripresa (?profile=<id>): 0 = il principale (tabella state)

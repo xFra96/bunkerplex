@@ -18,7 +18,7 @@ class Servizio:
     """Il servizio account, quanto basta: visti per account e profilo, e il segno di tutto il resto."""
 
     def __init__(self):
-        self.sign, self.rows, self.calls, self.down = "segno", {}, [], ""
+        self.sign, self.rows, self.calls, self.down, self.off = "segno", {}, [], "", []
         self.profiles = [{"id": 0, "name": "anna", "main": True}, {"id": 7, "name": "Leo", "main": False}]
 
     def seen(self, who, key, rev):
@@ -31,7 +31,7 @@ class Servizio:
         if path == "/server/heartbeat":
             top = {k: max(r["rev"] for r in rows) for k, rows in self.rows.items()}
             return {"ok": True, "news": {"account": self.sign, "state": {str(i): top.get(i, 0) for i in [OWNER, *body["guests"]]},
-                                         "profiles": {"7": top.get("p7", 0)}}}
+                                         "off": [i for i in self.off if i in body["guests"]], "profiles": {"7": top.get("p7", 0)}}}
         if path.startswith(("/state", "/server/state")):
             who = int(path.split("user=")[1].split("&")[0]) if "user=" in path else "p7" if "profile=7" in path else OWNER
             if method == "POST":
@@ -53,7 +53,7 @@ class Giro(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
         con = app.db(raw=True)
-        for t in ("profiles", "user_items", "user_shows", "user_settings", "cloud_state", "items", "notice_out"):
+        for t in ("profiles", "user_items", "user_shows", "user_settings", "user_sessions", "cloud_state", "items", "notice_out"):
             con.execute(f"DELETE FROM {t}")
         self.uid = con.execute("SELECT id FROM users").fetchone()["id"]
         self.guests = [con.execute("INSERT INTO users(name, created, cloud_id, admin, must_change, guest, last_login) VALUES(?, 1, ?, 0, 0, 1, ?)",
@@ -103,6 +103,52 @@ class Giro(unittest.TestCase):
         self.s.calls.clear()
         self.assertEqual(self.giro(), [("POST", "/server/heartbeat"), ("GET", "/state?profile=7"), ("GET", "/server/state?user=43")])
         self.assertEqual([self.visto(g, 2) for g in self.guests], [False, True])
+
+    def test_ospite_entrato_da_piu_di_un_mese_ma_che_guarda_ancora(self):
+        con = app.db(raw=True)
+        app.open_session(con, self.guests[1], "TV")
+        con.execute("UPDATE users SET last_login=1 WHERE guest=1")
+        con.commit()
+        con.close()
+        self.s.seen(42, "m502", 3000)
+        self.s.seen(43, "m502", 3000)
+        self.giro()
+        self.assertEqual([self.visto(g, 2) for g in self.guests], [False, True])
+
+    def test_ospite_disattivato_esce_anche_da_qui(self):
+        con = app.db(raw=True)
+        dentro = [app.open_session(con, g, "TV") for g in self.guests]
+        con.commit()
+        con.close()
+        self.s.off = [43]
+        self.giro()
+        self.assertEqual([bool(app.session_user(t)) for t in dentro], [True, False])
+        self.s.calls.clear()
+        with mock.patch.object(app, "set_disabled") as spento:
+            self.giro()
+            spento.assert_not_called()                # di lui non si chiede piu'
+        # Riattivato: rientra come sempre
+        con = app.db(raw=True)
+        app.store_user(con, {"id": 43, "username": "ospite43", "admin": False, "must_change": False}, None, None, guest=True)
+        di_nuovo = app.open_session(con, self.guests[1], "TV")
+        con.commit()
+        con.close()
+        self.assertTrue(app.session_user(di_nuovo))
+
+    def test_proprietario_disattivato_esce_e_poi_rientra(self):
+        con = app.db(raw=True)
+        dentro = app.open_session(con, self.uid, "PC")
+        con.commit()
+        con.close()
+        self.assertTrue(app.session_user(dentro))
+        with mock.patch.object(app.accounts, "call", side_effect=app.accounts.CloudError(403, "L'account del proprietario è disattivato")):
+            app.sync_all()
+        self.assertFalse(app.session_user(dentro))
+        app.account_signs.clear()
+        self.giro()                                   # riattivato
+        con = app.db(raw=True)
+        self.assertEqual(con.execute("SELECT disabled FROM users WHERE id=?", (self.uid,)).fetchone()[0], 0)
+        con.close()
 
     def test_account_cambiato_si_rilegge(self):
         self.s.sign = "altro"

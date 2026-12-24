@@ -516,11 +516,15 @@ def sync_all():
                             "AND COALESCE(guest, 0)=0", (cred["owner"],)).fetchone()
             if r:
                 users.append((r["id"], cred["secret"], True))
-            # Gli ospiti passati di qui nell'ultimo mese: visti e ripresa nel loro account
-            # (e li seguono su ogni server e dispositivo), quelli dell'account valgono qui
+            # Gli ospiti passati di qui nell'ultimo mese (entrati, o con un ingresso di prima ancora in uso):
+            # visti e ripresa nel loro account (e li seguono su ogni server e dispositivo), quelli
+            # dell'account valgono qui
+            month = time.time() - 30 * 86400
             guests = [(r["id"], r["cloud_id"]) for r in con.execute(
-                "SELECT id, cloud_id FROM users WHERE COALESCE(guest, 0)=1 AND cloud_id IS NOT NULL "
-                "AND COALESCE(last_login, 0) > ? ORDER BY last_login DESC", (time.time() - 30 * 86400,))]
+                "SELECT id, cloud_id FROM users u WHERE COALESCE(guest, 0)=1 AND cloud_id IS NOT NULL "
+                "AND COALESCE(disabled, 0)=0 AND (COALESCE(last_login, 0) > ? OR EXISTS("
+                "SELECT 1 FROM user_sessions WHERE user_id=u.id AND last_seen > ?)) ORDER BY last_login DESC",
+                (month, month))]
     finally:
         con.close()
     news = None
@@ -542,6 +546,9 @@ def sync_all():
         except Exception as ex:
             print("Sincronizzazione account:", repr(ex), flush=True)
     for uid, cid in guests:
+        if cid in ((news or {}).get("off") or ()):
+            set_disabled(uid=uid)         # disattivato o eliminato: non resta dentro neanche qui
+            continue
         try:
             sync_state(uid, cred["secret"], news_rev(news, "state", cid), guest=cid)
         except accounts.CloudOffline:

@@ -121,7 +121,7 @@ test('alla presenza il servizio dice cosa e\' cambiato: il server rilegge solo q
   const cred = (await t.call('POST', `/servers/${SID}/claim`, {}, await t.login('anna', 'server'))).body.credential;
   const news = async () => (await t.call('POST', '/server/heartbeat', { name: 'PC', friends: true, guests: [t.bob, 9999, 'x'] }, cred)).body.news;
   let old = await news();
-  assert.deepEqual([old.state, old.profiles], [{ [t.anna]: 0, [t.bob]: 0 }, {}]);
+  assert.deepEqual([old.state, old.off, old.profiles], [{ [t.anna]: 0, [t.bob]: 0 }, [9999], {}]);
   assert.deepEqual(await news(), old);
   // Visti: del proprietario, di un ospite, di un profilo. Il segno dell'account resta quello
   const seen = async (path, tok) => (await t.call('POST', path, { rows: [{ k: 'm550', pos: 0, w: 1, fav: 0, lp: 5, t: Date.now() / 1000 }] }, tok)).body.rev;
@@ -150,6 +150,12 @@ test('alla presenza il servizio dice cosa e\' cambiato: il server rilegge solo q
   old = now; now = await news();
   assert.notEqual(now.account, old.account);
   assert.deepEqual(await news(), now);
+  // Un account disattivato esce da ogni server: gli ospiti lo si dice qui, il proprietario non sincronizza piu'
+  t.env.DB.raw.prepare('UPDATE users SET disabled = 1 WHERE id = ?').run(t.bob);
+  assert.deepEqual((await news()).off, [t.bob, 9999]);
+  t.env.DB.raw.prepare('UPDATE users SET disabled = 1 WHERE id = ?').run(t.anna);
+  const no = await t.call('GET', '/me', undefined, cred);
+  assert.deepEqual([no.status, /disattivato/.test(no.body.detail)], [403, true]);
 });
 
 test('GET /servers dice quale server e in casa (stessa rete) e porta amici e richieste', async () => {
