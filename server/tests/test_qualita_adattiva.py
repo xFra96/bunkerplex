@@ -34,32 +34,43 @@ class Elenchi(unittest.TestCase):
         self.addCleanup(p.stop)
 
     def test_qualita_fino_a_quella_del_file(self):
-        self.assertEqual(app.abr_rungs(titolo(h=2160)), [1080, 720, 480])
-        self.assertEqual(app.abr_rungs(titolo(h=720)), [720, 480])
-        self.assertEqual(app.abr_rungs(titolo(h=360)), [480])
+        self.assertEqual(app.abr_rungs(titolo(h=2160)), [1080, 720, 480, 360])
+        self.assertEqual(app.abr_rungs(titolo(h=720)), [720, 480, 360])
+        self.assertEqual(app.abr_rungs(titolo(h=360)), [480, 360])
 
     def test_tetto_per_gli_amici(self):
-        self.assertEqual(app.abr_rungs(titolo(h=2160), cap=720), [720, 480])
+        self.assertEqual(app.abr_rungs(titolo(h=2160), cap=720), [720, 480, 360])
 
     def test_un_pc_lento_non_offre_quello_che_non_regge(self):
         hdr = dict(titolo(h=2160), pix="yuv420p10le", hdr="HDR10")
-        self.assertEqual(app.abr_rungs(hdr), [1080, 720, 480])
+        self.assertEqual(app.abr_rungs(hdr), [1080, 720, 480, 360])
         with pc(8):
-            self.assertEqual(app.abr_rungs(titolo(h=2160)), [1080, 720, 480])
-            self.assertEqual(app.abr_rungs(hdr), [720, 480])
+            self.assertEqual(app.abr_rungs(titolo(h=2160)), [1080, 720, 480, 360])
+            self.assertEqual(app.abr_rungs(hdr), [720, 480, 360])
         with pc(4):
-            self.assertEqual(app.abr_rungs(titolo(h=2160)), [720, 480])
+            self.assertEqual(app.abr_rungs(titolo(h=2160)), [720, 480, 360])
 
-    def righe(self, **k):
-        return [x for x in app.abr_master(titolo(), 2, **k).splitlines() if not x.startswith("#")]
+    def righe(self, h=1080, **k):
+        return [x for x in app.abr_master(titolo(h=h), 2, **k).splitlines() if not x.startswith("#")]
 
     def test_in_cima_la_qualita_da_cui_partire(self):
-        self.assertEqual(self.righe(), ["a2-v720/index.m3u8", "a2-v1080/index.m3u8", "a2-v480/index.m3u8"])
+        self.assertEqual(self.righe(), [f"a2-v{h}/index.m3u8" for h in (720, 1080, 480, 360)])
         self.assertIn("RESOLUTION=1920x1080", app.abr_master(titolo(), 2))
         # Con la linea gia' misurata dall'app: la piu' alta che ci sta
-        for bw, h in ((30000, 1080), (10000, 720), (5200, 720), (3000, 480), (500, 480)):
+        for bw, h in ((30000, 1080), (10000, 720), (5200, 720), (3000, 480), (1500, 360), (100, 360)):
             self.assertEqual(self.righe(bw=bw)[0], f"a2-v{h}/index.m3u8", bw)
         self.assertEqual(self.righe(bw=30000, cap=720)[0], "a2-v720/index.m3u8")
+
+    def test_senza_la_linea_non_si_parte_mai_dalla_piu_leggera(self):
+        for h, prima in ((2160, 720), (720, 480), (480, 480), (360, 480)):
+            self.assertEqual(self.righe(h=h)[0], f"a2-v{prima}/index.m3u8", h)
+
+    def test_con_un_mbit_la_piu_leggera_ci_sta(self):
+        """Telefono con poco campo: video e audio insieme devono restare sotto 1 Mbit/s, con margine."""
+        righe = app.abr_master(titolo(), 0).splitlines()
+        info = righe[righe.index("a0-v360/index.m3u8") - 1]
+        self.assertIn("RESOLUTION=640x360", info)
+        self.assertLess(int(info.split("BANDWIDTH=")[1].split(",")[0]), 800_000)
 
     def test_riprende_dal_punto(self):
         self.assertIn("#EXT-X-START:TIME-OFFSET=61.5,PRECISE=YES", app.abr_master(titolo(), 0, at=61.5))
@@ -136,6 +147,16 @@ class Conversione(unittest.TestCase):
             loop.close()
         # Stessa griglia (tempi veri del file + lo stesso spostamento del TS)
         self.assertAlmostEqual(tb - ta, 8.0, delta=0.1)
+
+    def test_chi_guarda_puo_dire_fino_a_dove(self):
+        for u, top, prima in ((MIO, 0, "v720"), (MIO, 480, "v480"), (OSPITE, 480, "v480")):
+            tok = app.CURRENT.set(u)
+            try:
+                lista = asyncio.run(app.abr_master_get(7, "abcdefgh-1", 0, top=top)).body.decode()
+            finally:
+                app.CURRENT.reset(tok)
+            self.assertEqual("v720" in lista, prima == "v720", (u["id"], top))
+            self.assertIn("v360", lista)
 
     def test_con_la_linea_misurata_la_conversione_parte_con_l_elenco(self):
         async def guarda():

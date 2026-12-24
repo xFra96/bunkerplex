@@ -217,7 +217,7 @@ async def hls_serve(item_id, tok, name, start=0, vcopy=0, audio=0, height=0):
 # danno il cambio senza scalini, e i sottotitoli non hanno bisogno di spostamenti.
 # Pezzi MPEG-TS e non fMP4: l'MP4 riporta ogni ripartenza a zero, il TS tiene i tempi veri.
 ABR_SEG = 2                      # secondi: il primo pezzo e' l'attesa di chi preme Play
-ABR_RUNGS = {1080: 8000, 720: 4000, 480: 1500}          # altezza -> kbit/s massimi del video
+ABR_RUNGS = {1080: 8000, 720: 4000, 480: 1500, 360: 600}     # altezza -> kbit/s massimi del video
 ABR_AHEAD = 60                   # pezzi pronti oltre l'ultimo chiesto: poi la conversione si mette in pausa
 QUIET = 20                       # secondi senza richieste (in pausa, o se n'e' andato): allora bastano ABR_WAIT pezzi
 ABR_WAIT = 6                     # pezzi: piu' avanti di cosi' non si aspetta la conversione, si riparte da li'
@@ -244,9 +244,15 @@ def abr_class(r):
 
 
 def abr_rungs(r, cap=0):
-    top = min(abr_class(r) + 8, pc_height(r), cap or 9999)
-    out = [h for h in sorted(ABR_RUNGS, reverse=True) if h <= top]
-    return out or [min(ABR_RUNGS)]
+    """Fino alla qualita' del file. 480p e 360p ci sono sempre: 360p e' per il telefono con poco
+    campo, dove (con 1 Mbit/s) a 480p il video si ferma di continuo."""
+    top = max(480, min(abr_class(r) + 8, pc_height(r), cap or 9999))
+    return [h for h in sorted(ABR_RUNGS, reverse=True) if h <= top]
+
+
+def abr_audio(h):
+    """kbit/s dell'audio: a 360p peserebbe quanto un quarto del video."""
+    return 96 if h < 480 else 160
 
 
 def abr_size(r, h):
@@ -261,7 +267,7 @@ def abr_first(rungs, bw):
     """Da che qualita' si parte: la piu' alta che ci sta nella linea misurata dall'app (kbit/s),
     o una di mezzo se non si sa. Ogni cambio e' una conversione nuova: meglio azzeccarla."""
     if not bw:
-        return rungs[min(1, len(rungs) - 1)]
+        return rungs[(len(rungs) - 1) // 2]
     return next((h for h in rungs if ABR_RUNGS[h] * 1.3 <= bw), rungs[-1])
 
 
@@ -273,7 +279,7 @@ def abr_master(r, audio, cap=0, bw=0, at=0):
         lines.append(f"#EXT-X-START:TIME-OFFSET={at:.1f},PRECISE=YES")
     for h in [first] + [x for x in rungs if x != first]:
         w, hh = abr_size(r, h)
-        peak = (ABR_RUNGS[h] + 192) * 1000
+        peak = (ABR_RUNGS[h] + abr_audio(h) + 32) * 1000
         lines += [f'#EXT-X-STREAM-INF:BANDWIDTH={peak},AVERAGE-BANDWIDTH={peak * 6 // 10},'
                   # (senza NONE Android e Safari mettono fra i sottotitoli una traccia che non c'e')
                   f'RESOLUTION={w}x{hh},CODECS="avc1.640028,mp4a.40.2",CLOSED-CAPTIONS=NONE', f"a{audio}-v{h}/index.m3u8"]
@@ -296,7 +302,7 @@ def abr_cmd(r, d, k, h, audio):
     chain = f"scale={w}:{hh}:flags=bicubic" + (TO_SDR if needs_sdr(r) else "")
     found = audio_tracks(r)
     track = found[audio] if audio < len(found) else {"codec": r["acodec"] or ""}
-    aargs = [a.replace("aresample=async=1:first_pts=0", "aresample=async=1") for a in stereo_args(track, 160)]
+    aargs = [a.replace("aresample=async=1:first_pts=0", "aresample=async=1") for a in stereo_args(track, abr_audio(h))]
     kb = ABR_RUNGS[h]
     return (["nice", "-n", "10", "ffmpeg", "-v", "error", "-nostdin", "-ss", f"{t0:.3f}", "-i", r["path"],
              "-copyts", "-start_at_zero", "-avoid_negative_ts", "disabled", "-map", "0:v:0", "-map", f"0:a:{audio}?", "-sn", "-dn", "-map_chapters", "-1",
@@ -415,9 +421,10 @@ async def abr_start(key, r, k, old):
 
 
 @app.get("/api/abr/{item_id}/{tok}/master.m3u8")
-async def abr_master_get(item_id: int, tok: str, audio: int = 0, bw: int = 0, at: float = 0):
+async def abr_master_get(item_id: int, tok: str, audio: int = 0, bw: int = 0, at: float = 0, top: int = 0):
     """bw: la linea misurata dall'app (kbit/s); at: da che secondo si guarda. Se l'app li dice, la
-    conversione parte gia' adesso, mentre il lettore finisce di chiedere gli elenchi."""
+    conversione parte gia' adesso, mentre il lettore finisce di chiedere gli elenchi. top: non piu'
+    di questa altezza, scelta da chi guarda."""
     u = CURRENT.get()
     if u is None:
         raise HTTPException(401, "Scegli chi guarda per continuare")
@@ -426,7 +433,7 @@ async def abr_master_get(item_id: int, tok: str, audio: int = 0, bw: int = 0, at
     r = await in_thread(get_video, item_id)
     if not abr_ok(r):
         raise HTTPException(404, "Qualità automatica non disponibile per questo titolo")
-    audio, cap = max(0, audio), guest_cap_height(u)
+    audio, cap = max(0, audio), min((h for h in (guest_cap_height(u), top) if h > 0), default=0)
     abr_tokens[tok] = {"item": item_id, "row": r, "user": u, "seen": time.monotonic()}
     await in_thread(functools.partial(video_problem, "qualità automatica avviata", r, u, info=True))
     if bw and 0 <= at < r["duration"]:

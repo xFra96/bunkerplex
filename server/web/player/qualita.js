@@ -16,21 +16,15 @@
   // Il video passa dal PC: contenitore, lingua o misura diversi da quelli del file (la lingua il lettore
   // delle TV Samsung la cambia da se')
   function viaPc() { return !p.browser_direct || st.audio > 0 && !v.isAvplay || st.height > 0 || !!st.forced; }
-  // Qualita' scelta a mano per questa visione: '' automatica, 'orig' originale, '720' 720p fisso
+  // Qualita' scelta a mano per questa visione: '' automatica, 'orig' originale, '720' automatica fino a 720p
   function setPick(k) {
     var at = pos();
     st.pick = k;
-    st.orig = k === 'orig';
-    st.abr = false;
-    st.height = k === '720' ? 720 : 0;
-    st.transcoding = viaPc();
     st.stalls = [];
     st.ostalls = [];
-    if (!k) {
-      st.abrOff = false;
-      st.origOff = false;
-      fitLine(st.bw);
-    }
+    st.abrOff = st.origOff = false;
+    st.height = 0;
+    fitLine(st.bw);
     st.loaded = false;
     showQuality();
     load(at);
@@ -38,9 +32,8 @@
   // Se la qualita' adattiva non va: il percorso di sempre
   function abrFallback(why) {
     playlog(why || 'elenco delle qualità non leggibile', 'percorso di sempre');
-    st.abr = false;
     st.abrOff = true;
-    st.transcoding = viaPc();
+    fitLine(st.bw);
     st.loaded = false;
     showQuality();
     load(st.at);
@@ -58,7 +51,7 @@
   // Il server parte a convertire gia' da qui, se sa la linea e il punto
   function abrUrl(id, at) {
     return p.abr + pcName(id) + '/master.m3u8?audio=' + st.audio +
-      (st.bw ? '&bw=' + Math.round(st.bw * 1000) : '') + (at ? '&at=' + at : '');
+      (st.bw ? '&bw=' + Math.round(st.bw * 1000) : '') + (at ? '&at=' + at : '') + (st.pick ? '&top=' + st.pick : '');
   }
   function dropHls() {
     if (!st.hls) return;
@@ -72,7 +65,7 @@
   function vClass() {
     if (!v.videoHeight) return 0;
     var h = Math.max(v.videoHeight, Math.round(v.videoWidth * 9 / 16));
-    return [480, 720, 1080, 2160].reduce(function (a, b) { return Math.abs(b - h) < Math.abs(a - h) ? b : a; });
+    return [360, 480, 720, 1080, 2160].reduce(function (a, b) { return Math.abs(b - h) < Math.abs(a - h) ? b : a; });
   }
   function bwNow() {
     var e = st.hls && st.hls.bandwidthEstimate;
@@ -132,14 +125,20 @@
   // margine, altrimenti l'elenco a piu' qualita'; in casa la qualita' piu' alta che ci sta.
   function fitLine(bw) {
     st.bw = bw;
-    if (abrOk()) {
-      st.orig = canOrig() && !st.origOff && bw * 1000 >= p.kbps * 1.5 + 2000;
-      st.abr = !st.orig;
-      st.transcoding = st.orig && viaPc();
-    } else {
-      st.transcoding = viaPc();
-      setHeight(pickRung(bw));
-    }
+    st.orig = st.pick === 'orig' || !st.pick && abrOk() && canOrig() && !st.origOff && bw * 1000 >= p.kbps * 1.5 + 2000;
+    st.abr = !st.orig && abrOk();
+    st.height = st.orig || st.abr ? 0 : +st.pick || pickRung(bw);
+    st.transcoding = !st.abr && viaPc();
+  }
+
+  // L'originale non si legge, o la linea non lo regge: qualita' automatica
+  function leaveOrig(bw, at) {
+    st.origOff = true;
+    if (st.pick === 'orig') st.pick = '';
+    fitLine(bw);
+    st.loaded = false;
+    showQuality();
+    load(at);
   }
 
   // La linea non regge piu' l'originale: la sua velocita' (Mbit/s) la dice il video arrivato negli
@@ -156,13 +155,9 @@
       var t = Date.now();
       st.ostalls = (st.ostalls || []).filter(function (x) { return t - x < 60000; }).concat([t]);
       if (st.ostalls.length >= 2) {
-        if (st.pick === 'orig') { st.pick = ''; toast('L\'originale si ferma troppo: torno alla qualità automatica'); }
-        var at = pos();
-        st.orig = false;
-        st.origOff = true;
-        st.bw = line.bw = arrived();
-        if (abrOk()) { st.abr = true; st.transcoding = false; st.loaded = false; showQuality(); load(at); }
-        else showQuality();
+        if (st.pick === 'orig') toast('L\'originale si ferma troppo: torno alla qualità automatica');
+        line.bw = arrived();
+        leaveOrig(line.bw, pos());
       }
       return;
     }
