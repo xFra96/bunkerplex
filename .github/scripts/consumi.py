@@ -36,6 +36,11 @@ def main():
         print(f"  chiamate       {r['sum']['requests'] / CALLS:7.1%}   finite male {r['sum']['errors'] / max(1, r['sum']['requests']):.2%}")
         print(f"  tempo di calcolo: di solito {r['quantiles']['cpuTimeP50'] / 1000:.1f} ms, quasi mai oltre "
               f"{r['quantiles']['cpuTimeP99'] / 1000:.1f} (limite {CPU})")
+    print("  ora per ora (UTC): chiamate, e tempo di calcolo di meta', tre quarti, 9 su 10, 99 su 100:")
+    for r in ask('workersInvocationsAdaptive(limit:30,orderBy:[datetimeHour_ASC],filter:{scriptName:%s,datetime_geq:SINCE,datetime_leq:UNTIL})'
+                 '{sum{requests errors} quantiles{cpuTimeP50 cpuTimeP75 cpuTimeP90 cpuTimeP99} dimensions{datetimeHour}}' % json.dumps(CONF["name"])):
+        cpu = " ".join(f"{r['quantiles'][k] / 1000:6.1f}" for k in ("cpuTimeP50", "cpuTimeP75", "cpuTimeP90", "cpuTimeP99"))
+        print(f"    {r['dimensions']['datetimeHour'][11:13]}  {r['sum']['requests'] / CALLS:6.2%} {cpu}")
     for r in ask('d1AnalyticsAdaptiveGroups(limit:1,filter:{databaseId:%s,datetimeHour_geq:SINCE,datetimeHour_leq:UNTIL})'
                  '{sum{rowsRead rowsWritten}}' % json.dumps(DB)):
         print(f"  righe lette    {r['sum']['rowsRead'] / READ:7.1%}\n  righe scritte  {r['sum']['rowsWritten'] / WRITTEN:7.1%}")
