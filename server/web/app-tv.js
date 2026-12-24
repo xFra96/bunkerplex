@@ -309,7 +309,7 @@ function localStorageGet(k) {
   try { return localStorage.getItem(k); } catch (e) { return null; }
 }
 
-// ---- Certificato Samsung delle TV (chi amministra)
+// ---- Certificato Samsung delle TV (in Amministrazione)
 // Le Samsung piu' nuove vogliono l'app firmata da Samsung con la TV nel certificato:
 // chi installa manda il codice della TV, GitHub rifa' il certificato da solo, ma serve
 // un accesso all'account Samsung di chi amministra. Lo fa l'app Android del telefono
@@ -317,17 +317,13 @@ function localStorageGet(k) {
 // manda al servizio account.
 function ssCanLogin() { return PHONE_APP && typeof tvApp.ssLogin === 'function'; }
 
-async function samsungCertPanel() {
-  if (!adminHere() || TV) return '';
-  var a = await cloud('GET', '/samsung/admin').catch(function () { return null; });
-  if (!a) return '';
-  var when = function (t) { return new Date(t * 1000).toLocaleDateString('it-IT', { day: 'numeric', month: 'short', year: 'numeric' }); };
-  var waiting = (a.tvs || []).filter(function (x) { return !x.ready; });
+function samsungCertPanel(a) {
+  var waiting = a.tvs.filter(function (x) { return !x.ready; });
   var login = a.login ? dot(true) + ' Accesso a Samsung attivo' + (a.login.email ? ' (' + esc(a.login.email) + ')' : '') + ' fino al ' + when(a.login.exp) + '.'
     : dot(false) + ' Serve un accesso a Samsung per mettere nel certificato le TV nuove.';
-  var cert = a.cert && a.cert.tvs ? 'Nel certificato: ' + a.cert.tvs + ' TV' + (a.cert.until ? ', vale fino al ' + when(a.cert.until) : '') + '.'
+  var cert = a.cert.tvs ? 'Nel certificato: ' + a.cert.tvs + ' TV' + (a.cert.until ? ', vale fino al ' + when(a.cert.until) : '') + '.'
     : 'Ancora nessuna TV nel certificato.';
-  var err = a.cert && a.cert.error && a.cert.error !== 'token' ? '<p class="nodot">Ultimo giro non riuscito: ' + esc(a.cert.detail || a.cert.error) + '</p>' : '';
+  var err = a.cert.error && a.cert.error !== 'token' ? '<p class="nodot">Ultimo giro non riuscito: ' + esc(a.cert.detail || a.cert.error) + '</p>' : '';
   return '<div class="panel" id="sscert"><h2>Certificato Samsung</h2>' +
     '<p>Le TV Samsung più nuove installano BunkerPlex solo firmata da Samsung, con la TV nel certificato. Chi installa manda il codice ' +
       'della TV e GitHub rifà il certificato da solo (qualche minuto), finché il tuo accesso a Samsung vale.</p>' +
@@ -345,7 +341,7 @@ function ssDeliver(code) {
   if (!code) return;
   cloud('POST', '/samsung/login', { code: code }).then(function () {
     toast('Accesso a Samsung fatto: le TV in attesa ricevono il certificato in pochi minuti');
-    if (/^#\/settings\/device/.test(location.hash)) render();
+    if (location.hash === '#/settings/admin') render();
   }, function (e) { toast('Accesso a Samsung non riuscito: ' + e.message); });
 }
 

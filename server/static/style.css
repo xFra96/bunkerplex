@@ -1083,6 +1083,7 @@ body:not(.kb) .snav.on:focus { background: var(--surface2); color: var(--ink); }
 body:not(.kb) .snav.on:focus .sic { color: var(--accent-text); }
 .sup { display: none; }
 .smain .panel { margin: 0 0 1.2rem; max-width: none; }
+.smain > .actions { margin: 0 0 .6rem; }
 .flabel { display: block; margin-bottom: .45rem; font-weight: 600; font-size: .95rem; }
 .joined { display: flex; }
 .joined .field { flex: 1; min-width: 0; border-radius: var(--r) 0 0 var(--r); }

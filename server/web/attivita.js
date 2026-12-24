@@ -141,7 +141,7 @@ function noticeTarget(n) {
     return /guardare insieme/.test(t) ? '' : /Richieste|cerca «|si occupa|non serve più|è arrivato/.test(t) ? '#/richieste' : '#/utenti';
   }
   if (n.kind === 'update') return /aggiornato/.test(n.title || '') ? '#/news' : '#/settings/updates';
-  return { watchlist: '#/lista/watch', samsung: '#/settings/device', health: CENTRAL ? '#/server' : '#/home', titles: '#/home',
+  return { watchlist: '#/lista/watch', samsung: '#/settings/admin', health: CENTRAL ? '#/server' : '#/home', titles: '#/home',
     friends_titles: '#/home', releases: '#/home' }[n.kind] || '';
 }
 

@@ -710,7 +710,7 @@ async function settingsArea(area) {
   // (l'app Android ha la sua area; sulla TV anche il QR per il telefono)
   return settingsShell('device', 'Collegamento e visione', '',
     connectionPanel(i) + devicePanel() +
-    (!TV ? '' : guestHere() ? apkWebPanel() : await apkPanel('App sul telefono')) + phoneTvPanel() + await samsungCertPanel());
+    (!TV ? '' : guestHere() ? apkWebPanel() : await apkPanel('App sul telefono')) + phoneTvPanel());
 }
 
 // Il collegamento di questo dispositivo al server aperto: quale, a che indirizzo,
