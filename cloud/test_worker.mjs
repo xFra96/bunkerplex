@@ -1099,10 +1099,80 @@ test('conferma che sei tu: con la password o il codice', async () => {
   const tok = await t.login('anna', 'pwa');
   t.env.DB.raw.prepare('UPDATE sessions SET created = 0').run();
   assert.equal((await t.call('GET', '/sec', undefined, tok)).body.verified_until, 0);
-  assert.equal((await t.call('POST', '/reauth', { verifier: 'b'.repeat(64) }, tok)).status, 401);
+  // Una password sbagliata non e' un accesso scaduto: l'app resta dentro
+  const wrong = await t.call('POST', '/reauth', { verifier: 'b'.repeat(64) }, tok);
+  assert.deepEqual([wrong.status, wrong.body], [400, { detail: 'La password non è giusta' }]);
+  const out = await t.call('GET', '/sec', undefined, 'f'.repeat(64));
+  assert.deepEqual([out.status, out.body.expired], [401, true]);
   assert.equal((await t.call('POST', '/reauth', {}, tok)).status, 400);
   assert.equal((await t.call('POST', '/reauth', { verifier: VER }, tok)).status, 200);
   assert.ok((await t.call('GET', '/sec', undefined, tok)).body.verified_until > 0);
+});
+
+test('cambiare come si entra: serve la conferma, e un avviso va all\'email di prima', async () => {
+  const t = setup();
+  Object.assign(t.env, { BREVO_API_KEY: 'x', GOOGLE_CLIENT_ID: 'cid', GOOGLE_CLIENT_SECRET: 'sec' });
+  t.addUser('anna');
+  const tok = await t.login('anna', 'pwa');
+  const g = fakeGoogle(t.env, { sub: 'g-anna', email: 'anna.g@example.com', email_verified: true });
+  const mails = [], real = globalThis.fetch;
+  globalThis.fetch = async (u, o) => {
+    if (!String(u.url || u).includes('brevo')) return g.fetch(u, o);
+    const m = JSON.parse(o.body);
+    mails.push(m.to[0].email + ': ' + m.textContent.split('\n\n')[1]);
+    return new Response('{}');
+  };
+  const longAgo = () => t.env.DB.raw.prepare('UPDATE sessions SET created = 0, reauth = 0').run();
+  const call = async (...a) => { const r = await t.call(...a, tok); return r.body.reauth ? 'conferma' : r.status; };
+  // Entrati da tempo: prima la conferma, poi si riprova
+  const change = async (...a) => {
+    longAgo();
+    assert.equal(await call(...a), 'conferma', a[1]);
+    await t.call('POST', '/reauth', { verifier: VER }, tok);
+    return t.call(...a, tok);
+  };
+  try {
+    assert.equal((await change('PUT', '/email', { email: 'anna@example.com' })).body.user.email, 'anna@example.com');
+    assert.equal(mails.length, 0);          // non c'era un indirizzo a cui scrivere
+    longAgo();
+    assert.equal(await call('PUT', '/email', { email: 'anna@example.com' }), 200);   // la stessa: niente da confermare
+    const start = (await change('POST', '/google/start', { link: true, kind: 'browser' })).body;
+    assert.equal((await googleBack(t, await googleGo(t, start.code, g))).status, 200);
+    assert.equal((await change('DELETE', '/google', undefined)).status, 200);
+    assert.equal((await change('PUT', '/email', { email: 'nuova@example.com' })).status, 200);
+    assert.equal((await t.call('POST', '/password', { verifier: VER, new_verifier: 'c'.repeat(64) }, tok)).status, 200);
+    assert.deepEqual(mails, [
+      'anna@example.com: ora si entra nel tuo account anche con Google (anna.g@example.com).',
+      'anna@example.com: Google è stato scollegato dal tuo account.',
+      'anna@example.com: l\'email del tuo account ora è nuova@example.com.',
+      'nuova@example.com: la password del tuo account è cambiata.']);
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+test('conferma che sei tu: anche per il PIN di un profilo e per ogni modifica da Amministrazione', async () => {
+  const t = setup();
+  const anna = t.addUser('anna'), bob = t.addUser('bob');
+  t.env.DB.raw.prepare('UPDATE users SET admin = 1 WHERE id = ?').run(anna);
+  const tok = await t.login('anna', 'pwa');
+  const longAgo = () => t.env.DB.raw.prepare('UPDATE sessions SET created = 0, reauth = 0').run();
+  const call = async (...a) => { const r = await t.call(...a, tok); return r.body.reauth ? 'conferma' : r.status; };
+  longAgo();
+  // Un PIN nuovo si mette e basta; per cambiarlo, toglierlo o togliere il profilo serve la password
+  assert.equal(await call('PUT', '/profiles/0', { pin: '1234' }), 200);
+  assert.equal(await call('PUT', '/profiles/0', { name: 'Anna' }), 200);
+  assert.equal(await call('PUT', '/profiles/0', { pin: '' }), 'conferma');
+  const pid = (await t.call('POST', '/profiles', { name: 'Papà', pin: '4321' }, tok)).body.profile.id;
+  assert.equal(await call('DELETE', '/profiles/' + pid, undefined), 'conferma');
+  // Amministrazione: si guarda, ma non si cambia niente (nemmeno il proprio account)
+  assert.equal(await call('GET', '/admin/users', undefined), 200);
+  assert.equal(await call('PUT', `/admin/users/${anna}/email`, { email: 'io@example.com' }), 'conferma');
+  assert.equal(await call('PUT', `/admin/users/${bob}/role`, { role: 'admin' }), 'conferma');
+  await t.call('POST', '/reauth', { verifier: VER }, tok);
+  assert.equal(await call('PUT', '/profiles/0', { pin: '' }), 200);
+  assert.equal(await call('DELETE', '/profiles/' + pid, undefined), 200);
+  assert.equal(await call('PUT', `/admin/users/${bob}/role`, { role: 'admin' }), 200);
 });
 
 // ---- Verifica in due passaggi (TOTP)
@@ -1127,7 +1197,7 @@ test('2FA: si attiva con un codice giusto, poi dopo la password serve il codice 
   assert.equal((await t.call('GET', '/2fa', undefined, tok)).body.on, false);
   // Sessione vecchia: prima conferma chi sei
   t.env.DB.raw.prepare('UPDATE sessions SET created = 0').run();
-  assert.equal((await t.call('POST', '/2fa/setup', {}, tok)).body.reauth, true);
+  assert.deepEqual((await t.call('POST', '/2fa/setup', {}, tok)).body.reauth, { password: true, code: false });
   await t.call('POST', '/reauth', { verifier: VER }, tok);
   const st = (await t.call('POST', '/2fa/setup', {}, tok)).body;
   assert.match(st.uri, /^otpauth:\/\/totp\/BunkerPlex%3Aanna\?secret=[A-Z2-7]{32}&issuer=BunkerPlex/);
@@ -1161,8 +1231,12 @@ test('2FA: si attiva con un codice giusto, poi dopo la password serve il codice 
   assert.equal((await t.call('POST', '/login/2fa', { ticket: third.ticket, code: en.recovery[1] })).status, 429);
   t.env.DB.raw.exec('UPDATE tries SET until = 0');
 
-  // Disattivare: conferma + codice
+  // Disattivare: conferma + codice. Il codice c'e' gia' nella richiesta (e vale una volta sola): si conferma con la password
   const tok2 = ok.body.token;
+  t.env.DB.raw.exec('UPDATE sessions SET created = 0, reauth = 0');
+  assert.deepEqual((await t.call('POST', '/2fa/disable', { code: '123' }, tok2)).body.reauth, { password: true, code: false });
+  assert.deepEqual((await t.call('DELETE', '/2fa/trust', undefined, tok2)).body.reauth, { password: true, code: true });
+  await t.call('POST', '/reauth', { verifier: VER }, tok2);
   assert.equal((await t.call('POST', '/2fa/disable', { code: '123' }, tok2)).status, 400);
   assert.equal((await t.call('POST', '/2fa/disable', { code: en.recovery[2] }, tok2)).body.on, false);
   assert.ok((await t.call('POST', '/login', { username: 'anna', verifier: VER })).body.token);

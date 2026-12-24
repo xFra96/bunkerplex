@@ -127,7 +127,7 @@ Object.assign(actions, {
       L.sent = true;
       C.error = '';
       render();
-    } catch (e) { toast(e.message); }
+    } catch (e) { authErr(e.message); }
   },
   cmanual: function () {
     if (cache.cLogin) cache.cLogin.manual = true;
@@ -135,14 +135,14 @@ Object.assign(actions, {
   },
   cnamesave: async function () {
     var name = fieldValue('cname').trim();
-    if (!name) { toast('Scegli il tuo nome utente'); return; }
+    if (!name) { authErr('Scegli il tuo nome utente'); return; }
     try {
       var r = await cloud('POST', '/name', { username: name });
       C.user = r.user || C.user;
       C.user.must_change = false;
       cSave();
       render();
-    } catch (e) { toast(e.message); }
+    } catch (e) { authErr(e.message); }
   },
   clogin: async function () {
     var L = cache.cLogin, pass = fieldValue('lpass');
@@ -167,10 +167,9 @@ Object.assign(actions, {
     var L = cache.cLogin;
     if (!L) return;
     var name = L.needs_name ? fieldValue('cname').trim() : L.username;
-    var p1 = fieldValue('cnew'), p2 = fieldValue('cnew2');
-    if (L.needs_name && !name) { toast('Scegli il tuo nome utente'); return; }
-    if (p1.length < 8 || p1 !== p2) { toast(p1.length < 8 ? 'Almeno 8 caratteri' : 'Le due password non sono uguali'); return; }
-    toast('Attivo l\'account…');
+    if (L.needs_name && !name) { authErr('Scegli il tuo nome utente'); return; }
+    var p1 = newPassword('cnew', 'cnew2');
+    if (!p1) return;
     try {
       if (L.token) {
         var body = { email: L.email, token: L.token, verifier: await cVerifier(name, p1), device: devName(), kind: 'pwa' };
@@ -178,8 +177,9 @@ Object.assign(actions, {
         cEntered(await cloud('POST', '/activate', body));
       } else {
         var old = fieldValue('cold');
-        if (!old) { toast('Scrivi la password provvisoria dell\'email'); return; }
-        cEntered(await cloud('POST', '/login', { username: L.username, verifier: await cVerifier(L.username, old), device: devName(), kind: 'pwa' }));
+        if (!old) { authErr('Scrivi la password provvisoria dell\'email'); return; }
+        cEntered(await cloud('POST', '/login', { username: L.username, verifier: await cVerifier(L.username, old), device: devName(), kind: 'pwa' })
+          .catch(function (e) { if (e.status === 401) e.message = 'La password provvisoria non è giusta'; throw e; }));
         var pb = { verifier: await cVerifier(L.username, old), new_verifier: await cVerifier(name, p1) };
         if (L.needs_name) pb.new_username = name;
         var r = await cloud('POST', '/password', pb);
@@ -190,7 +190,7 @@ Object.assign(actions, {
       cache.cLogin = null;
       location.replace('#/home');
       render();
-    } catch (e) { toast(e.message); }
+    } catch (e) { authErr(e.message); }
   },
   // Email e Google dell'account, dalle Impostazioni → Account (sempre col servizio)
   cactivity: async function (arg) {
@@ -213,33 +213,27 @@ Object.assign(actions, {
     } catch (e) { toast(e.message); }
   },
   cgunlink: function () {
-    confirmBox('Scollegare Google dal tuo account? Per entrare servirà di nuovo la password.', 'Sì, scollega', async function () {
-      try {
-        await cloud('DELETE', '/google');
+    confirmBox('Scollegare Google dal tuo account? Per entrare servirà di nuovo la password.', 'Sì, scollega', function () {
+      cloud('DELETE', '/google').then(function () {
         C.user.google = '';
         cSave();
         toast('Google scollegato');
         render();
-      } catch (e) { toast(e.message); }
+      }, function (e) { toast(e.message); });
     });
   },
+  // La finestra di Google si apre dopo la risposta: prima il servizio puo' volere la conferma
   cglink: async function () {
     var app = gInBrowser();
-    var win = app ? null : window.open('about:blank', '_blank');
     try {
-      var r = await cloud('POST', '/google/start', app ? { link: true, device: devLabel(), kind: 'phone', hint: (C.user && C.user.email) || '' }
-        : { link: true, device: devLabel(), kind: 'browser', hint: (C.user && C.user.email) || '',
-          back: (TIZEN_APP ? SITE + '/' : location.origin + location.pathname) + '#/settings/account' });
+      var r = await cloud('POST', '/google/start', { link: true, device: devLabel(), kind: app ? 'phone' : 'browser', hint: C.user.email || '',
+        back: app ? '' : (TIZEN_APP ? SITE + '/' : location.origin + location.pathname) + location.hash });
       cgSet({ poll: r.poll, url: r.url, at: Date.now(), ttl: r.ttl || 600, seen: false, note: '', link: true });
       if (app) openOutside(r.url);
-      else if (win) win.location.href = r.url;
-      else { location.href = r.url; return; }
+      else if (!window.open(r.url, '_blank')) { location.href = r.url; return; }        // finestre bloccate: Google qui, poi si torna
       render();
       cgPoll();
-    } catch (e) {
-      if (win) win.close();
-      toast(e.message);
-    }
+    } catch (e) { toast(e.message); }
   },
   cgoogle: async function () {
     // Nell'app Android Google va aperto nel browser del telefono: dentro l'app non
@@ -265,12 +259,12 @@ Object.assign(actions, {
   },
   cresetgo: async function () {
     var email = fieldValue('remail').trim();
-    if (!email) { toast('Scrivi l\'email'); return; }
-    try { await cloud('POST', '/reset/start', { email: email }); cache.cReset = email; render(); } catch (e) { toast(e.message); }
+    if (!email) { authErr('Scrivi l\'email'); return; }
+    try { await cloud('POST', '/reset/start', { email: email }); cache.cReset = email; render(); } catch (e) { authErr(e.message); }
   },
   cresetdone: async function () {
-    var code = fieldValue('rcode').trim(), p1 = fieldValue('rpass'), p2 = fieldValue('rpass2');
-    if (p1.length < 8 || p1 !== p2) { toast(p1.length < 8 ? 'Almeno 8 caratteri' : 'Le due password non sono uguali'); return; }
+    var code = fieldValue('rcode').trim(), p1 = newPassword('rpass', 'rpass2');
+    if (!p1) return;
     try {
       var u = await cUsername(cache.cReset);
       cEntered(await cloud('POST', '/reset/finish', { email: cache.cReset, code: code, verifier: await cVerifier(u, p1), device: devName(), kind: 'pwa' }));
@@ -279,21 +273,24 @@ Object.assign(actions, {
       cache.cLogin = null;
       location.replace('#/home');
       render();
-    } catch (e) { toast(e.message); }
+    } catch (e) { authErr(e.message); }
   },
   cpwsave: async function () {
-    var name = C.user.needs_name ? fieldValue('cname').trim() : C.user.username;
-    var p1 = fieldValue('cnew'), p2 = fieldValue('cnew2');
-    if (p1.length < 8 || p1 !== p2) { toast(p1.length < 8 ? 'Almeno 8 caratteri' : 'Le due password non sono uguali'); return; }
+    var first = C.user.must_change, named = first && C.user.needs_name;
+    var name = named ? fieldValue('cname').trim() : C.user.username;
+    var p1 = newPassword('cnew', 'cnew2');
+    if (!p1) return;
     try {
       var body = { verifier: await cVerifier(C.user.username, fieldValue('cold')), new_verifier: await cVerifier(name, p1) };
-      if (C.user.needs_name) body.new_username = name;
+      if (named) body.new_username = name;
       var r = await cloud('POST', '/password', body);
       C.user = r.user || C.user;
       C.user.must_change = false;
       cSave();
-      render();
-    } catch (e) { toast(e.message); }
+      if (first) { render(); return; }
+      toast('Password cambiata');
+      history.back();
+    } catch (e) { authErr(e.message); }
   },
   // Un titolo che sta su un altro server (sid:chiave): si apre quello e si va alla scheda
   recopen: function (arg) { return noticeGo('@' + arg.replace(':', '/k/')); },

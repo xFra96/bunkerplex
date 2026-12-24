@@ -67,12 +67,16 @@ function cSessSet(sid, v) {
   try { if (v) localStorage.setItem(cSessKey(sid), JSON.stringify(v)); else localStorage.removeItem(cSessKey(sid)); } catch (e) { /* niente */ }
 }
 
-// Chiamata al servizio account (stesso indirizzo della pagina)
+// Chiamata al servizio account (stesso indirizzo della pagina). Se vuole prima «Conferma che sei tu»
+// la chiede (askSure) e riprova: chi chiama non se ne accorge
 function cloud(method, path, body) {
   if (method === 'GET') return once('cloud ' + C.token + path, function () { return cloudText(method, path); }).then(parsed);
   var end = function () { asked = {}; };
   end();
-  var req = cloudText(method, path, body);
+  var req = cloudText(method, path, body).catch(function (e) {
+    if (!(e.data && e.data.reauth)) throw e;
+    return askSure(e.data.reauth).then(function () { return cloudText(method, path, body); });
+  });
   req.then(end, end);
   return req.then(parsed);
 }
@@ -89,8 +93,7 @@ function cloudText(method, path, body) {
       if (r.ok) return text;
       // Senza un motivo (detail) non ha risposto il servizio, ma chi gli sta davanti: e' fermo
       var j = parsed(text) || {}, err = j.detail ? new Error(j.detail) : cDown();
-      // (un PIN sbagliato e' 401 ma non vuol dire che l'accesso e' scaduto)
-      if (r.status === 401 && j.detail && C.token && !/^\/(login|resolve|lookup|activate|magic|google|reset|profiles\/\d+\/open)/.test(path)) cForget(j.detail);
+      if (j.expired && h.Authorization === 'Bearer ' + C.token) cForget(j.detail);      // (non per chi e' entrato nel frattempo)
       if (r.status >= 500) err.down = true;
       err.data = j;
       err.status = r.status;
@@ -648,16 +651,19 @@ async function cMailLink() {
   location.replace('#/home');
 }
 
-// Password provvisoria (account invitato): si cambia qui, con il nome se serve
+// La password dell'account: quella provvisoria di un invito, da cambiare al primo accesso (con il
+// nome, se serve), o una nuova quando si vuole (#/password)
 function cPasswordPage() {
-  var named = C.user && C.user.needs_name;
-  return authShell('<h1>Scegli la tua password</h1><p class="authsub">Quella che hai ricevuto è provvisoria</p>' +
+  var first = C.user.must_change, named = first && C.user.needs_name;
+  return authShell('<h1>' + (first ? 'Scegli la tua password' : 'Cambia password') + '</h1>' +
+    '<p class="authsub">' + (first ? 'Quella che hai ricevuto è provvisoria' : 'Gli altri dispositivi dove sei entrato ti chiederanno quella nuova') + '</p>' +
     (named ? '<input class="field f" id="cname" data-key="cname" data-autofocus autocapitalize="none" maxlength="32" placeholder="Il tuo nome utente">' : '') +
-    '<input class="field f" id="cold" data-key="cold" type="password" autocomplete="current-password"' + (named ? '' : ' data-autofocus') + ' placeholder="Password provvisoria">' +
+    '<input class="field f" id="cold" data-key="cold" type="password" autocomplete="current-password"' + (named ? '' : ' data-autofocus') + ' placeholder="Password ' + (first ? 'provvisoria' : 'attuale') + '">' +
     '<input class="field f" id="cnew" data-key="cnew" type="password" autocomplete="new-password" placeholder="Password nuova (almeno 8 caratteri)">' +
     '<input class="field f" id="cnew2" data-key="cnew2" type="password" autocomplete="new-password" data-enter="cpwsave" placeholder="Ripeti la password">' +
     '<button class="btn primary block f" data-act="cpwsave" data-key="cpwsave">Salva</button>' +
-    '<button class="authlink f" data-act="logout" data-key="clogout">Esci</button>');
+    (first ? '<button class="authlink f" data-act="logout" data-key="clogout">Esci</button>'
+      : '<button class="authlink f" data-act="goback" data-key="cancel">Annulla</button>'));
 }
 
 async function cServersPage() {
@@ -841,12 +847,18 @@ function cAccountArea(u) {
     '<div class="actions"><a class="btn primary f" href="#/tv" data-key="totv">Collega una TV</a></div></div>';
   var access = '<div class="panel"><h2>Accesso</h2>' +
     '<p class="kvnote">Ogni dispositivo (browser, telefono, TV) entra con il tuo account. Profili e sicurezza valgono ovunque.</p>' +
-    (TVLOGIN || me.no_password ? '' : '<div class="actions"><a class="btn f" href="#/password" data-key="pwchange">Cambia password</a></div>') +
-    cEmailPanel(me) + cGooglePanel(me) + bioPanel() + (TVLOGIN ? '' : secBox()) + '</div>';
+    cAccess(me) + '</div>';
   var leave = '<div class="panel"><h2>Su questo dispositivo</h2><div class="actions">' +
     '<a class="btn f" href="#/server" data-key="gsrv">Cambia server</a>' +
     '<button class="btn f" data-act="logout" data-key="logout">Esci</button></div></div>';
   return settingsShell('account', 'Account', '', who + watchersPanel(u || {}) + tv + access + leave);
+}
+
+// Come si entra nell'account: password, email, Google, impronta, verifica in due passaggi.
+// Lo stesso riquadro in Impostazioni → Account e prima di scegliere un server (#/sicurezza)
+function cAccess(me) {
+  return (TVLOGIN || me.no_password ? '' : '<div class="actions"><a class="btn f" href="#/password" data-key="pwchange">Cambia password</a></div>') +
+    cEmailPanel(me) + cGooglePanel(me) + bioPanel() + (TVLOGIN ? '' : secBox());
 }
 
 // Email dell'account (dal servizio): per entrare con l'email e per ritrovare la password

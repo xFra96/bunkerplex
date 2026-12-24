@@ -280,19 +280,20 @@ function needsName() {
   return !!(auth && auth.user && /^invito-[0-9a-f]{6}$/i.test(auth.user.name || ''));
 }
 
-function passwordPage(forced) {
-  var naming = forced && needsName();
-  return '<div class="page"><div class="panel login"><h1>' + (naming ? 'Benvenuto su BunkerPlex' : forced ? 'Scegli la tua password' : 'Cambia password') + '</h1>' +
+// Primo accesso dalla pagina del server con una password provvisoria: se ne sceglie una propria
+// (nell'app ci pensa cPasswordPage)
+function passwordPage() {
+  var naming = needsName();
+  return '<div class="page"><div class="panel login"><h1>' + (naming ? 'Benvenuto su BunkerPlex' : 'Scegli la tua password') + '</h1>' +
     (naming ? '<p>Sei entrato con l\'invito. Scegli il tuo nome e una password tua: varranno su tutti i PC, telefoni e TV. Poi crei il tuo profilo.</p>' +
       '<input class="field f" style="margin-bottom:.6rem" id="pname" data-key="pname" data-autofocus maxlength="32" autocomplete="username" autocapitalize="none" placeholder="Il tuo nome (lettere, numeri, punto, trattino)">'
-      : forced ? '<p>Il tuo account ha una password provvisoria. Scegline una tua: varrà su tutti i PC e le TV. Finché non lo fai funziona tutto, ma non si sincronizza.</p>'
-      : '<p>Gli altri PC dove sei entrato ti chiederanno la password nuova.</p>') +
-    '<input class="field f" style="margin-bottom:.6rem" id="pold" data-key="pold"' + (naming ? '' : ' data-autofocus') + ' type="password" autocomplete="current-password" placeholder="' + (naming ? 'Password provvisoria (dall\'email)' : forced ? 'Password provvisoria' : 'Password attuale') + '">' +
+      : '<p>Il tuo account ha una password provvisoria. Scegline una tua: varrà su tutti i PC e le TV. Finché non lo fai funziona tutto, ma non si sincronizza.</p>') +
+    '<input class="field f" style="margin-bottom:.6rem" id="pold" data-key="pold"' + (naming ? '' : ' data-autofocus') + ' type="password" autocomplete="current-password" placeholder="' + (naming ? 'Password provvisoria (dall\'email)' : 'Password provvisoria') + '">' +
     '<input class="field f" style="margin-bottom:.6rem" id="pnew" data-key="pnew" type="password" autocomplete="new-password" placeholder="Password nuova (almeno 8 caratteri)">' +
     '<input class="field f" id="pnew2" data-key="pnew2" type="password" autocomplete="new-password" data-enter="changepw" placeholder="Ripeti la password nuova">' +
-    '<div class="actions"><button class="btn primary f" data-act="changepw" data-arg="' + (forced ? '1' : '') + '" data-key="changepw">Salva</button>' +
+    '<div class="actions"><button class="btn primary f" data-act="changepw" data-key="changepw">Salva</button>' +
     (naming ? '<button class="btn f" data-act="logout" data-key="pwlogout">Esci</button>'
-      : forced ? '<button class="btn f" data-act="pwlater" data-key="pwlater">Più tardi</button>' : '<button class="btn f" data-act="goback" data-key="cancel">Annulla</button>') +
+      : '<button class="btn f" data-act="pwlater" data-key="pwlater">Più tardi</button>') +
     '</div></div></div>';
 }
 
@@ -325,6 +326,14 @@ function showAuthErr() {
     if (at) at.parentNode.insertBefore(el, at); else box.appendChild(el);
   }
   el.textContent = a.msg;
+}
+
+// La password nuova, scritta due volte. Se non va bene lo dice sotto i campi e non torna niente
+function newPassword(id, again) {
+  var pw = fieldValue(id);
+  if (pw.length >= 8 && pw === fieldValue(again)) return pw;
+  authErr(pw.length < 8 ? 'La password deve avere almeno 8 caratteri' : 'Le due password non sono uguali');
+  return '';
 }
 
 var EYE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
@@ -439,29 +448,18 @@ Object.assign(actions, {
     el.setAttribute('aria-label', show ? 'Nascondi la password' : 'Mostra la password');
     inp.focus();
   },
-  changepw: function (forced) {
-    var old = fieldValue('pold'), pw = fieldValue('pnew');
-    var naming = forced && needsName(), name = naming ? fieldValue('pname').trim() : '';
-    if (naming && !name) { toast('Scegli il tuo nome'); return; }
-    if (!old || !pw) { toast('Scrivi la password attuale e quella nuova'); return; }
-    if (pw !== fieldValue('pnew2')) { toast('Le due password nuove non sono uguali'); return; }
-    // Ospite sul server di un amico: la password e' dell'account, si cambia nel servizio
-    if (CENTRAL && C.token && guestHere() && !forced) {
-      if (pw.length < 8) { toast('Almeno 8 caratteri'); return; }
-      toast('Salvo…');
-      Promise.all([cVerifier(C.user.username, old), cVerifier(C.user.username, pw)]).then(function (v) {
-        return cloud('POST', '/password', { verifier: v[0], new_verifier: v[1] });
-      }).then(function () { toast('Password cambiata'); history.back(); }, function (e) { toast(e.message); });
-      return;
-    }
-    toast('Salvo…');
-    post('/auth/password', naming ? { old: old, new: pw, name: name } : { old: old, new: pw }).then(function (r) {
+  changepw: function () {
+    var old = fieldValue('pold'), naming = needsName(), name = naming ? fieldValue('pname').trim() : '';
+    if (naming && !name) { authErr('Scegli il tuo nome'); return; }
+    if (!old) { authErr('Scrivi la password provvisoria'); return; }
+    var pw = newPassword('pnew', 'pnew2');
+    if (!pw) return;
+    return post('/auth/password', naming ? { old: old, new: pw, name: name } : { old: old, new: pw }).then(function (r) {
       toast(naming ? 'Fatto, ' + name + '! Ora crea il tuo profilo' : 'Password cambiata');
       // Invitato: dal nome e dalla password si passa al pannello Profili per creare il suo
       if (naming) location.replace('#/settings/account');
-      if (forced) return enterApp(r);
-      history.back();
-    }, function (e) { toast(e.message); });
+      return enterApp(r);
+    }, function (e) { authErr(e.message); });
   },
   // «Entra con Google» dalla pagina di accesso: l'email gia' scritta va a Google
   ggo: function () {
@@ -469,7 +467,6 @@ Object.assign(actions, {
     cache.gHint = v.indexOf('@') > 0 ? v : '';
     location.hash = '#/google';
   },
-  gnew: function () { cache.gflow = null; render(); },
   pairme: function (code) {
     post('/auth/pair/' + code, { session: 1 }).then(function (r) {
       cache.pairDone = { code: code, name: r.name };
@@ -478,12 +475,10 @@ Object.assign(actions, {
   },
   pairother: function (code) { cache.pairPw = code; render(); },
   pairsend: function (code) {
-    var name = fieldValue('lname').trim(), pass = fieldValue('lpass'), pw = fieldValue('pnew');
+    var name = fieldValue('lname').trim(), pass = fieldValue('lpass'), choose = cache.pairNeedNew === code;
     if (!name || !pass) { authErr(!name ? 'Scrivi l\'email o il nome utente' : 'Scrivi la password'); return; }
-    if (cache.pairNeedNew === code) {
-      if (!pw) { authErr('Scegli la password nuova'); return; }
-      if (pw !== fieldValue('pnew2')) { authErr('Le due password nuove non sono uguali'); return; }
-    }
+    var pw = choose ? newPassword('pnew', 'pnew2') : '';
+    if (choose && !pw) return;
     return post('/auth/pair/' + code, { username: name, password: pass, new: pw, code: fieldValue('pcode').trim() }).then(function (r) {
       cache.pairDone = { code: code, name: r.name };
       render();

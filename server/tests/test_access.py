@@ -202,10 +202,10 @@ class SenzaPassword(unittest.TestCase):
         self.assertFalse(app.sharing_set({"on": False})["sharing"])
         self.assertFalse(app.sharing_status()["sharing"])
 
-    def test_solo_le_cose_dell_account_vogliono_la_password(self):
+    def test_collegato_col_codice_parla_al_servizio_con_la_credenziale(self):
         me = app.auth_state(mock.Mock(scope={"server": ("127.0.0.1", 32500), "client": ("127.0.0.1", 5000), "headers": []},
                                       headers={}, cookies={}, client=mock.Mock(host="127.0.0.1")))["user"]
-        self.assertEqual((me["online"], me["password"]), (True, False))
+        self.assertTrue(me["online"])
         self.assertEqual(app.profile_token(), (self.uid, CRED))
         with self.assertRaises(app.HTTPException) as e:
             app.password_token(self.uid)

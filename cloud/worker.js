@@ -1774,6 +1774,8 @@ async function profileRoutes(request, env, url, path, method, user) {
     const id = Number(pm[1]);
     const row = await profileRow(env, user, id);
     const f = await profileFields(await body(request), user, id);
+    // Un PIN messo lo cambia solo chi conosce la password: se no lo toglierebbe chiunque usi l'account
+    if (row && row.pin_hash && f.pin_hash !== undefined) needReauth(user);
     if (f.name) await profileNameFree(env, user, f.name, id);
     if (id === 0 && !row) {
       await env.DB.prepare('INSERT INTO profiles(user_id, main, name, avatar, color, pin_hash, created) VALUES(?,1,?,?,?,?,?)')
@@ -1791,6 +1793,7 @@ async function profileRoutes(request, env, url, path, method, user) {
     const id = Number(pm[1]);
     if (id === 0) fail(400, 'Il profilo principale è l\'account: non si toglie');
     const row = await profileRow(env, user, id);
+    if (row.pin_hash) needReauth(user);
     await env.DB.batch([
       env.DB.prepare('DELETE FROM pstate WHERE user_id = ? AND pid = ?').bind(user.id, row.id),
       env.DB.prepare('DELETE FROM list_items WHERE list_id IN (SELECT id FROM lists WHERE user_id = ? AND pid = ?)').bind(user.id, row.id),
@@ -2765,18 +2768,24 @@ async function newSession(env, user, device, kind) {
   return token;
 }
 
+// expired: l'accesso non vale piu', l'app torna alla pagina per entrare. Una password, un codice o un PIN
+// sbagliati di chi e' gia' entrato non lo dicono mai
+function signedOut() {
+  throw new Reply(json({ detail: 'Accesso scaduto: rientra', expired: true }, 401));
+}
+
 async function auth(request, env) {
   const m = /^Bearer ([0-9a-f]{64})$/.exec(request.headers.get('Authorization') || '');
-  if (!m) fail(401, 'Accesso scaduto: rientra');
+  if (!m) signedOut();
   const th = await sha256(m[1]);
   const u = await env.DB.prepare(
     'SELECT u.*, s.token_hash, s.last_seen, s.device AS s_device, s.created AS s_created, s.reauth FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?'
   ).bind(th).first();
-  if (!u) fail(401, 'Accesso scaduto: rientra');
+  if (!u) signedOut();
   if (u.disabled) fail(403, "Questo account è disattivato: chiedi all'amministratore");
   if (now() - u.last_seen > SESSION_IDLE) {
     await env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(th).run();
-    fail(401, 'Accesso scaduto: rientra');
+    signedOut();
   }
   if (now() - u.last_seen > 3600) {
     await env.DB.prepare('UPDATE sessions SET last_seen = ? WHERE token_hash = ?').bind(now(), th).run();
@@ -2799,10 +2808,12 @@ async function attempt(env, what, id, check) {
 }
 const forgive = (env, what, id) => env.DB.prepare('DELETE FROM tries WHERE what = ? AND id = ?').bind(what, id);
 
-async function checkPassword(env, user, verifier) {
+// Chi e' gia' entrato (signedIn: la conferma, il cambio di password) legge solo che la password non e' giusta
+async function checkPassword(env, user, verifier, signedIn = false) {
   const wrong = await attempt(env, 'password', user.id, async () => sameString(await sha256(user.salt + verifier), user.hash));
   if (!wrong) return;
   await userLog(env, user.id, wrong < TRIES ? 'login_fail' : 'locked', wrong < TRIES ? 'Tentativo ' + wrong : 'Bloccato per qualche minuto dopo ' + TRIES + ' tentativi');
+  if (signedIn) fail(400, 'La password non è giusta');
   fail(401, 'Nome utente o password sbagliati');
 }
 
@@ -2893,11 +2904,11 @@ async function tsDeleteDevice(ts, d) {
   if (!r.ok && r.status !== 404) fail(502, 'Tailscale non ha tolto il dispositivo (errore ' + r.status + ')');
 }
 
-// ---- Sicurezza dell'accesso: «Conferma che sei tu» (per la verifica in due passaggi)
+// ---- Sicurezza dell'accesso: «Conferma che sei tu»
 //
-// GET /sec: stato della conferma e cosa sa fare l'account. POST /reauth: conferma con
-// la password (impronta lenta) o con il codice dell'app; vale per questa sessione per
-// REAUTH_TTL.
+// needReauth(): la vuole chi cambia come si entra (email, Google, verifica in due passaggi, PIN dei
+// profili) e ogni modifica da Amministrazione. POST /reauth: conferma con la password (impronta lenta)
+// o con il codice dell'app; vale per questa sessione per REAUTH_TTL. GET /sec: cosa sa fare l'account.
 
 async function secRoutes(request, env, path, method) {
   if (path === '/sec' && method === 'GET') {
@@ -2909,9 +2920,9 @@ async function secRoutes(request, env, path, method) {
     const b = await body(request);
     if (b.verifier) {
       if (u.no_password) fail(400, 'Questo account entra con Google: esci e rientra con Google');
-      await checkPassword(env, u, cleanVerifier(b.verifier));
+      await checkPassword(env, u, cleanVerifier(b.verifier), true);
     } else if (b.code) {
-      if (!u.totp_on || !(await secondFactor(env, u, b.code))) fail(401, 'Codice sbagliato: riprova');
+      if (!u.totp_on || !(await secondFactor(env, u, b.code))) fail(400, 'Codice sbagliato: riprova');
     } else fail(400, 'Scrivi la password o il codice');
     const until = now() + REAUTH_TTL;
     await env.DB.prepare('UPDATE sessions SET reauth = ? WHERE token_hash = ?').bind(until, u.token_hash).run();
@@ -2941,8 +2952,11 @@ function reauthUntil(u) {
   return until > now() ? until : 0;
 }
 
-function needReauth(u) {
-  if (!reauthUntil(u)) throw new Reply(json({ detail: 'Prima conferma che sei tu', reauth: true }, 403));
+// withCode: si puo' confermare anche con il codice dell'app (no dove la richiesta ne porta gia' uno: vale una volta sola)
+function needReauth(u, withCode = true) {
+  if (reauthUntil(u)) return;
+  throw new Reply(json({ detail: 'Si cambia dall\'app BunkerPlex, confermando la tua password',
+    reauth: { password: !u.no_password, code: withCode && !!u.totp_on } }, 403));
 }
 
 // ---- Verifica in due passaggi (2FA): codice a 6 cifre da un'app (TOTP, RFC 6238)
@@ -3058,15 +3072,19 @@ async function loginReply(env, user, device, kind, trust) {
   return json({ need_2fa: true, ticket, user: { username: user.username } });
 }
 
-async function totpNotice(env, u, origin, line) {
+// Una riga via email quando cambia come si entra nell'account: password, email, Google, 2FA.
+// Va all'indirizzo di prima (u e' l'account com'era): se non e' stato lui, il padrone lo sa.
+async function accessNotice(env, u, origin, line) {
   const to = resetOn(env) ? accountMail(u) : '';
   if (!to) return;
+  const wrong = 'Non sei stato tu? Cambia subito la password: da Impostazioni → Account, o con «Password dimenticata?» quando entri. ' +
+    'Se non riesci a entrare, chiedi all\'amministratore.';
   try {
-    await sendMail(env, to, 'Verifica in due passaggi BunkerPlex',
-      'Ciao ' + u.username + ',\n\n' + line + '\n\nNon sei stato tu? Cambia subito la password:\n' + origin + '/#/settings/account\n\n--\nBunkerPlex · Only for bunkers',
-      mailPage('Verifica in due passaggi', '<p style="margin:0 0 16px">Ciao <b>' + esc(u.username) + '</b>,</p><p style="margin:0">' + esc(line) + '</p>' +
+    await sendMail(env, to, 'Accesso al tuo account BunkerPlex',
+      'Ciao ' + u.username + ',\n\n' + line + '\n\n' + wrong + '\n' + origin + '/#/settings/account\n\n--\nBunkerPlex · Only for bunkers',
+      mailPage('Accesso al tuo account', '<p style="margin:0 0 16px">Ciao <b>' + esc(u.username) + '</b>,</p><p style="margin:0">' + esc(line) + '</p>' +
         mailButton(origin + '/#/settings/account', 'Controlla l\'account') +
-        '<p style="margin:24px 0 0;color:#5b6660;font-size:14px">Non sei stato tu? Cambia subito la password.</p>'));
+        '<p style="margin:24px 0 0;color:#5b6660;font-size:14px">' + wrong + '</p>'));
   } catch (e) { /* l'avviso e' in piu' */ }
 }
 
@@ -3133,26 +3151,26 @@ async function totpRoutes(request, env, url, path, method) {
     if (!step) fail(400, 'Codice sbagliato: controlla che l\'orologio del telefono sia giusto e riprova');
     await env.DB.prepare('UPDATE users SET totp_on = 1, totp_step = ? WHERE id = ?').bind(step, u.id).run();
     const codes = await newRecovery(env, u.id);
-    await totpNotice(env, u, url.origin, 'hai attivato la verifica in due passaggi: dopo la password BunkerPlex chiede anche il codice dell\'app.');
+    await accessNotice(env, u, url.origin, 'hai attivato la verifica in due passaggi: dopo la password BunkerPlex chiede anche il codice dell\'app.');
     return json({ ok: true, on: true, recovery: codes });
   }
   // Disattivare o rifare i codici di recupero: conferma chi sei e un codice (dell'app o di recupero)
   if ((path === '/2fa/disable' || path === '/2fa/recovery') && method === 'POST') {
-    needReauth(u);
+    needReauth(u, false);
     if (!u.totp_on) fail(409, 'La verifica in due passaggi non è attiva');
     if (!(await secondFactor(env, u, (await body(request)).code))) fail(400, 'Codice sbagliato: riprova');
     // Codici nuovi o 2FA spenta: i dispositivi ricordati non valgono piu'
     await env.DB.prepare('DELETE FROM totp_trust WHERE user_id = ?').bind(u.id).run();
     if (path === '/2fa/recovery') {
       const codes = await newRecovery(env, u.id);
-      await totpNotice(env, u, url.origin, 'hai creato nuovi codici di recupero: quelli di prima non valgono più.');
+      await accessNotice(env, u, url.origin, 'hai creato nuovi codici di recupero: quelli di prima non valgono più.');
       return json({ ok: true, recovery: codes });
     }
     await env.DB.batch([
       env.DB.prepare('UPDATE users SET totp_on = 0, totp_secret = NULL, totp_step = 0 WHERE id = ?').bind(u.id),
       env.DB.prepare('DELETE FROM totp_recovery WHERE user_id = ?').bind(u.id)
     ]);
-    await totpNotice(env, u, url.origin, 'hai disattivato la verifica in due passaggi: per entrare basta di nuovo la password.');
+    await accessNotice(env, u, url.origin, 'hai disattivato la verifica in due passaggi: per entrare basta di nuovo la password.');
     return json({ ok: true, on: false });
   }
   return null;
@@ -3607,7 +3625,7 @@ async function googleRoutes(request, env, url, path, method) {
   if (path === '/google/start' && method === 'POST') {
     const b = await body(request);
     let link = null;
-    if (b.link) link = await auth(request, env);
+    if (b.link) needReauth(link = await auth(request, env));
     await env.DB.prepare('DELETE FROM google_flows WHERE exp < ?').bind(now()).run();
     const n = await env.DB.prepare('SELECT COUNT(*) n FROM google_flows').first('n');
     if (n > 300) fail(429, 'Troppi accessi in corso: riprova tra qualche minuto');
@@ -3655,7 +3673,9 @@ async function googleRoutes(request, env, url, path, method) {
   if (path === '/google' && method === 'DELETE') {
     const u = await auth(request, env);
     if (u.no_password) fail(409, 'Questo account entra solo con Google: chiedi all\'amministratore una password provvisoria prima di scollegarlo');
+    needReauth(u);
     await env.DB.prepare('UPDATE users SET google_sub = NULL, google_email = NULL WHERE id = ?').bind(u.id).run();
+    await accessNotice(env, u, origin, 'Google è stato scollegato dal tuo account.');
     return json({ ok: true });
   }
 
@@ -3765,7 +3785,8 @@ async function googleRoutes(request, env, url, path, method) {
       if (owner && owner.id !== f.link_user) {
         return retry(f, code, 'L\'account Google ' + (email || '') + ' è già collegato all\'account BunkerPlex ' + owner.username + '.');
       }
-      await env.DB.prepare('UPDATE users SET google_sub = ?, google_email = ? WHERE id = ?').bind(sub, email || null, f.link_user).run();
+      const me = await env.DB.prepare('UPDATE users SET google_sub = ?, google_email = ? WHERE id = ? RETURNING *').bind(sub, email || null, f.link_user).first();
+      if (me) await accessNotice(env, me, origin, 'ora si entra nel tuo account anche con Google' + (email ? ' (' + email + ')' : '') + '.');
       return ok(f.link_user, email, 'Google collegato', 'D\'ora in poi entri con <b>' + esc(email || 'Google') + '</b>, senza password.');
     }
     let u = owner;
@@ -4684,6 +4705,7 @@ async function route(request, env) {
     if (!resetOn(env)) fail(404, 'Il recupero della password non è attivo nel servizio account');
     const b = await body(request);
     const user = await resetFinish(env, cleanEmail(b.email) || fail(400, 'Scrivi l\'email'), b.code, cleanVerifier(b.verifier));
+    await accessNotice(env, user, url.origin, 'la password del tuo account è cambiata.');
     return loginReply(env, user, b.device, b.kind, b.trust);
   }
 
@@ -4736,7 +4758,7 @@ async function route(request, env) {
 
   if (path === '/password' && method === 'POST') {
     const b = await body(request);
-    await checkPassword(env, user, cleanVerifier(b.verifier));
+    await checkPassword(env, user, cleanVerifier(b.verifier), true);
     const verifier = cleanVerifier(b.new_verifier);
     // Primo accesso di un invitato: insieme alla password sceglie il suo nome (la verifica
     // nuova il server di casa la calcola gia' su questo nome)
@@ -4752,6 +4774,7 @@ async function route(request, env) {
     }
     const fresh = await setPassword(env, user, verifier, { username, keep: user.token_hash });
     await userLog(env, user.id, 'password', username !== user.username ? 'Primo accesso: ha scelto il nome «' + username + '»' : 'Password cambiata');
+    if (!user.must_change) await accessNotice(env, user, url.origin, 'la password del tuo account è cambiata.');
     return json({ ok: true, user: userJson(fresh) });
   }
 
@@ -4780,8 +4803,11 @@ async function route(request, env) {
   // L'email con cui l'account entra (vuota: la toglie; resta il nome utente)
   if (path === '/email' && method === 'PUT') {
     const email = cleanEmail((await body(request)).email);
+    if (email === (user.email || '')) return json({ ok: true, user: userJson(user) });
+    needReauth(user);
     if (email) await emailFree(env, email, user.id);
     await env.DB.prepare('UPDATE users SET email = ? WHERE id = ?').bind(email || null, user.id).run();
+    await accessNotice(env, user, url.origin, email ? 'l\'email del tuo account ora è ' + email + '.' : 'l\'email è stata tolta dal tuo account.');
     return json({ ok: true, user: userJson({ ...user, email }) });
   }
 
@@ -4948,6 +4974,7 @@ async function route(request, env) {
   // ---- Gestione account (solo amministratori)
   if (path.startsWith('/admin/')) {
     if (!user.admin) fail(403, "Solo l'amministratore può gestire gli account");
+    if (method !== 'GET') needReauth(user);
 
     if (path === '/admin/users' && method === 'GET') {
       const rows = await env.DB.prepare(

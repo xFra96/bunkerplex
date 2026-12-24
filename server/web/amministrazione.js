@@ -326,10 +326,6 @@ async function adminUserPage(id) {
 }
 
 Object.assign(actions, {
-  regenpass: function () {
-    var input = document.getElementById('apass');
-    if (input) input.value = tempPassword();
-  },
   accadmin: function () {
     cache.newAdmin = !cache.newAdmin;
     var v = document.getElementById('accadminv');

@@ -31,7 +31,6 @@ function cgPoll() {
         cgSet(null);
         if (p.user) { C.user = p.user; cSave(); }
         toast('Google collegato al tuo account');
-        location.replace('#/settings/account');
         render();
         return;
       }
@@ -121,9 +120,7 @@ Object.assign(actions, {
 
 // ---- Sicurezza dell'accesso (Impostazioni → Account): verifica in due passaggi
 //
-// Ogni modifica passa da «Conferma che sei tu» (password o codice dell'app) se la
-// sessione non l'ha fatto da poco: lo decide il servizio (risposta {reauth}). Ogni
-// cambio arriva anche via email.
+// Ogni modifica passa da «Conferma che sei tu» (vedi askSure) e arriva anche via email.
 
 // QR (ISO 18004) per l'app di autenticazione: byte, correzione M, versioni 1-10.
 // Le righe di 0 e 1 (senza bordo), come il campo "qr" del server.
@@ -303,15 +300,6 @@ function qrSvgRows(rows) {
 }
 
 // Lo stato del pannello: dati dal servizio e il passo in corso
-// Dove sta la 2FA: il servizio account. Dalla PWA centrale ci si parla
-// direttamente; dal server di casa (anche nell'app) si passa da /api/auth/sec.
-function secDirect() { return !!(CENTRAL && C.token); }
-
-function secApi(method, path, body) {
-  if (secDirect()) return cloud(method, path, body);
-  return method === 'GET' ? api('/auth/sec' + path) : send(method, '/auth/sec' + path, body);
-}
-
 function secState() {
   if (!cache.sec) cache.sec = { mode: '', err: '' };
   return cache.sec;
@@ -320,7 +308,7 @@ function secState() {
 async function secLoad() {
   var st = secState();
   try {
-    var r = await Promise.all([secApi('GET', '/sec'), secApi('GET', '/2fa')]);
+    var r = await Promise.all([cloud('GET', '/sec'), cloud('GET', '/2fa')]);
     st.mail = !!r[0].mail;
     st.password = r[0].password !== false;
     st.tfa = r[1];
@@ -335,12 +323,13 @@ function secDraw() {
   box.innerHTML = secHtml();
   enhancePasswords(box);
   var f = box.querySelector('[data-autofocus]');
-  if (f && secState().mode) f.focus();
+  if (!f || !secState().mode) return;
+  f.focus();
+  f.scrollIntoView({ block: 'center' });        // (Safari lo lasciava sotto la barra in basso)
 }
 
-// Il riquadro, per una pagina: nella PWA centrale si riempie da solo
+// Il riquadro, per una pagina: si riempie da solo
 function secBox() {
-  if (!secDirect() && !(auth && auth.user && auth.user.linked && auth.cloud)) return '';
   setTimeout(secLoad, 0);
   return '<div id="secbox" class="secbox">' + secWait() + '</div>';
 }
@@ -358,17 +347,6 @@ function secHtml() {
       'maxlength="11" data-enter="' + act + '" placeholder="Codice">';
   };
 
-  if (st.mode === 'verify') {
-    var tfaOn = st.tfa && st.tfa.on;
-    return '<div class="secsec"><h2>Conferma che sei tu</h2><p>Per cambiare la verifica in due passaggi, prima conferma che sei tu.</p>' + err +
-      (st.password ? '<input class="field f" id="secpw" data-key="secpw" data-autofocus type="password" autocomplete="current-password" ' +
-        'data-enter="secverify" placeholder="La tua password">' : '') +
-      (tfaOn ? '<p><small>Oppure il codice dell\'app di autenticazione:</small></p>' + code('seccode', 'secverify').replace(' data-autofocus', st.password ? '' : ' data-autofocus') : '') +
-      '<div class="actions">' + (st.password || tfaOn ? '<button class="btn primary f" data-act="secverify" data-key="secverify">Conferma</button>' : '') +
-      cancel + '</div>' +
-      (!st.password && !tfaOn ? '<p><small>Il tuo account entra con Google: esci e rientra con Google, poi hai 10 minuti per le modifiche.</small></p>' : '') +
-      '</div>';
-  }
   if (st.mode === 'setup' && st.setup) {
     var key = st.setup.secret.replace(/(.{4})/g, '$1 ').trim();
     return '<div class="secsec"><h2>Attiva la verifica in due passaggi</h2>' +
@@ -406,55 +384,73 @@ function secHtml() {
       : st.password ? '<p>Dopo la password serve anche un codice a 6 cifre da un\'app sul telefono. ' +
         'Chi scopre la tua password non entra lo stesso.</p><div class="actions"><button class="btn primary f" data-act="tfaon" data-key="tfaon">Attiva</button></div>'
       : '<p>Il tuo account entra con Google, che ha già la sua verifica: qui non serve.</p>') +
-    (st.mail ? '<p><small>Ogni modifica ti arriva anche via email.</small></p>' : '') + '</div>';
+    (st.mail ? '<p><small>Se cambi password, email, Google o verifica in due passaggi ti avvisiamo anche via email.</small></p>' : '') + '</div>';
 }
 
-// Un'operazione che puo' chiedere «Conferma che sei tu»: dopo la conferma riparte da sola
+// Un'azione del riquadro: se non riesce lo si legge sotto il campo
 async function secRun(fn) {
   var st = secState();
   st.err = '';
-  try {
-    await fn();
-  } catch (e) {
-    if (e && e.data && e.data.reauth) { st.pending = fn; st.mode = 'verify'; st.err = ''; secDraw(); return; }
-    st.err = (e && e.message) || 'Non riuscito';
+  try { await fn(); } catch (e) {
+    if (!st.mode) { toast(e.message); return; }
+    st.err = e.message;
     secDraw();
   }
 }
 
-async function secAfterVerify() {
-  var st = secState(), fn = st.pending;
-  st.pending = null;
-  st.mode = '';
-  if (fn) await secRun(fn); else { await secLoad(); }
+// «Conferma che sei tu»: il servizio la vuole prima di cambiare come si entra negli account, una volta
+// ogni 10 minuti. how: con cosa si puo' confermare. La apre cloud(), che poi ripete la domanda
+function askSure(how) {
+  if (TVLOGIN) return Promise.reject(new Error('Si cambia dal telefono o dal PC'));     // (sulla TV la password non si scrive)
+  return new Promise(function (done, no) {
+    modal.classList.remove('corner', 'friendsnow');
+    modalState = { options: [], onPick: function () {}, sure: done, returnFocus: document.activeElement,
+      onClose: function () { no(new Error('Non hai confermato: non è cambiato niente')); } };
+    modal.innerHTML = '<div class="sheet"><h3>Conferma che sei tu</h3>' +
+      (how.password ? '<input class="field f" id="surepw" data-key="surepw" type="password" autocomplete="current-password" data-enter="sureok" ' +
+        'placeholder="La tua password">' : '') +
+      (how.password && how.code ? '<p class="surep">oppure il codice dell\'app di autenticazione</p>' : '') +
+      (how.code ? '<input class="field f num" id="surecode" data-key="surecode" inputmode="numeric" autocomplete="one-time-code" maxlength="11" ' +
+        'data-enter="sureok" placeholder="Codice dell\'app">' : '') +
+      (how.password || how.code ? '' : '<p class="surep">Il tuo account entra con Google: esci e rientra con Google, poi hai 10 minuti per le modifiche.</p>') +
+      '<p class="surep secerr" id="sureerr" role="alert"></p>' +
+      '<div class="actions">' + (how.password || how.code ? '<button class="btn primary f" data-act="sureok" data-key="sureok">Conferma</button>' : '') +
+      '<button class="btn f" data-act="closemodal" data-key="sureno">Annulla</button></div></div>';
+    enhancePasswords(modal);
+    modal.hidden = false;
+    modal.querySelector('.field, .btn').focus();
+  });
 }
 
 Object.assign(actions, {
-  seccancel: function () { var st = secState(); st.mode = ''; st.err = ''; st.pending = null; secDraw(); },
-  secverify: function () {
-    var st = secState(), pw = fieldValue('secpw'), code = fieldValue('seccode').trim();
-    if (!pw && !code) { st.err = 'Scrivi la password' + (st.tfa && st.tfa.on ? ' o il codice' : ''); secDraw(); return; }
-    return (async function () {
-      try {
-        if (pw) await secApi('POST', '/reauth', secDirect() ? { verifier: await cVerifier(C.user.username, pw) } : { password: pw });
-        else await secApi('POST', '/reauth', { code: code });
-        await secAfterVerify();
-      } catch (e) { st.err = e.message; secDraw(); }
-    })();
+  seccancel: function () { var st = secState(); st.mode = ''; st.err = ''; secDraw(); },
+  sureok: async function () {
+    var st = modalState, pw = fieldValue('surepw'), code = fieldValue('surecode').trim(), err = '';
+    if (!st || !st.sure) return;
+    if (!pw && !code) err = byKey('surepw') ? 'Scrivi la password' : 'Scrivi il codice';
+    else {
+      try { await cloud('POST', '/reauth', pw ? { verifier: await cVerifier(C.user.username, pw) } : { code: code }); } catch (e) { err = e.message; }
+    }
+    if (modalState !== st) return;                    // chiusa intanto
+    document.getElementById('sureerr').textContent = err;
+    if (err) return;
+    st.onClose = null;
+    closeModal();
+    st.sure();
   },
   tfaon: function () {
     var st = secState();
     return secRun(async function () {
-      st.setup = await secApi('POST', '/2fa/setup', {});
+      st.setup = await cloud('POST', '/2fa/setup', {});
       st.mode = 'setup'; secDraw();
     });
   },
   tfaenable: function () {
     var st = secState(), code = fieldValue('secnew');
     return secRun(async function () {
-      var r = await secApi('POST', '/2fa/enable', { code: code });
+      var r = await cloud('POST', '/2fa/enable', { code: code });
       st.setup = null; st.codes = r.recovery; st.mode = 'codes';
-      if (secDirect() && C.user) { C.user.totp = true; cSave(); }
+      C.user.totp = true; cSave();
       secDraw();
     });
   },
@@ -463,22 +459,22 @@ Object.assign(actions, {
   tfadisable: function () {
     var st = secState(), code = fieldValue('secoff');
     return secRun(async function () {
-      await secApi('POST', '/2fa/disable', { code: code });
+      await cloud('POST', '/2fa/disable', { code: code });
       toast('Verifica in due passaggi disattivata');
-      if (secDirect() && C.user) { C.user.totp = false; cSave(); }
+      C.user.totp = false; cSave();
       st.mode = ''; await secLoad();
     });
   },
   tfarecovery: function () {
     var st = secState(), code = fieldValue('secoff');
     return secRun(async function () {
-      var r = await secApi('POST', '/2fa/recovery', { code: code });
+      var r = await cloud('POST', '/2fa/recovery', { code: code });
       st.codes = r.recovery; st.mode = 'codes'; secDraw();
     });
   },
   tfaforget: function () {
     return secRun(async function () {
-      await secApi('DELETE', '/2fa/trust');
+      await cloud('DELETE', '/2fa/trust');
       toast('Da tutti i dispositivi servirà di nuovo il codice');
       await secLoad();
     });
@@ -520,14 +516,14 @@ function bioPanel() {
 
 window.fpBio = function (st) {
   if (st === 'on') toast('Fatto: all\'apertura il telefono chiede impronta o volto');
-  if (/^#\/settings\/account/.test(location.hash)) render();
+  if (/^#\/(settings\/account|sicurezza)/.test(location.hash)) render();
 };
 
 // La pagina a se' (#/sicurezza, anche prima di scegliere un server)
 function secPage() {
   cache.sec = null;
   return authShell('<div class="authico">' + LOCK_ICON + '</div><h1>Sicurezza dell\'accesso</h1>' +
-    '<p class="authsub">Verifica in due passaggi del tuo account <b>' + esc(C.user ? C.user.username : '') + '</b></p>' +
-    '<div class="secpage panel">' + secBox() + '</div>' +
+    '<p class="authsub">Come entri nel tuo account <b>' + esc(C.user.username) + '</b></p>' +
+    '<div class="secpage panel">' + cAccess(C.user) + '</div>' +
     '<a class="authlink f" href="#/home" data-key="secback">Indietro</a>', true);
 }

@@ -33,11 +33,9 @@ var routes = [
   [/^#\/news$/, newsPage],
   [/^#\/notifiche$/, allNoticesPage],
   [/^#\/doppioni$/, duplicatesPage],
-  [/^#\/google(\/link)?$/, function (l) {
-    if (!auth.google || TVLOGIN) { location.replace('#/settings/account'); return ''; }
-    if (l && auth.user.linked) return googlePage(true);
-    if (auth.user.linked && auth.user.password) { location.replace('#/settings/account'); return ''; }
-    return googlePage(false);
+  [/^#\/google$/, function () {
+    if (!auth.google || TVLOGIN || auth.user.linked) { location.replace('#/settings/account'); return ''; }
+    return googlePage();
   }],
   [/^#\/reset$/, function () {
     if (!auth.reset) { location.replace('#/settings/account'); return ''; }
@@ -49,19 +47,7 @@ var routes = [
   }],
   [/^#\/tv$/, tvCodePage],
   // Il QR della TV (nella PWA centrale lo legge gate(); qui il codice e' di un altro tipo)
-  [/^#\/tv\/[A-Za-z0-9-]+$/, function () { location.replace('#/tv'); return ''; }],
-  [/^#\/password$/, function () {
-    return settingsShell('account', 'Cambia password', 'Gli altri PC dove sei entrato ti chiederanno la password nuova.',
-      '<div class="panel">' +
-      '<label class="flabel" for="pold">Password attuale</label>' +
-      '<input class="field f" style="margin-bottom:1rem" id="pold" data-key="pold" data-autofocus type="password" autocomplete="current-password">' +
-      '<label class="flabel" for="pnew">Password nuova (almeno 8 caratteri)</label>' +
-      '<input class="field f" style="margin-bottom:1rem" id="pnew" data-key="pnew" type="password" autocomplete="new-password">' +
-      '<label class="flabel" for="pnew2">Ripeti la password nuova</label>' +
-      '<input class="field f" id="pnew2" data-key="pnew2" type="password" autocomplete="new-password" data-enter="changepw">' +
-      '<div class="actions"><button class="btn primary f" data-act="changepw" data-arg="" data-key="changepw">Salva</button>' +
-      '<button class="btn f" data-act="goback" data-key="cancel">Annulla</button></div></div>');
-  }]
+  [/^#\/tv\/[A-Za-z0-9-]+$/, function () { location.replace('#/tv'); return ''; }]
 ];
 
 // Prima di ogni pagina: chi guarda? (scelta dell'account, password provvisoria da cambiare,
@@ -101,7 +87,7 @@ async function gate() {
     }
     if (!auth.user) {
       lockScreen(true);
-      if (location.hash === '#/google' && auth.google && !TVLOGIN) return googlePage(false);
+      if (location.hash === '#/google' && auth.google && !TVLOGIN) return googlePage();
       if (location.hash === '#/reset' && auth.reset) return resetPage();
       if (!auth.cloud || auth.setup) return profilesPage();
       // La TV entra sempre dal telefono (QR e codice): mai password o Google col telecomando
@@ -109,8 +95,9 @@ async function gate() {
       return location.hash === '#/tvlogin' ? tvLoginPage() : loginPage();
     }
   }
-  if (!CENTRAL && claimOpen() && claimCanLink() && !cache.claimAuto) claimAuto();
-  if (auth.user.must_change && (needsName() || !pwLater())) { lockScreen(true); return passwordPage(true); }
+  if (!CENTRAL && auth.user.must_change && (needsName() || !pwLater())) { lockScreen(true); return passwordPage(); }
+  // (con la password provvisoria il servizio non collega niente)
+  if (!CENTRAL && claimOpen() && claimCanLink() && !auth.user.must_change && !cache.claimAuto) claimAuto();
   if (conflicts) { lockScreen(true); return conflictsPage(); }
   // La pagina del server aperta nel browser: solo chi e' il padrone, versione e (per lui)
   // aggiornamento e «Cedi il server». Si guarda e si configura dall'app (PWA dell'account).

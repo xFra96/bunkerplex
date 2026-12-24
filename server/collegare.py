@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse
 import accounts
 from accounts import CURRENT
 from base import app, db, qr_svg, read_json, SERVER_NAME
-from utenti import auth_on, cloud, mark_cloud, open_session, password_token, with_session
+from utenti import auth_on, cloud, mark_cloud, open_session, with_session
 from indirizzi import private_ip
 from accesso import check_new_password, complete_login, login_fields, login_name, user_json
 
@@ -160,8 +160,8 @@ async def auth_pair_finish(code: str, request: Request):
 # «Entra con Google». Google parla solo con il servizio account (un indirizzo fisso
 # registrato da Google): qui si chiede un codice, si mostra l'indirizzo (e il QR,
 # per la TV) e intanto si domanda al servizio se Google ha risposto. Quando si',
-# l'account entra come con la password. link: collega Google all'account di chi chiede.
-gflows = {}                      # id -> {"at", "poll", "link", "uid", "kind"}
+# l'account entra come con la password. (Google si collega all'account dall'app.)
+gflows = {}                      # id -> {"at", "poll", "kind"}
 gflows_lock = threading.Lock()
 
 
@@ -171,26 +171,18 @@ async def auth_google_start(request: Request):
         raise HTTPException(400, "Il servizio account non è configurato su questo PC")
     body = await read_json(request)
     kind = body.get("device") if body.get("device") in ("tv", "phone", "browser") else "browser"
-    link, token = bool(body.get("link")), None
-    u = CURRENT.get()
-    if link:
-        if u is None or not u["linked"]:
-            raise HTTPException(400, "Prima entra con un account")
-        token = password_token(u["id"])
     # hint: l'email gia' scritta (Google propone quell'account); back: la pagina da cui
     # si e' partiti, per tornarci dopo Google (stesso dispositivo)
     hint = str(body.get("hint") or "").strip()[:120]
     back = str(body.get("back") or "")[:300]
-    res = await cloud("POST", "/google/start", {"link": link, "device": SERVER_NAME, "kind": kind,
-                                                "hint": hint, "back": back}, token)
+    res = await cloud("POST", "/google/start", {"device": SERVER_NAME, "kind": kind, "hint": hint, "back": back})
     fid = secrets.token_urlsafe(16)
     with gflows_lock:
         for k in [k for k, f in gflows.items() if time.time() - f["at"] > 900]:
             gflows.pop(k, None)
         if len(gflows) > 50:
             gflows.pop(min(gflows, key=lambda k: gflows[k]["at"]), None)
-        gflows[fid] = {"at": time.time(), "poll": res["poll"], "link": link, "uid": u["id"] if link else None,
-                       "kind": kind}
+        gflows[fid] = {"at": time.time(), "poll": res["poll"], "kind": kind}
     code = res["code"]
     return {"id": fid, "url": res["url"], "short": res["short"], "code": code[:4] + "-" + code[4:],
             "svg": qr_svg(res["url"]), "ttl": res.get("ttl", 600)}
@@ -215,13 +207,5 @@ async def auth_google_poll(fid: str):
         return {"done": False, "seen": bool(res.get("seen")), "note": res.get("note") or ""}
     with gflows_lock:
         gflows.pop(fid, None)
-    if f["link"]:
-        con = db(raw=True)
-        try:
-            con.execute("UPDATE users SET google=? WHERE id=?", (res["user"].get("google") or None, f["uid"]))
-            con.commit()
-        finally:
-            con.close()
-        return {"done": True, "linked": True, "google": res["user"].get("google") or ""}
     u, token, conflicts = await complete_login(res, None, f["kind"])
     return with_session({"done": True, "ok": True, "user": user_json(u), "conflicts": conflicts}, token)

@@ -23,6 +23,14 @@ class Interfaccia(unittest.TestCase):
         misure = {int(n) for n in re.findall(r"\bsmall\([\w.]+, (\d+)\)", interfaccia.app_js())}
         self.assertEqual(misure, set(app.SMALL_SIZES))
 
+    def test_pulsanti_e_azioni(self):
+        """Ogni pulsante ha la sua azione, e nessuna azione resta senza chi la chiama."""
+        js, azioni = interfaccia.app_js(), set()
+        for blocco in re.findall(r"^Object\.assign\(actions, \{\n(.*?)^\}\);", js, re.M | re.S):
+            azioni.update(re.findall(r"^  (\w+): ", blocco, re.M))
+        self.assertEqual(set(re.findall(r'data-(?:act|enter)="(\w+)"', js)) - azioni, set())
+        self.assertEqual({a for a in azioni if len(re.findall(rf"\b{a}\b", js)) == 1}, set())
+
     def test_app_js(self):
         def chiedi(tag=""):
             return app.app_js(types.SimpleNamespace(headers={"if-none-match": tag}))
