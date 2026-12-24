@@ -1005,7 +1005,7 @@ function renderCastRemote(force) {
   box.setAttribute('data-sig', sig);
   box.style.setProperty('--crbg', s.poster ? 'url("' + small(s.poster, 342).replace(/"/g, '%22') + '")' : 'none');
   box.innerHTML = head +
-    '<div class="crart">' + (s.poster ? '<img src="' + esc(small(s.poster, 500)) + '" alt="">' : '<span class="cicon">' + IC.cast + '</span>') + '</div>' +
+    '<div class="crart">' + (s.poster ? '<img src="' + esc(s.poster) + '" alt="">' : '<span class="cicon">' + IC.cast + '</span>') + '</div>' +
     '<div class="crinfo"><b>' + esc(s.title) + '</b>' + (s.subtitle ? '<span>' + esc(s.subtitle) + '</span>' : '') +
       '<small>' + (s.error ? esc(s.error) : 'In riproduzione su ' + esc(s.device_name) + ' · ' + castStateLabel(s)) + '</small></div>' +
     '<div class="crline"><input class="crseek" type="range" min="0" max="' + Math.round(dur) + '" step="1" value="' + Math.round(pos) + '"' +
