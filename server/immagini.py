@@ -31,7 +31,8 @@ def image(name: str, size: int = 0):
 # costano a TV e chiavette il doppio (o di piu') di memoria e di tempo per essere
 # decodificate, ed e' cio' che rallenta lo scorrimento veloce. La versione piccola si
 # scarica da TMDB la prima volta che serve; senza internet si usa quella grande.
-SMALL_SIZES = (342, 780)
+# Quella da 300 serve alla Home per il colore dello sfondo (ambFrom, home.js).
+SMALL_SIZES = (300, 342, 780)
 small_slots = threading.Semaphore(4)
 small_state = {"fail": set(), "down_until": 0.0}
 
