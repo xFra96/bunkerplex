@@ -1,8 +1,10 @@
 // ---------------------------------------------------------------- Amministrazione
-// Due ruoli per tutta BunkerPlex: base (guarda e gestisce le sue cose) e
-// amministratore (gestisce tutto). Gli account si chiedono al servizio account, qualunque
-// server sia aperto; solo «Questo server» si chiede al server, e la vede chi lo gestisce.
-var ADMIN_TABS = [['home', 'Riepilogo'], ['users', 'Utenti'], ['stats', 'Statistiche'], ['access', 'Accessi'], ['net', 'Server e rete'], ['server', 'Questo server']];
+// Due ruoli per tutta BunkerPlex: base (guarda e gestisce le sue cose) e amministratore
+// (gestisce tutto). Sono cose degli account: si chiedono al servizio account, qualunque server
+// sia aperto. Quelle di un server stanno nel suo gruppo delle impostazioni (condivisione.js).
+// Ogni scheda: nome, e cosa si chiede
+var ADMIN_TABS = [['home', 'Riepilogo', '/admin/overview'], ['users', 'Utenti', '/admin/users'], ['stats', 'Statistiche', '/admin/stats?days='],
+  ['access', 'Accessi', '/admin/sessions'], ['net', 'Server e rete', '/admin/overview']];
 
 function when(sec) {
   return sec ? new Date(sec * 1000).toLocaleDateString('it-IT', { day: 'numeric', month: 'short', year: 'numeric' }) : '—';
@@ -54,21 +56,13 @@ function accMenu(id) {
 
 async function adminArea() {
   if (!adminHere()) { location.replace('#/settings'); return ''; }
-  var here = !!(auth && auth.user && auth.user.manager);
-  var shown = ADMIN_TABS.filter(function (t) { return t[0] !== 'server' || here; });
-  var tab = shown.some(function (t) { return t[0] === cache.adminTab; }) ? cache.adminTab : 'home';
-  var tabs = '<div class="atabs" role="tablist">' + shown.map(function (t) {
+  var tab = cache.adminTab || 'home', d;
+  var tabs = '<div class="atabs" role="tablist">' + ADMIN_TABS.map(function (t) {
     return '<button class="atab f' + (t[0] === tab ? ' on' : '') + '" role="tab" aria-selected="' + (t[0] === tab) + '" data-act="admintab" data-arg="' + t[0] + '" data-key="atab-' + t[0] + '">' + esc(t[1]) + '</button>';
   }).join('') + '</div>';
-  var ask = { home: '/admin/overview', users: '/admin/users', stats: '/admin/stats?days=' + ADMST.days, access: '/admin/sessions', net: '/admin/overview' }[tab];
-  var d, srv;
   try {
-    var res = await Promise.all([
-      ask && cloud('GET', ask),
-      here && (tab === 'home' || tab === 'server') && api('/admin/overview').catch(function (e) { if (tab === 'server') throw e; })
-    ]);
-    d = res[0];
-    srv = res[1] && res[1].server;
+    var ask = ADMIN_TABS.filter(function (t) { return t[0] === tab; })[0][2];
+    d = await cloud('GET', ask + (tab === 'stats' ? ADMST.days : ''));
   } catch (e) {
     return settingsShell('admin', 'Amministrazione', '', tabs + '<div class="panel"><p>' + dot(false) + ' ' + esc(e.message) + '</p></div>');
   }
@@ -79,13 +73,10 @@ async function adminArea() {
     var n = d.counts;
     // Cosa chiede attenzione: righe gialle che portano dove si sistema
     var todo = [];
-    if (n.temp) todo.push(['users', n.temp === 1 ? 'Un account con la password provvisoria' : n.temp + ' account con la password provvisoria']);
-    if (n.disabled) todo.push(['users', n.disabled === 1 ? 'Un account disattivato' : n.disabled + ' account disattivati']);
-    if (srv && srv.update) todo.push(['upd', 'Aggiornamento del server disponibile']);
+    if (n.temp) todo.push(n.temp === 1 ? 'Un account con la password provvisoria' : n.temp + ' account con la password provvisoria');
+    if (n.disabled) todo.push(n.disabled === 1 ? 'Un account disattivato' : n.disabled + ' account disattivati');
     var todoHtml = todo.length ? '<div class="atodo">' + todo.map(function (t, k) {
-      return t[0] === 'upd'
-        ? '<a class="atodorow f" href="#/settings/updates" data-key="atodo-' + k + '"><span class="salic">!</span><span>' + esc(t[1]) + '</span>' + CHEVRON + '</a>'
-        : '<button class="atodorow f" data-act="admintab" data-arg="' + t[0] + '" data-key="atodo-' + k + '"><span class="salic">!</span><span>' + esc(t[1]) + '</span>' + CHEVRON + '</button>';
+      return '<button class="atodorow f" data-act="admintab" data-arg="users" data-key="atodo-' + k + '"><span class="salic">!</span><span>' + esc(t) + '</span>' + CHEVRON + '</button>';
     }).join('') + '</div>' : '';
     body = '<div class="akpis">' +
         akpi('people', n.users, 'Account', n.admins + (n.admins === 1 ? ' amministratore' : ' amministratori') + ' · ' + n.base + ' base') +
@@ -98,15 +89,7 @@ async function adminArea() {
         '<dt>Rete Tailscale di BunkerPlex</dt><dd>' + astate(d.services.tailscale, 'Attiva', 'Non configurata') + '</dd>' +
         '<dt>Accessi aperti</dt><dd class="num">' + n.sessions + '</dd>' +
       '</dl></div>' +
-      (srv ? '<div class="panel asec"><h2>Questo server · ' + esc(srv.name) + '</h2><dl class="kv">' +
-        '<dt>Versione</dt><dd><span class="num">' + esc(srv.release || '—') + '</span>' + (srv.update ? ' ' + astate(false, '', 'Aggiornamento disponibile') : '') + '</dd>' +
-        '<dt>Aggiornamento automatico</dt><dd>' + astate(srv.auto_update, 'Attivo', 'Spento') + '</dd>' +
-        '<dt>Condivisione</dt><dd>' + astate(srv.share, 'Attiva', 'Spenta') + '</dd>' +
-        '<dt>Raccolte</dt><dd class="num">' + srv.libraries + '</dd>' +
-        '<dt>Account entrati qui</dt><dd class="num">' + srv.users.length + '</dd>' +
-      '</dl></div>' : '') +
-      '<div class="actions"><button class="btn primary f" data-act="admintab" data-arg="users" data-key="adm-invite">Invita una persona</button>' +
-        (srv ? '<a class="btn f" href="#/settings/updates" data-key="adm-upd">Aggiornamenti</a>' : '') + '</div>';
+      '<div class="actions"><button class="btn primary f" data-act="admintab" data-arg="users" data-key="adm-invite">Invita una persona</button></div>';
   }
 
   if (tab === 'users') {
@@ -165,36 +148,6 @@ async function adminArea() {
     }).join('');
     body = asection('Server pubblicati', 'I server che si fanno trovare da tutti gli altri account o dagli altri PC dello stesso account.', srvRows, 'Nessuno.') +
       asection('Dispositivi nella rete', 'PC e app entrati nella rete Tailscale di BunkerPlex (al massimo 4 per account).', devRows, 'Nessuno.');
-  }
-
-  if (tab === 'server') {
-    var uRows = srv.users.map(function (x) {
-      return '<div class="acct">' + face(x.name, 'mid') + '<div class="ptext"><b>' + esc(x.name) + '</b>' +
-        (x.owner ? '<span class="pill">Proprietario</span>' : '') +
-        (x.linked ? '<span class="pill">' + (x.admin ? 'Amministratore' : 'Base') + '</span>' : '<span class="pill">Senza account</span>') +
-        (x.disabled ? '<span class="pill warn">Disattivato</span>' : '') +
-        '<small>Ultimo ingresso ' + ago(x.last_login) + ' · ' + x.sessions + (x.sessions === 1 ? ' accesso' : ' accessi') + '</small></div>' +
-        (x.owner || x.id === auth.user.id ? '' : '<div class="pacts"><button class="btn danger f" data-act="admluser" data-arg="' + x.id + '" data-key="aluser-' + x.id + '">Togli da questo server</button></div>') +
-        '</div>';
-    }).join('');
-    body = '<div class="panel asec"><h2>' + esc(srv.name) + '</h2><dl class="kv">' +
-        '<dt>Versione</dt><dd class="num">' + esc(srv.release || '—') + '</dd>' +
-        '<dt>Aggiornamento automatico</dt><dd>' + astate(srv.auto_update, 'Attivo', 'Spento') + '</dd>' +
-        '<dt>Condivisione</dt><dd>' + astate(srv.share, 'Attiva', 'Spenta') + '</dd></dl>' +
-        '<label class="flabel" for="pcname" style="margin-top:1rem">Nome del server</label>' +
-        '<div class="joined"><input class="field f" id="pcname" data-key="pcname" maxlength="30" value="' + esc(srv.name) + '">' +
-          '<button class="btn f" data-act="admpcname" data-key="admpcname">Salva</button></div>' +
-        // Icona o immagine con cui lo vedete tu e i tuoi amici nella scelta del server
-        (CENTRAL && C.sid && C.role === 'owner'
-          ? '<p class="flabel" style="margin-top:1rem">Aspetto nella scelta del server</p>' +
-            '<div class="actions"><button class="btn f" data-act="cmylook" data-key="adm-look">Icona o immagine</button></div>' : '') +
-        '<div class="actions"><a class="btn f" href="#/settings/updates" data-key="adm-upd2">Aggiornamenti</a>' +
-          '<a class="btn f" href="#/settings/libraries" data-key="adm-libs">Raccolte</a>' +
-          '<a class="btn f" href="#/settings/catalog" data-key="adm-cat">Schede</a>' +
-          '<a class="btn f" href="#/settings/friends" data-key="adm-fr">Utenti e privacy</a>' +
-          '<a class="btn f" href="#/settings/pcs" data-key="adm-pcs">PC e rete</a>' +
-          '<button class="btn f" data-act="scan" data-key="adm-scan">Cerca file nuovi</button></div></div>' +
-      asection('Account entrati qui', 'Chi togli da qui non perde l\'account: può rientrare. Le sue raccolte passano al proprietario.', uRows, 'Nessuno.');
   }
 
   return settingsShell('admin', 'Amministrazione', 'Gestisci tutta BunkerPlex. Sei <b>amministratore</b>.', tabs + body);
@@ -379,102 +332,7 @@ async function adminUserPage(id) {
   return settingsShell('admin', title, 'Scheda dell\'utente · tutto quello che serve per gestirlo.', body);
 }
 
-// I dispositivi dell'account nella rete di BunkerPlex: PC e app fuori casa, al massimo 4.
-// Togliere libera subito il posto; se questo PC aspetta un posto, si sceglie chi esce.
-function devicesLabel(d) {
-  var kind = d.kind === 'pc' ? 'PC' : 'App';
-  var st = d.online ? dot(true) + ' collegato' : dot(false) + ' spento';
-  return { kind: kind, st: st };
-}
-
-function devicesPanel(dv) {
-  if (!dv || !dv.devices) return '';
-  var rows = dv.devices.map(function (d) {
-    var l = devicesLabel(d);
-    var btn = d.this ? '' : dv.waiting
-      ? '<button class="btn f" data-act="devreplace" data-arg="' + esc(d.id) + '" data-key="dev-' + esc(d.id) + '">Togli e fai entrare questo PC</button>'
-      : '<button class="btn danger f" data-act="devdel" data-arg="' + esc(d.id) + '" data-key="dev-' + esc(d.id) + '">Togli</button>';
-    return '<div class="folder"><div class="where"><b>' + esc(d.label) + (d.this ? ' · questo PC' : '') + '</b><small>' + l.kind + ' · ' + l.st + '</small></div>' + btn + '</div>';
-  }).join('');
-  return '<div class="panel"><h2>I tuoi dispositivi<small> · ' + dv.devices.length + ' di ' + (dv.limit || 4) + '</small></h2>' +
-    (dv.waiting ? '<p>' + dot(false) + ' Questo PC non è entrato nella rete di BunkerPlex: l\'account ha già ' + (dv.limit || 4) +
-      ' dispositivi. Scegli quale togliere.</p>' : '') +
-    (rows ? '<div class="lib">' + rows + '</div>' : '<p>Nessun dispositivo nella rete, per ora.</p>') +
-    '<p class="kvnote">I PC e le app (telefono, tablet, TV fuori casa) con cui raggiungi gli altri server e i tuoi PC. Ogni account ne ha al massimo ' +
-    (dv.limit || 4) + ': togline uno per far posto a un altro. Le app si tolgono da sole poco dopo che le chiudi.</p></div>';
-}
-
-// Popup quando questo PC non entra nella rete perche' l'account ha gia' 4 dispositivi
-function openDevicesPopup() {
-  api('/devices').then(function (dv) {
-    var opts = (dv.devices || []).filter(function (d) { return !d.this; }).map(function (d) {
-      var l = devicesLabel(d);
-      return { value: d.id, label: d.label + ' · ' + l.kind + (d.online ? ' · collegato' : ' · spento') };
-    });
-    opts.push({ value: '', label: 'Non ora' });
-    openPicker('Hai già ' + (dv.limit || 4) + ' dispositivi nella rete di BunkerPlex: quale togli per far entrare questo PC?', opts, '', function (id) {
-      if (!id) return;
-      toast('Tolgo il dispositivo e faccio entrare questo PC…');
-      post('/devices/replace', { id: id }).then(function () { toast('Fatto: questo PC è nella rete di BunkerPlex'); render(); },
-        function (e) { toast(e.message); });
-    });
-  }, function () { /* servizio account non raggiungibile: resta la notifica */ });
-}
-
-// La condivisione di questo server con gli amici dell'account (gruppo «Server»): un
-// interruttore, il nome che vedono e lo stato del collegamento. Dal 15/12/2026 gli
-// amici sono tutti gli account: condividere vuol dire farlo vedere a tutti.
-function serverSharePanel(sh) {
-  if (!sh) return '';
-  var state = sh.sharing ? 'Tutti gli account BunkerPlex vedono le raccolte di questo server'
-    : 'Nessun altro vede le raccolte di questo server (tu vedi quelle degli altri). Se condividi, le vedono tutti gli account, in casa e fuori';
-  return '<div class="panel"><h2>Condividi con gli altri utenti</h2>' +
-    swRow('Condividi le raccolte di questo server con tutti gli altri utenti', !!sh.sharing, 'data-act="afshare" data-arg="' + (sh.sharing ? 0 : 1) + '" data-key="afshare"', state) +
-    '<label class="flabel" for="pcname">Nome del server (lo vedono gli altri utenti in «Cosa guardi oggi?»)</label>' +
-    '<div class="inline"><input class="field f" id="pcname" data-key="pcname" data-enter="pcname" autocomplete="off" maxlength="30" value="' + esc(sh.pc || '') + '">' +
-    '<button class="btn f" data-act="pcname" data-key="pcname-save">Salva</button></div>' +
-    '<p class="kvnote">Gli altri utenti entrano come ospiti: vedono solo le tue raccolte e possono soltanto guardare. Vale solo per questo server: con più server scegli tu quali condividere.</p></div>' +
-    guestQualityPanel(sh);
-}
-
-// Qualita' per gli amici: la decide chi condivide, perche' i video viaggiano sulla sua
-// linea di casa. Sopra il tetto gli amici ricevono il video convertito.
-function guestQualityPanel(sh) {
-  if (!sh || !sh.guest_quality) return '';
-  var opts = [['720', 'Fino a 720p'], ['1080', 'Fino a 1080p'], ['orig', 'Originale']];
-  return '<div class="panel"><h2>Qualità per gli altri utenti</h2><div class="actions">' + opts.map(function (o) {
-    return '<button class="btn f' + (sh.guest_quality === o[0] ? ' primary' : '') + '" data-act="guestq" data-arg="' + o[0] + '" data-key="guestq-' + o[0] + '">' + o[1] + '</button>';
-  }).join('') + '</div><p class="kvnote">Da fuori casa i video passano dalla tua linea: sopra questa qualità arrivano convertiti, da qualsiasi app guardino. «Originale» manda il file com\'è (4K compreso): serve una linea veloce in uscita. Chi guarda dalla tua stessa rete vede sempre l\'originale.</p></div>';
-}
-
-// L'ingresso di chi e' in casa quando manca Internet (gruppo «Server»)
-function serverAccessPanel(u) {
-  if (!u || u.guest || !u.manager) return '';
-  return '<div class="panel"><h2>Accesso a questo server</h2>' + swRow('Senza Internet, chi è in casa entra senza password', auth.home_offline !== false,
-    'data-act="homeoff" data-arg="' + (auth.home_offline !== false ? 0 : 1) + '" data-key="homeoff"',
-    'Solo quando questo server non raggiunge Internet, solo dalla rete di casa: si guarda e basta, le impostazioni non si cambiano') + '</div>';
-}
-
 Object.assign(actions, {
-  pcname: function () {
-    post('/pc-name', { name: fieldValue('pcname') }).then(function (r) {
-      toast('Questo PC ora si chiama «' + r.pc + '»');
-      render();
-    }, function (e) { toast(e.message); });
-  },
-  guestq: function (arg) {
-    post('/sharing', { guest_quality: arg }).then(function () { toast('Qualità per gli altri utenti salvata'); render(); }, function (e) { toast(e.message); });
-  },
-  afshare: function (arg) {
-    post('/sharing', { on: arg === '1' }).then(function () { render(); }, function (e) { toast(e.message); });
-  },
-  homeoff: function (arg) {
-    post('/auth/home-offline', { on: arg === '1' }).then(function () {
-      toast(arg === '1' ? 'Senza Internet, chi è in casa entra senza password' : 'Anche senza Internet serve il tuo account');
-      auth = null;
-      render();
-    }, function (e) { toast(e.message); });
-  },
   regenpass: function () {
     var input = document.getElementById('apass');
     if (input) input.value = tempPassword();
@@ -524,19 +382,11 @@ Object.assign(actions, {
       cloud('DELETE', '/admin/sessions/' + id).then(function () { toast('Accesso chiuso'); render(); }, function (e) { toast(e.message); });
     });
   },
-  admluser: function (id) {
-    confirmBox('Togliere questo account da questo server? Potrà rientrare.', 'Sì, togli', function () {
-      api('/admin/local-users/' + id, { method: 'DELETE' }).then(function () { toast('Account tolto da questo server'); render(); }, function (e) { toast(e.message); });
-    });
-  },
   admsrv: function (arg) {
     var p = arg.split(':');
     confirmBox('Togliere questo server dalla rubrica? Se è acceso si ripubblica da solo.', 'Sì, togli', function () {
       cloud('DELETE', '/admin/servers/' + p[0] + '/' + encodeURIComponent(p[1])).then(function () { toast('Tolto'); render(); }, function (e) { toast(e.message); });
     });
-  },
-  admpcname: function () {
-    post('/pc-name', { name: fieldValue('pcname') }).then(function () { toast('Nome salvato'); render(); }, function (e) { toast(e.message); });
   },
   // Invito: l'account nasce con un nome provvisorio, la persona sceglie il suo al primo accesso
   acccreate: async function () {
@@ -616,15 +466,5 @@ Object.assign(actions, {
       cloud('DELETE', '/admin/users/' + id + '/totp').then(function () { toast('Verifica in due passaggi spenta'); render(); },
         function (e) { toast(e.message); });
     });
-  },
-  devdel: function (id) {
-    confirmBox('Togli questo dispositivo dalla rete di BunkerPlex? Per rientrare dovrà avere un posto libero.', 'Togli', function () {
-      send('DELETE', '/devices/' + id).then(function () { toast('Dispositivo tolto'); render(); }, function (e) { toast(e.message); });
-    });
-  },
-  devreplace: function (id) {
-    toast('Tolgo il dispositivo e faccio entrare questo PC…');
-    post('/devices/replace', { id: id }).then(function () { toast('Fatto: questo PC è nella rete di BunkerPlex'); render(); },
-      function (e) { toast(e.message); });
   }
 });

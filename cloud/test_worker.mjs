@@ -2224,6 +2224,9 @@ test('amministrazione: scheda completa di un account, registro, esci ovunque ed 
   assert.deepEqual(open.filter((x) => x.here).map((x) => [x.username, x.kind]), [['anna', 'pwa']]);
   assert.deepEqual(open.filter((x) => x.username === 'bob').map((x) => x.kind).sort(), ['app', 'server']);
   assert.ok(d.sessions.every((x) => !x.here));
+  // «Attivi» conta le persone, non i dispositivi
+  const n = (await t.call('GET', '/admin/overview', undefined, admin)).body.counts;
+  assert.deepEqual([n.active, n.sessions], [2, 3]);
   assert.deepEqual([(await t.call('GET', '/servers', undefined, admin)).body.me.admin, (await t.call('GET', '/servers', undefined, bob)).body.me.admin], [true, false]);
 
   // esci ovunque

@@ -662,8 +662,8 @@ async function settingsArea(area) {
   // senza Internet. Valgono per il server, non per l'account.
   if (area === 'sharing') {
     return settingsShell('sharing', 'Condivisione e accesso',
-      'Chi vede le raccolte di <b>' + esc(srvLabel()) + '</b>, e come entra chi è in casa.',
-      serverSharePanel(res[3]) + serverAccessPanel(auth.user));
+      'Chi vede le raccolte di <b>' + esc(srvLabel()) + '</b>, chi ci è entrato, e come entra chi è in casa.',
+      serverSharePanel(res[3]) + serverUsersPanel(await api('/server/users').catch(function () { return null; })) + serverAccessPanel(auth.user));
   }
 
   // Come si arriva a questo server. I posti nella rete servono solo al server per l'indirizzo

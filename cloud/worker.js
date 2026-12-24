@@ -5129,7 +5129,7 @@ async function route(request, env) {
       const [users, admins, disabled, temp, sessions, active, servers, devices] = await Promise.all([
         one('SELECT COUNT(*) n FROM users'), one('SELECT COUNT(*) n FROM users WHERE admin = 1'),
         one('SELECT COUNT(*) n FROM users WHERE disabled = 1'), one('SELECT COUNT(*) n FROM users WHERE must_change = 1'),
-        one('SELECT COUNT(*) n FROM sessions'), env.DB.prepare('SELECT COUNT(*) n FROM sessions WHERE last_seen > ?').bind(now() - 7 * 86400).first('n'),
+        one('SELECT COUNT(*) n FROM sessions'), env.DB.prepare('SELECT COUNT(DISTINCT user_id) n FROM sessions WHERE last_seen > ?').bind(now() - 7 * 86400).first('n'),
         one('SELECT COUNT(*) n FROM servers'), one('SELECT COUNT(*) n FROM ts_devices')
       ]);
       const srv = (await env.DB.prepare(
