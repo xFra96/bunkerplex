@@ -71,3 +71,10 @@ jobs:
           if [ -z "$CLOUDFLARE_API_TOKEN" ]; then exit 0; fi
           if [ -n "$SUBDL_KEY" ]; then printf '%s' "$SUBDL_KEY" | npx --yes wrangler@4 secret put SUBDL_KEY; else echo "Niente chiave Subdl comune"; fi
           if [ -n "$OPENSUBTITLES_KEY" ]; then printf '%s' "$OPENSUBTITLES_KEY" | npx --yes wrangler@4 secret put OPENSUBTITLES_KEY; else echo "Niente chiave OpenSubtitles comune"; fi
+      # Quanto resta del piano gratis: 100.000 chiamate al giorno, per tutti
+      - name: Consumi delle ultime 24 ore
+        if: always()
+        continue-on-error: true
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: python3 .github/scripts/consumi.py
