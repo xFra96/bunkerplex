@@ -4,7 +4,7 @@
 // notifiche (richieste degli amici, cartelle non raggiungibili, account offline...).
 // Ogni notifica porta all'area delle impostazioni che la risolve.
 
-var act = { info: null, upd: null, lastUpd: 0, timer: 0, seen: {}, seenAcct: {} };
+var act = { info: null, upd: null, lastUpd: 0, timer: 0, news: null, newsSign: '', seen: {}, seenAcct: {} };
 try { act.seen = JSON.parse(localStorage.getItem('fpSeen')) || {}; } catch (e) { act.seen = {}; }
 
 // Segnalazioni aperte: valgono per l'account (le tiene il servizio account, ogni dispositivo
@@ -16,19 +16,39 @@ function markSeen(keys) {
   return keys;
 }
 
-// Quello che arriva dal server: le viste dagli altri dispositivi, e le nostre ancora da mandare
-function syncSeen(i) {
-  if (!i || !Array.isArray(i.notices_seen) || !(auth && auth.user && auth.user.linked)) return;
+// Gli avvisi dell'account (letti e non letti) e le segnalazioni aperte dagli altri dispositivi.
+// Nell'app li dice il servizio account, anche a chi e' ospite; sulla pagina del server il server
+function acctNotices(notices, seen) {
+  act.news = notices || [];
   act.seenAcct = {};
-  i.notices_seen.forEach(function (k) { act.seen[k] = 1; act.seenAcct[k] = 1; });
+  (seen || []).forEach(function (k) { act.seen[k] = 1; act.seenAcct[k] = 1; });
+}
+
+function loadNotices() {
+  var who = C.token;
+  return cloud('GET', '/notices').then(function (r) {
+    if (who === C.token) acctNotices(r.notices, r.seen);
+  });
+}
+
+// Il servizio dice il segno degli avvisi (vedi live): si rileggono solo quando cambia
+function noticesNow(sign) {
+  if (act.news && sign === act.newsSign) return;
+  loadNotices().then(function () { act.newsSign = sign; renderActivity(); }, function () { /* al prossimo giro */ });
+}
+
+// Lo stato del server appena letto, e le segnalazioni aperte qui che l'account non sa ancora
+function serverInfo(i) {
+  act.info = i;
+  if (!CENTRAL) acctNotices(i.notices, i.notices_seen);
+  if (!act.news || !noticesLinked() || act.seenSending || act.seenOff) return;
   var mine = activityState().notes.filter(function (n) { return act.seen[n.key] && !act.seenAcct[n.key]; })
     .map(function (n) { return n.key; });
-  if (mine.length && !act.seenSending && !act.seenOff) {
-    act.seenSending = true;
-    post('/notices/read', { seen: mine }).then(function () { mine.forEach(function (k) { act.seenAcct[k] = 1; }); },
-      function () { act.seenOff = true; })        // niente account raggiungibile: restano solo qui
-      .then(function () { act.seenSending = false; });
-  }
+  if (!mine.length) return;
+  act.seenSending = true;
+  noticeApi('POST', '/notices/read', { seen: mine }).then(function () { mine.forEach(function (k) { act.seenAcct[k] = 1; }); },
+    function () { act.seenOff = true; })        // niente account raggiungibile: restano solo qui
+    .then(function () { act.seenSending = false; });
 }
 
 // Quello che riguarda il server: a un ospite non si dice, ci pensa chi lo gestisce
@@ -76,8 +96,8 @@ function serverState(i, u, ops, notes) {
 }
 
 function activityState() {
-  var i = act.info, ops = [], notes = [];
-  if (!i || i.login) return { ops: ops, notes: notes };
+  var i = act.info, ops = [], notes = [], news = act.news || [];
+  if (!i || i.login) return { ops: ops, notes: notes, news: news };
   if (!guestHere()) serverState(i, act.upd, ops, notes);
   var s = syncState();
   if (s && s.state === 'warn') notes.push({ key: 'sync:' + s.text, title: 'Account', text: s.text, href: '#/settings/account' });
@@ -88,7 +108,7 @@ function activityState() {
   if (appOld(i)) {
     notes.push({ key: 'tvapp:' + appLatest(i).code, title: appLabel() + ' BunkerPlex: aggiornamento disponibile', text: (appLatest(i).name ? 'Versione ' + appLatest(i).name + ' per ' : 'Per ') + (TV ? 'questa TV' : 'questo dispositivo') + ': aggiornala da Impostazioni → ' + appLabel(), href: '#/settings/app' });
   }
-  return { ops: ops, notes: notes, news: i.notices || [] };
+  return { ops: ops, notes: notes, news: news };
 }
 
 // Gli avvisi dell'account (nuovi titoli, amici, aggiornamenti): letti e non letti.
@@ -284,9 +304,8 @@ async function duplicatesPage() {
 
 // La pagina con tutte le notifiche: segnalazioni ancora valide e avvisi, letti e non letti
 async function allNoticesPage() {
-  var i = await api('/info');
-  act.info = i;
-  syncSeen(i);
+  var r = await Promise.all([api('/info'), CENTRAL && loadNotices().catch(function () { /* quelli di prima */ })]);
+  serverInfo(r[0]);
   var st = activityState();
   var ops = opRows(st.ops), notes = noteRows(st.notes, 'pgnote-'), news = noticeRows(st.news, 'pgn-');
   var unread = unseenNotes(st).length + unreadNotices(st.news);
@@ -440,6 +459,7 @@ function live() {
       onlineNow(r.online);
       acctTvs(r.tvs, news);
       partyAsk(r.invites);
+      noticesNow(r.notices);
     }
     later(askAgain(t0, 1000));
   }).catch(function () { if (n === live.n) later(15000); });
@@ -582,8 +602,7 @@ function pollActivity() {
   if (activityOpen() && modal.classList.contains('friendsnow') && Date.now() - friendsWatchingAt > 15000) loadFriendsWatching();
   api('/info').then(function (i) {
     var wasScanning = act.info && act.info.scanning;
-    act.info = i;
-    syncSeen(i);
+    serverInfo(i);
     if (i.devices_full && !act.devAsked && modal.hidden) { act.devAsked = true; openDevicesPopup(); }
     if (wasScanning && !i.scanning) libsLoadedAt = 0;      // finita la lettura: raccolte e menu da rileggere
     announceUpdate(i.updated);
@@ -602,37 +621,35 @@ Object.assign(actions, {
   },
   // Toccato un avviso: si segna letto e si apre quello che dice (il titolo, le Richieste...)
   noticeread: function (arg) {
-    var id = +arg, list = (act.info && act.info.notices) || [];
-    var n = list.filter(function (x) { return x.id === id; })[0];
+    var id = +arg, n = (act.news || []).filter(function (x) { return x.id === id; })[0];
     var shown = document.querySelector('[data-act="noticeread"][data-arg="' + id + '"].unread');
     var go = n ? noticeTarget(n) : '';
     if (n ? !n.read : shown) {
       if (n) n.read = true;
       renderActivity();
       markShown(id);
-      post('/notices/read', { ids: [id] }).catch(function (e) { if (n) n.read = false; renderActivity(); toast(e.message); });
+      noticeApi('POST', '/notices/read', { ids: [id] }).catch(function (e) { if (n) n.read = false; renderActivity(); toast(e.message); });
     }
     if (go) noticeGo(go);
   },
   noticeall: function () {
-    var list = (act.info && act.info.notices) || [];
-    var unread = list.some(function (n) { return !n.read; });
-    list.forEach(function (n) { n.read = true; });
+    var news = (act.news || []).filter(function (n) { return !n.read; });
+    news.forEach(function (n) { n.read = true; });
     var seen = markSeen(activityState().notes.map(function (n) { return n.key; }));
     renderActivity();
     document.querySelectorAll('.nlist .unread').forEach(function (el) { el.classList.replace('unread', 'read'); });
     toast('Tutto segnato come letto');
-    if (unread || seen.length || !act.info) {
-      post('/notices/read', { all: true, seen: seen }).then(function () { seen.forEach(function (k) { act.seenAcct[k] = 1; }); },
-        function (e) { toast(e.message); pollActivity(); });
+    if (noticesLinked()) {
+      noticeApi('POST', '/notices/read', { all: true, seen: seen }).then(function () { seen.forEach(function (k) { act.seenAcct[k] = 1; }); },
+        function (e) { news.forEach(function (n) { n.read = false; }); renderActivity(); toast(e.message); });
     }
   },
   noteopen: function (key) {
     var n = activityState().notes.filter(function (x) { return x.key === key; })[0];
     var seen = markSeen([key]);
     renderActivity();
-    if (seen.length && auth && auth.user && auth.user.linked) {
-      post('/notices/read', { seen: seen }).then(function () { act.seenAcct[key] = 1; }, function () {});
+    if (seen.length && noticesLinked()) {
+      noticeApi('POST', '/notices/read', { seen: seen }).then(function () { act.seenAcct[key] = 1; }, function () {});
     }
     if (n) actions.actgo(n.href);
   },

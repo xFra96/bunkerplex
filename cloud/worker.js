@@ -1229,9 +1229,9 @@ async function partyRoutes(request, env, path, method, user) {
   return null;
 }
 
-// ---- Le pagine aperte fanno una domanda sola: chi e' online, gli inviti a guardare insieme e le TV
-// dell'account accese. Aspetta (?wait=) e risponde appena cambia qualcosa: seen e' il segno
-// dell'ultima risposta, da ridare com'e'.
+// ---- Le pagine aperte fanno una domanda sola: chi e' online, gli inviti a guardare insieme, le TV
+// dell'account accese e il segno degli avvisi (diverso: vanno riletti, GET /notices). Aspetta (?wait=)
+// e risponde appena cambia qualcosa: seen e' il segno dell'ultima risposta, da ridare com'e'.
 async function liveRoute(request, env, path, method, user) {
   if (path !== '/live' || method !== 'GET') return null;
   await socialHere(env, user.id);
@@ -1240,13 +1240,14 @@ async function liveRoute(request, env, path, method, user) {
   await waiting(request, async () => {
     const t = now();
     r = await env.DB.prepare('SELECT (SELECT group_concat(code) FROM party_invites WHERE user_id = ? AND declined = 0 AND t > ?) AS invites, ' +
-      "(SELECT group_concat(id || ' ' || json_extract(data, '$.since')) FROM cast_tvs WHERE user_id = ? AND t > ?) AS tvs")
-      .bind(user.id, t - PARTY_WAIT * 4, user.id, t - CAST_ONLINE).first();
-    seen = (r.invites || '') + '|' + (r.tvs || '');
+      "(SELECT group_concat(id || ' ' || json_extract(data, '$.since')) FROM cast_tvs WHERE user_id = ? AND t > ?) AS tvs, " +
+      `${NOTICES_SIGN} AS notices`)
+      .bind(user.id, t - PARTY_WAIT * 4, user.id, t - CAST_ONLINE, user.id, user.id).first();
+    seen = [r.invites || '', r.tvs || '', r.notices].join('|');
     return seen !== before;
   });
   return json({ seen, online: await socialOnline(env, user.id), invites: r.invites ? await partyInvites(env, user) : [],
-    tvs: r.tvs ? await castTvs(request, env, user) : [] });
+    tvs: r.tvs ? await castTvs(request, env, user) : [], notices: r.notices });
 }
 
 // ---- Richieste: chiedere a tutti un film o una serie che non c'e'.
@@ -1894,8 +1895,9 @@ async function serverNews(env, owner, guests) {
   const profiles = (await env.DB.prepare('SELECT id, main, name, avatar, color, pin_hash, ' +
     '(SELECT MAX(rev) FROM pstate WHERE user_id = p.user_id AND pid = p.id) AS rev FROM profiles p WHERE user_id = ? ORDER BY id')
     .bind(owner).all()).results;
-  const mine = await env.DB.prepare('SELECT username, admin, must_change, (SELECT MAX(t) FROM settings WHERE user_id = u.id) AS settings, ' +
-    '(SELECT MAX(id) FROM notices WHERE user_id = u.id) AS notices FROM users u WHERE id = ?').bind(owner).first();
+  // Le impostazioni portano l'ora del dispositivo che le salva, anche indietro: la somma cambia sempre, l'ultima no
+  const mine = await env.DB.prepare('SELECT username, admin, must_change, (SELECT SUM(t) FROM settings WHERE user_id = u.id) AS settings, ' +
+    `${NOTICES_SIGN} AS notices FROM users u WHERE id = ?`).bind(owner, owner, owner).first();
   const revs = (rows) => Object.fromEntries(rows.map((r) => [r.id, r.rev || 0]));
   return { account: await sha256(JSON.stringify([mine, profiles.map(({ rev, ...p }) => p)])),
     state: revs(accounts), profiles: revs(profiles.filter((p) => !p.main)) };
@@ -3928,6 +3930,10 @@ async function googleRoutes(request, env, url, path, method) {
 // configurare nulla.
 
 const NOTICE_KEEP = 100;        // avvisi tenuti per account
+// Il segno degli avvisi di un account (vuole due volte il suo id): cambia quando ne arriva uno, se ne
+// legge uno o si apre una segnalazione. Chi li mostra li rilegge solo quando cambia
+const NOTICES_SIGN = "(COALESCE((SELECT MAX(id) FROM notices WHERE user_id = ?), 0) || '.' || " +
+  'COALESCE((SELECT rev FROM notice_seen WHERE user_id = ?), 0))';
 const NOTICE_DAYS = 30;         // e per quanti giorni al massimo
 const NOTICE_RATE = 40;         // avvisi all'ora che un account puo' mandare
 const NOTICE_DEVICES = 10;      // telefoni e tablet per account
@@ -3945,18 +3951,23 @@ async function addSeen(env, uid, keys) {
   const old = await noticeSeen(env, uid);
   if (!add.length) return old;
   const all = old.filter((k) => add.indexOf(k) < 0).concat(add).slice(-300);
-  await env.DB.prepare('INSERT OR REPLACE INTO notice_seen(user_id, v) VALUES(?, ?)').bind(uid, JSON.stringify(all)).run();
+  await noticesRead(env, uid, JSON.stringify(all));
   return all;
+}
+
+// Letto un avviso, o aperte delle segnalazioni (seen): lo sanno gli altri dispositivi e i server
+async function noticesRead(env, uid, seen) {
+  await env.DB.prepare('INSERT INTO notice_seen(user_id, v, rev) VALUES(?, ?, 1) ON CONFLICT(user_id) DO UPDATE SET ' +
+    (seen ? 'v = excluded.v, ' : '') + 'rev = rev + 1').bind(uid, seen || '[]').run();
 }
 
 // Segna letti alcuni avvisi (ids) o tutti quelli dell'account
 async function markRead(env, uid, b) {
-  const ids = Array.isArray(b.ids) ? b.ids.map(Number).filter((n) => Number.isInteger(n) && n > 0).slice(0, 100) : [];
-  if (b.all) {
-    await env.DB.prepare('UPDATE notices SET read = 1 WHERE user_id = ? AND read = 0').bind(uid).run();
-  } else if (ids.length) {
-    await env.DB.prepare('UPDATE notices SET read = 1 WHERE user_id = ? AND id IN (' + ids.map(() => '?').join(',') + ')')
-      .bind(uid, ...ids).run();
+  const ids = b.all || !Array.isArray(b.ids) ? [] : b.ids.map(Number).filter((n) => Number.isInteger(n) && n > 0).slice(0, 100);
+  if (b.all || ids.length) {
+    const r = await env.DB.prepare('UPDATE notices SET read = 1 WHERE user_id = ? AND read = 0' +
+      (b.all ? '' : ` AND id IN (${ids.map(() => '?').join(',')})`)).bind(uid, ...ids).run();
+    if (r.meta.changes) await noticesRead(env, uid);
   }
   return env.DB.prepare('SELECT COUNT(*) n FROM notices WHERE user_id = ? AND read = 0').bind(uid).first('n');
 }
