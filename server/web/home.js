@@ -363,7 +363,7 @@ Object.assign(actions, {
     var s = stageMap && stageMap[stageKey];
     if (!s) return;
     if (s.x.kind === 'show' || s.x.kind === 'collection') location.hash = stageHref(s.x);
-    else play(s.x.id, false);
+    else return play(s.x.id, false);
   },
   stageinfo: function () {
     var s = stageMap && stageMap[stageKey];

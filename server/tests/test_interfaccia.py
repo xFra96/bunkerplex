@@ -10,6 +10,8 @@ os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
 from tests.tutto import app  # noqa: E402
 import interfaccia  # noqa: E402
 
+AZIONI = r"^Object\.assign\(actions, \{\n(.*?)^\}\);"
+
 
 class Interfaccia(unittest.TestCase):
     def test_ci_sono_tutti_i_file(self):
@@ -26,10 +28,18 @@ class Interfaccia(unittest.TestCase):
     def test_pulsanti_e_azioni(self):
         """Ogni pulsante ha la sua azione, e nessuna azione resta senza chi la chiama."""
         js, azioni = interfaccia.app_js(), set()
-        for blocco in re.findall(r"^Object\.assign\(actions, \{\n(.*?)^\}\);", js, re.M | re.S):
+        for blocco in re.findall(AZIONI, js, re.M | re.S):
             azioni.update(re.findall(r"^  (\w+): ", blocco, re.M))
         self.assertEqual(set(re.findall(r'data-(?:act|enter)="(\w+)"', js)) - azioni, set())
         self.assertEqual({a for a in azioni if len(re.findall(rf"\b{a}\b", js)) == 1}, set())
+
+    def test_chi_chiede_aspetta(self):
+        """Un'azione torna la sua richiesta (runAction): se no il pulsante non fa vedere che aspetta, si preme
+        due volte e l'errore non esce. Un avviso segnato letto no: si vede letto subito."""
+        perse = []
+        for blocco in re.findall(AZIONI, interfaccia.app_js(), re.M | re.S):
+            perse += re.findall(r"^ +(?:else )?((?:api|post|send|cloud|noticeApi|pushCall)\(.*)", blocco, re.M)
+        self.assertEqual([r for r in perse if "/notices/read" not in r], [])
 
     def test_app_js(self):
         def chiedi(tag=""):

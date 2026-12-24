@@ -2,7 +2,7 @@
 
 function openPicker(title, options, current, onPick) {
   modal.classList.remove('corner', 'friendsnow');
-  modalState = { options: options, onPick: onPick, returnFocus: document.activeElement };
+  modalState = { options: options, onPick: onPick, returnFocus: document.activeElement, from: acting };
   // stack: nome sopra e dettagli sotto, a tutta larghezza (nomi lunghi, es. sottotitoli)
   var wide = options.some(function (o) { return o.stack; });
   modal.innerHTML = '<div class="sheet' + (wide ? ' wide' : '') + '"><h3>' + esc(title) + '</h3><div class="opts">' + options.map(function (o, i) {
@@ -37,7 +37,7 @@ function offlineNote(x) {
 
 function confirmBox(question, yesLabel, onYes) {
   openPicker(question, [{ value: 'no', label: 'Annulla' }, { value: 'yes', label: yesLabel }], 'no', function (answer) {
-    if (answer === 'yes') onYes();
+    if (answer === 'yes') return onYes();
   });
 }
 // Dalla Home Indietro chiude l'app, ma prima si chiede: basterebbe premerlo una volta di troppo
@@ -53,36 +53,35 @@ function cardActions(key) {
   var ep = isShow && video ? 'S' + video.season + ' · E' + video.episode : '';
   var opts = [];
   function add(label, fn) { opts.push({ value: String(opts.length), label: label, fn: fn }); }
-  function fail(e) { toast(e.message); }
 
   if (!sheet) {
     if (!isShow) {
-      add(resume ? 'Riprendi da ' + fmtTime(x.position) : 'Riproduci', function () { play(x.id, false); });
-      if (resume) add('Riproduci dall\'inizio', function () { play(x.id, true); });
+      add(resume ? 'Riprendi da ' + fmtTime(x.position) : 'Riproduci', function () { return play(x.id, false); });
+      if (resume) add('Riproduci dall\'inizio', function () { return play(x.id, true); });
     }
     add('Apri la scheda', function () {
       location.hash = isShow ? '#/show/' + x.id : (isEp ? '#/show/' + x.show_id : '#/item/' + x.id);
     });
   }
-  if (sheet && partyOk() && video && !video.offline) add('Guarda insieme' + (ep && ' ' + ep), function () { partyStart(video.id); });
+  if (sheet && partyOk() && video && !video.offline) add('Guarda insieme' + (ep && ' ' + ep), function () { return partyStart(video.id); });
   if (isShow) {
     add(x.watched ? 'Segna tutta la serie come da vedere' : 'Segna tutta la serie come vista', function () {
-      post('/shows/' + x.id + '/watched', { watched: !x.watched }).then(render, fail);
+      return post('/shows/' + x.id + '/watched', { watched: !x.watched }).then(render);
     });
   } else if (!sheet) {
-    add(x.watched ? 'Segna come da vedere' : 'Segna come visto', function () { post('/watched/' + x.id, { watched: !x.watched }).then(render, fail); });
+    add(x.watched ? 'Segna come da vedere' : 'Segna come visto', function () { return post('/watched/' + x.id, { watched: !x.watched }).then(render); });
   }
-  if (resume) add('Segna ' + (ep && ep + ' ') + 'come non visto (togli da Continua a guardare)', function () { actions.unseen(String(video.id)); });
+  if (resume) add('Segna ' + (ep && ep + ' ') + 'come non visto (togli da Continua a guardare)', function () { return actions.unseen(String(video.id)); });
   if (isEp) return opts;
   var listed = listMetaOf(x);
-  if (!sheet) add(x.fav ? 'Togli da «Da vedere»' : 'Aggiungi a «Da vedere»', function () { setFav(x.kind, x.id, !x.fav); });
-  if (listsOn() && listed) add('Aggiungi a una lista…', function () { listsPicker(x.kind, x.id); });
+  if (!sheet) add(x.fav ? 'Togli da «Da vedere»' : 'Aggiungi a «Da vedere»', function () { return setFav(x.kind, x.id, !x.fav); });
+  if (listsOn() && listed) add('Aggiungi a una lista…', function () { return listsPicker(x.kind, x.id); });
   if (guestHere()) return opts;                  // le schede sono del proprietario del server
   add('Correggi scheda (titolo sbagliato)', function () { location.hash = '#/match/' + x.kind + '/' + x.id; });
   if (sheet && x.matched) add('Cambia locandina', function () { location.hash = '#/posters/' + x.kind + '/' + x.id; });
   add('Riscarica locandina e scheda', function () {
     toast('Aggiorno la scheda…');
-    post('/refresh', isShow ? { show: x.id } : { item: x.id }).then(function () { toast('Scheda aggiornata'); render(); }, fail);
+    return post('/refresh', isShow ? { show: x.id } : { item: x.id }).then(function () { toast('Scheda aggiornata'); render(); });
   });
   return opts;
 }
@@ -91,7 +90,7 @@ function openCardMenu(key) {
   var x = cardData[key];
   if (!x) return;
   var opts = cardActions(key);
-  openPicker(x.kind === 'episode' ? (x.show_title || x.title) : x.title, opts, '-', function (v) { opts[+v].fn(); });
+  openPicker(x.kind === 'episode' ? (x.show_title || x.title) : x.title, opts, '-', function (v) { return opts[+v].fn(); });
 }
 
 // Aggiorna una raccolta (o tutto): cerca file nuovi oppure riscarica le schede
@@ -102,16 +101,15 @@ function refreshMenu(libId) {
     { value: 'scan', label: 'Cerca file nuovi o tolti' },
     { value: 'meta', label: 'Riscarica locandine e schede (forzato)' }
   ], '-', function (v) {
-    if (v === 'scan') actions.scan();
-    else forceRefresh({ library: lib.id });
+    return v === 'scan' ? actions.scan() : forceRefresh({ library: lib.id });
   });
 }
 
 function forceRefresh(body) {
-  post('/refresh', body).then(function () {
+  return post('/refresh', body).then(function () {
     toast('Riscarico le schede: ci vuole qualche minuto');
     scanWatch = true;
-  }, function (e) { toast(e.message); });
+  });
 }
 
 function closeModal(silent) {
@@ -132,7 +130,7 @@ Object.assign(actions, {
     if (!st) return;
     var o = st.options[+arg];
     closeModal();
-    st.onPick(o.value);
+    return st.onPick(o.value);
   },
   closemodal: function () { closeModal(); },
   cardmenu: openCardMenu

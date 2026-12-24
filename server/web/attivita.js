@@ -156,7 +156,7 @@ async function noticeGo(link) {
   var m = /^party\/([A-Za-z0-9]+)$/.exec(link);
   if (m) {
     if (activityOpen()) closeModal(true);
-    if (CENTRAL && C.token) partyJoin(m[1]);
+    if (CENTRAL && C.token) await partyJoin(m[1]);
     return;
   }
   var sid = '', rest = link;
@@ -172,7 +172,7 @@ async function noticeGo(link) {
   if (!sid && CENTRAL && C.token) {
     if (activityOpen()) closeModal(true);
     cardData.notice = { k: km[1], title: 'Questo titolo', kind: km[1][0] === 's' ? 'show' : 'movie' };
-    actions.socopen('notice');
+    await actions.socopen('notice');
     return;
   }
   var hit = (await api('/bytmdb?keys=' + km[1]).catch(function () { return {}; }))[km[1]];
@@ -192,7 +192,7 @@ function noticePending(h) {
   if (!ready) return;
   var l = noticeWait;
   noticeWait = '';
-  noticeGo(l);
+  noticeGo(l).catch(function (e) { toast(e.message); });
 }
 window.bpNoticeIntent = function () { noticePending(currentHash); };
 // Dal service worker della PWA: l'interfaccia nuova, o la notifica toccata con BunkerPlex già aperto
@@ -558,7 +558,6 @@ function renderActivity() {
   renderFriendsButton(box.querySelector('.friendsbtn'));
   renderCastButton();
   var btn = box.querySelector('[data-act="activity"]');
-  btn.classList.toggle('busy', !!op);
   if (btn.getAttribute('data-sig') !== html) {      // il pulsante resta lo stesso: chi ci sta sopra col telecomando non perde il posto
     btn.innerHTML = html;
     btn.setAttribute('data-sig', html);
@@ -611,7 +610,7 @@ Object.assign(actions, {
       markShown(id);
       noticeApi('POST', '/notices/read', { ids: [id] }).catch(function (e) { if (n) n.read = false; renderActivity(); toast(e.message); });
     }
-    if (go) noticeGo(go);
+    if (go) return noticeGo(go);
   },
   noticeall: function () {
     var news = (act.news || []).filter(function (n) { return !n.read; });
@@ -640,12 +639,10 @@ Object.assign(actions, {
     if (!x) return;
     confirmBox('Spostare nel Cestino di Windows «' + x.path + '»? L\'altra copia resta al suo posto.', 'Sposta nel Cestino', function () {
       toast('Sposto il file nel Cestino…');
-      post('/duplicates/trash', { id: id }).then(function () { toast('File spostato nel Cestino'); render(); pollActivity(); },
-        function (e) { toast(e.message); });
+      return post('/duplicates/trash', { id: id }).then(function () { toast('File spostato nel Cestino'); render(); pollActivity(); });
     });
   },
   dupignore: function (key) {
-    post('/duplicates/ignore', { key: key }).then(function () { toast('Non lo segnalo più'); render(); pollActivity(); },
-      function (e) { toast(e.message); });
+    return post('/duplicates/ignore', { key: key }).then(function () { toast('Non lo segnalo più'); render(); pollActivity(); });
   }
 });

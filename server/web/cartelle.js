@@ -34,7 +34,7 @@ function warnPaths() {
   if (moved.length) {
     openPicker(text, [{ value: 'no', label: 'Non ora' }, { value: 'yes', label: 'Usa i nuovi percorsi' }], 'yes', function (answer) {
       if (answer !== 'yes') return;
-      moved.reduce(function (p, b) { return p.then(function () { return relocateFolder(b.lib, b.f); }); }, Promise.resolve()).then(render);
+      return moved.reduce(function (p, b) { return p.then(function () { return relocateFolder(b.lib, b.f); }); }, Promise.resolve()).then(render);
     });
   } else {
     openPicker(text + ' I titoli restano in catalogo, ma i video non partono finché non colleghi il disco: appena lo colleghi tornano da soli.',
@@ -131,47 +131,47 @@ Object.assign(actions, {
   createlib: function () {
     var input = document.getElementById('libname');
     if (!input || !input.value.trim()) { toast('Scrivi un nome per la raccolta'); if (input) input.focus(); return; }
-    post('/libraries', { name: input.value.trim() }).then(function (r) {
-      return libsChanged('Raccolta creata: ora scegli le cartelle').then(function () {
+    return post('/libraries', { name: input.value.trim() }).then(function (r) {
+      return libsChanged(r.already ? '«' + r.name + '» c\'è già: scegli le cartelle da aggiungere' : 'Raccolta creata: ora scegli le cartelle').then(function () {
         location.replace('#/browse/' + r.id);
       });
-    }).catch(function (e) { toast(e.message); });
+    });
   },
   renamelib: function () {
     var input = document.getElementById('libname');
     if (!input || !input.value.trim()) { toast('Scrivi un nome'); return; }
-    send('PATCH', '/libraries/' + cache.rename, { name: input.value.trim() }).then(function () {
+    return send('PATCH', '/libraries/' + cache.rename, { name: input.value.trim() }).then(function () {
       return loadLibs(true).then(function () { toast('Nome cambiato'); goBack(); });
-    }).catch(function (e) { toast(e.message); });
+    });
   },
   dellib: function (id) {
     var lib = libById(id);
     confirmBox('Eliminare la raccolta «' + (lib ? lib.name : '') + '»?', 'Sì, elimina (i file restano sul PC)', function () {
-      api('/libraries/' + id, { method: 'DELETE' }).then(function () {
+      return api('/libraries/' + id, { method: 'DELETE' }).then(function () {
         return libsChanged('Raccolta eliminata').then(render);
-      }).catch(function (e) { toast(e.message); });
+      });
     });
   },
   libshare: function (arg) {
     var parts = arg.split(':');
-    send('PATCH', '/libraries/' + parts[0], { shared: parts[1] === '1' }).then(function () {
+    return send('PATCH', '/libraries/' + parts[0], { shared: parts[1] === '1' }).then(function () {
       toast(parts[1] === '1' ? 'Ora la vedono anche gli altri account di questo PC' : 'Ora la vedi solo tu');
       return loadLibs(true).then(render);
-    }).catch(function (e) { toast(e.message); });
+    });
   },
   relocate: function (arg) {
     var parts = arg.split(':'), lib = libById(parts[0]);
     var folder = lib && lib.folders[+parts[1]];
-    if (folder) relocateFolder(lib, folder).then(render);
+    if (folder) return relocateFolder(lib, folder).then(render);
   },
   delfolder: function (arg) {
     var parts = arg.split(':'), lib = libById(parts[0]);
     var folder = lib && lib.folders[+parts[1]];
     if (!folder) return;
     confirmBox('Togliere ' + folder.display + ' dalla raccolta?', 'Sì, toglila (i file restano sul PC)', function () {
-      post('/libraries/' + lib.id + '/folders/remove', { path: folder.path }).then(function () {
+      return post('/libraries/' + lib.id + '/folders/remove', { path: folder.path }).then(function () {
         return libsChanged('Cartella tolta').then(render);
-      }).catch(function (e) { toast(e.message); });
+      });
     });
   },
   browse: function (path) {
@@ -179,12 +179,12 @@ Object.assign(actions, {
     location.replace(target);
   },
   usefolder: function () {
-    addFolder(cache.browse.path).then(function () { goBack(); }, function (e) { toast(e.message); });
+    return addFolder(cache.browse.path).then(function () { goBack(); });
   },
   pastefolder: function () {
     var input = document.getElementById('pastepath');
     if (!input || !input.value.trim()) { toast('Incolla prima il percorso'); return; }
-    addFolder(input.value.trim()).then(function () { goBack(); }, function (e) { toast(e.message); });
+    return addFolder(input.value.trim()).then(function () { goBack(); });
   },
   scan: function () {
     return post('/scan').then(function () { toast('Controllo le cartelle…'); scanWatch = true; setTimeout(pollActivity, 400); });
@@ -194,9 +194,9 @@ Object.assign(actions, {
     var m = lib && lib.missing && lib.missing[+parts[1]];
     if (!m) return;
     confirmBox('Togliere ' + m + ' dalla raccolta «' + lib.name + '» su tutti i PC del tuo account? I file non si toccano.', 'Sì, toglila dall\'account', function () {
-      post('/libraries/' + lib.id + '/missing/remove', { display: m }).then(function () {
+      return post('/libraries/' + lib.id + '/missing/remove', { display: m }).then(function () {
         return libsChanged('Cartella tolta dall\'account').then(render);
-      }).catch(function (e) { toast(e.message); });
+      });
     });
   },
   pushlocal: function () {
@@ -213,9 +213,9 @@ Object.assign(actions, {
       : ' Adesso l\'account e questo PC hanno già le stesse raccolte.';
     confirmBox('Le raccolte del tuo account diventano quelle di questo PC.' + what + ' Visti, punti di ripresa e liste non cambiano.',
       'Sì, sovrascrivi l\'account', function () {
-        post('/libraries/push-local').then(function () {
+        return post('/libraries/push-local').then(function () {
           return libsChanged('Fatto: l\'account ha le raccolte di questo PC').then(render);
-        }).catch(function (e) { toast(e.message); });
+        });
       });
   }
 });

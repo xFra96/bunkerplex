@@ -149,7 +149,7 @@ async function playlogPanel() {
 Object.assign(actions, {
   bknow: function () {
     toast('Backup in corso…');
-    post('/backup/now').then(function () { toast('Backup fatto'); render(); }, function (e) { toast(e.message); });
+    return post('/backup/now').then(function () { toast('Backup fatto'); render(); });
   },
   bkrestore: function (arg) {
     var kind = arg.slice(0, 1), val = arg.slice(2);
@@ -158,9 +158,9 @@ Object.assign(actions, {
       [{ value: 'go', label: 'Ripristina' }, { value: 'no', label: 'Annulla' }], 'no', function (v) {
         if (v !== 'go') return;
         toast('Ripristino… il server si riaccende');
-        post('/backup/restore', kind === 'l' ? { local: val } : { cloud: Number(val) }).then(function () {
+        return post('/backup/restore', kind === 'l' ? { local: val } : { cloud: Number(val) }).then(function () {
           setTimeout(function () { location.reload(); }, 15000);
-        }, function (e) { toast(e.message); });
+        });
       });
   }
 });

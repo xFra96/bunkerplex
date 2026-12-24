@@ -182,7 +182,7 @@ Object.assign(actions, {
   stperiod: function (arg) { cache.stats.days = +arg; render(); },
   stclear: function () {
     confirmBox('Cancellare tutte le tue statistiche di visione? Visti e punti di ripresa restano.', 'Sì, cancella', function () {
-      cloud('DELETE', '/stats').then(function () { toast('Statistiche cancellate'); render(); }, function (e) { toast(e.message); });
+      return cloud('DELETE', '/stats').then(function () { toast('Statistiche cancellate'); render(); });
     });
   }
 });
@@ -432,7 +432,9 @@ Object.assign(actions, {
   },
   profsave: async function () {
     var el = document.getElementById('profbio');
-    try { await meProfileSave({ bio: el ? el.value : '' }); closeModal(true); toast('Profilo salvato'); } catch (e) { toast(e.message); }
+    await meProfileSave({ bio: el ? el.value : '' });
+    closeModal(true);
+    toast('Profilo salvato');
   },
   // Un titolo visto da un amico: qui se c'e', altrimenti sul primo server acceso che ce l'ha
   socopen: async function (key) {
@@ -451,7 +453,7 @@ Object.assign(actions, {
       { value: 'no', label: 'Chiudi' }
     ].filter(Boolean), 'no', function (v) {
       if (v === 'ask') reqAsk({ k: i.k, title: i.title, year: i.year });
-      if (v === 'watch') listToggle('watch', i, true).then(function () { toast('Aggiunto a «Da vedere»'); }, function (e) { toast(e.message); });
+      if (v === 'watch') return listToggle('watch', i, true).then(function () { toast('Aggiunto a «Da vedere»'); });
     });
   }
 });

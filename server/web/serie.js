@@ -130,8 +130,7 @@ Object.assign(actions, {
   },
   seasonwatched: function (arg) {
     var parts = arg.split(':');
-    post('/shows/' + parts[0] + '/watched', { season: +parts[1], watched: parts[2] === '1' })
-      .then(render, function (e) { toast(e.message); });
+    return post('/shows/' + parts[0] + '/watched', { season: +parts[1], watched: parts[2] === '1' }).then(render);
   },
   // Episodio a caso, dall'inizio; se possibile diverso da quello da vedere adesso
   randomep: function (id) {
@@ -141,6 +140,6 @@ Object.assign(actions, {
     var others = pool.filter(function (e) { return !up || e.id !== up.id; });
     if (others.length) pool = others;
     if (!pool.length) return;
-    play(pool[Math.floor(Math.random() * pool.length)].id, true);
+    return play(pool[Math.floor(Math.random() * pool.length)].id, true);
   }
 });

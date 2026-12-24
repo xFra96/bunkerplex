@@ -107,14 +107,14 @@ Object.assign(actions, {
   reqact: function (arg) {
     var p = String(arg).split(':');
     var go = function () {
-      cloud('POST', '/requests/' + p[0], { act: p[1] }).then(function () {
+      return cloud('POST', '/requests/' + p[0], { act: p[1] }).then(function () {
         toast({ take: 'Te ne occupi tu: quando lo aggiungi al server si chiude da sola', leave: 'Lasciata agli altri',
           done: 'Fatto: gli arriva un avviso', cancel: 'Richiesta tolta' }[p[1]]);
         render();
-      }, function (e) { toast(e.message); });
+      });
     };
-    if (p[1] === 'leave') confirmBox('Lasciare la richiesta agli altri?', 'Sì, lascio', go);
-    else go();
+    if (p[1] !== 'leave') return go();
+    confirmBox('Lasciare la richiesta agli altri?', 'Sì, lascio', go);
   }
 });
 

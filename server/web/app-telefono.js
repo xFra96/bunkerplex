@@ -317,10 +317,10 @@ document.addEventListener('click', function (e) {
 
 Object.assign(actions, {
   publicretry: function () {
-    post('/public', {}).then(function () {
+    return post('/public', {}).then(function () {
       toast('Riprovo ad accendere l\'indirizzo da fuori casa…');
       setTimeout(render, 4000);
-    }, function (e) { toast(e.message); });
+    });
   },
   // Invito a installare dall'indirizzo pubblico (vedi getAppKind)
   gaopen: function () {

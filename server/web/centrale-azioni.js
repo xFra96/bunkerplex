@@ -4,13 +4,11 @@ Object.assign(actions, {
     var s = (C.list || []).filter(function (x) { return x.sid === sid && x.role === 'owner'; })[0];
     confirmBox('Togliere «' + (s ? s.name || 'PC' : 'il server') + '» dall\'elenco dei tuoi server? Se lo riaccendi andrà ricollegato con il codice.',
       'Sì, togli dall\'elenco', async function () {
-        try {
-          await cloud('POST', '/servers/' + sid + '/forget', {});
-          if (C.sid === sid) { C.sid = ''; cSave(); }
-          C.list = null;
-          toast('Server tolto dall\'elenco');
-          render();
-        } catch (e) { toast(e.message); }
+        await cloud('POST', '/servers/' + sid + '/forget', {});
+        if (C.sid === sid) { C.sid = ''; cSave(); }
+        C.list = null;
+        toast('Server tolto dall\'elenco');
+        render();
       });
   },
   ctvgo: function () {
@@ -20,12 +18,10 @@ Object.assign(actions, {
     render();
   },
   ctvok: async function (code) {
-    try {
-      var r = await cloud('POST', '/tv/' + code, {});
-      cache.cTvDone = r.device;
-      lastHtml = '';
-      render();
-    } catch (e) { toast(e.message); }
+    var r = await cloud('POST', '/tv/' + code, {});
+    cache.cTvDone = r.device;
+    lastHtml = '';
+    render();
   },
   cclgo: function () {
     var code = cTvClean(fieldValue('cclcode'));
@@ -51,13 +47,11 @@ Object.assign(actions, {
     var b = { name: name };
     if (st.replace) b.replace = st.replace;
     if (pc) b.pc = pc;
-    try {
-      var r = await cloud('POST', '/claim/' + st.code, b);
-      st.done = r.name || name;
-      C.list = null;
-      lastHtml = '';
-      render();
-    } catch (e) { toast(e.message); }
+    var r = await cloud('POST', '/claim/' + st.code, b);
+    st.done = r.name || name;
+    C.list = null;
+    lastHtml = '';
+    render();
   },
   cclclose: function () {
     cClaimLeave();
@@ -78,14 +72,15 @@ Object.assign(actions, {
   clook: function (sid) { cLookSheet(sid); },
   // Dalle impostazioni del server in cui sei: l'elenco serve per il suo aspetto attuale
   cmylook: async function () {
-    try { await cServers(); cLookSheet(C.sid); } catch (e) { toast(e.message); }
+    await cServers();
+    cLookSheet(C.sid);
   },
   clookset: async function (arg) {
     var p = String(arg).split(':');
     var patch = { icon: p[1] || '' };
     if (p[2] === 'noimg' || !p[1]) patch.image = '';
     if (p[1]) patch.image = '';      // un'icona scelta prende il posto dell'immagine
-    try { await cLookSave(p[0], patch); } catch (e) { toast(e.message); }
+    await cLookSave(p[0], patch);
   },
   clookimg: async function (sid) {
     try {
@@ -204,36 +199,32 @@ Object.assign(actions, {
   cemailsave: async function () {
     var email = fieldValue('cemail').trim();
     if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { toast('Email non valida'); return; }
-    try {
-      var r = await cloud('PUT', '/email', { email: email });
-      C.user = r.user || C.user;
-      cSave();
-      toast(email ? 'Ora puoi entrare anche con ' + email : 'Email tolta');
-      render();
-    } catch (e) { toast(e.message); }
+    var r = await cloud('PUT', '/email', { email: email });
+    C.user = r.user || C.user;
+    cSave();
+    toast(email ? 'Ora puoi entrare anche con ' + email : 'Email tolta');
+    render();
   },
   cgunlink: function () {
     confirmBox('Scollegare Google dal tuo account? Per entrare servirà di nuovo la password.', 'Sì, scollega', function () {
-      cloud('DELETE', '/google').then(function () {
+      return cloud('DELETE', '/google').then(function () {
         C.user.google = '';
         cSave();
         toast('Google scollegato');
         render();
-      }, function (e) { toast(e.message); });
+      });
     });
   },
   // La finestra di Google si apre dopo la risposta: prima il servizio puo' volere la conferma
   cglink: async function () {
     var app = gInBrowser();
-    try {
-      var r = await cloud('POST', '/google/start', { link: true, device: devLabel(), kind: app ? 'phone' : 'browser', hint: C.user.email || '',
-        back: app ? '' : (TIZEN_APP ? SITE + '/' : location.origin + location.pathname) + location.hash });
-      cgSet({ poll: r.poll, url: r.url, at: Date.now(), ttl: r.ttl || 600, seen: false, note: '', link: true });
-      if (app) openOutside(r.url);
-      else if (!window.open(r.url, '_blank')) { location.href = r.url; return; }        // finestre bloccate: Google qui, poi si torna
-      render();
-      cgPoll();
-    } catch (e) { toast(e.message); }
+    var r = await cloud('POST', '/google/start', { link: true, device: devLabel(), kind: app ? 'phone' : 'browser', hint: C.user.email || '',
+      back: app ? '' : (TIZEN_APP ? SITE + '/' : location.origin + location.pathname) + location.hash });
+    cgSet({ poll: r.poll, url: r.url, at: Date.now(), ttl: r.ttl || 600, seen: false, note: '', link: true });
+    if (app) openOutside(r.url);
+    else if (!window.open(r.url, '_blank')) { location.href = r.url; return; }        // finestre bloccate: Google qui, poi si torna
+    render();
+    cgPoll();
   },
   cgoogle: async function () {
     // Nell'app Android Google va aperto nel browser del telefono: dentro l'app non
@@ -303,21 +294,21 @@ Object.assign(actions, {
   crefresh: function () { C.list = null; C.error = ''; cStuck = 0; render(); },
   srvreleasehere: function () {
     confirmBox('Cedere il server «' + (auth.pc || 'questo server') + '»? Ti mandiamo un\'email: si cede solo dopo che confermi dal link.', 'Sì, manda l\'email', function () {
-      post('/server/release').then(function (r) {
+      return post('/server/release').then(function (r) {
         cache.relSent = { sid: 'here', to: r.to || 'la tua email' };
         toast('Email mandata: conferma dal link per cedere il server');
         render();
-      }, function (e) { toast(e.message); });
+      });
     });
   },
   srvrelease: function () {
     var name = srvLabel();
     confirmBox('Cedere il server «' + name + '»? Ti mandiamo un\'email: si cede solo dopo che confermi dal link.', 'Sì, manda l\'email', function () {
-      cloud('POST', '/servers/' + C.sid + '/release').then(function (r) {
+      return cloud('POST', '/servers/' + C.sid + '/release').then(function (r) {
         cache.relSent = { sid: C.sid, to: r.to || 'la tua email' };
         toast('Email mandata: conferma dal link per cedere il server');
         render();
-      }, function (e) { toast(e.message); });
+      });
     });
   },
   // «Collegati in locale»: Chrome chiede il permesso per la rete locale, poi si riprova
@@ -325,7 +316,7 @@ Object.assign(actions, {
     cache.lnaAsk = true;
     lnaCache.at = 0;
     toast('Se Chrome lo chiede, tocca «Consenti»');
-    cLocalProbe(C.list || []).then(function () { C.list = cSort(C.list || []); render(); });
+    return cLocalProbe(C.list || []).then(function () { C.list = cSort(C.list || []); render(); });
   },
   // Aperte dall'app senza Internet (setup.html): si torna li'; se no all'accesso
   cappback: function () {

@@ -71,13 +71,13 @@ function claimPickName(same, oldSel, newSel, typed, fresh) {
 }
 
 function claimPrepare() {
-  api('/server/claim').then(function (r) {
+  return api('/server/claim').then(function (r) {
     if (r.claimed) { auth = null; render(); return; }
     // Proposta: sostituire il primo tuo server spento sulla stessa macchina (prende il suo nome)
     var old = (r.same_machine || []).filter(function (x) { return !x.online; })[0];
     cache.claimPrev = { same_machine: r.same_machine || [], taken: !!r.taken, replace: old ? old.sid : '', name: old ? old.name : (r.name || '') };
     render();
-  }, function (e) { toast(e.message); });
+  });
 }
 
 function claimConfirm() {
@@ -86,12 +86,12 @@ function claimConfirm() {
   var name = fieldValue('claimname').trim();
   if (!name) { toast('Dai un nome al server'); return; }
   toast('Collego il server…');
-  post('/server/claim', st.replace ? { name: name, replace: st.replace } : { name: name }).then(function (c) {
+  return post('/server/claim', st.replace ? { name: name, replace: st.replace } : { name: name }).then(function (c) {
     cache.claimPrev = null;
     toast(c.claimed ? 'Fatto: «' + (c.name || name) + '» è nel tuo account' : 'Collegamento in corso…');
     auth = null;
     render();
-  }, function (e) { toast(e.message); });
+  });
 }
 
 // Entrato qui con l'account su un server non ancora collegato: si collega da solo, con
@@ -229,17 +229,17 @@ function suggestGo() {
   });
   if (!order.length) return;
   toast('Aggiungo le raccolte…');
-  order.reduce(function (p, name) {
+  return order.reduce(function (p, name) {
     return p.then(function () { return post('/libraries', { name: name, folders: byName[name] }); });
   }, Promise.resolve()).then(function () {
     cache.suggest = null;
     toast(order.length === 1 ? 'Raccolta «' + order[0] + '» aggiunta: i titoli compaiono tra poco' : order.length + ' raccolte aggiunte: i titoli compaiono tra poco');
     location.hash = '#/home';
-  }, function (e) { toast(e.message); cache.suggest = null; render(); });
+  }, function (e) { cache.suggest = null; render(); throw e; });
 }
 
 Object.assign(actions, {
-  claimprep: function () { claimPrepare(); },
+  claimprep: claimPrepare,
   claimpick: function (sid) {
     var st = cache.claimPrev;
     if (!st) return;
@@ -247,7 +247,7 @@ Object.assign(actions, {
     st.replace = sid || '';
     render();
   },
-  claimgo: function () { claimConfirm(); },
+  claimgo: claimConfirm,
   claimhere: function () { cache.claimNoQr = true; clearInterval(cache.claimTimer); render(); },
   claimqr: function () { cache.claimNoQr = false; render(); },
   claimcancel: function () { cache.claimPrev = null; render(); },
@@ -257,6 +257,6 @@ Object.assign(actions, {
     st.off[f.path] = !st.off[f.path];
     render();
   },
-  suggestgo: function () { suggestGo(); },
+  suggestgo: suggestGo,
   suggestagain: function () { cache.suggest = null; render(); }
 });
