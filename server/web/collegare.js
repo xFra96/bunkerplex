@@ -36,7 +36,7 @@ async function cTvPage(code) {
         '<p class="authsub">Codice <b class="num">' + esc(code.slice(0, 4) + '-' + code.slice(4)) + '</b> · ' + esc(r.device) + '</p>' +
         '<p class="authsub">La TV entra con il tuo account, <b>' + esc(who) + '</b>. Se il codice non è quello che vedi sulla TV, annulla.</p>' +
         '<button class="btn primary block f" data-autofocus data-act="ctvok" data-arg="' + esc(code) + '" data-key="ctvok">Collega come ' + esc(who) + '</button>' +
-        '<button class="authlink f" data-act="ctvother" data-key="ctvother">Usa un altro account</button>' + cancel);
+        '<button class="authlink f" data-act="logout" data-key="ctvother">Usa un altro account</button>' + cancel);
     } catch (e) { err = e.message; }
   }
   return authShell('<h1>Collega una TV</h1><p class="authsub">Scrivi il codice che vedi sulla TV</p>' +
@@ -141,7 +141,7 @@ async function cClaimPage(pending) {
     '<input class="field f" id="cclname" data-key="cclname" maxlength="40" autocomplete="off" data-enter="cclok" value="' + esc(st.name) + '">' +
     sameMachineHtml(st.r.same_machine || [], st.replace, 'cclpick') +
     '<button class="btn primary block f" data-autofocus data-act="cclok" data-key="cclok">' + (st.replace ? 'Sostituisci e aggiungi' : 'Aggiungi ai miei server') + '</button>' +
-    '<button class="authlink f" data-act="ctvother" data-key="cclother">Usa un altro account</button>' + cancel);
+    '<button class="authlink f" data-act="logout" data-key="cclother">Usa un altro account</button>' + cancel);
 }
 
 // Il browser di una smart TV (Samsung, LG...) nella PWA centrale: come l'app TV, la TV

@@ -43,12 +43,24 @@ function cLoad() {
     C_SAVED.forEach(function (k) { if (o[k] !== undefined) C[k] = o[k]; });
     var w = JSON.parse(sessionStorage.getItem('bpCentralOpen')) || {};
     C_OPEN.forEach(function (k) { if (w[k] !== undefined) C[k] = w[k]; });
+    C.error = w.why || '';                  // perche' si e' dovuti uscire (cForget)
   } catch (e) { /* niente */ }
 }
-if (CENTRAL) { cLoad(); cShareToken(); }
+if (CENTRAL) {
+  cLoad();
+  cShareToken();
+  // Le schede aperte nello stesso browser stanno tutte nello stesso account: se in una si esce o si
+  // entra con un altro, le altre ripartono
+  window.addEventListener('storage', function (e) {
+    if (e.key !== 'bpCentral' || ((parsed(e.newValue) || {}).token || '') === C.token) return;
+    cClean(sessionStorage);
+    location.reload();
+  });
+}
 
-// Sessione su un server, per non crearne una nuova a ogni apertura
-function cSessKey(sid) { return 'bpSess:' + sid; }
+// Sessione su un server, per non crearne una nuova a ogni apertura. E' dell'account che l'ha aperta:
+// chi entra dopo di lui su questo dispositivo ne apre una sua
+function cSessKey(sid) { return 'bpSess:' + (C.user ? C.user.id : '') + ':' + sid; }
 function cSessGet(sid) {
   try { return JSON.parse(localStorage.getItem(cSessKey(sid))) || null; } catch (e) { return null; }
 }
@@ -75,14 +87,11 @@ function cloudText(method, path, body) {
     throw cDown();
   }).then(function (r) {
     return r.text().then(function (text) {
-      // (un PIN sbagliato e' 401 ma non vuol dire che l'accesso e' scaduto)
-      if (r.status === 401 && C.token && !/^\/(login|resolve|lookup|activate|magic|google|reset|profiles\/\d+\/open)/.test(path)) {
-        cForget();
-        setTimeout(render, 0);
-      }
       if (r.ok) return text;
       // Senza un motivo (detail) non ha risposto il servizio, ma chi gli sta davanti: e' fermo
       var j = parsed(text) || {}, err = j.detail ? new Error(j.detail) : cDown();
+      // (un PIN sbagliato e' 401 ma non vuol dire che l'accesso e' scaduto)
+      if (r.status === 401 && j.detail && C.token && !/^\/(login|resolve|lookup|activate|magic|google|reset|profiles\/\d+\/open)/.test(path)) cForget(j.detail);
       if (r.status >= 500) err.down = true;
       err.data = j;
       err.status = r.status;
@@ -135,7 +144,7 @@ function cEntered(r, offer) {
   C.user = r.user;
   C.error = '';
   cSave();
-  if (PHONE_APP) setTimeout(noticeAuto, 2000);   // notifiche del telefono accese da sole
+  setTimeout(noticeAuto, 2000);
 }
 
 // Via dal server scelto (non dall'account)
@@ -149,14 +158,36 @@ function cDrop() {
   railSignature = '';
 }
 
-// Via anche dall'account (su questo dispositivo)
-function cForget() {
-  cDrop();
-  C.token = ''; C.user = null; C.sid = C.last = ''; C.list = null; C.friends = []; C.profiles = null; C.pid = null;
-  cache.pinAsk = null; cache.pEdit = null;
-  act.news = null;
-  try { localStorage.removeItem('bpServers'); } catch (e) { /* niente */ }
-  cSave();
+// Quello che sul dispositivo e' dell'account: chi entra dopo non deve trovarlo
+function cClean(box) {
+  Object.keys(box).forEach(function (k) {
+    if (/^(bpCentral|bpServers|bpSess:|bpTicket:|bpParty|bp_cast_target|fpLangs|fpSeen)/.test(k)) box.removeItem(k);
+  });
+}
+
+// Via anche dall'account, su questo dispositivo: non resta niente di suo e la pagina riparte da zero.
+// why: il motivo, per la pagina d'accesso; bye: quello che deve partire prima. Chi lo aspetta
+// (await) non va oltre
+function cForget(why, bye) {
+  if (!cForget.going) {
+    castOff();
+    bye = [bye, noticeLeave(), C.session && fetch(C.base + '/api/auth/logout', { method: 'POST', headers: { 'X-BP-Session': C.session } })]
+      .map(function (x) { return Promise.resolve(x).catch(function () { /* niente */ }); });
+    cForget.going = Promise.race([Promise.all(bye), pause(1500)]).then(function () {
+      try {
+        cClean(localStorage);
+        cClean(sessionStorage);
+        if (why) sessionStorage.setItem('bpCentralOpen', JSON.stringify({ why: why }));
+      } catch (e) { /* niente */ }
+      location.reload();
+      return new Promise(function () {});
+    });
+  }
+  return cForget.going;
+}
+function cLogout() {
+  toast('Esco…');
+  return cForget('', cloud('POST', '/logout', {}));
 }
 
 // Il biglietto di un profilo (POST /profiles/:id/open, 30 giorni): si tiene per
@@ -554,10 +585,12 @@ async function cMailLink() {
   var h = location.hash;
   if (!/^#\/(attiva|reset|entra)\?/.test(h)) return;
   var p = hashParams();
+  // C'e' gia' un account aperto su questo dispositivo: il link e' per qualcun altro. La pagina
+  // riparte e il link si apre da capo
+  if (C.token && p.email && !/^#\/reset/.test(h)) await cLogout();
   // Link per entrare: dritti dentro
   if (/^#\/entra/.test(h)) {
     if (p.email && p.t) {
-      if (C.token) cForget();
       try {
         cEntered(await cloud('POST', '/magic/finish', { email: p.email, token: p.t, device: devName(), kind: 'pwa' }));
       } catch (e) {
@@ -579,8 +612,6 @@ async function cMailLink() {
     return;
   }
   if (p.email) {
-    // Un altro account gia' aperto su questo dispositivo: il link e' per qualcun altro
-    if (C.token) cForget();
     try {
       var r = await cloud('POST', '/lookup', { email: p.email });
       cache.cLogin = { email: p.email, username: r.username, activate: r.activate, needs_name: r.needs_name, token: r.activate ? (p.t || '') : '' };

@@ -248,9 +248,11 @@ def open_session(con, uid, device):
         g = con.execute("SELECT guest FROM users WHERE id=?", (uid,)).fetchone()
         if not g or not g["guest"]:
             raise owner_only_error(owner)
-    token = secrets.token_urlsafe(32)
+    token, now = secrets.token_urlsafe(32), time.time()
     con.execute("INSERT INTO user_sessions(token, user_id, device, created, last_seen) VALUES(?,?,?,?,?)",
-                (token_hash(token), uid, str(device or "")[:60], time.time(), time.time()))
+                (token_hash(token), uid, str(device or "")[:60], now, now))
+    # Quelli che nessuno usa da tre mesi si tolgono: chi torna rientra con il suo account
+    con.execute("DELETE FROM user_sessions WHERE COALESCE(last_seen, created, 0) < ?", (now - 90 * 86400,))
     return token
 
 
