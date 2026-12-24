@@ -39,7 +39,7 @@ class SoloNovita(unittest.TestCase):
     def scan(self, flush=True):
         with mock.patch.object(app, "get_libraries", return_value=self.libs), \
                 mock.patch.dict(app.config, {"libraries": self.libs}), \
-                mock.patch.object(app, "probe", return_value={"duration": 1, "vcodec": "", "acodec": "", "pix": "",
+                mock.patch.object(app, "probe", return_value={"duration": 1, "vcodec": "h264", "acodec": "", "pix": "",
                                                               "width": 0, "height": 0, "fps": 0}), \
                 mock.patch.object(app, "tmdb_key", return_value=""), \
                 mock.patch.object(app, "friends_shared", return_value=False), \

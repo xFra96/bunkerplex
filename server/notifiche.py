@@ -197,17 +197,19 @@ def announce_new(ids, lib_before, gone_names):
 def flush_new_titles(force=False):
     """Gli avvisi dei titoli nuovi raccolti in notice_wait: partono quando da NOTICE_QUIET
     non arriva altro (o NOTICE_WAIT_MAX dopo il primo), un avviso per i film e uno per
-    serie con tutti gli episodi arrivati intanto. I file tolti nel frattempo non contano."""
+    serie con tutti gli episodi arrivati intanto. I file tolti nel frattempo non contano;
+    quelli rovinati aspettano: si annunciano quando arriva la copia buona."""
+    good = "item_id NOT IN (SELECT id FROM items WHERE vcodec='')"
     con = db(raw=True)
     try:
-        span = con.execute("SELECT MIN(t) a, MAX(t) b FROM notice_wait").fetchone()
+        span = con.execute(f"SELECT MIN(t) a, MAX(t) b FROM notice_wait WHERE {good}").fetchone()
         if not span or span["a"] is None:
             return
         now = time.time()
         if not force and now - span["b"] < NOTICE_QUIET and now - span["a"] < NOTICE_WAIT_MAX:
             return
-        waiting = con.execute("SELECT item_id, user_id FROM notice_wait").fetchall()
-        con.execute("DELETE FROM notice_wait WHERE item_id IN (SELECT item_id FROM notice_wait WHERE t <= ?)", (span["b"],))
+        waiting = con.execute(f"SELECT item_id, user_id FROM notice_wait WHERE {good}").fetchall()
+        con.execute(f"DELETE FROM notice_wait WHERE t <= ? AND {good}", (span["b"],))
         con.commit()
         uid_of = {w["item_id"]: w["user_id"] for w in waiting}
         rows = []
