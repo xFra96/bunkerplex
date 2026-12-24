@@ -197,9 +197,11 @@ async function libraryPage(id) {
   if (!lib) throw new Error('Questa raccolta non esiste più.');
   var q = parseQuery(location.hash);
   var all = await cached('/libraries/' + lib.id + '/items');
-  var owner = [];
+  if (!all.length && guestHere()) {
+    return '<div class="page">' + libHeader(lib, []) + '<div class="empty"><p>In questa raccolta non c\'è ancora nessun titolo.</p></div></div>';
+  }
   if (!all.length) {
-    return '<div class="page">' + libHeader(lib, owner.concat(lib.folders.length ? [] : ['nessuna cartella'])) + '<div class="empty">' +
+    return '<div class="page">' + libHeader(lib, lib.folders.length ? [] : ['nessuna cartella']) + '<div class="empty">' +
       (lib.folders.length
         ? '<p>In questa raccolta non c\'è ancora nessun titolo. Se hai appena aggiunto una cartella, aspetta che BunkerPlex finisca di leggerla.</p>'
         : '<p>Questa raccolta non ha ancora cartelle: aggiungine una per riempirla.</p>') +
@@ -225,7 +227,7 @@ async function libraryPage(id) {
     if (x.kind === 'show') nShows++; else nMovies++;
     if (!x.watched) nTodo++;
   });
-  var parts = owner.slice();
+  var parts = [];
   if (list.length !== all.length) parts.push('<b>' + plural(list.length, 'titolo', 'titoli') + ' coi filtri</b> su ' + all.length);
   else if (!mixed) parts.push(nShows ? plural(nShows, 'serie TV', 'serie TV') : plural(nMovies, 'film', 'film'));
   if (mixed && list.length === all.length) parts.push(plural(nMovies, 'film', 'film'), plural(nShows, 'serie TV', 'serie TV'));
@@ -234,7 +236,7 @@ async function libraryPage(id) {
   // Due file ben distinte: sopra le azioni (pulsanti con icona), sotto i filtri (capsule)
   var tools = (list.length > 1 ? '<button class="btn tool f" data-act="lucky" data-key="lib-lucky">' + IC.shuffle + 'Titolo a caso</button>' : '') +
     (byTitle && (list.length > 30 || q.da) ? '<button class="btn tool f" data-act="filter" data-arg="' + lib.id + ':da" data-key="lib-letters">' + IC.az + 'Vai alla lettera</button>' : '') +
-    '<button class="btn tool f" data-act="refreshmenu" data-arg="' + lib.id + '" data-key="lib-refresh">' + IC.refresh + 'Aggiorna</button>';
+    (guestHere() ? '' : '<button class="btn tool f" data-act="refreshmenu" data-arg="' + lib.id + '" data-key="lib-refresh">' + IC.refresh + 'Aggiorna</button>');
   // I filtri attivi vengono per primi, subito dopo «Azzera filtri»: sul telefono la fila
   // scorre di lato e cosi' quello che si e' scelto resta sempre in vista
   var pills = FILTERS.filter(function (f) { return !f.has || f.has(all, mixed) || picked(q, f.key).length; }).map(function (f) {

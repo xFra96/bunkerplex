@@ -338,6 +338,10 @@ function paintStage(key) {
 }
 
 function emptyLibrary(hasLibraries) {
+  if (guestHere()) {
+    return '<div class="page"><div class="empty center"><h2>Qui non c\'è ancora niente</h2>' +
+      '<p>I film e le serie compaiono appena chi ha questo server li aggiunge.</p></div></div>';
+  }
   if (hasLibraries) {
     return '<div class="page"><div class="empty center"><h2>Le raccolte sono ancora vuote</h2>' +
       '<p>Se hai appena aggiunto delle cartelle, BunkerPlex le sta leggendo: i titoli compaiono qui tra poco. ' +

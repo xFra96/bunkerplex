@@ -187,7 +187,7 @@ Object.assign(actions, {
     addFolder(input.value.trim()).then(function () { goBack(); }, function (e) { toast(e.message); });
   },
   scan: function () {
-    post('/scan').then(function () { toast('Controllo le cartelle…'); scanWatch = true; setTimeout(pollActivity, 400); });
+    return post('/scan').then(function () { toast('Controllo le cartelle…'); scanWatch = true; setTimeout(pollActivity, 400); });
   },
   dropmissing: function (arg) {
     var parts = arg.split(':'), lib = libById(parts[0]);

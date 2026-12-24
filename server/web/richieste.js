@@ -129,9 +129,9 @@ async function sagasPage() {
       '(Harry Potter, Il Signore degli Anelli, Ritorno al futuro…) vengono riuniti e messi in ordine di uscita.</p>' +
       (i.tmdb ? '<p>Per ora nessuna collezione ha due film in catalogo. Dopo un aggiornamento ci vuole qualche minuto perché vengano riconosciute.</p>'
               : '<p>Le schede non sono ancora attive: arrivano da sole appena il server è collegato al tuo account e a Internet.</p>') +
-      '<p id="scanmsg"></p><div class="actions">' +
-      '<button class="btn f" data-act="scan" data-key="scan">Aggiorna adesso</button>' +
-      '</div></div></div>';
+      (guestHere() ? '' : '<p id="scanmsg"></p><div class="actions">' +
+        '<button class="btn f" data-act="scan" data-key="scan">Aggiorna adesso</button></div>') +
+      '</div></div>';
   }
   return '<div class="page"><div class="toolbar"><h1>Collezioni</h1>' +
     '<span class="count">' + all.length + (all.length === 1 ? ' collezione' : ' collezioni') + '</span></div>' +

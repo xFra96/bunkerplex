@@ -263,7 +263,7 @@ function startServerUpdate() {
 // Solo per seguire un aggiornamento gia' partito (da un altro dispositivo, o il server si e'
 // appena riacceso a meta' lavoro). Quelli disponibili si vedono nella campanella.
 function checkServerUpdate() {
-  if (serverUpdating || guestHere()) return;
+  if (serverUpdating || !auth || !auth.user || guestHere()) return;
   api('/update').then(function (u) {
     // Aggiornamento gia' in corso (partito da un altro dispositivo, o il server si
     // e' appena riacceso a meta' lavoro): si segue fino alla fine

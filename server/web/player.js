@@ -164,15 +164,23 @@ function startPlayer(p) {
   // ---- Il resto, sempre dentro questa funzione: un file per argomento (cartella player/, elenco in interfaccia.py)
   //@player
 
+  // Un errore: il file, che questo dispositivo non sa leggere, o il collegamento, caduto proprio allora?
+  // Il browser non lo dice (all'apertura sono lo stesso errore). Se il server non risponde e' il
+  // collegamento. Se risponde si riprova una volta, due se in questo modo il video si era gia' visto,
+  // e solo dopo si cambia modo
   v.addEventListener('error', function () {
     if (player !== st || !v.getAttribute('src')) return;
-    var code = v.error ? v.error.code : 0;
-    var early = v.currentTime < 1;
+    var id = st.loadId, code = v.error ? v.error.code : 0;
     var why = 'errore ' + code + (v.error && v.error.message ? ' ' + v.error.message : '');
-    if (code === 2 || (!early && st.recov < 2)) {
-      // Collegamento caduto (o intoppo a meta' video): si riprova dallo stesso punto
-      setTimeout(function () { if (player === st) recover(why); }, 800);
-    } else if (st.abr) {              // l'elenco adattivo non va: il percorso di sempre
+    var same = function () { return player === st && id === st.loadId; };
+    cProbe(C.base, C.sid, 3500).then(function () {
+      if (code !== 2 && st.recov >= (st.seen === st.way ? 2 : 1)) { if (same()) unreadable(why); return; }
+      setTimeout(function () { if (same()) recover(why); }, st.recov * 800);
+    }, function () { if (same()) recover(why, true); });
+  });
+  // In questo modo il video qui non si legge: si passa al prossimo
+  function unreadable(why) {
+    if (st.abr) {                     // l'elenco adattivo non va: il percorso di sempre
       abrFallback(why);
     } else if (st.orig) {             // l'originale online non va: qualita' adattiva
       playlog(why, 'qualità automatica');
@@ -206,11 +214,12 @@ function startPlayer(p) {
         note.insertAdjacentHTML('beforeend', '<small style="display:block;margin-top:.6rem;opacity:.75;font-size:.8em">' + esc(tried) + '</small>');
       }
     }
-  });
+  }
   v.addEventListener('seeking', busy);
   v.addEventListener('seeked', function () { st.indexed = true; if (v.paused) st.waiting = false; busy(); });
   v.addEventListener('playing', function () {
     st.opening = st.waiting = false;
+    st.seen = st.way;
     started();
     setNote('');
     pipPass(v);
@@ -359,6 +368,9 @@ function startPlayer(p) {
       cardFill.style.transform = 'scaleX(' + (10 - st.cardLeft) / 10 + ')';
       if (st.cardLeft <= 0) goNext();
     }
+    // In pausa da un'ora, da fuori casa: l'indirizzo pubblico si spegne. Da solo il browser continuerebbe
+    // a cercarlo, e poi se lo ricorderebbe «inesistente» (vedi cWake). Al Play si riapre tutto
+    if (asleep() && hereReach() === 'net' && v.getAttribute('src')) { dropHls(); v.removeAttribute('src'); v.load(); }
     mediaPos(!halted(), dur(), shown(), st.rate);
     if (v.paused || v.ended || st.done || st.fatal || st.pending !== null || st.dragging) {
       if (v.paused && !st.dragging) showTime();    // in pausa l'ora di fine si sposta in avanti
@@ -501,16 +513,19 @@ function startPlayer(p) {
     var there = function () { return room.pos + (room.runs ? (Date.now() - room.at) / 1000 : 0); };
     // Quanto si e' lontani da un punto. Un video copiato non ci arriva preciso: vale anche quello chiesto
     var away = function (t) { return Math.min(Math.abs(t - pos()), Math.abs(t - pos() - st.late)); };
-    v.addEventListener('playing', function () {
-      if (!aimAt || partyBusy) return;
-      if (aimed) lag = Math.min(15, (Date.now() - aimAt) / 1000);
-      aimAt = 0;
+    var wait = function (least) {
       var early = room && room.runs ? pos() - there() : 0;
-      if (early < .2 || early > 15) return;
+      if (early < least || early > 15) return;
       st.hold = true;
       v.pause();
       setNote('Mi metto pari con gli altri…');
       waitT = setTimeout(function () { waitT = 0; st.hold = false; if (player === st && v.paused) v.play(); }, early * 1000);
+    };
+    v.addEventListener('playing', function () {
+      if (!aimAt || partyBusy) return;
+      if (aimed) lag = Math.min(15, (Date.now() - aimAt) / 1000);
+      aimAt = 0;
+      wait(.2);
     });
     // Un filo piu' svelto o piu' piano: le piccole differenze si recuperano senza perdere una battuta
     var pace = function (k) { if (v.playbackRate !== st.rate * k) v.playbackRate = st.rate * k; };
@@ -532,6 +547,8 @@ function startPlayer(p) {
         }).catch(function (e) { toast(e.message); });
         return;
       }
+      // Qui era finito, ma qualcuno e' tornato indietro: niente prossimo episodio, si riprende con lui
+      if (fresh && v.ended) { if (modalState && modalState.countdown) closeModal(true); notOver(); }
       if (waitT || st.done || st.fatal || !st.loaded || st.pending !== null) return;
       if (!r.playing) {
         aimAt = 0;
@@ -547,16 +564,19 @@ function startPlayer(p) {
       if (halted()) { goOn(); if (fresh) flash(IC.play); }
       if (r.lead) { pace(1); return; }               // l'orologio della sala segue questo video
       if (aimAt && !fresh) return;                   // si sta ancora aprendo
-      var gap = there() - pos(), far = Math.abs(gap);
-      var here = !st.transcoding && loadedTo(there()) > there() + 1;
-      // Oltre 3 secondi un salto: subito dopo un comando o appena aperto, poi al massimo ogni 12 secondi
-      if (away(there()) > 3 && (fresh || here || !aimed || Date.now() - st.lastLoad > 12000)) {
+      var gap = there() - pos(), here = !st.transcoding && loadedTo(there()) > there() + 1;
+      // Chi e' indietro salta avanti se quel punto e' gia' arrivato. Oltre 3 secondi si salta comunque: subito
+      // dopo un comando o appena aperto, poi al massimo ogni 12 secondi. Se no chi e' indietro (un video
+      // convertito, che per saltare va riaperto) va piu' svelto, e chi e' avanti aspetta
+      if (here && gap > 1.5 || away(there()) > 3 && (fresh || here || !aimed || Date.now() - st.lastLoad > 12000)) {
         if (!here) { aimAt = Date.now(); aimed = true; }
         st.partyQuiet = true;
         seekTo(there() + (here || !room.runs ? 0 : lag));
         st.partyQuiet = false;
-      } else if (far < .15) pace(1);
-      else if (far > .4) pace(gap > 0 ? 1.05 : .95);
+      } else {
+        if (gap > 1.2) pace(1.25); else if (Math.abs(gap) > .4) pace(gap > 0 ? 1.05 : .95); else if (Math.abs(gap) < .15) pace(1);
+        wait(1.2);
+      }
     };
     (function tick() {
       if (player !== st) return;
@@ -577,7 +597,7 @@ function startPlayer(p) {
       }, function (e) {
         pace(1);
         if (e.status === 403 || e.status === 404) { pill.hidden = true; partyEnd('La visione insieme è finita'); return; }
-        setTimeout(tick, 4000);
+        setTimeout(tick, 1500);
       });
     })();
   }
