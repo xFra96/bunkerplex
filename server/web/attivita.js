@@ -585,7 +585,7 @@ function pollActivity() {
     serverInfo(i);
     if (wasScanning && !i.scanning) libsLoadedAt = 0;      // finita la lettura: raccolte e menu da rileggere
     announceUpdate(i.updated);
-    var want = !i.login && (i.update || (act.upd && act.upd.phase)) && Date.now() - act.lastUpd > 15000;
+    var want = !i.login && !guestHere() && (i.update || (act.upd && act.upd.phase)) && Date.now() - act.lastUpd > 15000;
     return want ? api('/update').then(function (u) { act.upd = u; act.lastUpd = Date.now(); }, function () {}) : null;
   }).then(renderActivity, function () { /* server spento un attimo: si riprova */ });
 }

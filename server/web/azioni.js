@@ -8,11 +8,14 @@ function runAction(name, arg, el) {
   var r = fn(arg, el);
   var btn = el && el.classList && el.classList.contains('btn') ? el
     : document.querySelector('.btn[data-act="' + name + '"]');
-  if (r && typeof r.then === 'function' && btn) {
-    btn.classList.add('busy');
-    btn.setAttribute('aria-busy', 'true');
-    var done = function () { btn.classList.remove('busy'); btn.removeAttribute('aria-busy'); };
-    r.then(done, done);
+  if (r && typeof r.then === 'function') {
+    var busy = function (on) {
+      if (!btn) return;
+      btn.classList.toggle('busy', on);
+      if (on) btn.setAttribute('aria-busy', 'true'); else btn.removeAttribute('aria-busy');
+    };
+    busy(true);
+    r.then(function () { busy(false); }, function (e) { busy(false); toast(e.message); });
   }
   return true;
 }

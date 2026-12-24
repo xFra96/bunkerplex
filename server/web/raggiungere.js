@@ -13,7 +13,7 @@ function anyOf(list) {
   });
 }
 
-// Risponde, ed e' proprio quel server (sid)?
+// Risponde, ed e' proprio quel server (sid)? (Nell'interfaccia servita dal server non c'e' da chiederselo)
 function cProbe(base, sid, wait) {
   var ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
   var t = setTimeout(function () { if (ctl) ctl.abort(); }, Math.max(wait || 0, 3500));
@@ -21,7 +21,7 @@ function cProbe(base, sid, wait) {
     .then(function (r) { return r.json(); })
     .then(function (j) {
       clearTimeout(t);
-      if (j.app !== 'bunkerplex' || j.sid !== sid) throw new Error('un altro server');
+      if (j.app !== 'bunkerplex' || sid && j.sid !== sid) throw new Error('un altro server');
       return base;
     }, function (e) { clearTimeout(t); throw e; });
 }
@@ -125,7 +125,7 @@ async function cWake(s, over) {
   while (!over()) {
     var w = await cloud('POST', '/servers/' + s.sid + '/wake?wait=7').catch(function (e) {
       if (!e.down) throw e;                            // non e' piu' tra quelli che si possono aprire
-      return e.status ? { on: null } : pause(2000);    // il servizio e' fermo (l'indirizzo puo' essere acceso), o manca Internet
+      return e.status ? { on: null } : pause(1000);    // il servizio e' fermo (l'indirizzo puo' essere acceso), o manca Internet
     });
     if (!w || w.on === false) continue;
     if (w.fresh) await pause(4000);     // il nome appena acceso fa il giro di Internet
@@ -137,16 +137,18 @@ async function cWake(s, over) {
 // ---- Dove risponde
 // La rete di casa parte con `head` millisecondi di vantaggio, poi si chiede anche da Internet, e
 // va bene il primo che risponde. Finche' si cerca, in casa si riprova: il server puo' essersi
-// appena riavviato.
+// appena riavviato. Chi non ha un indirizzo pubblico si puo' cercare solo in casa: si insiste
+// se era gia' aperto (e' caduto il Wi-Fi, o si riavvia), se no si dice subito che non c'e'.
 async function cSearch(s, head) {
-  var end = Date.now() + 75000, done = false;
+  var pub = s.addresses && s.addresses.public, open = C.base && C.sid === s.sid;
+  var end = Date.now() + (pub ? 75000 : open ? 20000 : 0), done = false;
   var over = function () { return done || Date.now() > end; };
   var lna = await lnaState(), asks = lna === 'prompt';      // (da chiedere: si aspetta la risposta di chi guarda)
   // Appena provato dall'elenco senza risposta, con lo stesso permesso: non si riprova
   var wait = s.localMiss === lna && !asks ? 0 : cLocalWait(s, lna);
   var first = wait ? cLocalTry(s, wait) : Promise.reject(new Error('non in casa'));
   var again = function (e) {
-    if (!wait || asks || over() || !(s.addresses && s.addresses.public)) throw e;
+    if (!wait || asks || over()) throw e;
     return pause(500).then(function () { return cLocalTry(s, wait); }).catch(again);
   };
   var net = Promise.race([first.catch(function () {}), pause(asks ? wait : head)])

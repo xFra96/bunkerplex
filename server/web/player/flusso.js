@@ -1,6 +1,6 @@
   // ---- Aprire il video, saltare, riaprirlo quando si ferma
 
-  function pos() { return st.transcoding ? st.offset + v.currentTime : v.currentTime; }
+  function pos() { return !v.getAttribute('src') ? st.at : st.transcoding ? st.offset + v.currentTime : v.currentTime; }
 
   // In pausa, o ci andra' (st.still) appena c'e' l'immagine: un video che si sta aprendo parte
   // muto e si ferma subito, cosi' si vede dove si e'
@@ -8,8 +8,11 @@
   function halt() {
     if (st.opening) st.still = v.muted = true; else v.pause();
   }
+  // Era finito, ma non si va via: e' di nuovo in corso
+  function notOver() { if (v.ended) st.done = false; }
   function goOn() {
     if (gone()) { reopen(); return; }
+    notOver();
     st.still = false;
     v.muted = !!prefs.muted;
     st.lastMove = Date.now();
@@ -165,8 +168,9 @@
   // Il primo salto in un MKV non va interrotto: Chrome intanto ne legge l'indice, e se lo perde,
   // per arrivare al punto si scarica tutto il film che c'e' in mezzo.
   function seekTo(t, keys) {
+    notOver();
     t = Math.max(0, Math.min(t, Math.max(0, dur() - 3)));
-    if (st.party && !st.partyQuiet) partyAct({ act: 'seek', pos: t, playing: !!st.hold || !halted() });
+    if (st.party && !st.partyQuiet) partyAct({ act: 'seek', pos: t, playing: !!st.hold || !halted() || v.ended });
     clearTimeout(st.seekTimer);
     var file = !st.transcoding && !st.abr, limit = Date.now() + 6000;
     var ready = !st.opening && !st.transcoding && (file && hereReach() !== 'net' || loadedTo(t));
@@ -211,7 +215,8 @@
 
   // Il collegamento di prima non vale piu': il server risponde da un'altra parte, o e' caduto in
   // pausa, o dopo un'ora di pausa il suo indirizzo pubblico si e' spento (PUBLIC_IDLE nel server)
-  function gone() { return st.stale || v.paused && Date.now() - st.pausedAt > 3600000; }
+  function gone() { return st.stale || asleep(); }
+  function asleep() { return v.paused && Date.now() - st.pausedAt > 3600000; }
 
   // Allora si riapre tutto da capo, dal punto in cui si era: indirizzo, file, qualita' e conversione
   // si scelgono di nuovo. Guardando insieme il punto e' quello della sala (vedi playRoute)
@@ -241,17 +246,18 @@
     setNote(text);
   }
 
-  // Riapre il video dal punto in cui era: per quando si blocca o cade il collegamento.
-  function recover(why) {
+  // Riapre il video dal punto in cui era: per quando si blocca o cade il collegamento. Tre tentativi,
+  // senza contare quelli in cui il server non rispondeva (away): li' si aspetta che torni
+  function recover(why, away) {
     if (st.finding) return;            // si sta gia' cercando il server
     if (v.paused && !v.ended && !st.opening) { st.stale = true; return; }      // in pausa: al Play
     if (why) playlog(why, 'riprova');
-    if (st.recov >= 3) {
+    if (st.recov >= 3 && !away) {
       playlog('fermo dopo 3 tentativi');
       stuck('Il video non riparte. Controlla che il PC sia acceso e il disco collegato, poi premi Play.');
       return;
     }
-    st.recov++;
+    if (!away) st.recov++;
     st.recovAt = Date.now();
     st.loaded = false;
     setNote(RECONNECT);
