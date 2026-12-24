@@ -121,7 +121,7 @@ test('alla presenza il servizio dice cosa e\' cambiato: il server rilegge solo q
   const cred = (await t.call('POST', `/servers/${SID}/claim`, {}, await t.login('anna', 'server'))).body.credential;
   const news = async () => (await t.call('POST', '/server/heartbeat', { name: 'PC', friends: true, guests: [t.bob, 9999, 'x'] }, cred)).body.news;
   let old = await news();
-  assert.deepEqual([old.state, old.profiles], [{ [t.anna]: 0, [t.bob]: 0 }, {}]);
+  assert.deepEqual([old.state, old.off, old.profiles], [{ [t.anna]: 0, [t.bob]: 0 }, [9999], {}]);
   assert.deepEqual(await news(), old);
   // Visti: del proprietario, di un ospite, di un profilo. Il segno dell'account resta quello
   const seen = async (path, tok) => (await t.call('POST', path, { rows: [{ k: 'm550', pos: 0, w: 1, fav: 0, lp: 5, t: Date.now() / 1000 }] }, tok)).body.rev;
@@ -139,8 +139,23 @@ test('alla presenza il servizio dice cosa e\' cambiato: il server rilegge solo q
   await t.call('PUT', '/settings', { data: { langs: { v: 1, t: 5 } } }, anna);
   old = now; now = await news();
   assert.notEqual(now.account, old.account);
+  // ... anche da un dispositivo con l'orologio indietro
+  await t.call('PUT', '/settings', { data: { altra: { v: 1, t: 3 } } }, anna);
+  old = now; now = await news();
+  assert.notEqual(now.account, old.account);
   await t.call('POST', '/notices', { kind: 'titles', title: 'Nuovo' }, anna);
-  assert.notEqual((await news()).account, now.account);
+  old = now; now = await news();
+  assert.notEqual(now.account, old.account);
+  await t.call('POST', '/notices/read', { all: true }, anna);
+  old = now; now = await news();
+  assert.notEqual(now.account, old.account);
+  assert.deepEqual(await news(), now);
+  // Un account disattivato esce da ogni server: gli ospiti lo si dice qui, il proprietario non sincronizza piu'
+  t.env.DB.raw.prepare('UPDATE users SET disabled = 1 WHERE id = ?').run(t.bob);
+  assert.deepEqual((await news()).off, [t.bob, 9999]);
+  t.env.DB.raw.prepare('UPDATE users SET disabled = 1 WHERE id = ?').run(t.anna);
+  const no = await t.call('GET', '/me', undefined, cred);
+  assert.deepEqual([no.status, /disattivato/.test(no.body.detail)], [403, true]);
 });
 
 test('GET /servers dice quale server e in casa (stessa rete) e porta amici e richieste', async () => {
@@ -306,6 +321,40 @@ test('il server si toglie dall\'account con la sua credenziale', async () => {
   assert.equal((await t.call('DELETE', '/server', undefined, cred)).status, 200);
   assert.equal((await t.call('GET', '/server/me', undefined, cred)).status, 401);
   assert.equal((await t.call('GET', '/servers', undefined, await t.login('anna', 'pwa'))).body.servers.length, 0);
+});
+
+test('con la sua credenziale il server entra nella rete e si cede, ma solo lui', async () => {
+  const t = await twoFriends();
+  t.known(t.anna, 'aaaaaaaa');
+  const me = await t.login('anna', 'server');
+  const cred = (await t.call('POST', `/servers/${SID}/claim`, {}, me)).body.credential;
+  await t.call('POST', '/servers/aaaaaaaa/claim', {}, me);
+  t.env.TS_OAUTH_ID = 'x';
+  t.env.TS_OAUTH_SECRET = 'y';
+  const realFetch = globalThis.fetch, asked = [];
+  globalThis.fetch = async (u, o) => {
+    asked.push((o && o.method || 'GET') + ' ' + String(u).split('/api/v2')[1]);
+    return new Response(JSON.stringify({ access_token: 't', key: 'tskey-1',
+      devices: [{ id: 'n1', hostname: 'bunkerplex-' + SID }] }));
+  };
+  try {
+    const ask = (host) => t.call('POST', '/tailscale/key', { host, kind: 'pc', label: 'PC' }, cred);
+    const mine = await ask('bunkerplex-' + SID);
+    assert.deepEqual([mine.status, mine.body.key], [200, 'tskey-1']);
+    for (const host of ['bunkerplex-aaaaaaaa', 'telefono-di-anna']) assert.equal((await ask(host)).status, 403, host);
+    assert.deepEqual((await t.call('GET', '/tailscale/devices', undefined, cred)).body.devices.map((d) => d.label), ['PC']);
+    assert.equal((await t.call('DELETE', '/tailscale/devices/n1', undefined, cred)).status, 200);
+    assert.ok(asked.includes('DELETE /device/n1'));
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  assert.equal((await t.call('POST', '/servers/aaaaaaaa/release', {}, cred)).body.detail, 'Un server cede solo se stesso');
+  assert.notEqual((await t.call('POST', `/servers/${SID}/release`, {}, cred)).status, 403);
+  // Le cose dell'account no: password, email, dispositivi, amministrazione
+  for (const [method, path] of [['POST', '/password'], ['PUT', '/email'], ['GET', '/devices'], ['GET', '/admin/users'],
+    ['GET', '/notices/prefs']]) {
+    assert.equal((await t.call(method, path, method === 'GET' ? undefined : {}, cred)).status, 403, path);
+  }
 });
 
 test('fase 0: Tailscale senza nome rifiutato, GET /friends con piu amici', async () => {
@@ -634,6 +683,18 @@ test("notifiche: l'app Android con FCM riceve subito, ad alta priorita'", async 
   // Prova dalla pagina: passa da FCM
   await withNet(net, async () => assert.equal((await t.call('POST', `/avvisi/${anna.dev}/test`)).status, 200));
   assert.equal(net.st.sent.length, 3);
+});
+
+test('notifiche: lo stesso browser con due account, gli avvisi sono di chi e\' entrato per ultimo', async () => {
+  const t = await twoFriends();
+  const anna = await noticeDev(t, 'anna', 'web'), bob = await noticeDev(t, 'bob', 'web');
+  const sub = { endpoint: 'https://push.example/abc12345', keys: { p256dh: 'A'.repeat(87), auth: 'B'.repeat(22) } };
+  const id = async (tok) => (await t.call('GET', '/me', undefined, tok)).body.user.id;
+  const on = async (d) => (await t.call('GET', '/notices/devices', undefined, d.acc)).body.devices[0].push;
+  // Il servizio dice di chi e' il dispositivo: la pagina si accorge che e' di un altro
+  assert.equal((await t.call('POST', `/avvisi/${anna.dev}/push`, sub)).body.user, await id(anna.acc));
+  assert.equal((await t.call('POST', `/avvisi/${bob.dev}/push`, sub)).body.user, await id(bob.acc));
+  assert.deepEqual([await on(anna), await on(bob)], [false, true]);
 });
 
 test('notifiche: gli aggiornamenti del server solo nella campanella, niente notifica sui telefoni', async () => {
@@ -1616,7 +1677,10 @@ test('le pagine aperte fanno una domanda sola: chi e\' online, gli inviti e le T
   const bob = await t.login('bob', 'app');
   const anna = await t.login('anna', 'app');
   const live = async (seen, wait = 20) => (await t.call('GET', '/live?wait=' + wait + '&seen=' + encodeURIComponent(seen || ''), undefined, bob)).body;
-  const say = (b) => t.call('POST', '/cast/tv?wait=0', { id: 'tv1', name: 'TV', source: 'player', state: 'playing', sid: SID, item: 7, position: 10, ...b }, tv);
+  const say = async (b) => {
+    await new Promise((go) => setTimeout(go, 2));     // il segno e' l'ora in millesimi: due notizie nello stesso sarebbero una sola
+    return t.call('POST', '/cast/tv?wait=0', { id: 'tv1', name: 'TV', source: 'player', state: 'playing', sid: SID, item: 7, position: 10, ...b }, tv);
+  };
   const back = (s) => t.env.DB.raw.prepare('UPDATE cast_tvs SET t = t - ?').run(s);
   let r = await live('');
   assert.deepEqual([r.online, r.invites, r.tvs], [[], [], []]);
@@ -1645,6 +1709,18 @@ test('le pagine aperte fanno una domanda sola: chi e\' online, gli inviti e le T
   assert.equal(room.body.sent, 1);
   assert.deepEqual((await next).invites.map((i) => [i.code, i.from.name, i.title]), [[room.body.code, 'anna', 'Pilot']]);
   assert.deepEqual((await t.call('GET', '/live?wait=0&seen=', undefined, anna)).body.online, [t.bob]);
+  // Un avviso nuovo, uno letto o una segnalazione aperta su un altro dispositivo: cambia il loro segno, e chi
+  // ne segna letti di gia' letti non sveglia nessuno
+  r = await live('', 0);
+  for (const b of [{ title: 'Nuovo film' }, { all: true }, { seen: ['upd'] }]) {
+    next = live(r.seen);
+    await t.call('POST', b.title ? '/notices' : '/notices/read', b, bob);
+    after = await next;
+    assert.notEqual(after.notices, r.notices);
+    r = after;
+  }
+  await t.call('POST', '/notices/read', { all: true }, bob);
+  assert.equal((await live(r.seen, 0)).seen, r.seen);
   // Spenta: dopo CAST_ONLINE secondi non c'e' piu', e la risposta cambia
   r = await live('', 0);
   back(60);
@@ -2055,7 +2131,7 @@ test('utenti online: chi ha l\'app aperta da poco, senza chi nasconde cosa guard
   assert.deepEqual((await t.call('GET', '/social/online', undefined, anna)).body.online, []);
 });
 
-test('plancia: statistiche di tutti gli utenti, solo per l\'amministratore', async () => {
+test('amministrazione: statistiche di tutti gli utenti, solo per l\'amministratore', async () => {
   const t = await twoFriends();
   const raw = t.env.DB.raw;
   const anna = await t.login('anna', 'app');
@@ -2114,7 +2190,7 @@ test('profilo: foto e descrizione, commenti alle visioni, visti in comune', asyn
   assert.equal((await t.call('GET', '/social/users/' + t.anna, undefined, anna)).body.common, null);
 });
 
-test('plancia: scheda completa di un account, registro, esci ovunque ed eliminazione completa', async () => {
+test('amministrazione: scheda completa di un account, registro, esci ovunque ed eliminazione completa', async () => {
   const t = await twoFriends();
   const raw = t.env.DB.raw;
   raw.prepare('UPDATE users SET admin = 1 WHERE id = ?').run(t.anna);
@@ -2142,6 +2218,16 @@ test('plancia: scheda completa di un account, registro, esci ovunque ed eliminaz
   assert.deepEqual([d.watch.movies, d.watch.secs, d.library.seen], [1, 6000, 1]);
   assert.equal(d.servers[0].name, 'PC Bob');
   assert.equal(d.social, undefined);
+  // gli accessi di tutti, e qual e' quello di chi guarda; il ruolo arriva con l'elenco dei server
+  assert.equal((await t.call('GET', '/admin/sessions', undefined, bob)).status, 403);
+  const open = (await t.call('GET', '/admin/sessions', undefined, admin)).body.sessions;
+  assert.deepEqual(open.filter((x) => x.here).map((x) => [x.username, x.kind]), [['anna', 'pwa']]);
+  assert.deepEqual(open.filter((x) => x.username === 'bob').map((x) => x.kind).sort(), ['app', 'server']);
+  assert.ok(d.sessions.every((x) => !x.here));
+  // «Attivi» conta le persone, non i dispositivi
+  const n = (await t.call('GET', '/admin/overview', undefined, admin)).body.counts;
+  assert.deepEqual([n.active, n.sessions], [2, 3]);
+  assert.deepEqual([(await t.call('GET', '/servers', undefined, admin)).body.me.admin, (await t.call('GET', '/servers', undefined, bob)).body.me.admin], [true, false]);
 
   // esci ovunque
   assert.equal((await t.call('POST', '/admin/users/' + t.bob + '/logout-all', undefined, admin)).body.closed, 2);

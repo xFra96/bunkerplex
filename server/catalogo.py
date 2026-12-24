@@ -21,7 +21,8 @@ from schede import saga_name
 # Di un file si legge tutto in una volta (ffprobe), quando entra in catalogo: durata, formato,
 # HDR, lingue e tracce restano nelle colonne di items, e da li' li prendono schede, filtri
 # e player. Prima ognuno rileggeva il file per conto suo: anche quattro volte per un Play.
-FILE_COLS = ("size", "duration", "vcodec", "acodec", "pix", "width", "height", "fps", "hdr", "alangs", "slangs", "tracks")
+FILE_COLS = ("size", "duration", "vcodec", "acodec", "pix", "width", "height", "fps", "hdr", "alangs", "slangs", "tracks",
+             "reader")
 
 
 def save_probe(con, item_id, info):
@@ -49,9 +50,11 @@ def file_info(r):
     if r["tracks"] is not None and size == r["size"]:
         return r
     info = probe(r["path"])
-    if info is None:
-        return r                 # non si salva niente: il disco potrebbe tornare
+    if not info:
+        return r
     info["size"] = size
+    if not info["vcodec"]:
+        broken[r["id"]] = None   # al suo posto e' arrivata una copia rovinata (vedi read_broken)
     con = db(raw=True)
     try:
         save_probe(con, r["id"], info)

@@ -18,8 +18,8 @@ from accounts import CURRENT
 from base import app, config, config_lock, DATA, db, JSON_BODY, qr_svg, read_json, save_config, token_hash, VERSION
 from utenti import (
     adopt_legacy, auth_on, cloud, cloud_id_of, CRED_KEY, drop_profile_state, friends_shared, is_owner, link_local,
-    manager_only, open_session, owner_sql, pc_id, pc_name, profile_token, put_user_setting, server_cred,
-    server_owner, sync_soon, user_cache, visible_libs, with_session)
+    linked_id, manager_only, open_session, owner_sql, password_token, pc_id, pc_name, profile_token, put_user_setting,
+    server_cred, server_owner, sync_soon, user_cache, visible_libs, with_session)
 from dischi import disk_of, offline_roots
 from scansione import tmdb_shared_refresh
 from streaming import GUEST_QUALITIES, guest_quality
@@ -428,14 +428,7 @@ def claim_user_token():
     u = CURRENT.get()
     if u is None or u.get("guest") or not u.get("linked"):
         raise HTTPException(401, "Entra con il tuo account per collegare il server")
-    con = db(raw=True)
-    try:
-        r = con.execute("SELECT token FROM users WHERE id=?", (u["id"],)).fetchone()
-    finally:
-        con.close()
-    if not r or not r["token"]:
-        raise HTTPException(401, "Rientra con la password per collegare il server")
-    return r["token"]
+    return password_token(u["id"])
 
 
 @app.get("/api/server/claim")
@@ -482,11 +475,11 @@ async def release_request(request: Request):
     (alla presenza successiva il servizio risponde 410, vedi release_local)."""
     if not is_owner(CURRENT.get()):
         raise HTTPException(403, "Solo il proprietario può cedere il server")
-    if not server_cred():
+    cred = server_cred()
+    if not cred:
         raise HTTPException(409, "Questo server non è collegato a un account")
-    token = claim_user_token()
     try:
-        res = await asyncio.to_thread(accounts.call, "POST", f"/servers/{pc_id()}/release", {}, token, 10)
+        res = await asyncio.to_thread(accounts.call, "POST", f"/servers/{pc_id()}/release", {}, cred["secret"], 10)
     except accounts.CloudOffline:
         raise HTTPException(503, "Serve Internet per cedere il server")
     except accounts.CloudError as ex:
@@ -545,13 +538,13 @@ async def claim_screen(pc: str = ""):
 # gli altri utenti lo trovano in «Cosa guardi oggi?». La qualita' la sceglie chi condivide.
 @app.get("/api/sharing")
 def sharing_status():
-    uid, _ = profile_token()
+    uid = linked_id()
     return {"sharing": friends_shared(uid), "pc": pc_name(), "guest_quality": guest_quality()}
 
 
 @app.post("/api/sharing")
 def sharing_set(body: dict = JSON_BODY):
-    uid, _ = profile_token()
+    uid = linked_id()
     if "on" in body:
         put_user_setting(uid, "friends_share", bool(body["on"]))
     if str(body.get("guest_quality") or "") in GUEST_QUALITIES:
@@ -575,29 +568,12 @@ async def set_pc_name(request: Request):
     return {"ok": True, "pc": pc_name()}
 
 
-# I dispositivi dell'account nella rete di BunkerPlex (al massimo 4: lo decide
-# il servizio account). Da qui si vedono e si tolgono; se questo PC non entra perche'
-# sono gia' 4, l'interfaccia chiede quale togliere e il PC entra al suo posto.
+# L'indirizzo pubblico occupa un posto nella rete Tailscale di BunkerPlex: quanti ne ha un account
+# lo decide il servizio. Se sono finiti (devices_full in /api/info), si sceglie chi lo lascia.
 @app.get("/api/devices")
 async def devices_list():
     _, token = profile_token()
-    res = await cloud("GET", "/tailscale/devices", None, token)
-    me = "bunkerplex-" + pc_id()
-    for d in res.get("devices") or []:
-        d["this"] = d.get("host") == me
-    res["waiting"] = tailnet["limit"] is not None      # questo PC aspetta un posto
-    return res
-
-
-@app.delete("/api/devices/{dev_id}")
-async def devices_remove(dev_id: str):
-    if not re.fullmatch(r"[A-Za-z0-9]{1,40}", dev_id):
-        raise HTTPException(400, "Richiesta non valida")
-    _, token = profile_token()
-    res = await cloud("DELETE", f"/tailscale/devices/{dev_id}", None, token)
-    if tailnet["limit"] is not None:     # si e' liberato un posto: questo PC riprova subito
-        tailnet_wake.set()
-    return res
+    return await cloud("GET", "/tailscale/devices", None, token)
 
 
 @app.post("/api/devices/replace")

@@ -135,11 +135,10 @@ def saga_next(con, r):
 def play(item_id: int, request: Request = None):
     con = db()
     try:
-        r = get_item(con, item_id)
+        r = file_info(get_item(con, item_id))
         gone = missing_file(r)
         if gone:   # disco scollegato: si dice quale e dove dovrebbe stare il file
             return JSONResponse({"detail": gone["message"], "missing": gone}, status_code=404)
-        r = file_info(r)
         if marks_missing(r):
             sigle_now(r)
         elif r["kind"] == "episode":

@@ -3,7 +3,6 @@ import asyncio
 import json
 import os
 import re
-import threading
 import time
 
 from fastapi import HTTPException, Request
@@ -13,7 +12,8 @@ import updater
 from accounts import CURRENT
 from base import app, chunks, config, config_lock, DAY, db, read_json, save_config
 from utenti import (
-    auto_update, cloud, friends_shared, is_owner, pc_id, pc_name, profile_token, server_owner, sync_soon)
+    auto_update, cloud, friends_shared, is_owner, linked_id, password_token, pc_id, pc_name, profile_token, server_owner,
+    sync_soon)
 
 # Gli avvisi (nuovi film ed episodi, aggiornamento disponibile) partono da qui verso
 # il servizio account, che li gira ai telefoni e tablet dell'account: push web per
@@ -25,7 +25,7 @@ NOTICE_MAX_AGE = 2 * DAY
 NOTICE_SCAN_MAX = 5              # avvisi al massimo per ogni lettura delle raccolte
 NOTICE_QUIET = 20 * 60           # titoli nuovi: si avvisa dopo 20 minuti senza altri arrivi...
 NOTICE_WAIT_MAX = 4 * 3600       # ...o al massimo 4 ore dopo il primo (copie lunghe tutta la notte)
-notices_cloud = {}               # account -> {"at": quando, "notices": ultimi avvisi}
+notices_cloud = {}               # account -> {"notices": ultimi avvisi, "seen": segnalazioni gia' aperte}
 
 
 def queue_notice(uid, body):
@@ -197,17 +197,19 @@ def announce_new(ids, lib_before, gone_names):
 def flush_new_titles(force=False):
     """Gli avvisi dei titoli nuovi raccolti in notice_wait: partono quando da NOTICE_QUIET
     non arriva altro (o NOTICE_WAIT_MAX dopo il primo), un avviso per i film e uno per
-    serie con tutti gli episodi arrivati intanto. I file tolti nel frattempo non contano."""
+    serie con tutti gli episodi arrivati intanto. I file tolti nel frattempo non contano;
+    quelli rovinati, o ancora da leggere, aspettano: si annunciano quando la copia e' buona."""
+    good = "item_id NOT IN (SELECT id FROM items WHERE COALESCE(vcodec, '')='')"
     con = db(raw=True)
     try:
-        span = con.execute("SELECT MIN(t) a, MAX(t) b FROM notice_wait").fetchone()
+        span = con.execute(f"SELECT MIN(t) a, MAX(t) b FROM notice_wait WHERE {good}").fetchone()
         if not span or span["a"] is None:
             return
         now = time.time()
         if not force and now - span["b"] < NOTICE_QUIET and now - span["a"] < NOTICE_WAIT_MAX:
             return
-        waiting = con.execute("SELECT item_id, user_id FROM notice_wait").fetchall()
-        con.execute("DELETE FROM notice_wait WHERE item_id IN (SELECT item_id FROM notice_wait WHERE t <= ?)", (span["b"],))
+        waiting = con.execute(f"SELECT item_id, user_id FROM notice_wait WHERE {good}").fetchall()
+        con.execute(f"DELETE FROM notice_wait WHERE t <= ? AND {good}", (span["b"],))
         con.commit()
         uid_of = {w["item_id"]: w["user_id"] for w in waiting}
         rows = []
@@ -294,36 +296,7 @@ def sync_notices(uid, token, read=True):
 def notices_entry(res):
     """Gli avvisi dell'account e le segnalazioni gia' viste, come li manda il servizio account."""
     seen = [k for k in res.get("seen") or [] if isinstance(k, str)]
-    return {"at": time.time(), "notices": res.get("notices") or [], "seen": seen}
-
-
-notices_refreshing = set()
-
-
-def refresh_notices_soon(uid):
-    """La campanella resta uguale su ogni dispositivo: se gli avvisi qui hanno piu' di 30 secondi,
-    si rileggono dal servizio account (in sottofondo, la risposta non aspetta)."""
-    info = notices_cloud.get(uid)
-    if uid is None or uid in notices_refreshing or (info and time.time() - info["at"] < 30):
-        return
-    con = db(raw=True)
-    try:
-        r = con.execute("SELECT token FROM users WHERE id=?", (uid,)).fetchone()
-    finally:
-        con.close()
-    if not r or not r["token"]:
-        return
-    notices_refreshing.add(uid)
-
-    def run(token=r["token"]):
-        try:
-            notices_cloud[uid] = notices_entry(accounts.call("GET", "/notices", token=token))
-        except Exception:
-            if uid in notices_cloud:
-                notices_cloud[uid]["at"] = time.time()
-        finally:
-            notices_refreshing.discard(uid)
-    threading.Thread(target=run, daemon=True).start()
+    return {"notices": res.get("notices") or [], "seen": seen}
 
 
 def recent_notices(uid):
@@ -357,7 +330,8 @@ async def notices_get():
     u = CURRENT.get()
     if u is None or not u["linked"]:
         return {"linked": False}
-    uid, token = profile_token()
+    uid = u["id"]
+    token = password_token(uid)
     prefs, devices = await asyncio.gather(cloud("GET", "/notices/prefs", None, token),
                                           cloud("GET", "/notices/devices", None, token))
     try:
@@ -374,7 +348,7 @@ async def notices_get():
 
 @app.put("/api/notices/prefs")
 async def notices_prefs(request: Request):
-    _, token = profile_token()
+    token = password_token(linked_id())
     body = await read_json(request)
     return await cloud("PUT", "/notices/prefs", {k: bool(v) for k, v in body.items()
                                                  if k in ("titles", "friends_titles", "watchlist", "releases",
@@ -384,7 +358,7 @@ async def notices_prefs(request: Request):
 @app.post("/api/notices/devices")
 async def notices_device_add(request: Request):
     """Un telefono o tablet si iscrive: il servizio account gli da' il suo gettone."""
-    _, token = profile_token()
+    token = password_token(linked_id())
     body = await read_json(request)
     kind = body.get("kind") if body.get("kind") in ("ios", "android", "web") else "web"
     label = re.sub(r"\s+", " ", str(body.get("label") or "")).strip()[:60]
@@ -396,5 +370,5 @@ async def notices_device_add(request: Request):
 
 @app.delete("/api/notices/devices/{dev_id}")
 async def notices_device_remove(dev_id: int):
-    _, token = profile_token()
+    token = password_token(linked_id())
     return await cloud("DELETE", f"/notices/devices/{dev_id}", None, token)

@@ -14,10 +14,10 @@ import updater
 from accounts import CURRENT
 from base import (
     API_LEVEL, APK_PATH, app, config, config_lock, DATA, DAY, db, read_json, save_config, SERVER_NAME, VERSION)
-from utenti import auto_update, is_manager, is_owner, pc_id, pc_name, server_cred, server_owner, tmdb_key
+from utenti import auto_update, is_manager, is_owner, pc_id, pc_name, server_cred, server_owner, tmdb_key, watch_only
 from dischi import broken, display_path, get_libraries
 from schede import catalog_status
-from notifiche import notice_link, notices_cloud, queue_notice, recent_notices, refresh_notices_soon
+from notifiche import notice_link, notices_cloud, queue_notice, recent_notices
 from scansione import state
 from doppioni import duplicates_count
 from sottotitoli_rete import os_conf, os_own_conf, subdl_key, subs_available
@@ -44,10 +44,8 @@ def info():
                 "apk": APK_PATH.is_file(), "apk_version": apk_code, "apk_version_name": apk_name,
                 "cloud": accounts.cloud_url(), "sid": pc_id()}
     me = CURRENT.get()
-    if me.get("linked"):
-        refresh_notices_soon(me.get("id"))     # letti/non letti come sugli altri dispositivi
     con = db()
-    owner_view, manager = is_owner(me), is_manager(me)
+    owner_view, manager, guest = is_owner(me), is_manager(me), watch_only(me)
     try:
         key = tmdb_key()
         return {
@@ -55,20 +53,21 @@ def info():
             # Numero di versione del programma (es. 2026.11.23.2) e commit installato
             "release": updater.release(), "commit": updater.current_commit()[:7],
             "cloud": accounts.cloud_url(), "sid": pc_id(),
-            # Questo PC non entra nella rete di BunkerPlex: l'account ha gia' 4 dispositivi
-            "devices_full": tailnet["limit"] is not None,
+            # Niente indirizzo pubblico: l'account non ha piu' posti nella rete di BunkerPlex
+            "devices_full": not guest and tailnet["limit"] is not None,
             "movies": con.execute("SELECT COUNT(*) FROM items WHERE kind='movie'").fetchone()[0],
             "shows": con.execute("SELECT COUNT(*) FROM shows").fetchone()[0],
             "episodes": con.execute("SELECT COUNT(*) FROM items WHERE kind='episode'").fetchone()[0],
             "unmatched": con.execute(
                 "SELECT COUNT(*) FROM items WHERE kind='movie' AND tmdb_id IS NULL").fetchone()[0],
-            "scanning": state["scanning"], "message": state["message"],
+            # Chi guarda soltanto non sa niente del PC: cartelle, chiavi e nomi di chi lo gestisce
+            "scanning": state["scanning"], "message": "" if guest else state["message"],
             "last_scan": state["last_scan"],
-            "tmdb": bool(key), "tmdb_hint": ("…" + key[-4:]) if key and not tmdb_shared_only() else "",
+            "tmdb": bool(key), "tmdb_hint": ("…" + key[-4:]) if key and not guest and not tmdb_shared_only() else "",
             "tmdb_shared": tmdb_shared_only(),
             "subs_online": subs_available(), "subs_own": bool(os_own_conf()["key"]),
             "subs_shared": bool(subdl_key() or config.get("os_shared")),
-            "subs_user": os_conf()["user"],
+            "subs_user": "" if guest else os_conf()["user"],
             "libraries": len(get_libraries()), "apk": APK_PATH.is_file(),
             "apk_version": apk_code, "apk_version_name": apk_name,
             # Aggiornamento del server: solo per il padrone (vedi is_owner)

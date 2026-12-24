@@ -150,24 +150,28 @@ async function pushNewDevice() {
   return { url: r.url, key: r.key };
 }
 
+// Iscrive questo browser agli avvisi dell'account in cui si e'. Il dispositivo salvato puo' essere
+// dell'account che c'era prima: allora se ne fa uno nuovo, e all'altro non arriva piu' niente qui
+async function pushLink(dev) {
+  var reg = await navigator.serviceWorker.ready;
+  var sub = await pushSubscribe(reg, dev.key);
+  var r = await pushCall(dev, '/push', 'POST', sub.toJSON());
+  if (C.user && r.user && r.user !== C.user.id) return pushLink(await pushNewDevice());
+  pushSave({ url: dev.url, key: dev.key });
+}
+
 async function pushOn() {
   // Il permesso subito, dentro il tocco (Safari lo chiede)
   var perm = await pushAsk();
   if (perm !== 'granted') { render(); return; }
   toast('Attivo le notifiche…');
   await navigator.serviceWorker.register('sw.js');
-  var reg = await navigator.serviceWorker.ready;
-  var dev = pushSaved();
-  dev = dev ? { url: dev.url, key: dev.key } : await pushNewDevice();
-  var sub = await pushSubscribe(reg, dev.key);
   try {
-    await pushCall(dev, '/push', 'POST', sub.toJSON());
+    await pushLink(pushSaved() || await pushNewDevice());
   } catch (e) {
     if (e.status !== 401) throw e;
-    dev = await pushNewDevice();             // dispositivo tolto dall'account: uno nuovo
-    await pushCall(dev, '/push', 'POST', sub.toJSON());
+    await pushLink(await pushNewDevice());             // dispositivo tolto dall'account: uno nuovo
   }
-  pushSave(dev);
   toast('Notifiche attive su questo dispositivo');
   render();
 }
@@ -183,16 +187,20 @@ async function pushOff() {
   if (dev) await pushCall(dev, '/push', 'DELETE').catch(function () {});
 }
 
-// All'apertura: l'iscrizione del browser e' ancora quella che conosce il servizio
-// (il browser puo' cambiarla, il servizio la toglie se scade)
+// All'apertura, e appena entrati: l'iscrizione del browser e' ancora quella che conosce il servizio
+// (il browser puo' cambiarla, il servizio la toglie se scade) e gli avvisi sono di chi c'e' adesso
 function pushSync() {
   var dev = pushSaved();
-  if (!dev || dev.off || !pushSupported() || Notification.permission !== 'granted') return;
-  navigator.serviceWorker.ready.then(function (reg) { return pushSubscribe(reg, dev.key); })
-    .then(function (sub) { return pushCall(dev, '/push', 'POST', sub.toJSON()); })
-    .catch(function (e) { if (e && e.status === 401) { pushSave(null); render(); } });
+  if (!dev || dev.off || !pushSupported() || Notification.permission !== 'granted' || !noticesLinked()) return;
+  pushLink(dev).catch(function (e) { if (e && e.status === 401) { pushSave(null); render(); } });
 }
-if (pushSupported()) setTimeout(pushSync, 5000);
+
+// Si esce dall'account: gli avvisi di questo dispositivo erano i suoi
+function noticeLeave() {
+  if (PHONE_APP) { if (typeof tvApp.noticesSet === 'function') tvApp.noticesSet(''); return; }
+  var dev = pushSaved();
+  if (dev && !dev.off) return pushCall(dev, '/push', 'DELETE');
+}
 
 // Prima le notifiche dell'app Android arrivavano dalla pagina «BP Avvisi» aperta in Chrome
 // (dispositivo «… · Chrome»): ora arrivano all'app, e quel dispositivo di questo telefono si
@@ -217,7 +225,8 @@ function noticeAutoOff(v) {
   return false;
 }
 function noticeAuto() {
-  if (!PHONE_APP || typeof tvApp.noticesSet !== 'function' || !noticesLinked() || noticeAutoOff()) return;
+  if (!PHONE_APP) { pushSync(); return; }
+  if (typeof tvApp.noticesSet !== 'function' || !noticesLinked() || noticeAutoOff()) return;
   if (tvCall('noticesState') !== 'off' || noticeAuto.busy) return;
   noticeAuto.busy = true;
   var label = noticeLabel('android');
@@ -231,7 +240,7 @@ function noticeAuto() {
     if (r && r.url && tvCall('noticesState') === 'off' && !noticeAutoOff()) tvApp.noticesSet(r.url);
   }).catch(function () { /* si riprova alla prossima apertura */ }).then(function () { noticeAuto.busy = false; });
 }
-if (PHONE_APP) setTimeout(noticeAuto, 4000);
+setTimeout(noticeAuto, 4000);
 
 // L'app Android avvisa quando cambia lo stato (permesso dato, Firebase pronto) o com'e' andata la prova
 window.fpNoticePerm = function () { if (/^#\/(app|settings\/notices)/.test(location.hash)) render(); };
@@ -276,10 +285,9 @@ function noticesPanels(d, full) {
   var prefs = d.prefs || {};
   // Ogni tipo di avviso: una riga con l'interruttore a destra, come nelle app del telefono
   // Le TV Samsung in attesa riguardano solo chi amministra (l'accesso a Samsung e' suo)
-  var isAdmin = (C.user && C.user.admin) || (auth && auth.user && auth.user.admin);
   // Aggiornamenti del server: solo per il proprietario di questo server (d.updates === false per gli altri)
   var kinds = NOTICE_KINDS.filter(function (k) {
-    return (k[2] !== 'admin' || isAdmin) && !(k[0] === 'update' && d.updates === false);
+    return (k[2] !== 'admin' || adminHere()) && !(k[0] === 'update' && d.updates === false);
   }).map(function (k) {
     var on = prefs[k[0]] !== false;
     return swRow(k[1], on, 'data-act="noticepref" data-arg="' + k[0] + ':' + (on ? 0 : 1) + '" data-key="npref-' + k[0] + '"');

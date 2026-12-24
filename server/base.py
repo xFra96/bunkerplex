@@ -3,7 +3,7 @@
 Ogni file del server usa quelli che vengono prima di lui e mai quelli dopo: base, utenti, dischi, video,
 nomi, frc, schede, catalogo, notifiche, scansione, doppioni, sigle_giro, immagini, streaming, hls,
 sottotitoli, sottotitoli_rete, guardare, indirizzi, installare, pubblico, servizio, sincronia, profili,
-accesso, collegare, cancello, raccolte, titoli, consigli, uscite, amministrazione, manutenzione, trasmetti;
+accesso, collegare, cancello, raccolte, titoli, consigli, uscite, manutenzione, trasmetti;
 app.py li mette insieme e accende il server. Gli altri (accounts, backup, cast, diario, firme, ingresso, mkv,
 pgs, sigle, updater...) non sanno niente di questi."""
 import asyncio
@@ -416,14 +416,16 @@ def init_db():
                           ("shows", "frc INT"), ("shows", "frc_parts TEXT"),
                           # Trailer su YouTube (vedi trailer_of): '' = non c'e', NULL = non ancora chiesto
                           ("items", "trailer TEXT"), ("shows", "trailer TEXT"),
-                          # Per i filtri delle raccolte (vedi tracks_fill): hdr = '' (niente),
+                          # Per i filtri delle raccolte (vedi probe): hdr = '' (niente),
                           # 'HDR10', 'HLG', 'DV' (anche 'DV,HDR10'); lingue audio e sottotitoli del
                           # file come codici ISO separati da virgole. NULL = file non ancora letto
                           ("items", "hdr TEXT"), ("items", "alangs TEXT"), ("items", "slangs TEXT"),
                           # Tracce audio e sottotitoli del file (JSON, vedi probe), NULL = da leggere
                           ("items", "tracks TEXT"),
                           # Puntata divisa in piu' file (vedi mark_pieces): 1, 2...; 0 = tutta in uno
-                          ("items", "piece INT DEFAULT 0")):
+                          ("items", "piece INT DEFAULT 0"),
+                          # Con quale READER e' stato letto il file (vedi reread)
+                          ("items", "reader INT DEFAULT 0")):
         if column.split()[0] not in {r[1] for r in con.execute(f"PRAGMA table_info({table})")}:
             con.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
     con.execute("CREATE INDEX IF NOT EXISTS items_collection ON items(collection_id)")

@@ -17,8 +17,8 @@ from fastapi import Request
 
 import accounts
 import ingresso
-from base import app, config, config_lock, DATA, db, qr_svg, save_config
-from utenti import auth_on, friends_shared, manager_only, pc_id, pc_name, server_cred, sync_soon
+from base import app, config, config_lock, DATA, qr_svg, save_config
+from utenti import auth_on, manager_only, pc_id, pc_name, server_cred, sync_soon
 
 
 # ---- Accendere e spegnere l'indirizzo ----------------------------------------------
@@ -40,7 +40,6 @@ PUBLIC_IDLE = 3600               # acceso fino a un'ora dopo l'ultima visita da 
 WAKE_EVERY = 15                  # ogni quanto, al massimo, si chiede al servizio se qualcuno lo vuole
 WAKE_WAIT = 25                   # il servizio tiene ferma la domanda finche' qualcuno non lo vuole
 wake_tick = threading.Event()    # il Funnel si e' appena acceso o spento: lo si dice subito
-_linked = {"at": 0.0, "ids": []}
 
 
 def from_internet(scope):
@@ -48,25 +47,11 @@ def from_internet(scope):
     return bool(PUBLIC_PORT) and (scope.get("server") or ("", 0))[1] == PUBLIC_PORT
 
 
-def linked_ids():
-    """I profili collegati a un account su questo PC (ricontati ogni 5 secondi)."""
-    if not auth_on():
-        return []
-    if time.time() - _linked["at"] > 5:
-        con = db(raw=True)
-        try:
-            ids = [r[0] for r in con.execute("SELECT id FROM users WHERE cloud_id IS NOT NULL AND token IS NOT NULL")]
-        finally:
-            con.close()
-        _linked.update(at=time.time(), ids=ids)
-    return list(_linked["ids"])
-
-
 def public_allowed():
-    """Qui c'e' un account: il server si puo' raggiungere da fuori (BUNKERPLEX_PUBLIC=0
+    """Il server e' collegato a un account: si puo' raggiungere da fuori (BUNKERPLEX_PUBLIC=0
     lo esclude del tutto per chi proprio non lo vuole)."""
     return (bool(PUBLIC_PORT) and os.environ.get("BUNKERPLEX_PUBLIC", "1") != "0"
-            and bool(linked_ids()))
+            and auth_on() and bool(server_cred()))
 
 
 def public_wanted():
@@ -360,22 +345,15 @@ def tailnet_again():
 
 
 def tailnet_key():
-    """Una chiave monouso per entrare nella rete di BunkerPlex, dal servizio
-    account (con il gettone di un profilo collegato di questo PC)."""
-    con = db(raw=True)
-    try:
-        rows = con.execute("SELECT id, token FROM users WHERE cloud_id IS NOT NULL AND token IS NOT NULL "
-                           "AND must_change=0").fetchall()
-    finally:
-        con.close()
-    if not rows:
-        raise TailnetError("serve essere entrati con un account")
-    rows = sorted(rows, key=lambda r: not friends_shared(r["id"]))
+    """Una chiave monouso per entrare nella rete di BunkerPlex, dal servizio account."""
+    cred = server_cred()
+    if not cred:
+        raise TailnetError("il server non è collegato a un account")
     body = {"sid": pc_id(), "host": "bunkerplex-" + pc_id(), "kind": "pc", "label": pc_name()}
     if tailnet["replace"]:
         body["replace"] = tailnet["replace"]
     try:
-        got = accounts.call("POST", "/tailscale/key", body, rows[0]["token"])
+        got = accounts.call("POST", "/tailscale/key", body, cred["secret"])
     except accounts.CloudError as ex:
         if ex.status == 409 and isinstance(ex.data.get("devices"), list):
             # Troppi dispositivi nell'account: l'interfaccia chiede quale togliere

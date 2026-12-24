@@ -93,7 +93,7 @@ class Tracce(unittest.TestCase):
         p = os.path.join(self.dir, "rotto.mkv")
         with open(p, "w") as f:
             f.write("niente")
-        self.assertIsNone(app.probe(p))
+        self.assertEqual(app.probe(p)["vcodec"], "")
 
 
 class Serie(unittest.TestCase):
@@ -124,12 +124,12 @@ class Serie(unittest.TestCase):
 
     def test_riempimento_salta_i_dischi_scollegati(self):
         with mock.patch.object(app, "is_offline", return_value=True), mock.patch.object(app, "probe") as pt:
-            app.tracks_fill()
+            app.reread()
         pt.assert_not_called()
         with mock.patch.object(app, "is_offline", return_value=False), \
                 mock.patch.object(app, "probe", return_value=dict(app.UNREADABLE, hdr="HLG", alangs="jpn")), \
                 mock.patch("os.path.exists", return_value=True):
-            app.tracks_fill()
+            app.reread()
         con = app.db(raw=True)
         try:
             r = con.execute("SELECT hdr, alangs FROM items WHERE id=3").fetchone()

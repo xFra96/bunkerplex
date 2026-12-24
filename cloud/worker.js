@@ -109,7 +109,7 @@ async function waiting(request, check, silent = 0) {
 }
 const SUBS_DAY_MAX = 10;            // download Subdl con la chiave comune, per account al giorno
 
-// ---- Registro di ogni account (per la Plancia dell'amministratore)
+// ---- Registro di ogni account (per Amministrazione)
 // Accessi riusciti e sbagliati, uscite, password cambiate e le azioni dell'amministratore
 // su quell'account, con la rete da cui arrivano (spesso e' il server di casa a chiamare:
 // allora l'IP e' quello della sua casa). Si tengono gli ultimi USER_LOG_KEEP per account.
@@ -167,7 +167,7 @@ async function authServer(request, env) {
   }
   if (!c || !sameString(c.secret_hash, await sha256(m[2]))) fail(401, 'Credenziale del server non valida: va ripresa');
   const owner = await env.DB.prepare('SELECT id, username, disabled FROM users WHERE id = ?').bind(c.owner_id).first();
-  if (!owner || owner.disabled) fail(403, "L'account del proprietario non è attivo");
+  if (!owner || owner.disabled) fail(403, "L'account del proprietario è disattivato");
   return { ...c, owner };
 }
 
@@ -453,7 +453,7 @@ async function statsFor(env, uid, days) {
   };
 }
 
-// Plancia → Statistiche: i numeri di ogni account e di tutta BunkerPlex nel periodo
+// Amministrazione → Statistiche: i numeri di ogni account e di tutta BunkerPlex nel periodo
 async function adminStats(env, days) {
   const t = now();
   const since = statsSince(days, t);
@@ -563,7 +563,7 @@ async function statsRoutes(request, env, url, path, method, user) {
   }
   if (method !== 'GET') return null;
   // Statistiche personali: di un altro si vede il profilo (/social/users/:id), non i numeri.
-  // L'amministratore invece vede anche quelle degli altri (Plancia → Statistiche)
+  // L'amministratore invece vede anche quelle degli altri (Amministrazione → Statistiche)
   const want = Number(url.searchParams.get('user') || user.id);
   let who = user;
   if (want !== user.id) {
@@ -1229,9 +1229,9 @@ async function partyRoutes(request, env, path, method, user) {
   return null;
 }
 
-// ---- Le pagine aperte fanno una domanda sola: chi e' online, gli inviti a guardare insieme e le TV
-// dell'account accese. Aspetta (?wait=) e risponde appena cambia qualcosa: seen e' il segno
-// dell'ultima risposta, da ridare com'e'.
+// ---- Le pagine aperte fanno una domanda sola: chi e' online, gli inviti a guardare insieme, le TV
+// dell'account accese e il segno degli avvisi (diverso: vanno riletti, GET /notices). Aspetta (?wait=)
+// e risponde appena cambia qualcosa: seen e' il segno dell'ultima risposta, da ridare com'e'.
 async function liveRoute(request, env, path, method, user) {
   if (path !== '/live' || method !== 'GET') return null;
   await socialHere(env, user.id);
@@ -1240,13 +1240,14 @@ async function liveRoute(request, env, path, method, user) {
   await waiting(request, async () => {
     const t = now();
     r = await env.DB.prepare('SELECT (SELECT group_concat(code) FROM party_invites WHERE user_id = ? AND declined = 0 AND t > ?) AS invites, ' +
-      "(SELECT group_concat(id || ' ' || json_extract(data, '$.since')) FROM cast_tvs WHERE user_id = ? AND t > ?) AS tvs")
-      .bind(user.id, t - PARTY_WAIT * 4, user.id, t - CAST_ONLINE).first();
-    seen = (r.invites || '') + '|' + (r.tvs || '');
+      "(SELECT group_concat(id || ' ' || json_extract(data, '$.since')) FROM cast_tvs WHERE user_id = ? AND t > ?) AS tvs, " +
+      `${NOTICES_SIGN} AS notices`)
+      .bind(user.id, t - PARTY_WAIT * 4, user.id, t - CAST_ONLINE, user.id, user.id).first();
+    seen = [r.invites || '', r.tvs || '', r.notices].join('|');
     return seen !== before;
   });
   return json({ seen, online: await socialOnline(env, user.id), invites: r.invites ? await partyInvites(env, user) : [],
-    tvs: r.tvs ? await castTvs(request, env, user) : [] });
+    tvs: r.tvs ? await castTvs(request, env, user) : [], notices: r.notices });
 }
 
 // ---- Richieste: chiedere a tutti un film o una serie che non c'e'.
@@ -1894,11 +1895,14 @@ async function serverNews(env, owner, guests) {
   const profiles = (await env.DB.prepare('SELECT id, main, name, avatar, color, pin_hash, ' +
     '(SELECT MAX(rev) FROM pstate WHERE user_id = p.user_id AND pid = p.id) AS rev FROM profiles p WHERE user_id = ? ORDER BY id')
     .bind(owner).all()).results;
-  const mine = await env.DB.prepare('SELECT username, admin, must_change, (SELECT MAX(t) FROM settings WHERE user_id = u.id) AS settings, ' +
-    '(SELECT MAX(id) FROM notices WHERE user_id = u.id) AS notices FROM users u WHERE id = ?').bind(owner).first();
+  // Le impostazioni portano l'ora del dispositivo che le salva, anche indietro: la somma cambia sempre, l'ultima no
+  const mine = await env.DB.prepare('SELECT username, admin, must_change, (SELECT SUM(t) FROM settings WHERE user_id = u.id) AS settings, ' +
+    `${NOTICES_SIGN} AS notices FROM users u WHERE id = ?`).bind(owner, owner, owner).first();
   const revs = (rows) => Object.fromEntries(rows.map((r) => [r.id, r.rev || 0]));
+  const state = revs(accounts);
+  // off: gli ospiti che non hanno piu' un account attivo (disattivato o eliminato): escono anche da quel server
   return { account: await sha256(JSON.stringify([mine, profiles.map(({ rev, ...p }) => p)])),
-    state: revs(accounts), profiles: revs(profiles.filter((p) => !p.main)) };
+    state, off: ids.filter((id) => !(id in state)), profiles: revs(profiles.filter((p) => !p.main)) };
 }
 
 // Il profilo per visti e ripresa (?profile=<id>): 0 = il principale (tabella state)
@@ -2281,10 +2285,14 @@ async function claimUserRoutes(request, env, path, method, user) {
 // il proprietario e' entrato solo dalla PWA o dalla TV (gettone d'accesso, nessuna password).
 // /notices: il server collegato con il codice manda gli avvisi (nuovi titoli, aggiornamenti) al
 // telefono del proprietario anche se lui sul PC non ha mai scritto la password.
+// /tailscale: il suo posto nella rete di BunkerPlex, per aprirlo da fuori casa.
+// /servers/<sid>/release: «Cedi il server» dalla sua pagina (si conferma comunque dall'email).
 const SERVER_AS_OWNER = [['GET', /^\/me$/], ['GET', /^\/settings$/], ['PUT', /^\/settings$/], ['GET', /^\/state$/],
   ['POST', /^\/state$/], ['GET', /^\/profiles$/], ['POST', /^\/profiles\/\d{1,12}\/open$/],
-  ['POST', /^\/notices$/], ['GET', /^\/notices$/], ['POST', /^\/samsung\/tv$/],
-  ['GET', /^\/samsung\/admin$/], ['POST', /^\/samsung\/login$/]];
+  ['POST', /^\/notices$/], ['GET', /^\/notices$/], ['POST', /^\/notices\/read$/], ['POST', /^\/samsung\/tv$/],
+  ['POST', /^\/tailscale\/key$/],
+  ['GET', /^\/tailscale\/devices$/], ['DELETE', /^\/tailscale\/devices\/[A-Za-z0-9]{1,40}$/],
+  ['POST', /^\/servers\/[0-9a-f]{8}\/release$/]];
 
 async function serverAsOwner(request, env, path, method) {
   if (!/^Bearer s_/.test(request.headers.get('Authorization') || '')) return null;
@@ -2386,7 +2394,7 @@ async function userServerRoutes(request, env, path, method, user) {
       .bind(user.id).all()).results.map((r) => ({ id: r.id, username: r.username, status: 'ok' }));
     const looks = await looksFor(env, new URL(request.url).origin, servers.map((s) => s.sid));
     for (const s of servers) s.look = looks.get(s.sid) || { icon: '', image: '' };
-    return json({ me: { id: user.id, username: user.username }, servers, friends });
+    return json({ me: userJson(user), servers, friends });
   }
 
   // I titoli consigliati (m<id>, s<id>): su quali server tuoi o degli amici si trovano.
@@ -2503,6 +2511,7 @@ async function userServerRoutes(request, env, path, method, user) {
   const rm = /^\/servers\/([0-9a-f]{8})\/release$/.exec(path);
   if (rm && method === 'POST') {
     const sid = rm[1];
+    if (user.via_server && user.via_server !== sid) fail(403, 'Un server cede solo se stesso');
     const own = await env.DB.prepare('SELECT s.name FROM servers s JOIN server_creds c ON c.sid = s.sid AND c.owner_id = s.user_id ' +
       'WHERE s.user_id = ? AND s.sid = ?').bind(user.id, sid).first();
     if (!own) fail(404, 'Questo server non è tuo');
@@ -3928,6 +3937,10 @@ async function googleRoutes(request, env, url, path, method) {
 // configurare nulla.
 
 const NOTICE_KEEP = 100;        // avvisi tenuti per account
+// Il segno degli avvisi di un account (vuole due volte il suo id): cambia quando ne arriva uno, se ne
+// legge uno o si apre una segnalazione. Chi li mostra li rilegge solo quando cambia
+const NOTICES_SIGN = "(COALESCE((SELECT MAX(id) FROM notices WHERE user_id = ?), 0) || '.' || " +
+  'COALESCE((SELECT rev FROM notice_seen WHERE user_id = ?), 0))';
 const NOTICE_DAYS = 30;         // e per quanti giorni al massimo
 const NOTICE_RATE = 40;         // avvisi all'ora che un account puo' mandare
 const NOTICE_DEVICES = 10;      // telefoni e tablet per account
@@ -3945,18 +3958,23 @@ async function addSeen(env, uid, keys) {
   const old = await noticeSeen(env, uid);
   if (!add.length) return old;
   const all = old.filter((k) => add.indexOf(k) < 0).concat(add).slice(-300);
-  await env.DB.prepare('INSERT OR REPLACE INTO notice_seen(user_id, v) VALUES(?, ?)').bind(uid, JSON.stringify(all)).run();
+  await noticesRead(env, uid, JSON.stringify(all));
   return all;
+}
+
+// Letto un avviso, o aperte delle segnalazioni (seen): lo sanno gli altri dispositivi e i server
+async function noticesRead(env, uid, seen) {
+  await env.DB.prepare('INSERT INTO notice_seen(user_id, v, rev) VALUES(?, ?, 1) ON CONFLICT(user_id) DO UPDATE SET ' +
+    (seen ? 'v = excluded.v, ' : '') + 'rev = rev + 1').bind(uid, seen || '[]').run();
 }
 
 // Segna letti alcuni avvisi (ids) o tutti quelli dell'account
 async function markRead(env, uid, b) {
-  const ids = Array.isArray(b.ids) ? b.ids.map(Number).filter((n) => Number.isInteger(n) && n > 0).slice(0, 100) : [];
-  if (b.all) {
-    await env.DB.prepare('UPDATE notices SET read = 1 WHERE user_id = ? AND read = 0').bind(uid).run();
-  } else if (ids.length) {
-    await env.DB.prepare('UPDATE notices SET read = 1 WHERE user_id = ? AND id IN (' + ids.map(() => '?').join(',') + ')')
-      .bind(uid, ...ids).run();
+  const ids = b.all || !Array.isArray(b.ids) ? [] : b.ids.map(Number).filter((n) => Number.isInteger(n) && n > 0).slice(0, 100);
+  if (b.all || ids.length) {
+    const r = await env.DB.prepare('UPDATE notices SET read = 1 WHERE user_id = ? AND read = 0' +
+      (b.all ? '' : ` AND id IN (${ids.map(() => '?').join(',')})`)).bind(uid, ...ids).run();
+    if (r.meta.changes) await noticesRead(env, uid);
   }
   return env.DB.prepare('SELECT COUNT(*) n FROM notices WHERE user_id = ? AND read = 0').bind(uid).first('n');
 }
@@ -4145,7 +4163,7 @@ async function noticePrefs(env, uid) {
 //    (POST /samsung/tv); la TV aspetta nell'elenco;
 //  - serve un accesso all'account Samsung di chi amministra: lo fa il suo telefono
 //    (BunkerPlex → Impostazioni → Collegamento e visione → Certificato Samsung) e il
-//    gettone arriva qui (POST /samsung/login: dalla PWA centrale o dal server di casa).
+//    gettone arriva qui (POST /samsung/login, dalla PWA).
 //  - la richiesta della TV non chiede l'account (dal server di casa il telefono non
 //    ha il gettone del servizio): poche TV nuove al giorno per indirizzo. Dura un po': finche' vale, le TV nuove passano
 //    da sole. Quando serve di nuovo, chi amministra riceve un avviso;
@@ -4289,7 +4307,6 @@ async function samsungUserRoutes(request, env, path, method, user) {
   if (!/^\/samsung\//.test(path)) return null;
   // Dal telefono o dal server di casa: questa TV vuole il certificato Samsung
   if (path === '/samsung/tv' && method === 'POST') return samsungAddTv(request, env, user);
-  // Chi amministra: dal suo gettone o dal server di casa di cui e' proprietario
   if (!user.admin) fail(403, 'Solo chi amministra BunkerPlex');
 
   // Chi amministra: com'e' messo il certificato
@@ -4518,7 +4535,7 @@ async function noticeDeviceCall(request, env, url, m, method) {
       .bind(ep, dev.token_hash).run();
     await env.DB.prepare('UPDATE notice_devices SET endpoint = ?, p256dh = ?, auth = ? WHERE token_hash = ?')
       .bind(ep, keys.p256dh, keys.auth, dev.token_hash).run();
-    return json({ ok: true });
+    return json({ ok: true, user: dev.user_id });       // di chi e': la pagina vede se e' entrato un altro account
   }
   if (m[2] === '/push' && method === 'DELETE') {
     await env.DB.prepare('UPDATE notice_devices SET endpoint = NULL, p256dh = NULL, auth = NULL WHERE token_hash = ?')
@@ -4998,6 +5015,7 @@ async function route(request, env) {
     const ephemeral = b.ephemeral === true;      // l'app: sparisce da sola quando si spegne
     // Senza nome non si potrebbe contare il dispositivo: il limite si salterebbe
     if (!host) fail(400, 'Manca il nome del dispositivo: aggiorna BunkerPlex');
+    if (user.via_server && host !== 'bunkerplex-' + user.via_server) fail(403, 'Un server chiede la chiave solo per se stesso');
     {
       // Un nome che e' gia' di un altro account non si prende finche' quel dispositivo
       // e' nella rete (prima l'ultimo che chiedeva diventava il padrone, e poteva
@@ -5108,33 +5126,29 @@ async function route(request, env) {
     // Amministrazione: i numeri di tutta BunkerPlex, i server pubblicati e i dispositivi nella rete
     if (path === '/admin/overview' && method === 'GET') {
       const one = (sql) => env.DB.prepare(sql).first('n');
-      const [users, admins, disabled, temp, sessions, active, servers, devices] = await Promise.all([
+      const [users, admins, disabled, temp, sessions, active, servers] = await Promise.all([
         one('SELECT COUNT(*) n FROM users'), one('SELECT COUNT(*) n FROM users WHERE admin = 1'),
         one('SELECT COUNT(*) n FROM users WHERE disabled = 1'), one('SELECT COUNT(*) n FROM users WHERE must_change = 1'),
-        one('SELECT COUNT(*) n FROM sessions'), env.DB.prepare('SELECT COUNT(*) n FROM sessions WHERE last_seen > ?').bind(now() - 7 * 86400).first('n'),
-        one('SELECT COUNT(*) n FROM servers'), one('SELECT COUNT(*) n FROM ts_devices')
+        one('SELECT COUNT(*) n FROM sessions'), env.DB.prepare('SELECT COUNT(DISTINCT user_id) n FROM sessions WHERE last_seen > ?').bind(now() - 7 * 86400).first('n'),
+        one('SELECT COUNT(*) n FROM servers')
       ]);
       const srv = (await env.DB.prepare(
         'SELECT s.user_id, u.username, s.sid, s.name, s.url, s.lan, s.friends, s.t FROM servers s JOIN users u ON u.id = s.user_id ' +
         'ORDER BY s.t DESC LIMIT 200').all()).results;
-      const dev = (await env.DB.prepare(
-        'SELECT d.host, d.label, d.kind, d.t, d.user_id, u.username FROM ts_devices d LEFT JOIN users u ON u.id = d.user_id ' +
-        'ORDER BY d.t DESC LIMIT 200').all()).results;
       return json({
-        counts: { users, admins, base: users - admins, disabled, temp, sessions, active, servers, devices },
-        servers: srv.map((r) => ({ ...r, friends: !!r.friends })), devices: dev,
+        counts: { users, admins, base: users - admins, disabled, temp, sessions, active, servers },
+        servers: srv.map((r) => ({ ...r, friends: !!r.friends })),
         services: { google: googleOn(env), tailscale: !!(env.TS_OAUTH_ID && env.TS_OAUTH_SECRET) }
       });
     }
 
     // Accessi (attivazioni): ogni PC, TV o telefono in cui un account e' entrato
     if (path === '/admin/sessions' && method === 'GET') {
-      const uid = Number(url.searchParams.get('user') || 0);
       const rows = (await env.DB.prepare(
-        'SELECT s.rowid AS id, s.user_id, u.username, s.device, s.created, s.last_seen FROM sessions s ' +
-        'JOIN users u ON u.id = s.user_id ' + (uid ? 'WHERE s.user_id = ? ' : '') + 'ORDER BY s.last_seen DESC LIMIT 300'
-      ).bind(...(uid ? [uid] : [])).all()).results;
-      return json({ sessions: rows });
+        'SELECT s.rowid AS id, s.user_id, u.username, s.device, s.kind, s.created, s.last_seen, s.token_hash = ? AS here FROM sessions s ' +
+        'JOIN users u ON u.id = s.user_id ORDER BY s.last_seen DESC LIMIT 300'
+      ).bind(user.token_hash).all()).results;
+      return json({ sessions: rows.map((r) => ({ ...r, here: !!r.here })) });
     }
     const sm2 = /^\/admin\/sessions\/(\d+)$/.exec(path);
     if (sm2 && method === 'DELETE') {
@@ -5154,20 +5168,13 @@ async function route(request, env) {
       return json({ ok: true });
     }
 
-    // Un'amicizia (o una richiesta) tra due account
-    const fv = /^\/admin\/friends\/(\d+)\/(\d+)$/.exec(path);
-    if (fv && method === 'DELETE') {
-      await env.DB.prepare('DELETE FROM friends WHERE a = ? AND b = ?').bind(Number(fv[1]), Number(fv[2])).run();
-      return json({ ok: true });
-    }
-
-    const m = /^\/admin\/users\/(\d+)(\/password|\/google|\/email|\/role|\/active|\/link|\/detail|\/logout-all|\/totp)?$/.exec(path);
+    const m = /^\/admin\/users\/(\d+)(\/password|\/email|\/role|\/active|\/link|\/detail|\/logout-all|\/totp)?$/.exec(path);
     if (m) {
       const id = Number(m[1]);
       const target = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(id).first();
       if (!target) fail(404, 'Account non trovato');
       // La scheda completa dell'account: chi e', da dove entra, cosa guarda, cosa fa
-      if (m[2] === '/detail' && method === 'GET') return json(await adminUserDetail(env, target));
+      if (m[2] === '/detail' && method === 'GET') return json(await adminUserDetail(env, target, user.token_hash));
       // Esci ovunque: chiude tutti gli accessi (server, app, TV); rientra con la password
       if (m[2] === '/logout-all' && method === 'POST') {
         if (id === user.id) fail(400, 'Per te stesso usa «Esci» sui singoli accessi');
@@ -5223,20 +5230,6 @@ async function route(request, env) {
         await userLog(env, id, 'admin', (on ? 'Riattivato' : 'Disattivato') + ' da ' + user.username);
         return json({ ok: true, active: on });
       }
-      if (m[2] === '/google' && method === 'PUT') {
-        // L'email Google con cui l'account potra' entrare (si lega al primo «Entra con Google»).
-        // Vuota: toglie anche il collegamento, se l'account ha comunque una password.
-        const gmail = cleanEmail((await body(request)).google);
-        if (!gmail && target.no_password) fail(409, 'Questo account entra solo con Google: dagli prima una password provvisoria');
-        if (gmail) {
-          const other = await env.DB.prepare('SELECT id FROM users WHERE google_email = ? AND id <> ?').bind(gmail, id).first();
-          if (other) fail(409, 'Questa email Google è già di un altro account');
-        }
-        await env.DB.prepare('UPDATE users SET google_email = ?, google_sub = CASE WHEN ? = google_email THEN google_sub ELSE NULL END WHERE id = ?')
-          .bind(gmail || null, gmail, id).run();
-        await userLog(env, id, 'admin', (gmail ? 'Google: ' + gmail : 'Google tolto') + ' da ' + user.username);
-        return json({ ok: true });
-      }
       if (m[2] === '/password' && method === 'POST') {
         // Password provvisoria nuova: al prossimo accesso va cambiata; i server collegati escono
         const b = await body(request);
@@ -5279,23 +5272,22 @@ async function route(request, env) {
   fail(404, 'Non trovato');
 }
 
-// ------------------------------------------------------------ scheda e eliminazione account (Plancia)
+// ------------------------------------------------------------ scheda e eliminazione account (Amministrazione)
 
-// Tutto di un account in una risposta, per la Plancia.
-async function adminUserDetail(env, u) {
+// Tutto di un account in una risposta, per Amministrazione. mine: l'accesso di chi guarda
+async function adminUserDetail(env, u, mine) {
   const id = u.id;
   const rows = async (sql, ...args) => (await env.DB.prepare(sql).bind(...args).all()).results;
   const one = async (sql, ...args) => await env.DB.prepare(sql).bind(...args).first();
   const parse = (t) => { try { return JSON.parse(t); } catch (e) { return null; } };
 
-  const [log, sessions, profiles, owned, published, devices, pushDevs, castTvs, samsung, activity, totals, recent,
+  const [log, sessions, profiles, owned, published, pushDevs, castTvs, samsung, activity, totals, recent,
     stateN, pstateN, lists, reqOut, reqIn, notices, backups, prof, totp] = await Promise.all([
     rows('SELECT id, t, ev, detail, ip, place FROM user_log WHERE user_id = ? ORDER BY id DESC LIMIT 300', id),
     rows('SELECT rowid AS id, * FROM sessions WHERE user_id = ? ORDER BY last_seen DESC', id),
     rows('SELECT id, name, main, created FROM profiles WHERE user_id = ? ORDER BY main DESC, id', id),
     rows('SELECT * FROM server_creds WHERE owner_id = ? ORDER BY last_seen DESC', id),
     rows('SELECT sid, name, url, lan, friends, t FROM servers WHERE user_id = ? ORDER BY t DESC', id),
-    rows('SELECT host, label, kind, t FROM ts_devices WHERE user_id = ? ORDER BY t DESC', id),
     rows('SELECT label, kind, created, last_seen FROM notice_devices WHERE user_id = ? ORDER BY last_seen DESC', id),
     rows('SELECT name, t FROM cast_tvs WHERE user_id = ? ORDER BY t DESC', id),
     rows('SELECT model, name, t FROM samsung_tvs WHERE user_id = ? ORDER BY t DESC', id),
@@ -5331,7 +5323,7 @@ async function adminUserDetail(env, u) {
       bio: prof ? prof.bio || '' : '', avatar: prof && prof.has_avatar ? '/avatars/' + id + '.jpg?v=' + Math.round(prof.av || 0) : ''
     },
     log,
-    sessions: sessions.map((x) => ({ id: x.id, device: x.device || '', kind: x.kind || '', created: x.created, last_seen: x.last_seen })),
+    sessions: sessions.map((x) => ({ id: x.id, device: x.device || '', kind: x.kind || '', created: x.created, last_seen: x.last_seen, here: x.token_hash === mine })),
     profiles,
     servers: owned.map((c) => {
       const p = pubBySid.get(c.sid) || {};
@@ -5341,9 +5333,7 @@ async function adminUserDetail(env, u) {
         disk_low: h.disk_low || '' };
     }),
     published: published.filter((p) => !owned.some((c) => c.sid === p.sid)).map((p) => ({ ...p, friends: !!p.friends })),
-    devices: {
-      network: devices, push: pushDevs, cast: castTvs, samsung
-    },
+    devices: { push: pushDevs, cast: castTvs, samsung },
     watching: activity.map((a) => ({ server: a.name || a.sid, t: a.t, items: parse(a.data) || [] })).filter((a) => a.items.length),
     watch: {
       secs: totals ? Math.round(totals.secs) : 0, movies: totals ? totals.movies : 0, episodes: totals ? totals.episodes : 0,
@@ -5359,9 +5349,6 @@ async function adminUserDetail(env, u) {
   };
 }
 
-// Elimina un account e tutto quello che e' suo. I suoi server si scollegano come quando si
-// cedono: tornano alla pagina di adozione e chi e' davanti al PC li puo' adottare (i video
-// restano dove sono). I dispositivi nella rete Tailscale di BunkerPlex escono.
 // Account e profili nuovi prendono un numero mai usato, nemmeno da chi e' stato tolto: sui
 // server quel numero e' ancora legato a quello che aveva visto. (SQLite da solo ridarebbe
 // il piu' alto appena tolto: qui resta segnato in kv, last_users e last_profiles.)
@@ -5370,6 +5357,9 @@ const newId = (table) => `(SELECT MAX(COALESCE((SELECT MAX(id) FROM ${table}), 0
 const retireId = (env, table, id) => env.DB.prepare('INSERT INTO kv(k, v) VALUES(?, ?) ON CONFLICT(k) DO UPDATE ' +
   'SET v = MAX(CAST(v AS INTEGER), CAST(excluded.v AS INTEGER))').bind('last_' + table, String(id));
 
+// Elimina un account e tutto quello che e' suo. I suoi server si scollegano come quando si
+// cedono: tornano alla pagina di adozione e chi e' davanti al PC li puo' adottare (i video
+// restano dove sono). I suoi PC escono dalla rete Tailscale di BunkerPlex.
 async function deleteUserEverywhere(env, u) {
   const id = u.id;
   const sids = (await env.DB.prepare('SELECT sid FROM server_creds WHERE owner_id = ?').bind(id).all()).results.map((r) => r.sid);
@@ -5629,7 +5619,7 @@ async function checkServers(env) {
       .bind(t, r.sid, r.last_seen).run();
     if (!claim.meta.changes) continue;
     await notifySafe(env, r.owner_id, 'health', (r.name || 'Il tuo server') + ' non risponde',
-      'Non si fa sentire da ' + spanText(t - r.last_seen) + ': forse il PC è spento o senza internet, o Docker si è fermato.', null, '#/server');
+      'Non si fa sentire da ' + spanText(t - r.last_seen) + '. Forse il PC è spento o senza Internet. Se si è riavviato, BunkerPlex riparte quando qualcuno fa l\'accesso a quel PC.', null, '#/server');
     sent++;
   }
   return sent;

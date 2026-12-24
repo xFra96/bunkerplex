@@ -175,7 +175,7 @@ async function item(id) {
         resume ? 'mancano ' + fmtDur(x.duration - x.position) : ''
       ]) +
       (isEp ? '' : frcMeter(x)) +
-      '<p class="overview full">' + esc(x.overview || (x.matched || isEp ? '' : 'Nessuna scheda trovata per questo file: prova «Correggi scheda».')) + '</p>' +
+      '<p class="overview full">' + esc(x.overview || (x.matched || isEp ? '' : 'Nessuna scheda trovata per questo file' + (guestHere() ? '.' : ': prova «Correggi scheda».'))) + '</p>' +
       offlineNote(x) +
       '<div class="actions sheetacts">' +
         '<button class="btn primary f" data-act="play" data-arg="' + x.id + '" data-key="play">' + IC.play +

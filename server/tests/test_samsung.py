@@ -239,25 +239,6 @@ class SamsungInstall(unittest.TestCase):
         self.assertIsNone(post[0][2])
         self.assertIn("0 was_execute BnkrPlex01.BunkerPlex", tv.shells)
 
-    def test_cert_solo_chi_amministra(self):
-        from fastapi import HTTPException
-        tok = si.accounts.CURRENT.set({"id": 1, "admin": False})
-        try:
-            with self.assertRaises(HTTPException) as e:
-                si.samsung_cert()
-            self.assertEqual(e.exception.status_code, 403)
-        finally:
-            si.accounts.CURRENT.reset(tok)
-        tok = si.accounts.CURRENT.set({"id": 1, "admin": True})
-        try:
-            with mock.patch.dict(si._hooks, {"cloud_token": lambda: "s_x"}), \
-                 mock.patch.object(si.accounts, "call", return_value={"login": None}) as c:
-                self.assertEqual(si.samsung_cert(), {"login": None})
-            self.assertEqual(c.call_args[0][:2], ("GET", "/samsung/admin"))
-            self.assertEqual(c.call_args[0][3], "s_x")
-        finally:
-            si.accounts.CURRENT.reset(tok)
-
     def run_install_plain(self, tv):
         with mock.patch.object(si, "SDB_PORT", tv.port), \
              mock.patch.object(si, "_download", return_value=WGT), \

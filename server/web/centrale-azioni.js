@@ -27,8 +27,6 @@ Object.assign(actions, {
       render();
     } catch (e) { toast(e.message); }
   },
-  // Un altro account: si esce da questo (qui) e il codice resta per dopo l'accesso
-  ctvother: function () { cLogout(); },
   cclgo: function () {
     var code = cTvClean(fieldValue('cclcode'));
     if (code.length !== 8) { toast('Il codice ha 8 caratteri'); return; }
@@ -354,17 +352,3 @@ Object.assign(actions, {
     location.hash = '#/home';
   }
 });
-
-function cLogout() {
-  var tok = C.token;
-  if (C.base && C.session) {
-    fetch(C.base + '/api/auth/logout', { method: 'POST', headers: { 'X-BP-Session': C.session } }).catch(function () {});
-  }
-  try {
-    Object.keys(localStorage).forEach(function (k) { if (k.indexOf('bpSess:') === 0 || k.indexOf('bpTicket:') === 0) localStorage.removeItem(k); });
-  } catch (e) { /* niente */ }
-  if (tok) cloud('POST', '/logout', {}).catch(function () {});
-  cForget();
-  location.replace('#/home');
-  render();
-}

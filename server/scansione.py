@@ -12,10 +12,11 @@ import urllib.request
 from pathlib import Path
 
 import accounts
+import updater
 from base import _year, config, config_lock, db, IMG, save_config, SUBS_DIR
 from utenti import server_cred, tmdb_key
-from dischi import broken, display_path, drive_roots, get_libraries, has_content, is_offline, moved_folder
-from video import probe, UNREADABLE
+from dischi import broken, display_path, drive_roots, get_libraries, has_content, moved_folder
+from video import has_holes, probe, READER
 from nomi import classify, EP_PIECE, local_art, parse_title, show_key, store_local_art, walk_videos
 from schede import (
     apply_movie, apply_show, cast_people, enrich_episodes, extras_fill, find_movie, find_show, find_tmdb,
@@ -27,51 +28,67 @@ from notifiche import announce_new, remember_titles
 
 # ---- Lettura -----------------------------------------------------------------------
 FRESH_FILE_SEC = 60              # un video modificato da meno di cosi' si sta ancora copiando
+COPY_MAX_SEC = 6 * 3600          # finche' gli mancano dei pezzi si aspetta fino a qui: poi la copia si e' interrotta
 state = {"scanning": False, "last_scan": 0.0, "message": ""}
 scan_lock = threading.Lock()
 esub_jobs = {}                   # id del titolo -> {traccia di sottotitoli: "in corso" / "errore"}
 subs_rejected = {}                 # video -> file_id scartati perche' non combaciano con l'audio
 
 
-def tracks_fill(limit=400):
-    """Legge i file in catalogo da prima che se ne tenessero HDR, lingue e tracce:
-    qualche centinaio per giro, saltando i dischi scollegati."""
+def copying(path, mtime):
+    """Sta ancora arrivando? Entra in catalogo, e si annuncia, quando c'e' tutto."""
+    age = time.time() - mtime
+    return age < FRESH_FILE_SEC or age < COPY_MAX_SEC and has_holes(path)
+
+
+def read_broken():
+    """Riprova i file rovinati, quelli senza un video intero: di solito una copia o uno scaricamento rimasti
+    a meta', pieni di zeri. Si rileggono solo quando cambiano, cosi' appena sono completi tornano buoni."""
     con = db(raw=True)
     try:
-        for r in con.execute("SELECT id, path FROM items WHERE tracks IS NULL AND kind IN ('movie', 'episode') "
-                             "ORDER BY added_at DESC LIMIT ?", (limit,)).fetchall():
-            if is_offline(r["path"]):
+        rows = con.execute("SELECT id, path FROM items WHERE vcodec=''").fetchall()
+        for gone in broken.keys() - {r["id"] for r in rows}:
+            broken.pop(gone, None)
+        for r in rows:
+            try:
+                st = os.stat(r["path"])
+            except OSError:
+                broken.pop(r["id"], None)      # disco scollegato: del file non si sa niente
+                continue
+            now = (st.st_size, st.st_mtime)
+            if broken.get(r["id"]) == now:
                 continue
             info = probe(r["path"])
-            if info is None and not os.path.exists(r["path"]):
+            if not info:
                 continue
-            # Un file che ffprobe non legge non si riprova, ma resta quello che se ne sapeva
-            save_probe(con, r["id"], info or {k: UNREADABLE[k] for k in ("hdr", "alangs", "slangs", "tracks")})
+            save_probe(con, r["id"], dict(info, size=st.st_size))
+            if info["vcodec"]:
+                broken.pop(r["id"], None)
+            else:
+                broken[r["id"]] = now
     finally:
         con.close()
 
 
-def read_broken(con):
-    """Riprova i file in cui non si e' trovato un video: di solito una copia o uno scaricamento rimasti a
-    meta', pieni di zeri. Si rileggono solo quando cambiano, cosi' appena sono completi tornano buoni."""
-    rows = con.execute("SELECT id, path FROM items WHERE vcodec=''").fetchall()
-    for gone in broken.keys() - {r["id"] for r in rows}:
-        broken.pop(gone, None)
-    for r in rows:
-        try:
-            st = os.stat(r["path"])
-        except OSError:
-            broken.pop(r["id"], None)      # disco scollegato: del file non si sa niente
-            continue
-        now = (st.st_size, st.st_mtime)
-        if broken.get(r["id"]) == now:
-            continue
-        info = probe(r["path"])
-        if info and info["vcodec"]:
-            save_probe(con, r["id"], dict(info, size=st.st_size))
-            broken.pop(r["id"], None)
-        else:
-            broken[r["id"]] = now
+def reread():
+    """I file entrati in catalogo quando probe() guardava meno cose (READER) si rileggono, una volta sola e
+    quando nessuno guarda. Quelli su un disco scollegato aspettano che torni."""
+    con = db(raw=True)
+    try:
+        old = con.execute("SELECT id, path FROM items WHERE reader<? ORDER BY added_at DESC", (READER,)).fetchall()
+        for r in old:
+            if updater.busy():
+                break
+            if not os.path.exists(r["path"]):
+                continue
+            info = probe(r["path"])
+            save_probe(con, r["id"], info or {"reader": READER})
+            if not info:                     # il disco e' in difficolta': gli altri file al prossimo giro
+                break
+    finally:
+        con.close()
+    if old:
+        read_broken()       # se era solo un intoppo del disco, il titolo torna buono subito
 
 
 def drop_orphans(con):
@@ -106,6 +123,129 @@ def mark_pieces(con):
             pieces = [0] * len(g)
         con.executemany("UPDATE items SET piece=? WHERE id=? AND piece<>?",
                         [(n, r["id"], n) for r, n in zip(g, pieces)])
+
+
+def read_files():
+    """I file nuovi, letti uno per uno (vedi probe), e quelli rovinati che intanto sono cambiati."""
+    con = db(raw=True)
+    try:
+        todo = con.execute("SELECT id, path FROM items WHERE duration IS NULL").fetchall()
+        for n, r in enumerate(todo, 1):
+            state["message"] = f"Analizzo i file video... {n} di {len(todo)}"
+            info = probe(r["path"])
+            if info:
+                save_probe(con, r["id"], info)
+    finally:
+        con.close()
+    read_broken()
+
+
+def fetch_cards(con):
+    """Trame e locandine: dei titoli nuovi, e di quelli da ricontrollare."""
+    state["message"] = "Scarico locandine e schede..."
+    plan_refresh(con)    # schede da ricontrollare: rimesse in coda (meta_done=0)
+    todo = con.execute("SELECT * FROM items WHERE kind='movie' AND meta_done=0").fetchall()
+    for n, r in enumerate(todo, 1):
+        state["message"] = f"Scarico locandine e schede dei film... {n} di {len(todo)}"
+        tmdb_id = r["tmdb_id"]   # gia' abbinato: si riscarica la stessa scheda
+        if not tmdb_id:
+            res = find_movie(r)
+            tmdb_id = res[0]["id"] if res else None
+        if tmdb_id:
+            try:
+                apply_movie(con, r["id"], tmdb_id)
+            except urllib.error.HTTPError as ex:
+                if ex.code != 404:
+                    raise
+                kept_as_is(con, "items", r["id"])   # tolto da TMDB: resta la scheda che c'era
+        else:
+            not_found(con, "items", r["id"])
+        con.commit()
+    # Saghe: i film che avevano gia' la scheda prima che esistessero le saghe
+    todo = con.execute("SELECT id, tmdb_id FROM items WHERE kind='movie' "
+                       "AND tmdb_id IS NOT NULL AND coll_done=0").fetchall()
+    for n, r in enumerate(todo, 1):
+        state["message"] = f"Riunisco i film in saghe... {n} di {len(todo)}"
+        try:
+            m = tmdb(f"/movie/{r['tmdb_id']}")
+        except urllib.error.HTTPError as ex:
+            if ex.code != 404:
+                raise
+            m = {}
+        set_collection(con, r["id"], m)
+        con.commit()
+    state["message"] = "Scarico le schede delle serie..."
+    for r in con.execute("SELECT * FROM shows WHERE meta_done=0").fetchall():
+        tmdb_id = r["tmdb_id"]
+        if not tmdb_id:
+            res = find_show(con, r)
+            tmdb_id = res[0]["id"] if res else None
+        if tmdb_id:
+            try:
+                apply_show(con, r["id"], tmdb_id)
+                merge_duplicate_show(con, r["id"])
+            except urllib.error.HTTPError as ex:
+                if ex.code != 404:
+                    raise
+                kept_as_is(con, "shows", r["id"])
+        else:
+            not_found(con, "shows", r["id"])
+        con.commit()
+
+
+def fetch_details(con):
+    """Quello che si vede solo aprendo un titolo, e che su tutto il catalogo e' lungo: episodi, cast, IMDb."""
+    todo = con.execute("SELECT * FROM shows WHERE tmdb_id IS NOT NULL").fetchall()
+    for n, r in enumerate(todo, 1):
+        state["message"] = f"Scarico i titoli degli episodi... serie {n} di {len(todo)}"
+        enrich_episodes(con, r)
+    # Foto del cast: i titoli che avevano gia' la scheda prima che esistessero
+    todo = [("items", "movie", r) for r in con.execute(
+        "SELECT id, tmdb_id FROM items WHERE kind='movie' AND tmdb_id IS NOT NULL "
+        "AND people IS NULL").fetchall()]
+    todo += [("shows", "tv", r) for r in con.execute(
+        "SELECT id, tmdb_id FROM shows WHERE tmdb_id IS NOT NULL AND people IS NULL").fetchall()]
+    for n, (table, kind, r) in enumerate(todo, 1):
+        state["message"] = f"Scarico le foto del cast... {n} di {len(todo)}"
+        try:
+            credits = tmdb(f"/{kind}/{r['tmdb_id']}/credits")
+        except urllib.error.HTTPError as ex:
+            if ex.code != 404:
+                raise
+            credits = {}
+        con.execute(f"UPDATE {table} SET people=? WHERE id=?", (cast_people(credits), r["id"]))
+        con.commit()
+    # Id IMDb: i titoli che avevano gia' la scheda prima che si salvasse
+    # ('' = TMDB non lo conosce, non si richiede piu')
+    todo = [("items", "movie", r) for r in con.execute(
+        "SELECT id, tmdb_id FROM items WHERE kind='movie' AND tmdb_id IS NOT NULL "
+        "AND imdb_id IS NULL").fetchall()]
+    todo += [("shows", "tv", r) for r in con.execute(
+        "SELECT id, tmdb_id FROM shows WHERE tmdb_id IS NOT NULL AND imdb_id IS NULL").fetchall()]
+    for n, (table, kind, r) in enumerate(todo, 1):
+        state["message"] = f"Collego le schede a IMDb... {n} di {len(todo)}"
+        try:
+            ext = tmdb(f"/{kind}/{r['tmdb_id']}/external_ids")
+        except urllib.error.HTTPError as ex:
+            if ex.code != 404:
+                raise
+            ext = {}
+        con.execute(f"UPDATE {table} SET imdb_id=? WHERE id=?", (ext.get("imdb_id") or "", r["id"]))
+        con.commit()
+
+
+def ask_tmdb(step):
+    """Un pezzo della lettura che ha bisogno di TMDB. Torna cosa non va, o '' se e' andato tutto bene."""
+    con = db()
+    try:
+        if tmdb_key():
+            step(con)
+        return ""
+    except Exception as ex:          # rete assente, chiave errata...
+        print("TMDB error:", repr(ex), flush=True)
+        return f"TMDB non raggiungibile: {ex}"
+    finally:
+        con.close()
 
 
 def scan():
@@ -165,8 +305,8 @@ def scan():
                         known[sp] = lib_id
                     continue
                 st = p.stat()
-                if now - st.st_mtime < FRESH_FILE_SEC:
-                    continue          # si sta ancora copiando: lo prende il prossimo giro (vedi watch_loop)
+                if copying(sp, st.st_mtime):
+                    continue          # lo prende il prossimo giro (vedi watch_loop)
                 added = min(st.st_mtime, now)
                 episode = classify(p, root, sibling_cache)
                 if episode is None:
@@ -225,105 +365,10 @@ def scan():
         mark_pieces(con)
         con.commit()
 
-        state["message"] = "Analizzo i file video..."
-        for r in con.execute("SELECT id, path FROM items WHERE duration IS NULL").fetchall():
-            save_probe(con, r["id"], probe(r["path"]) or UNREADABLE)
-        read_broken(con)
-
-        if tmdb_key():
-            state["message"] = "Scarico locandine e schede..."
-            try:
-                plan_refresh(con)    # schede da ricontrollare: rimesse in coda (meta_done=0)
-                todo = con.execute("SELECT * FROM items WHERE kind='movie' AND meta_done=0").fetchall()
-                for n, r in enumerate(todo, 1):
-                    state["message"] = f"Scarico locandine e schede dei film... {n} di {len(todo)}"
-                    tmdb_id = r["tmdb_id"]   # gia' abbinato: si riscarica la stessa scheda
-                    if not tmdb_id:
-                        res = find_movie(r)
-                        tmdb_id = res[0]["id"] if res else None
-                    if tmdb_id:
-                        try:
-                            apply_movie(con, r["id"], tmdb_id)
-                        except urllib.error.HTTPError as ex:
-                            if ex.code != 404:
-                                raise
-                            kept_as_is(con, "items", r["id"])   # tolto da TMDB: resta la scheda che c'era
-                    else:
-                        not_found(con, "items", r["id"])
-                    con.commit()
-                # Saghe: i film che avevano gia' la scheda prima che esistessero le saghe
-                todo = con.execute("SELECT id, tmdb_id FROM items WHERE kind='movie' "
-                                   "AND tmdb_id IS NOT NULL AND coll_done=0").fetchall()
-                for n, r in enumerate(todo, 1):
-                    state["message"] = f"Riunisco i film in saghe... {n} di {len(todo)}"
-                    try:
-                        m = tmdb(f"/movie/{r['tmdb_id']}")
-                    except urllib.error.HTTPError as ex:
-                        if ex.code != 404:
-                            raise
-                        m = {}
-                    set_collection(con, r["id"], m)
-                    con.commit()
-                state["message"] = "Scarico le schede delle serie..."
-                for r in con.execute("SELECT * FROM shows WHERE meta_done=0").fetchall():
-                    tmdb_id = r["tmdb_id"]
-                    if not tmdb_id:
-                        res = find_show(con, r)
-                        tmdb_id = res[0]["id"] if res else None
-                    if tmdb_id:
-                        try:
-                            apply_show(con, r["id"], tmdb_id)
-                            merge_duplicate_show(con, r["id"])
-                        except urllib.error.HTTPError as ex:
-                            if ex.code != 404:
-                                raise
-                            kept_as_is(con, "shows", r["id"])
-                    else:
-                        not_found(con, "shows", r["id"])
-                    con.commit()
-                announce()
-                todo = con.execute("SELECT * FROM shows WHERE tmdb_id IS NOT NULL").fetchall()
-                for n, r in enumerate(todo, 1):
-                    state["message"] = f"Scarico i titoli degli episodi... serie {n} di {len(todo)}"
-                    enrich_episodes(con, r)
-                # Foto del cast: i titoli che avevano gia' la scheda prima che esistessero
-                todo = [("items", "movie", r) for r in con.execute(
-                    "SELECT id, tmdb_id FROM items WHERE kind='movie' AND tmdb_id IS NOT NULL "
-                    "AND people IS NULL").fetchall()]
-                todo += [("shows", "tv", r) for r in con.execute(
-                    "SELECT id, tmdb_id FROM shows WHERE tmdb_id IS NOT NULL AND people IS NULL").fetchall()]
-                for n, (table, kind, r) in enumerate(todo, 1):
-                    state["message"] = f"Scarico le foto del cast... {n} di {len(todo)}"
-                    try:
-                        credits = tmdb(f"/{kind}/{r['tmdb_id']}/credits")
-                    except urllib.error.HTTPError as ex:
-                        if ex.code != 404:
-                            raise
-                        credits = {}
-                    con.execute(f"UPDATE {table} SET people=? WHERE id=?", (cast_people(credits), r["id"]))
-                    con.commit()
-                # Id IMDb: i titoli che avevano gia' la scheda prima che si salvasse
-                # ('' = TMDB non lo conosce, non si richiede piu')
-                todo = [("items", "movie", r) for r in con.execute(
-                    "SELECT id, tmdb_id FROM items WHERE kind='movie' AND tmdb_id IS NOT NULL "
-                    "AND imdb_id IS NULL").fetchall()]
-                todo += [("shows", "tv", r) for r in con.execute(
-                    "SELECT id, tmdb_id FROM shows WHERE tmdb_id IS NOT NULL AND imdb_id IS NULL").fetchall()]
-                for n, (table, kind, r) in enumerate(todo, 1):
-                    state["message"] = f"Collego le schede a IMDb... {n} di {len(todo)}"
-                    try:
-                        ext = tmdb(f"/{kind}/{r['tmdb_id']}/external_ids")
-                    except urllib.error.HTTPError as ex:
-                        if ex.code != 404:
-                            raise
-                        ext = {}
-                    con.execute(f"UPDATE {table} SET imdb_id=? WHERE id=?", (ext.get("imdb_id") or "", r["id"]))
-                    con.commit()
-            except Exception as ex:  # rete assente, chiave errata...
-                state["message"] = f"TMDB non raggiungibile: {ex}"
-                print("TMDB error:", repr(ex), flush=True)
-                return
-        state["message"] = ""
+        problem = ask_tmdb(fetch_cards)       # per prime le locandine, che si vedono
+        announce()
+        read_files()                          # su un disco lento puo' volerci mezzo secondo a file
+        state["message"] = problem or ask_tmdb(fetch_details)
     except Exception as ex:
         state["message"] = f"Errore scansione: {ex}"
         print("Scan error:", repr(ex), flush=True)
@@ -581,7 +626,8 @@ def watch_loop():
     rilegge solo l'elenco dei file; quando ne compare uno nuovo e ha smesso di
     crescere (stessa dimensione e data del giro prima: copia o download finiti)
     parte la lettura delle raccolte. Un file che la lettura non riesce a prendere
-    non la fa ripartire all'infinito: al massimo WATCH_TRIES volte."""
+    non la fa ripartire all'infinito: al massimo WATCH_TRIES volte. Allo stesso giro
+    si riprovano i file rovinati: quello sostituito torna buono in un minuto."""
     WATCH_TRIES = 3
     prev, tries = {}, {}
     time.sleep(90)                    # all'avvio la lettura completa la fa gia' scan_loop
@@ -590,7 +636,7 @@ def watch_loop():
         try:
             now = new_videos()
             ready = [p for p, sig in now.items()
-                     if prev.get(p) == sig and time.time() - sig[1] >= FRESH_FILE_SEC
+                     if prev.get(p) == sig and not copying(p, sig[1])
                      and tries.get(p, 0) < WATCH_TRIES]
             prev = now
             tries = {p: n for p, n in tries.items() if p in now}
@@ -599,6 +645,7 @@ def watch_loop():
                     tries[p] = tries.get(p, 0) + 1
                 print(f"Video nuovi nelle raccolte: {len(ready)}, li leggo", flush=True)
                 scan_async()
+            read_broken()
         except Exception as ex:
             print("Controllo dei video nuovi non riuscito:", repr(ex), flush=True)
 
@@ -742,7 +789,7 @@ def scan_loop():
         except Exception as ex:   # TMDB non raggiungibile: si riprova al prossimo giro
             print("Trailer e FRC Meter non scaricati:", repr(ex), flush=True)
         try:
-            tracks_fill()
+            reread()
         except Exception as ex:
-            print("HDR e lingue dei file non letti:", repr(ex), flush=True)
+            print("File del catalogo non riletti:", repr(ex), flush=True)
         time.sleep(max(1, SCAN_INTERVAL_MIN) * 60)

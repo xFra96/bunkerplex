@@ -390,9 +390,9 @@ function accountArea(i) {
   }
 
   // Entrati da casa senza Internet non c'e' niente da ridare: si aspetta la rete
-  var relogin = u.online || u.home ? '' : '<div class="panel"><h2>Ridai la password</h2>' +
-    '<p>L\'account è stato aperto con una password diversa (cambiata su un altro PC, o nuova provvisoria). ' +
-    'Qui funziona tutto lo stesso; per riprendere la sincronizzazione ' + (TVLOGIN ? 'rientra dal telefono.</p>' +
+  var relogin = u.password || u.home ? '' : '<div class="panel"><h2>Ridai la password</h2>' +
+    '<p>Qui la password del tuo account non è mai stata scritta, o è cambiata su un altro dispositivo. Funziona tutto lo stesso; ' +
+    'per cambiare da qui password, email e accesso con Google ' + (TVLOGIN ? 'rientra dal telefono.</p>' +
       '<div class="actions"><a class="btn primary f" href="#/tvlogin" data-key="tvrelogin">Entra dal telefono</a></div>'
       : 'scrivi la password.</p>' + accountForm(u.name, true)) + '</div>';
   var tvlink = TVLOGIN || u.guest ? '' : '<div class="panel"><h2>Collega una TV</h2><p>Sulla TV compare un codice: scrivilo qui e la TV entra con il tuo account. ' +
@@ -404,7 +404,7 @@ function accountArea(i) {
     '<div class="panel"><h2>Accesso</h2>' +
       '<p class="kvnote">Ogni dispositivo (browser, telefono, TV) entra con la sua password. Chiavi, preferenze, visti, liste e raccolte ti seguono su ogni PC.</p>' +
       '<div class="actions">' +
-        (TVLOGIN || !u.online ? '' : '<a class="btn f" href="#/password" data-key="pwchange">Cambia password</a>') +
+        (TVLOGIN || !u.password ? '' : '<a class="btn f" href="#/password" data-key="pwchange">Cambia password</a>') +
       '</div>' + emailPanel(u) + googlePanel(u) + bioPanel() + (u.linked && !TVLOGIN ? secBox() : '') +
       (u.manager ? '<h2 style="margin-top:1.2rem">Senza Internet</h2>' +
         swRow('Chi è in casa entra senza password', auth.home_offline !== false,
@@ -415,11 +415,11 @@ function accountArea(i) {
 
 // Email dell'account: per entrare con email e password al posto del nome utente
 function emailPanel(u) {
-  if (!u.online && !u.email) return '';
+  if (!u.password && !u.email) return '';
   var head = '<h2 style="margin-top:1.2rem">Email</h2>' +
     (u.email ? '<p>Puoi entrare anche con <b>' + esc(u.email) + '</b> e la tua password.</p>'
       : '<p>Aggiungi la tua email: poi su ogni PC, TV e telefono entri con email e password, oltre che col nome utente.</p>');
-  if (!u.online || TVLOGIN) return head;
+  if (!u.password || TVLOGIN) return head;
   return head + '<div class="joined"><input class="field f" id="uemail" data-key="uemail" type="email" autocomplete="email" autocapitalize="none" maxlength="120" placeholder="nome@esempio.it" value="' + esc(fieldValue('uemail') || u.email || '') + '">' +
     '<button class="btn f" data-act="emailsave" data-key="emailsave">Salva</button></div>';
 }
@@ -431,7 +431,7 @@ function googlePanel(u) {
     return '<h2 style="margin-top:1.2rem">Google</h2><p>Puoi entrare con <b>' + esc(u.google) + '</b>, senza password.</p>' +
       '<div class="actions"><button class="btn f" data-act="gunlink" data-key="gunlink">Scollega Google</button></div>';
   }
-  if (!u.online || TVLOGIN) return '';
+  if (!u.password || TVLOGIN) return '';
   return '<h2 style="margin-top:1.2rem">Google</h2><p>Collega il tuo account Google: poi su ogni PC, TV e telefono entri con quello, senza scrivere la password.</p>' +
     '<div class="actions"><a class="btn f" href="#/google/link" data-key="glink">Collega Google</a></div>';
 }

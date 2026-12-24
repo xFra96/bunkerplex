@@ -35,12 +35,37 @@ def frame_rate(stream):
     return 0
 
 
+# Cosa guarda probe(): quando impara a guardare una cosa in piu' il numero sale, e i file gia' in
+# catalogo si rileggono da soli, un po' per volta (vedi reread)
+READER = 1
 UNREADABLE = {"duration": 0, "vcodec": "", "acodec": "", "pix": "", "width": 0, "height": 0, "fps": 0,
-              "hdr": "", "alangs": "", "slangs": "", "tracks": '{"audio":[],"subs":[]}'}
+              "hdr": "", "alangs": "", "slangs": "", "tracks": '{"audio":[],"subs":[]}', "reader": READER}
+
+HOLE = 1 << 18
+PLACES = 16
+
+
+def has_holes(path):
+    """Mancano dei pezzi? Una copia o uno scaricamento occupano subito tutto lo spazio, e quello che non
+    e' arrivato si legge come zeri. L'inizio c'e', quindi ffprobe trova un video buono, che pero' si
+    fermerebbe a meta' della visione. Si guarda in fondo e in altri punti sparsi: un buco piccolo sfugge."""
+    try:
+        with open(path, "rb") as f:
+            last = os.fstat(f.fileno()).st_size - HOLE
+            for i in range(PLACES, 0, -1):
+                f.seek(last * i // PLACES)
+                if f.read(HOLE) == bytes(HOLE):
+                    return True
+    except (OSError, ValueError):        # ValueError: il file e' piu' piccolo di un buco
+        pass
+    return False
 
 
 def probe(path):
-    """I dati di un video (FILE_COLS), o None se il file non si legge."""
+    """I dati di un video (FILE_COLS): UNREADABLE se il file non e' un video intero, None se il disco
+    non risponde. Allora del file non si sa niente: resta quello che se ne sapeva, e si riprova."""
+    if has_holes(path):
+        return dict(UNREADABLE)
     try:
         out = subprocess.run(
             ["ffprobe", "-v", "error", "-show_entries",
@@ -52,7 +77,7 @@ def probe(path):
     except Exception:
         return None
     if out.returncode != 0:
-        return None
+        return dict(UNREADABLE)
     info, hdr, alangs, slangs = dict(UNREADABLE), [], [], []
     audio, subs = [], []
     info["duration"] = float((data.get("format") or {}).get("duration") or 0)
@@ -94,7 +119,7 @@ def probe(path):
         pass
     info.update(acodec=audio[0]["codec"] if audio else "", hdr=",".join(hdr), alangs=",".join(alangs),
                 slangs=",".join(slangs), tracks=json.dumps({"audio": audio, "subs": subs}, separators=(",", ":")))
-    return info
+    return info if info["vcodec"] else dict(UNREADABLE)      # senza immagini anche la durata non vuol dire niente
 
 
 def is_hdr(r):

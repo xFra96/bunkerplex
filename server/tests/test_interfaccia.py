@@ -1,6 +1,7 @@
 """L'interfaccia unita dai file di web/ (interfaccia.py) e servita come /app.js.
 Avvio (da server/): python -m unittest tests.test_interfaccia"""
 import os
+import re
 import tempfile
 import types
 import unittest
@@ -16,6 +17,11 @@ class Interfaccia(unittest.TestCase):
         self.assertEqual(sorted(interfaccia.PARTS), sorted(f.stem for f in interfaccia.WEB.glob("*.js")))
         self.assertEqual(sorted(interfaccia.PLAYER), sorted(f.stem for f in interfaccia.WEB.glob("player/*.js")))
         self.assertNotIn("//@player", interfaccia.app_js())
+
+    def test_misure_delle_immagini(self):
+        """Una misura che il server non conosce torna l'immagine intera: la Home la scaricava due volte."""
+        misure = {int(n) for n in re.findall(r"\bsmall\([\w.]+, (\d+)\)", interfaccia.app_js())}
+        self.assertEqual(misure, set(app.SMALL_SIZES))
 
     def test_app_js(self):
         def chiedi(tag=""):

@@ -248,9 +248,11 @@ def open_session(con, uid, device):
         g = con.execute("SELECT guest FROM users WHERE id=?", (uid,)).fetchone()
         if not g or not g["guest"]:
             raise owner_only_error(owner)
-    token = secrets.token_urlsafe(32)
+    token, now = secrets.token_urlsafe(32), time.time()
     con.execute("INSERT INTO user_sessions(token, user_id, device, created, last_seen) VALUES(?,?,?,?,?)",
-                (token_hash(token), uid, str(device or "")[:60], time.time(), time.time()))
+                (token_hash(token), uid, str(device or "")[:60], now, now))
+    # Quelli che nessuno usa da tre mesi si tolgono: chi torna rientra con il suo account
+    con.execute("DELETE FROM user_sessions WHERE COALESCE(last_seen, created, 0) < ?", (now - 90 * 86400,))
     return token
 
 
@@ -594,15 +596,46 @@ def link_local(con, uid, cloud_id):
         settings_cache.clear()
 
 
-def profile_token():
+def linked_id():
+    """Chi chiede, entrato con un account."""
     u = CURRENT.get()
     if u is None or not u["linked"]:
         raise HTTPException(400, "Serve entrare con un account")
+    return u["id"]
+
+
+# Il server parla al servizio con la sua credenziale, che ha da quando e' collegato. Il gettone dell'account
+# c'e' solo se qui il proprietario ha scritto la password, e sparisce se la cambia altrove: serve per
+# le cose dell'account (password, email, Google, telefoni con le notifiche), mai per quelle del server.
+def user_token(uid):
     con = db(raw=True)
     try:
-        r = con.execute("SELECT token FROM users WHERE id=?", (u["id"],)).fetchone()
+        r = con.execute("SELECT token FROM users WHERE id=?", (uid,)).fetchone()
     finally:
         con.close()
-    if not r or not r["token"]:
+    return r["token"] if r and r["token"] else None
+
+
+def password_token(uid):
+    token = user_token(uid)
+    if not token:
+        raise HTTPException(401, "Rientra con la password del tuo account (serve Internet)")
+    return token
+
+
+def account_token(uid):
+    """Con che cosa parlare al servizio per questo account: il suo gettone o, per il proprietario,
+    la credenziale del server. Torna (gettone, e' la credenziale) o (None, False)."""
+    token = user_token(uid)
+    cred = None if token else server_cred()
+    if cred and cloud_id_of(uid) == cred["owner"]:
+        return cred["secret"], True
+    return token, False
+
+
+def profile_token():
+    uid = linked_id()
+    token, _ = account_token(uid)
+    if not token:
         raise HTTPException(401, "Ridai la password del tuo account (Impostazioni → Account)")
-    return u["id"], r["token"]
+    return uid, token

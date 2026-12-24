@@ -16,7 +16,6 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 import accesso
-import amministrazione
 import cast
 import collegare
 import consigli
@@ -61,7 +60,7 @@ from uscite import releases_loop
 from manutenzione import backup_loop, note_update
 
 # Importarli basta: le loro rotte si aggiungono da sole ad `app`
-ROTTE = (accesso, amministrazione, collegare, consigli, doppioni, guardare, hls, immagini, indirizzi, installare,
+ROTTE = (accesso, collegare, consigli, doppioni, guardare, hls, immagini, indirizzi, installare,
          manutenzione, notifiche, profili, pubblico, raccolte, scansione, servizio, sottotitoli, sottotitoli_rete,
          streaming, titoli, trasmetti, uscite)
 

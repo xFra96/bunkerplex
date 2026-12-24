@@ -35,6 +35,7 @@ PARTS = (
     "app-telefono",     # l'app sul telefono, l'app giusta per ogni dispositivo
     "notifiche",        # le notifiche sui dispositivi
     "amministrazione",
+    "condivisione",
     "riproduzione",     # prima del player: quale file, che cosa legge il dispositivo
     "avplay",           # il lettore delle TV Samsung
     "player",

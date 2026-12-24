@@ -13,9 +13,9 @@ from fastapi.responses import JSONResponse
 import accounts
 from accounts import CURRENT
 from base import app, db, qr_svg, read_json, SERVER_NAME
-from utenti import auth_on, cloud, mark_cloud, open_session, with_session
+from utenti import auth_on, cloud, mark_cloud, open_session, password_token, with_session
 from indirizzi import private_ip
-from accesso import check_new_password, complete_login, login_fields, login_name, user_cloud_token, user_json
+from accesso import check_new_password, complete_login, login_fields, login_name, user_json
 
 
 # ---- Il telefono fa entrare la TV --------------------------------------------------
@@ -176,7 +176,7 @@ async def auth_google_start(request: Request):
     if link:
         if u is None or not u["linked"]:
             raise HTTPException(400, "Prima entra con un account")
-        token = user_cloud_token(u["id"])
+        token = password_token(u["id"])
     # hint: l'email gia' scritta (Google propone quell'account); back: la pagina da cui
     # si e' partiti, per tornarci dopo Google (stesso dispositivo)
     hint = str(body.get("hint") or "").strip()[:120]
