@@ -175,7 +175,6 @@ def release_local():
             lib.pop("owner", None)
             lib.pop("sync_id", None)
             lib["synced"] = False
-        config["released_at"] = time.time()
         save_config()
     user_cache.clear()
     claim_state.update(code="", poll="", exp=0.0, need=True, error="")

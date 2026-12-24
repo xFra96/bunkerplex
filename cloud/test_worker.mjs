@@ -503,7 +503,6 @@ test('senza dominio configurato niente nomi e niente certificati', async () => {
     { name: 'PC', lan: 'http://192.168.1.5:32500', secure_port: 32443 }, cred);
   assert.deepEqual([hb.body.names, hb.body.domain], [{}, '']);
   assert.equal((await t.call('POST', '/server/cert/start', { csr: 'M'.repeat(300) }, cred)).status, 404);
-  assert.equal((await t.call('GET', '/')).body.certs, false);
 });
 
 // ---- Fase 3: la PWA servita dal Worker
@@ -825,7 +824,7 @@ test('collegamento con il codice: nuovo server, sostituzione sulla stessa macchi
   info = await t.call('GET', `/claim/${st.body.code}`, undefined, await t.login('bob', 'pwa'));
   assert.deepEqual(info.body.same_machine, []);
   const ok = await t.call('POST', `/claim/${st.body.code}`, { name: 'Salotto', replace: SID }, anna);
-  assert.deepEqual([ok.status, ok.body.sid, ok.body.replaced], [200, SID, true]);
+  assert.deepEqual([ok.status, ok.body.sid], [200, SID]);
   assert.equal((await t.call('POST', `/claim/${st.body.code}`, { name: 'Salotto' }, anna)).status, 409);
   const done = await t.call('POST', '/claim/poll', { code: st.body.code, poll: st.body.poll });
   assert.deepEqual([done.body.status, done.body.sid, done.body.owner.username, done.body.name], ['done', SID, 'anna', 'Salotto']);
@@ -1027,7 +1026,7 @@ test('google: «back» solo verso questo servizio', async () => {
   assert.deepEqual(backs, [null, 'https://acc.test/#/home']);
 });
 
-test('conferma che sei tu: con la password o il codice; le passkey non ci sono piu', async () => {
+test('conferma che sei tu: con la password o il codice', async () => {
   const t = setup();
   t.addUser('anna');
   const tok = await t.login('anna', 'pwa');
@@ -1037,12 +1036,6 @@ test('conferma che sei tu: con la password o il codice; le passkey non ci sono p
   assert.equal((await t.call('POST', '/reauth', {}, tok)).status, 400);
   assert.equal((await t.call('POST', '/reauth', { verifier: VER }, tok)).status, 200);
   assert.ok((await t.call('GET', '/sec', undefined, tok)).body.verified_until > 0);
-  // I server di casa non ancora aggiornati: elenco vuoto, conferma come prima, il resto 410
-  assert.deepEqual((await t.call('GET', '/passkeys', undefined, tok)).body.passkeys, []);
-  assert.equal((await t.call('POST', '/passkeys/verify', { verifier: VER }, tok)).status, 200);
-  assert.equal((await t.call('POST', '/passkeys/register/start', {}, tok)).status, 410);
-  assert.equal((await t.call('POST', '/passkeys/login/start', {})).status, 401);
-  assert.notEqual((await worker.fetch(new Request('https://acc.test/.well-known/assetlinks.json'), t.env)).status, 200);
 });
 
 // ---- Verifica in due passaggi (TOTP)

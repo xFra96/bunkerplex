@@ -250,8 +250,7 @@ def _details(serial):
     model = _shell(serial, "getprop ro.product.model").strip()
     brand = _shell(serial, "getprop ro.product.manufacturer").strip()
     name = " ".join(x for x in (brand.capitalize() if brand and brand.lower() not in model.lower() else "", model) if x)
-    out = {"name": name, "installed": _version_of(serial, PACKAGE),
-           "old_app": _version_of(serial, OLD_PACKAGE) is not None}
+    out = {"name": name, "installed": _version_of(serial, PACKAGE)}
     _details_cache[serial] = (time.time(), out)
     return out
 

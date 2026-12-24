@@ -176,14 +176,6 @@ def cloud_ready():
     return cloud_status["ready"]
 
 
-def pending_changes(con, uid):
-    """Modifiche fatte su questo PC e non ancora mandate all'account."""
-    return (con.execute("SELECT COUNT(*) FROM user_items WHERE user_id=? AND dirty=1", (uid,)).fetchone()[0]
-            + con.execute("SELECT COUNT(*) FROM user_shows WHERE user_id=? AND dirty=1", (uid,)).fetchone()[0]
-            + con.execute("SELECT COUNT(*) FROM user_settings WHERE user_id=? AND dirty=1 "
-                          "AND k NOT LIKE 'pending.%'", (uid,)).fetchone()[0])
-
-
 @app.get("/api/auth/state")
 def auth_state(request: Request):
     """Chi sta guardando, gli account entrati su questo PC (profiles, per «Chi guarda?»)
@@ -217,10 +209,9 @@ def auth_state(request: Request):
                         manager=is_manager(u),
                         google=me["google"] or "", email=me["email"] or "",
                         last_sync=me["last_sync"] or 0,
-                        pending=pending_changes(con, me["id"]) if linked else 0,
                         # «Chi guarda?» dopo il login: i profili dell'account e quello scelto qui
                         watchers=profiles_of(con, me), watcher=u.get("profile"),
-                        profiles_cloud=linked, home=bool(u.get("home")))
+                        home=bool(u.get("home")))
     finally:
         con.close()
     return {"on": True, "cloud": cloud_on, "user": user, "offline": offline, "profiles": profiles,

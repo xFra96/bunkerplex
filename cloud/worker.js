@@ -1530,7 +1530,7 @@ async function serverRoutes(request, env, path, method) {
     // Salute: tornato acceso dopo un avviso, dischi quasi pieni (vedi checkServers)
     await serverHealth(env, srv, name, b.disks).catch(() => null);
     const names = await syncServerDns(env, srv.sid, lan ? new URL(lan).hostname : '');
-    return json({ ok: true, owner: { id: srv.owner.id, username: srv.owner.username }, online_seconds: ONLINE_SECONDS,
+    return json({ ok: true, owner: { id: srv.owner.id, username: srv.owner.username },
       domain: certOn(env) ? env.SERVER_DOMAIN : '', names, news: await serverNews(env, srv.owner_id, b.guests) });
   }
 
@@ -1812,7 +1812,7 @@ async function profileTicket(env, user, id) {
 
 async function profileRoutes(request, env, url, path, method, user) {
   if (path === '/profiles' && method === 'GET') {
-    return json({ profiles: await profilesOf(env, user), max: MAX_PROFILES + 1, avatars: PROFILE_AVATARS, colors: PROFILE_COLORS });
+    return json({ profiles: await profilesOf(env, user), max: MAX_PROFILES + 1 });
   }
   if (path === '/profiles' && method === 'POST') {
     const b = await body(request);
@@ -2273,7 +2273,7 @@ async function claimUserRoutes(request, env, path, method, user) {
   if (target !== c.sid && other) stmts.push(env.DB.prepare('DELETE FROM server_creds WHERE sid = ?').bind(c.sid),
     env.DB.prepare('DELETE FROM servers WHERE user_id = ? AND sid = ?').bind(user.id, c.sid));
   await env.DB.batch(stmts);
-  return json({ ok: true, sid: target, name, replaced: target !== c.sid });
+  return json({ ok: true, sid: target, name });
 }
 
 // Con la credenziale del server si leggono e scrivono i dati del proprietario che
@@ -2969,17 +2969,16 @@ async function tsDeleteDevice(ts, d) {
 //
 // GET /sec: stato della conferma e cosa sa fare l'account. POST /reauth: conferma con
 // la password (impronta lenta) o con il codice dell'app; vale per questa sessione per
-// REAUTH_TTL. Le passkey non ci sono piu': /passkeys e /passkeys/verify restano solo
-// per i server di casa non ancora aggiornati.
+// REAUTH_TTL.
 
-async function secRoutes(request, env, url, path, method) {
-  if (path !== '/sec' && path !== '/reauth' && !path.startsWith('/passkeys')) return null;
-  const u = await auth(request, env);
-  if ((path === '/sec' || path === '/passkeys') && method === 'GET') {
+async function secRoutes(request, env, path, method) {
+  if (path === '/sec' && method === 'GET') {
+    const u = await auth(request, env);
     const st = await reauthState(env, u);
-    return json({ passkeys: [], verified_until: st.until, mail: !!(resetOn(env) && accountMail(u)), password: !u.no_password });
+    return json({ verified_until: st.until, mail: !!(resetOn(env) && accountMail(u)), password: !u.no_password });
   }
-  if ((path === '/reauth' || path === '/passkeys/verify') && method === 'POST') {
+  if (path === '/reauth' && method === 'POST') {
+    const u = await auth(request, env);
     const b = await body(request);
     if (b.verifier) {
       if (u.no_password) fail(400, 'Questo account entra con Google: esci e rientra con Google');
@@ -2991,7 +2990,7 @@ async function secRoutes(request, env, url, path, method) {
     await env.DB.prepare('UPDATE sessions SET reauth = ? WHERE token_hash = ?').bind(until, u.token_hash).run();
     return json({ ok: true, verified_until: until });
   }
-  fail(410, 'Impronta e volto si attivano dall\'app sul telefono: entra con password o Google');
+  return null;
 }
 
 // ---- Conferma che sei tu
@@ -4657,7 +4656,7 @@ async function route(request, env) {
 
   if (path === '/' && method === 'GET') {
     const n = await env.DB.prepare('SELECT COUNT(*) n FROM users').first('n');
-    return json({ app: 'bunkerplex-account', version: 1, ready: n > 0, google: googleOn(env), reset: resetOn(env), certs: certOn(env) });
+    return json({ app: 'bunkerplex-account', version: 1, ready: n > 0, google: googleOn(env), reset: resetOn(env) });
   }
 
   // Ultima release del server: la annuncia il giro «Pubblica la release» su GitHub (con
@@ -4790,7 +4789,7 @@ async function route(request, env) {
 
   const g = await googleRoutes(request, env, url, path, method);
   if (g) return g;
-  const sec = await secRoutes(request, env, url, path, method);
+  const sec = await secRoutes(request, env, path, method);
   if (sec) return sec;
   const tf = await totpRoutes(request, env, url, path, method);
   if (tf) return tf;
@@ -4973,16 +4972,7 @@ async function route(request, env) {
     const watching = await watchingNow(env, user.id);
     const prof = await publicProfiles(env, new URL(request.url).origin, null);
     for (const f of out) { f.now = watching.get(f.id) || []; f.avatar = (prof.get(f.id) || {}).avatar || ''; }
-    // L'aspetto dei server (anche di quelli spenti o di questo PC: lo chiede il server di casa)
-    const own = await env.DB.prepare('SELECT sid FROM servers WHERE user_id = ? UNION SELECT sid FROM server_creds WHERE owner_id = ?')
-      .bind(user.id, user.id).all();
-    const looks = await looksFor(env, new URL(request.url).origin,
-      [...shared.results.map((s) => s.sid), ...own.results.map((s) => s.sid)]);
-    const empty = { icon: '', image: '' };
-    for (const f of out) for (const s of f.servers) s.look = looks.get(s.sid) || empty;
-    const ownLooks = {};
-    for (const r of own.results) if (looks.has(r.sid)) ownLooks[r.sid] = looks.get(r.sid);
-    return json({ friends: out, me: user.id, looks: ownLooks });
+    return json({ friends: out });
   }
   // Le richieste d'amicizia non esistono più: le app di prima ricevono un messaggio chiaro
   if ((path === '/friends' && method === 'POST') || /^\/friends\/\d+(\/accept)?$/.test(path)) {
