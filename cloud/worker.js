@@ -69,9 +69,13 @@ export default {
     }
     await announceApp(env).catch(() => null);
     await pruneBackups(env).catch(() => null);
-    // Le TV spente da un giorno (chi aspetta su /live le rilegge a ogni occhiata) e i tentativi scaduti
+    // Le TV spente da un giorno (chi aspetta su /live le rilegge a ogni occhiata), i tentativi scaduti, gli
+    // indirizzi di chi ha chiesto il certificato Samsung nei giorni prima, le richieste chiuse da REQUEST_KEEP_DAYS
+    const gone = "FROM requests WHERE state <> 'open' AND t < ?", old = now() - REQUEST_KEEP_DAYS * 86400;
     await env.DB.batch([env.DB.prepare('DELETE FROM cast_tvs WHERE t < ?').bind(now() - 86400),
-      env.DB.prepare('DELETE FROM tries WHERE until < ?').bind(now())]);
+      env.DB.prepare('DELETE FROM tries WHERE until < ?').bind(now()),
+      env.DB.prepare("DELETE FROM kv WHERE k LIKE 'samsung_ip:%' AND json_extract(v, '$.d') < ?").bind(Math.floor(now() / 86400)),
+      env.DB.prepare(`DELETE FROM request_takers WHERE rid IN (SELECT id ${gone})`).bind(old), env.DB.prepare('DELETE ' + gone).bind(old)]);
   }
 };
 
@@ -95,6 +99,10 @@ const now = () => Date.now() / 1000;
 // «Uno di questi» in una domanda al database: la lista e' un parametro solo (JSON.stringify), quanto
 // lunga si vuole. Un ? per voce no: D1 ne accetta al massimo 100 per domanda.
 const IN_LIST = 'IN (SELECT value FROM json_each(?))';
+// Il database sta lontano da chi chiama: ogni viaggio sono circa 30 ms, e chi aspetta e' una persona. Quello
+// che non dipende da una risposta si chiede insieme: piu' letture in un viaggio solo (le righe di ognuna),
+// o Promise.all quando a chiedere sono funzioni diverse
+const ask = async (env, ...list) => (await env.DB.batch(list)).map((r) => r.results);
 
 // Una domanda che aspetta la risposta (?wait=secondi): si risponde appena `check` e' vero. Chi chiede
 // lo sa subito, senza richiamare di continuo (il piano gratis regge 100.000 richieste al giorno, per
@@ -384,9 +392,11 @@ function statsSince(days, t) {
 async function statsFor(env, uid, days) {
   const t = now();
   const since = statsSince(days, t);
-  const rows = (await env.DB.prepare('SELECT day, hour, k, kind, title, show, genres, secs, done FROM watch_log ' +
-    'WHERE user_id = ? AND day >= ? LIMIT 20000').bind(uid, since).all()).results;
-  const first = await env.DB.prepare('SELECT MIN(day) d FROM watch_log WHERE user_id = ?').bind(uid).first('d');
+  // seen: quello che l'account ha segnato come visto da sempre (anche prima delle statistiche)
+  const [rows, [{ d: first }], [seen]] = await ask(env,
+    env.DB.prepare('SELECT day, hour, k, kind, title, show, genres, secs, done FROM watch_log WHERE user_id = ? AND day >= ? LIMIT 20000').bind(uid, since),
+    env.DB.prepare('SELECT MIN(day) d FROM watch_log WHERE user_id = ?').bind(uid),
+    env.DB.prepare("SELECT SUM(k LIKE 'm%') AS m, SUM(k LIKE 'e%') AS e FROM state WHERE user_id = ? AND w = 1").bind(uid));
   let total = 0;
   const hours = new Array(24).fill(0);
   const weekdays = new Array(7).fill(0);             // lunedi' ... domenica
@@ -440,7 +450,8 @@ async function statsFor(env, uid, days) {
     series, hours: hours.map(Math.round), weekdays: weekdays.map(Math.round),
     shows: top(shows, 8).map((s) => ({ title: s.title, secs: Math.round(s.secs), episodes: s.eps.size })),
     films: top(movies, 8).map((m) => ({ title: m.title, secs: Math.round(m.secs), done: m.done })),
-    genres: [...genres].map(([name, secs]) => ({ name, secs: Math.round(secs) })).sort((a, b) => b.secs - a.secs).slice(0, 8)
+    genres: [...genres].map(([name, secs]) => ({ name, secs: Math.round(secs) })).sort((a, b) => b.secs - a.secs).slice(0, 8),
+    watched: { movies: seen.m || 0, episodes: seen.e || 0 }
   };
 }
 
@@ -448,16 +459,19 @@ async function statsFor(env, uid, days) {
 async function adminStats(env, days) {
   const t = now();
   const since = statsSince(days, t);
-  const users = (await env.DB.prepare('SELECT id, username, admin, disabled, created FROM users ORDER BY username COLLATE NOCASE LIMIT 1000').all()).results;
-  const agg = new Map((await env.DB.prepare(
-    "SELECT user_id, SUM(secs) AS secs, COUNT(DISTINCT CASE WHEN done = 1 AND kind != 'episode' THEN k END) AS movies, " +
-    "COUNT(DISTINCT CASE WHEN done = 1 AND kind = 'episode' THEN k END) AS episodes, " +
-    'COUNT(DISTINCT CASE WHEN secs >= 60 THEN day END) AS days, MAX(day) AS last FROM watch_log WHERE day >= ? GROUP BY user_id'
-  ).bind(since).all()).results.map((r) => [r.user_id, r]));
+  const [users, sums, names, byHour, byDay, seen, here] = await ask(env,
+    env.DB.prepare('SELECT id, username, admin, disabled, created FROM users ORDER BY username COLLATE NOCASE LIMIT 1000'),
+    env.DB.prepare("SELECT user_id, SUM(secs) AS secs, COUNT(DISTINCT CASE WHEN done = 1 AND kind != 'episode' THEN k END) AS movies, " +
+      "COUNT(DISTINCT CASE WHEN done = 1 AND kind = 'episode' THEN k END) AS episodes, " +
+      'COUNT(DISTINCT CASE WHEN secs >= 60 THEN day END) AS days, MAX(day) AS last FROM watch_log WHERE day >= ? GROUP BY user_id').bind(since),
+    env.DB.prepare("SELECT user_id, CASE WHEN kind = 'episode' THEN COALESCE(NULLIF(show, ''), title) ELSE title END AS name, kind, " +
+      'SUM(secs) AS secs FROM watch_log WHERE day >= ? GROUP BY user_id, name LIMIT 30000').bind(since),
+    env.DB.prepare('SELECT hour, SUM(secs) AS s FROM watch_log WHERE day >= ? GROUP BY hour').bind(since),
+    env.DB.prepare('SELECT day, SUM(secs) AS s, COUNT(DISTINCT user_id) AS n FROM watch_log WHERE day >= ? GROUP BY day').bind(since),
+    env.DB.prepare('SELECT user_id, MAX(last_seen) AS t FROM sessions GROUP BY user_id'),
+    env.DB.prepare('SELECT user_id FROM presence WHERE t > ?').bind(t - ONLINE_WINDOW));
+  const agg = new Map(sums.map((r) => [r.user_id, r]));
   // Titoli: per account (il piu' visto) e di tutti (quante ore, quante persone)
-  const names = (await env.DB.prepare(
-    "SELECT user_id, CASE WHEN kind = 'episode' THEN COALESCE(NULLIF(show, ''), title) ELSE title END AS name, kind, SUM(secs) AS secs " +
-    'FROM watch_log WHERE day >= ? GROUP BY user_id, name LIMIT 30000').bind(since).all()).results;
   const fav = new Map(), titles = new Map();
   for (const r of names) {
     const f = fav.get(r.user_id);
@@ -467,12 +481,8 @@ async function adminStats(env, days) {
     titles.set(r.name, g);
   }
   const hours = new Array(24).fill(0);
-  for (const r of (await env.DB.prepare('SELECT hour, SUM(secs) AS s FROM watch_log WHERE day >= ? GROUP BY hour').bind(since).all()).results) {
-    if (r.hour >= 0 && r.hour < 24) hours[r.hour] = Math.round(r.s);
-  }
+  for (const r of byHour) if (r.hour >= 0 && r.hour < 24) hours[r.hour] = Math.round(r.s);
   // Andamento: un punto al giorno (fino a un mese) o al mese, con quante persone
-  const byDay = (await env.DB.prepare('SELECT day, SUM(secs) AS s, COUNT(DISTINCT user_id) AS n FROM watch_log WHERE day >= ? GROUP BY day')
-    .bind(since).all()).results;
   const series = [];
   if (days && days <= 31) {
     const m = new Map(byDay.map((r) => [r.day, r]));
@@ -491,12 +501,8 @@ async function adminStats(env, days) {
     for (const x of [...months.values()].sort((a, b) => (a.k < b.k ? -1 : 1))) series.push({ k: x.k, secs: Math.round(x.secs), people: x.people });
   }
   // Ultima volta nell'app (accessi) e chi e' online adesso
-  const seenAt = new Map((await env.DB.prepare('SELECT user_id, MAX(last_seen) AS t FROM sessions GROUP BY user_id').all()).results
-    .map((r) => [r.user_id, r.t]));
-  let online = new Set();
-  try {
-    online = new Set((await env.DB.prepare('SELECT user_id FROM presence WHERE t > ?').bind(t - ONLINE_WINDOW).all()).results.map((r) => r.user_id));
-  } catch (e) { /* tabella non ancora creata */ }
+  const seenAt = new Map(seen.map((r) => [r.user_id, r.t]));
+  const online = new Set(here.map((r) => r.user_id));
   const list = users.map((u) => {
     const a = agg.get(u.id) || {};
     const f = fav.get(u.id);
@@ -530,12 +536,7 @@ async function statsRoutes(request, env, url, path, method, user) {
     if (!user.admin) fail(403, 'Le statistiche sono personali');
     who = await env.DB.prepare('SELECT id, username FROM users WHERE id = ?').bind(want).first() || fail(404, 'Account non trovato');
   }
-  const st = await statsFor(env, who.id, days);
-  // Quello che l'account ha segnato come visto da sempre (anche prima delle statistiche)
-  const seen = await env.DB.prepare("SELECT SUM(k LIKE 'm%') AS m, SUM(k LIKE 'e%') AS e FROM state WHERE user_id = ? AND w = 1")
-    .bind(who.id).first();
-  return json({ user: { id: who.id, username: who.username, me: who.id === user.id }, ...st,
-    watched: { movies: (seen && seen.m) || 0, episodes: (seen && seen.e) || 0 } });
+  return json({ user: { id: who.id, username: who.username, me: who.id === user.id }, ...await statsFor(env, who.id, days) });
 }
 
 // ---- Profilo pubblico dell'account (15/12/2026): foto e due righe su di sé. La foto la
@@ -676,13 +677,12 @@ function socialDecorate(prof, items) {
 
 // Visti da sempre (dalla tabella dei visti): film e serie, dai piu' recenti
 async function socialSeen(env, uid) {
-  const films = (await env.DB.prepare("SELECT k, MAX(lp, t) AS at FROM state WHERE user_id = ? AND w = 1 AND k LIKE 'm%' " +
-    'ORDER BY at DESC LIMIT 24').bind(uid).all()).results;
-  const eps = (await env.DB.prepare("SELECT substr(k, 2, instr(k, ':') - 2) AS id, COUNT(*) AS n, MAX(MAX(lp, t)) AS at FROM state " +
-    "WHERE user_id = ? AND w = 1 AND k LIKE 'e%:%' GROUP BY id ORDER BY at DESC LIMIT 24").bind(uid).all()).results;
-  const count = await env.DB.prepare("SELECT SUM(k LIKE 'm%') AS m, SUM(k LIKE 'e%') AS e, " +
-    "COUNT(DISTINCT CASE WHEN k LIKE 'e%:%' THEN substr(k, 2, instr(k, ':') - 2) END) AS s FROM state WHERE user_id = ? AND w = 1")
-    .bind(uid).first();
+  const [films, eps, [count]] = await ask(env,
+    env.DB.prepare("SELECT k, MAX(lp, t) AS at FROM state WHERE user_id = ? AND w = 1 AND k LIKE 'm%' ORDER BY at DESC LIMIT 24").bind(uid),
+    env.DB.prepare("SELECT substr(k, 2, instr(k, ':') - 2) AS id, COUNT(*) AS n, MAX(MAX(lp, t)) AS at FROM state " +
+      "WHERE user_id = ? AND w = 1 AND k LIKE 'e%:%' GROUP BY id ORDER BY at DESC LIMIT 24").bind(uid),
+    env.DB.prepare("SELECT SUM(k LIKE 'm%') AS m, SUM(k LIKE 'e%') AS e, " +
+      "COUNT(DISTINCT CASE WHEN k LIKE 'e%:%' THEN substr(k, 2, instr(k, ':') - 2) END) AS s FROM state WHERE user_id = ? AND w = 1").bind(uid));
   const meta = await titlesFor(env, [...films.map((f) => f.k), ...eps.map((s) => 's' + s.id)]);
   const card = (k, extra) => {
     const m = meta[k] || {};
@@ -690,7 +690,7 @@ async function socialSeen(env, uid) {
       poster: m.poster ? 'https://image.tmdb.org/t/p/w342' + m.poster : null, ...extra };
   };
   return {
-    counts: { movies: (count && count.m) || 0, episodes: (count && count.e) || 0, shows: (count && count.s) || 0 },
+    counts: { movies: count.m || 0, episodes: count.e || 0, shows: count.s || 0 },
     movies: films.map((f) => card(f.k, {})).filter((c) => c.title),
     shows: eps.map((s) => card('s' + s.id, { episodes: s.n })).filter((c) => c.title)
   };
@@ -747,10 +747,10 @@ async function socialHere(env, me) {
   await env.DB.prepare('INSERT INTO presence(user_id, t) VALUES(?, ?) ON CONFLICT(user_id) DO UPDATE SET t = excluded.t').bind(me, now()).run();
 }
 async function socialOnline(env, me) {
-  const rows = (await env.DB.prepare('SELECT p.user_id FROM presence p JOIN users u ON u.id = p.user_id ' +
-    'WHERE p.t > ? AND u.disabled = 0 AND u.share_activity = 1 AND u.id != ?').bind(now() - ONLINE_WINDOW, me).all()).results;
-  const ids = new Set(rows.map((r) => r.user_id));
-  for (const id of (await watchingNow(env, me)).keys()) if (id !== me) ids.add(id);
+  const [rows, watching] = await Promise.all([env.DB.prepare('SELECT p.user_id FROM presence p JOIN users u ON u.id = p.user_id ' +
+    'WHERE p.t > ? AND u.disabled = 0 AND u.share_activity = 1 AND u.id != ?').bind(now() - ONLINE_WINDOW, me).all(), watchingNow(env, me)]);
+  const ids = new Set(rows.results.map((r) => r.user_id));
+  for (const id of watching.keys()) if (id !== me) ids.add(id);
   return [...ids].sort((a, b) => a - b);
 }
 
@@ -760,13 +760,11 @@ async function socialRoutes(request, env, url, path, method, user) {
     await socialHere(env, user.id);
     return json({ online: await socialOnline(env, user.id) });
   }
-  const origin = new URL(request.url).origin;
-  const prof = await publicProfiles(env, origin);
   // Le attivita' di tutti: chi sta guardando adesso e le visioni finite
   if (path === '/social/feed' && method === 'GET') {
-    const watching = await watchingNow(env, user.id);
-    const names = new Map((await env.DB.prepare('SELECT id, username FROM users WHERE disabled = 0').all()).results
-      .map((u) => [u.id, u.username]));
+    const [prof, watching, users, events] = await Promise.all([publicProfiles(env, url.origin), watchingNow(env, user.id),
+      env.DB.prepare('SELECT id, username FROM users WHERE disabled = 0').all(), socialEvents(env, user.id, 0, SOCIAL_DAYS, SOCIAL_MAX)]);
+    const names = new Map(users.results.map((u) => [u.id, u.username]));
     const live = [];
     for (const [id, list] of watching) {
       for (const w of list) live.push({ user: { id, username: names.get(id) || '', me: id === user.id }, ...w });
@@ -778,17 +776,18 @@ async function socialRoutes(request, env, url, path, method, user) {
       const m = lmeta[keyOf(w)];
       if (m && m.poster) w.poster = 'https://image.tmdb.org/t/p/w342' + m.poster;
     }
-    return json({ now: socialDecorate(prof, live), events: socialDecorate(prof, await socialEvents(env, user.id, 0, SOCIAL_DAYS, SOCIAL_MAX)) });
+    return json({ now: socialDecorate(prof, live), events: socialDecorate(prof, events) });
   }
   // Tutti gli account: chi sono, cosa guardano adesso, quanti server condividono
   if (path === '/social/people' && method === 'GET') {
-    const rows = (await env.DB.prepare('SELECT u.id, u.username, u.share_activity, ' +
-      '(SELECT COUNT(*) FROM servers s WHERE s.user_id = u.id AND s.friends = 1) AS servers, ' +
-      '(SELECT MAX(day) FROM watch_log w WHERE w.user_id = u.id) AS last FROM users u WHERE u.disabled = 0 ' +
-      'ORDER BY u.username COLLATE NOCASE LIMIT 500').all()).results;
-    const watching = await watchingNow(env, user.id);
-    const seen = new Map((await env.DB.prepare("SELECT user_id, SUM(k LIKE 'm%') AS m, SUM(k LIKE 'e%') AS e FROM state " +
-      'WHERE w = 1 GROUP BY user_id').all()).results.map((r) => [r.user_id, r]));
+    const [[rows, counts], prof, watching] = await Promise.all([ask(env,
+      env.DB.prepare('SELECT u.id, u.username, u.share_activity, ' +
+        '(SELECT COUNT(*) FROM servers s WHERE s.user_id = u.id AND s.friends = 1) AS servers, ' +
+        '(SELECT MAX(day) FROM watch_log w WHERE w.user_id = u.id) AS last FROM users u WHERE u.disabled = 0 ' +
+        'ORDER BY u.username COLLATE NOCASE LIMIT 500'),
+      env.DB.prepare("SELECT user_id, SUM(k LIKE 'm%') AS m, SUM(k LIKE 'e%') AS e FROM state WHERE w = 1 GROUP BY user_id")),
+      publicProfiles(env, url.origin), watchingNow(env, user.id)]);
+    const seen = new Map(counts.map((r) => [r.user_id, r]));
     return json({ me: user.id, people: rows.map((r) => {
       const open = r.share_activity !== 0 || r.id === user.id;
       const s = seen.get(r.id) || {};
@@ -805,29 +804,28 @@ async function socialRoutes(request, env, url, path, method, user) {
   const pm = /^\/social\/users\/(\d+)$/.exec(path);
   if (pm && method === 'GET') {
     const id = Number(pm[1]);
-    const u = await env.DB.prepare('SELECT id, username, created, share_activity FROM users WHERE id = ? AND disabled = 0').bind(id).first();
+    const [[[u], shared], prof] = await Promise.all([ask(env,
+      env.DB.prepare('SELECT id, username, created, share_activity FROM users WHERE id = ? AND disabled = 0').bind(id),
+      env.DB.prepare('SELECT s.sid, s.name, c.last_seen FROM servers s LEFT JOIN server_creds c ON c.sid = s.sid AND c.owner_id = s.user_id ' +
+        'WHERE s.user_id = ? AND s.friends = 1 ORDER BY s.name').bind(id)), publicProfiles(env, url.origin)]);
     if (!u) fail(404, 'Account non trovato');
     const me = id === user.id;
     const t = now();
-    const servers = (await env.DB.prepare('SELECT s.sid, s.name, c.last_seen FROM servers s ' +
-      'LEFT JOIN server_creds c ON c.sid = s.sid AND c.owner_id = s.user_id WHERE s.user_id = ? AND s.friends = 1 ORDER BY s.name')
-      .bind(id).all()).results.map((s) => ({ sid: s.sid, name: s.name || 'PC', online: s.last_seen ? t - s.last_seen < ONLINE_SECONDS : null }));
+    const servers = shared.map((s) => ({ sid: s.sid, name: s.name || 'PC', online: s.last_seen ? t - s.last_seen < ONLINE_SECONDS : null }));
     const p = prof.get(id) || {};
     const out = { user: { id: u.id, username: u.username, me, since: u.created, hidden: !me && u.share_activity === 0,
       avatar: p.avatar || '', bio: p.bio || '' }, servers };
     if (out.user.hidden) return json(out);
-    const seen = await socialSeen(env, id);
-    // Per i titoli: la giornata con piu' episodi della stessa serie, le visioni di notte
-    const binge = await env.DB.prepare("SELECT COUNT(DISTINCT k) n FROM watch_log WHERE user_id = ? AND done = 1 AND kind = 'episode' " +
-      "GROUP BY day, substr(k, 1, instr(k || ':', ':') - 1) ORDER BY n DESC LIMIT 1").bind(id).first('n');
-    const night = await env.DB.prepare('SELECT COUNT(*) n FROM (SELECT DISTINCT day, k FROM watch_log WHERE user_id = ? AND done = 1 AND hour < 5)')
-      .bind(id).first('n');
-    const counts = { ...seen.counts };
-    return json({ ...out, now: (await watchingNow(env, user.id)).get(id) || [],
-      counts, level: socialLevel(counts.movies, counts.episodes),
-      badges: socialBadges({ ...counts, binge: binge || 0, night: night || 0, servers: servers.length }),
-      movies: seen.movies, shows: seen.shows, common: me ? null : await socialCommon(env, user.id, id),
-      events: socialDecorate(prof, await socialEvents(env, user.id, id, 90, 30)) });
+    const [seen, [[binge], [night]], watching, common, events] = await Promise.all([socialSeen(env, id),
+      // Per i titoli: la giornata con piu' episodi della stessa serie, le visioni di notte
+      ask(env, env.DB.prepare("SELECT COUNT(DISTINCT k) n FROM watch_log WHERE user_id = ? AND done = 1 AND kind = 'episode' " +
+        "GROUP BY day, substr(k, 1, instr(k || ':', ':') - 1) ORDER BY n DESC LIMIT 1").bind(id),
+      env.DB.prepare('SELECT COUNT(*) n FROM (SELECT DISTINCT day, k FROM watch_log WHERE user_id = ? AND done = 1 AND hour < 5)').bind(id)),
+      watchingNow(env, user.id), me ? null : socialCommon(env, user.id, id), socialEvents(env, user.id, id, 90, 30)]);
+    const counts = seen.counts;
+    return json({ ...out, now: watching.get(id) || [], counts, level: socialLevel(counts.movies, counts.episodes),
+      badges: socialBadges({ ...counts, binge: binge ? binge.n : 0, night: night.n, servers: servers.length }),
+      movies: seen.movies, shows: seen.shows, common, events: socialDecorate(prof, events) });
   }
   // Mi piace e commenti non ci sono piu' (18/12/2026)
   if (path === '/social/comments' || path.startsWith('/social/comments/') || path.startsWith('/social/likes/')) {
@@ -942,8 +940,6 @@ async function castRoutes(request, env, path, method, user) {
   if (m && method === 'POST') {
     const b = await body(request);
     if (!CAST_CMDS.includes(b.cmd)) fail(400, 'Comando non valido');
-    const tv = await env.DB.prepare('SELECT t FROM cast_tvs WHERE user_id = ? AND id = ?').bind(user.id, m[1]).first();
-    if (!tv || t - tv.t > CAST_ONLINE) fail(404, 'TV non trovata: accendila e apri BunkerPlex');
     const d = { cmd: b.cmd };
     const n = (x) => (typeof x === 'number' && isFinite(x) ? x : 0);
     if (b.cmd === 'load') {
@@ -953,10 +949,12 @@ async function castRoutes(request, env, path, method, user) {
     if (b.cmd === 'seek') d.to = Math.max(0, n(b.to));
     if (b.cmd === 'volume') d.by = Math.max(-100, Math.min(100, Math.round(n(b.by))));
     if (b.cmd === 'audio' || b.cmd === 'sub') d.i = Math.max(-1, Math.min(99, Math.round(n(b.i))));
-    await env.DB.batch([
+    const [, sent] = await env.DB.batch([
       env.DB.prepare('DELETE FROM cast_cmds WHERE t < ?').bind(t - CAST_CMD_TTL),        // quelli di una TV spenta in quel momento
-      env.DB.prepare('INSERT INTO cast_cmds(user_id, tv, data, t) VALUES (?, ?, ?, ?)').bind(user.id, m[1], JSON.stringify(d), t)
+      env.DB.prepare('INSERT INTO cast_cmds(user_id, tv, data, t) SELECT user_id, id, ?, ? FROM cast_tvs WHERE user_id = ? AND id = ? AND t > ?')
+        .bind(JSON.stringify(d), t, user.id, m[1], t - CAST_ONLINE)
     ]);
+    if (!sent.meta.changes) fail(404, 'TV non trovata: accendila e apri BunkerPlex');
     return json({ ok: true });
   }
   return null;
@@ -1063,16 +1061,15 @@ async function partyInvite(env, p, user, ids, t) {
 // Gli inviti per me ancora validi
 async function partyInvites(env, user) {
   const t = now(), out = [];
-  const rows = (await env.DB.prepare('SELECT p.*, i.t AS it FROM party_invites i JOIN parties p ON p.code = i.code ' +
-    'WHERE i.user_id = ? AND i.declined = 0 AND i.t > ? ORDER BY i.t DESC').bind(user.id, t - PARTY_WAIT * 4).all()).results;
+  const rows = (await env.DB.prepare('SELECT p.*, i.t AS it, u.username AS host FROM party_invites i ' +
+    'JOIN parties p ON p.code = i.code LEFT JOIN users u ON u.id = p.owner WHERE i.user_id = ? AND i.declined = 0 AND i.t > ? ORDER BY i.t DESC').bind(user.id, t - PARTY_WAIT * 4).all()).results;
   for (const r of rows) {
     const members = await partyMembers(env, r.code, t);
     if (!members.length && t - r.it > PARTY_WAIT) continue;
     if (members.some((m) => m.user_id === user.id)) continue;
     const d = JSON.parse(r.data);
-    const host = await env.DB.prepare('SELECT username FROM users WHERE id = ?').bind(r.owner).first('username');
     out.push({ code: r.code, sid: r.sid, item: d.item, title: d.title, subtitle: d.subtitle || '',
-      from: { id: r.owner, name: host || '' }, members: members.map((m) => m.name), pos: Math.round(partyPos(d, t)) });
+      from: { id: r.owner, name: r.host || '' }, members: members.map((m) => m.name), pos: Math.round(partyPos(d, t)) });
   }
   return out;
 }
@@ -1185,10 +1182,9 @@ async function partyRoutes(request, env, path, method, user) {
 // e risponde appena cambia qualcosa: seen e' il segno dell'ultima risposta, da ridare com'e'.
 async function liveRoute(request, env, path, method, user) {
   if (path !== '/live' || method !== 'GET') return null;
-  await socialHere(env, user.id);
   const before = new URL(request.url).searchParams.get('seen');
   let seen = '', r;
-  await waiting(request, async () => {
+  await Promise.all([socialHere(env, user.id), waiting(request, async () => {
     const t = now();
     r = await env.DB.prepare('SELECT (SELECT group_concat(code) FROM party_invites WHERE user_id = ? AND declined = 0 AND t > ?) AS invites, ' +
       "(SELECT group_concat(id || ' ' || json_extract(data, '$.since')) FROM cast_tvs WHERE user_id = ? AND t > ?) AS tvs, " +
@@ -1196,9 +1192,10 @@ async function liveRoute(request, env, path, method, user) {
       .bind(user.id, t - PARTY_WAIT * 4, user.id, t - CAST_ONLINE, user.id, user.id).first();
     seen = [r.invites || '', r.tvs || '', r.notices].join('|');
     return seen !== before;
-  });
-  return json({ seen, online: await socialOnline(env, user.id), invites: r.invites ? await partyInvites(env, user) : [],
-    tvs: r.tvs ? await castTvs(request, env, user) : [], notices: r.notices });
+  })]);
+  const [online, invites, tvs] = await Promise.all([socialOnline(env, user.id), r.invites ? partyInvites(env, user) : [],
+    r.tvs ? castTvs(request, env, user) : []]);
+  return json({ seen, online, invites, tvs, notices: r.notices });
 }
 
 // ---- Richieste: chiedere a tutti un film o una serie che non c'e'.
@@ -1312,18 +1309,13 @@ async function requestRoutes(request, env, url, path, method, user) {
   // Le mie richieste, quelle aperte degli altri (e quelle che ho preso o inserito io),
   // chi puo' aggiungere titoli
   if (path === '/requests' && method === 'GET') {
-    await env.DB.prepare("DELETE FROM request_takers WHERE rid IN (SELECT id FROM requests WHERE state <> 'open' AND t < ?)")
-      .bind(t - REQUEST_KEEP_DAYS * 86400).run();
-    await env.DB.prepare("DELETE FROM requests WHERE state <> 'open' AND t < ?").bind(t - REQUEST_KEEP_DAYS * 86400).run();
-    const rows = (await env.DB.prepare('SELECT r.* FROM requests r JOIN users u ON u.id = r.from_id WHERE u.disabled = 0 AND (' +
-      "r.from_id = ? OR r.state = 'open' OR r.by_id = ? OR r.id IN (SELECT rid FROM request_takers WHERE user_id = ?)) " +
-      'ORDER BY r.t DESC LIMIT 300').bind(user.id, user.id, user.id).all()).results;
-    const takers = {}, names = {};
-    for (const x of (await env.DB.prepare(`SELECT rid, user_id FROM request_takers WHERE rid ${IN_LIST} ORDER BY t`)
-      .bind(JSON.stringify(rows.map((r) => r.id))).all()).results) (takers[x.rid] || (takers[x.rid] = [])).push(x.user_id);
-    const uids = new Set(rows.flatMap((r) => [r.from_id, r.by_id].concat(takers[r.id] || [])));
-    for (const u of (await env.DB.prepare(`SELECT id, username FROM users WHERE id ${IN_LIST}`)
-      .bind(JSON.stringify([...uids])).all()).results) names[u.id] = u.username;
+    const [[rows, taken, users], friends] = await Promise.all([ask(env,
+      env.DB.prepare('SELECT r.* FROM requests r JOIN users u ON u.id = r.from_id WHERE u.disabled = 0 AND (' +
+        "r.from_id = ? OR r.state = 'open' OR r.by_id = ? OR r.id IN (SELECT rid FROM request_takers WHERE user_id = ?)) " +
+        'ORDER BY r.t DESC LIMIT 300').bind(user.id, user.id, user.id),
+      env.DB.prepare('SELECT rid, user_id FROM request_takers ORDER BY t'), env.DB.prepare('SELECT id, username FROM users')), requestFriends(env, user)]);
+    const names = Object.fromEntries(users.map((u) => [u.id, u.username])), takers = {};
+    for (const x of taken) (takers[x.rid] || (takers[x.rid] = [])).push(x.user_id);
     const meta = await titlesFor(env, [...new Set(rows.map((r) => r.k))]);
     const out = rows.map((r) => requestJson(r, meta, names, takers));
     const mine = (r) => r.from.id === user.id;
@@ -1335,7 +1327,7 @@ async function requestRoutes(request, env, url, path, method, user) {
       const s = serverWith(theirs.filter((x) => x.sid === r.sid), r.k) || serverWith(theirs, r.k);
       r.where = s ? { sid: s.sid, owner: r.by.id, name: s.name || 'PC' } : null;
     }
-    return json({ sent: out.filter(mine), others: out.filter((r) => !mine(r)), friends: await requestFriends(env, user) });
+    return json({ sent: out.filter(mine), others: out.filter((r) => !mine(r)), friends });
   }
 
   // Nuova richiesta, per tutti: {k: m<tmdb>|s<tmdb>, note, title, year}
@@ -1828,15 +1820,14 @@ async function profileRoutes(request, env, url, path, method, user) {
 // dove arrivano (rev) i suoi visti, quelli degli ospiti passati di li' e quelli dei suoi profili
 async function serverNews(env, owner, guests) {
   const ids = [owner, ...(Array.isArray(guests) ? guests : []).filter(Number.isInteger)];
-  const [accounts, profiles, [mine]] = (await env.DB.batch([
+  const [accounts, profiles, [mine]] = await ask(env,
     env.DB.prepare('SELECT u.id, (SELECT MAX(rev) FROM state WHERE user_id = u.id) AS rev FROM users u ' +
       `WHERE u.disabled = 0 AND u.id ${IN_LIST}`).bind(JSON.stringify(ids)),
     env.DB.prepare('SELECT id, main, name, avatar, color, pin_hash, ' +
       '(SELECT MAX(rev) FROM pstate WHERE user_id = p.user_id AND pid = p.id) AS rev FROM profiles p WHERE user_id = ? ORDER BY id').bind(owner),
     // Le impostazioni portano l'ora del dispositivo che le salva, anche indietro: la somma cambia sempre, l'ultima no
     env.DB.prepare('SELECT username, admin, must_change, (SELECT SUM(t) FROM settings WHERE user_id = u.id) AS settings, ' +
-      `${NOTICES_SIGN} AS notices FROM users u WHERE id = ?`).bind(owner, owner, owner)
-  ])).map((r) => r.results);
+      `${NOTICES_SIGN} AS notices FROM users u WHERE id = ?`).bind(owner, owner, owner));
   const revs = (rows) => Object.fromEntries(rows.map((r) => [r.id, r.rev || 0]));
   const state = revs(accounts);
   // off: gli ospiti che non hanno piu' un account attivo (disattivato o eliminato): escono anche da quel server
@@ -1984,11 +1975,10 @@ async function listRoutes(request, env, url, path, method, user) {
 
   // Tutte le liste, con i loro titoli (dal piu' recente)
   if (path === '/me/lists' && method === 'GET') {
-    const watch = await watchKeys(env, user, pid);
-    const lists = (await env.DB.prepare('SELECT * FROM lists WHERE user_id = ? AND pid = ? ORDER BY updated DESC')
-      .bind(user.id, pid).all()).results;
-    const items = (await env.DB.prepare(`SELECT list_id, k, added FROM list_items WHERE list_id ${IN_LIST} ORDER BY added DESC`)
-      .bind(JSON.stringify(lists.map((l) => l.id))).all()).results;
+    const [watch, [lists, items]] = await Promise.all([watchKeys(env, user, pid), ask(env,
+      env.DB.prepare('SELECT * FROM lists WHERE user_id = ? AND pid = ? ORDER BY updated DESC').bind(user.id, pid),
+      env.DB.prepare('SELECT i.list_id, i.k, i.added FROM lists l JOIN list_items i ON i.list_id = l.id WHERE l.user_id = ? AND l.pid = ? ' +
+        'ORDER BY i.added DESC').bind(user.id, pid))]);
     const keys = [...new Set([...watch.map((w) => w[0]), ...items.map((i) => i.k)])];
     const meta = await titlesFor(env, keys);
     const out = [{ id: 'watch', name: 'Da vedere', items: watch.map(([k, fav]) => listItemJson(k, fav, meta)) }];
@@ -2244,21 +2234,17 @@ const LOOK_ICONS = ['tv', 'film', 'home', 'star', 'heart', 'music', 'game', 'clo
 const LOOK_MAX = 150000;        // caratteri del data URL (circa 110 KB di immagine)
 
 // sid -> {icon, image} per un elenco di server
-async function looksFor(env, origin, sids) {
-  const list = [...new Set(sids)].filter((x) => /^[0-9a-f]{8}$/.test(x));
-  const map = new Map();
-  if (!list.length) return map;
-  const rows = await env.DB.prepare(`SELECT sid, icon, v, image IS NOT NULL AS has FROM server_look WHERE sid ${IN_LIST}`)
-    .bind(JSON.stringify(list)).all();
-  for (const r of rows.results) {
-    map.set(r.sid, { icon: r.icon || '', image: r.has ? origin + '/servers/' + r.sid + '/image?v=' + Math.floor(r.v) : '' });
-  }
-  return map;
+function lookJson(origin, r) {
+  return { icon: r.icon || '', image: r.pic ? origin + '/servers/' + r.sid + '/image?v=' + Math.floor(r.v) : '' };
 }
 
+async function sharesServer(env, uid, sid) {
+  return !!await env.DB.prepare('SELECT 1 FROM servers s JOIN users u ON u.id = s.user_id WHERE s.user_id = ? AND s.sid = ? ' +
+    'AND s.friends = 1 AND u.disabled = 0').bind(Number.isInteger(uid) ? uid : 0, sid).first();
+}
 async function ownsServer(env, uid, sid) {
-  return !!(await env.DB.prepare('SELECT 1 FROM servers WHERE user_id = ? AND sid = ?').bind(uid, sid).first() ||
-    await env.DB.prepare('SELECT 1 FROM server_creds WHERE owner_id = ? AND sid = ?').bind(uid, sid).first());
+  return !!await env.DB.prepare('SELECT EXISTS (SELECT 1 FROM servers WHERE user_id = ? AND sid = ?) OR ' +
+    'EXISTS (SELECT 1 FROM server_creds WHERE owner_id = ? AND sid = ?) AS yes').bind(uid, sid, uid, sid).first('yes');
 }
 
 // Rotte dell'utente sui server (dopo il controllo della password provvisoria)
@@ -2296,40 +2282,31 @@ async function userServerRoutes(request, env, path, method, user) {
   // friends = gli amici e le richieste, per la scelta del server (aggiungi/accetta).
   if (path === '/servers' && method === 'GET') {
     const t = now();
-    const here = netKey(request);
+    const here = netKey(request), origin = new URL(request.url).origin;
     const online = (seen) => (seen ? t - seen < ONLINE_SECONDS : null);   // null = non si sa (server di prima)
     const local = (s) => !!here && s.ip === here && online(s.last_seen) !== false;
-    const own = await env.DB.prepare('SELECT s.sid, s.name, s.lan, s.public, s.friends, s.t, s.ip, c.last_seen, c.secure_port, c.machine, c.version, c.build, ' +
-      '(SELECT d.name FROM server_dns d WHERE d.sid = s.sid LIMIT 1) AS dns FROM servers s ' +
-      'LEFT JOIN server_creds c ON c.sid = s.sid AND c.owner_id = s.user_id WHERE s.user_id = ?').bind(user.id).all();
-    const shared = await env.DB.prepare(
-      'SELECT s.user_id, u.username, s.sid, s.name, s.lan, s.public, s.t, s.ip, c.last_seen, c.secure_port, ' +
-      '(SELECT d.name FROM server_dns d WHERE d.sid = s.sid LIMIT 1) AS dns FROM servers s ' +
-      'JOIN users u ON u.id = s.user_id LEFT JOIN server_creds c ON c.sid = s.sid AND c.owner_id = s.user_id ' +
-      'WHERE s.friends = 1 AND u.disabled = 0 AND s.user_id <> ?').bind(user.id).all();
-    const servers = [
-      ...own.results.map((s) => ({
-        sid: s.sid, name: s.name || 'PC', role: 'owner', owner: { id: user.id, username: user.username },
+    const [rows, friends] = await ask(env,
+      env.DB.prepare('SELECT s.user_id, u.username, s.sid, s.name, s.lan, s.public, s.friends, s.t, s.ip, ' +
+        'c.last_seen, c.secure_port, c.machine, c.version, c.build, l.icon, l.v, l.image IS NOT NULL AS pic, ' +
+        '(SELECT d.name FROM server_dns d WHERE d.sid = s.sid LIMIT 1) AS dns FROM servers s JOIN users u ON u.id = s.user_id ' +
+        'LEFT JOIN server_creds c ON c.sid = s.sid AND c.owner_id = s.user_id LEFT JOIN server_look l ON l.sid = s.sid ' +
+        'WHERE s.user_id = ? OR (s.friends = 1 AND u.disabled = 0) ORDER BY s.user_id <> ?').bind(user.id, user.id),
+      // Tutti gli altri account (amici di tutti): status sempre 'ok', per le app di prima
+      env.DB.prepare("SELECT id, username, 'ok' AS status FROM users WHERE id <> ? AND disabled = 0 ORDER BY username COLLATE NOCASE LIMIT 500")
+        .bind(user.id));
+    const servers = rows.map((s) => {
+      const mine = s.user_id === user.id;
+      return {
+        sid: s.sid, name: s.name || 'PC', role: mine ? 'owner' : 'friend', owner: { id: s.user_id, username: s.username },
         online: online(s.last_seen), seen: s.last_seen || s.t, shared: !!s.friends, local: local(s),
-        machine: s.machine || '', version: s.version || '', build: s.build || '',
-        addresses: { lan: s.lan || '', public: s.public || '',
-          secure_lan: s.dns && s.secure_port ? 'https://' + s.dns + ':' + s.secure_port : '' }
-      })),
-      ...shared.results.map((s) => ({
-        sid: s.sid, name: s.name || 'PC', role: 'friend', owner: { id: s.user_id, username: s.username },
-        online: online(s.last_seen), seen: s.last_seen || s.t, shared: true, local: local(s),
-        // Gli amici si collegano direttamente: nome di casa con certificato (se sono li')
-        // e indirizzo pubblico (Funnel) da fuori
-        // L'indirizzo di casa solo a chi e' nella stessa rete (a casa dell'amico)
-        addresses: { lan: local(s) ? s.lan || '' : '', public: s.public || '',
-          secure_lan: s.dns && s.secure_port ? 'https://' + s.dns + ':' + s.secure_port : '' }
-      }))
-    ];
-    // Tutti gli altri account (amici di tutti): status sempre 'ok', per le app di prima
-    const friends = (await env.DB.prepare('SELECT id, username FROM users WHERE id <> ? AND disabled = 0 ORDER BY username COLLATE NOCASE LIMIT 500')
-      .bind(user.id).all()).results.map((r) => ({ id: r.id, username: r.username, status: 'ok' }));
-    const looks = await looksFor(env, new URL(request.url).origin, servers.map((s) => s.sid));
-    for (const s of servers) s.look = looks.get(s.sid) || { icon: '', image: '' };
+        ...(mine ? { machine: s.machine || '', version: s.version || '', build: s.build || '' } : {}),
+        // Il nome di casa con certificato, e l'indirizzo pubblico (Funnel) da fuori. L'indirizzo di casa
+        // di un amico solo a chi e' nella stessa rete (a casa sua)
+        addresses: { lan: mine || local(s) ? s.lan || '' : '', public: s.public || '',
+          secure_lan: s.dns && s.secure_port ? 'https://' + s.dns + ':' + s.secure_port : '' },
+        look: lookJson(origin, s)
+      };
+    });
     return json({ me: userJson(user), servers, friends });
   }
 
@@ -2342,21 +2319,15 @@ async function userServerRoutes(request, env, path, method, user) {
     const matches = {};
     if (!want.length) return json({ matches });
     const t = now();
-    const own = await env.DB.prepare('SELECT s.sid, s.name, k.own AS keys, c.last_seen FROM servers s JOIN catalogs k ON k.sid = s.sid ' +
-      'LEFT JOIN server_creds c ON c.sid = s.sid AND c.owner_id = s.user_id WHERE s.user_id = ?').bind(user.id).all();
-    const shared = await env.DB.prepare(
-      'SELECT s.user_id, u.username, s.sid, s.name, k.shared AS keys, c.last_seen FROM servers s JOIN catalogs k ON k.sid = s.sid ' +
+    const list = (await env.DB.prepare('SELECT s.user_id, u.username, s.sid, s.name, c.last_seen, ' +
+      'CASE WHEN s.user_id = ? THEN k.own ELSE k.shared END AS keys FROM servers s JOIN catalogs k ON k.sid = s.sid ' +
       'JOIN users u ON u.id = s.user_id LEFT JOIN server_creds c ON c.sid = s.sid AND c.owner_id = s.user_id ' +
-      'WHERE s.friends = 1 AND u.disabled = 0 AND s.user_id <> ?').bind(user.id).all();
-    const list = [
-      ...own.results.map((s) => ({ ...s, role: 'owner', owner: { id: user.id, username: user.username } })),
-      ...shared.results.map((s) => ({ ...s, role: 'friend', owner: { id: s.user_id, username: s.username } }))
-    ];
+      'WHERE s.user_id = ? OR (s.friends = 1 AND u.disabled = 0)').bind(user.id, user.id).all()).results;
     for (const s of list) {
       if (s.sid === skip || !s.keys) continue;
       const has = new Set(s.keys.split(' '));
-      const where = { sid: s.sid, name: s.name || 'PC', role: s.role, owner: s.owner,
-        online: s.last_seen ? t - s.last_seen < ONLINE_SECONDS : null };
+      const where = { sid: s.sid, name: s.name || 'PC', role: s.user_id === user.id ? 'owner' : 'friend',
+        owner: { id: s.user_id, username: s.username }, online: s.last_seen ? t - s.last_seen < ONLINE_SECONDS : null };
       for (const k of want) {
         if (!has.has(k)) continue;
         (matches[k] = matches[k] || []).push(where);
@@ -2388,10 +2359,10 @@ async function userServerRoutes(request, env, path, method, user) {
         fail(400, 'Immagine non valida o troppo grande');
       }
     }
+    const v = now();
     await env.DB.prepare('INSERT OR REPLACE INTO server_look(sid, owner_id, icon, image, v) VALUES(?,?,?,?,?)')
-      .bind(sid, user.id, icon || null, image, now()).run();
-    const looks = await looksFor(env, new URL(request.url).origin, [sid]);
-    return json({ ok: true, look: looks.get(sid) || { icon: '', image: '' } });
+      .bind(sid, user.id, icon || null, image, v).run();
+    return json({ ok: true, look: lookJson(new URL(request.url).origin, { sid, icon, pic: !!image, v }) });
   }
 
   // Un gettone per entrare in un server: proprio (owner) o di un amico (friend)
@@ -2400,22 +2371,13 @@ async function userServerRoutes(request, env, path, method, user) {
     const sid = am[1];
     const b = await body(request);
     const ownerId = b.owner === undefined || b.owner === null ? user.id : Number(b.owner);
-    let role;
-    if (ownerId === user.id) {
-      const mine = await env.DB.prepare('SELECT 1 FROM servers WHERE user_id = ? AND sid = ?').bind(user.id, sid).first() ||
-        await env.DB.prepare('SELECT 1 FROM server_creds WHERE owner_id = ? AND sid = ?').bind(user.id, sid).first();
-      if (!mine) fail(404, 'Server non trovato tra i tuoi');
-      role = 'owner';
-    } else {
-      if (!Number.isInteger(ownerId) || !await areFriends(env, user.id, ownerId)) fail(403, 'Account non trovato');
-      const sh = await env.DB.prepare('SELECT 1 FROM servers WHERE user_id = ? AND sid = ? AND friends = 1').bind(ownerId, sid).first();
-      if (!sh) fail(404, 'Questo server non condivide');
-      role = 'friend';
-    }
+    const role = ownerId === user.id ? 'owner' : 'friend';
     const iat = Math.floor(now());
     const claims = { iss: 'bunkerplex', sub: String(user.id), name: user.username, sid, own: ownerId, role,
       iat, exp: iat + ACCESS_TTL, jti: randomHex(8) };
-    return json({ token: await signAccess(env, claims), exp: claims.exp, role });
+    const [can, token] = await Promise.all([role === 'owner' ? ownsServer(env, user.id, sid) : sharesServer(env, ownerId, sid), signAccess(env, claims)]);
+    if (!can) fail(404, role === 'owner' ? 'Server non trovato tra i tuoi' : 'Questo server non condivide');
+    return json({ token, exp: claims.exp, role });
   }
 
   // Aprire il server da fuori casa: il suo indirizzo pubblico (Funnel) si accende solo
@@ -2424,9 +2386,11 @@ async function userServerRoutes(request, env, path, method, user) {
   const wm = /^\/servers\/([0-9a-f]{8})\/wake$/.exec(path);
   if (wm && method === 'POST') {
     const sid = wm[1];
-    const ok = await env.DB.prepare('SELECT 1 FROM servers WHERE sid = ? AND (user_id = ? OR friends = 1)').bind(sid, user.id).first();
-    if (!ok) fail(404, 'Server non trovato');
-    await env.DB.prepare('UPDATE server_creds SET wake = ? WHERE sid = ? AND wake < ?').bind(now(), sid, now() - WAKE_SECONDS / 4).run();
+    const can = 'SELECT 1 FROM servers WHERE sid = ? AND (user_id = ? OR friends = 1)';
+    const [ok] = await ask(env, env.DB.prepare(can).bind(sid, user.id),
+      env.DB.prepare(`UPDATE server_creds SET wake = ? WHERE sid = ? AND wake < ? AND EXISTS (${can})`)
+        .bind(now(), sid, now() - WAKE_SECONDS / 4, sid, user.id));
+    if (!ok.length) fail(404, 'Server non trovato');
     // on: il Funnel e' acceso (true), ancora spento (false: anche un server che non si sente da
     // un po', lo dira' lui quando torna), o non si sa (null: un server vecchio non lo dice).
     // Con ?wait= si risponde appena e' acceso; fresh: si e' acceso adesso, il suo nome deve ancora
@@ -2806,7 +2770,7 @@ async function auth(request, env) {
   if (!m) fail(401, 'Accesso scaduto: rientra');
   const th = await sha256(m[1]);
   const u = await env.DB.prepare(
-    'SELECT u.*, s.token_hash, s.last_seen, s.device AS s_device FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?'
+    'SELECT u.*, s.token_hash, s.last_seen, s.device AS s_device, s.created AS s_created, s.reauth FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?'
   ).bind(th).first();
   if (!u) fail(401, 'Accesso scaduto: rientra');
   if (u.disabled) fail(403, "Questo account è disattivato: chiedi all'amministratore");
@@ -2938,8 +2902,7 @@ async function tsDeleteDevice(ts, d) {
 async function secRoutes(request, env, path, method) {
   if (path === '/sec' && method === 'GET') {
     const u = await auth(request, env);
-    const st = await reauthState(env, u);
-    return json({ verified_until: st.until, mail: !!(resetOn(env) && accountMail(u)), password: !u.no_password });
+    return json({ verified_until: reauthUntil(u), mail: !!(resetOn(env) && accountMail(u)), password: !u.no_password });
   }
   if (path === '/reauth' && method === 'POST') {
     const u = await auth(request, env);
@@ -2972,16 +2935,14 @@ function maskMail(e) {
   return (n.length <= 2 ? n[0] + '*' : n.slice(0, 2) + '***') + '@' + d;
 }
 
-// Questa sessione ha confermato da poco che e' lei (o e' appena entrata)?
-async function reauthState(env, u) {
-  const s = await env.DB.prepare('SELECT created, reauth FROM sessions WHERE token_hash = ?').bind(u.token_hash).first();
-  const until = Math.max((s && s.reauth) || 0, s ? s.created + FRESH_LOGIN : 0);
-  return { until: until > now() ? until : 0 };
+// Fino a quando vale la conferma di questa sessione (0: va chiesta)
+function reauthUntil(u) {
+  const until = Math.max(u.reauth || 0, u.s_created + FRESH_LOGIN);
+  return until > now() ? until : 0;
 }
 
-async function needReauth(env, u) {
-  if ((await reauthState(env, u)).until) return;
-  throw new Reply(json({ detail: 'Prima conferma che sei tu', reauth: true }, 403));
+function needReauth(u) {
+  if (!reauthUntil(u)) throw new Reply(json({ detail: 'Prima conferma che sei tu', reauth: true }, 403));
 }
 
 // ---- Verifica in due passaggi (2FA): codice a 6 cifre da un'app (TOTP, RFC 6238)
@@ -3137,19 +3098,18 @@ async function totpRoutes(request, env, url, path, method) {
   }
 
   const u = await auth(request, env);
-  const me = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(u.id).first();
 
   if (path === '/2fa' && method === 'GET') {
-    const left = await env.DB.prepare('SELECT COUNT(*) n FROM totp_recovery WHERE user_id = ?').bind(u.id).first('n');
-    const trusted = await env.DB.prepare('SELECT COUNT(*) n FROM totp_trust WHERE user_id = ? AND exp > ?').bind(u.id, now()).first('n');
-    const st = await reauthState(env, u);
-    return json({ on: !!me.totp_on, recovery_left: me.totp_on ? left : 0, trusted: me.totp_on ? trusted : 0,
-      verified_until: st.until, password: !me.no_password });
+    const [[left], [trusted]] = await ask(env,
+      env.DB.prepare('SELECT COUNT(*) n FROM totp_recovery WHERE user_id = ?').bind(u.id),
+      env.DB.prepare('SELECT COUNT(*) n FROM totp_trust WHERE user_id = ? AND exp > ?').bind(u.id, now()));
+    return json({ on: !!u.totp_on, recovery_left: u.totp_on ? left.n : 0, trusted: u.totp_on ? trusted.n : 0,
+      verified_until: reauthUntil(u), password: !u.no_password });
   }
 
   // Dimentica i dispositivi ricordati: da tutti servira' di nuovo il codice
   if (path === '/2fa/trust' && method === 'DELETE') {
-    await needReauth(env, u);
+    needReauth(u);
     await env.DB.prepare('DELETE FROM totp_trust WHERE user_id = ?').bind(u.id).run();
     return json({ ok: true });
   }
@@ -3157,42 +3117,42 @@ async function totpRoutes(request, env, url, path, method) {
   // Attivare (1): un segreto nuovo, da inquadrare o scrivere nell'app. Resta in sospeso
   // finche' non torna un codice giusto (2). Con la 2FA gia' accesa non si cambia qui.
   if (path === '/2fa/setup' && method === 'POST') {
-    await needReauth(env, u);
-    if (me.totp_on) fail(409, 'La verifica in due passaggi è già attiva: disattivala prima per cambiare app');
+    needReauth(u);
+    if (u.totp_on) fail(409, 'La verifica in due passaggi è già attiva: disattivala prima per cambiare app');
     const a = new Uint8Array(20);
     crypto.getRandomValues(a);
     const secret = b32encode(a);
     await env.DB.prepare('UPDATE users SET totp_secret = ?, totp_step = 0 WHERE id = ?').bind(secret, u.id).run();
-    const label = encodeURIComponent('BunkerPlex:' + (accountMail(me) || me.username));
+    const label = encodeURIComponent('BunkerPlex:' + (accountMail(u) || u.username));
     return json({ secret, uri: 'otpauth://totp/' + label + '?secret=' + secret + '&issuer=BunkerPlex&algorithm=SHA1&digits=6&period=30' });
   }
   if (path === '/2fa/enable' && method === 'POST') {
-    await needReauth(env, u);
-    if (me.totp_on) fail(409, 'La verifica in due passaggi è già attiva');
-    const step = await totpMatch(me.totp_secret, (await body(request)).code, 0);
+    needReauth(u);
+    if (u.totp_on) fail(409, 'La verifica in due passaggi è già attiva');
+    const step = await totpMatch(u.totp_secret, (await body(request)).code, 0);
     if (!step) fail(400, 'Codice sbagliato: controlla che l\'orologio del telefono sia giusto e riprova');
     await env.DB.prepare('UPDATE users SET totp_on = 1, totp_step = ? WHERE id = ?').bind(step, u.id).run();
     const codes = await newRecovery(env, u.id);
-    await totpNotice(env, me, url.origin, 'hai attivato la verifica in due passaggi: dopo la password BunkerPlex chiede anche il codice dell\'app.');
+    await totpNotice(env, u, url.origin, 'hai attivato la verifica in due passaggi: dopo la password BunkerPlex chiede anche il codice dell\'app.');
     return json({ ok: true, on: true, recovery: codes });
   }
   // Disattivare o rifare i codici di recupero: conferma chi sei e un codice (dell'app o di recupero)
   if ((path === '/2fa/disable' || path === '/2fa/recovery') && method === 'POST') {
-    await needReauth(env, u);
-    if (!me.totp_on) fail(409, 'La verifica in due passaggi non è attiva');
-    if (!(await secondFactor(env, me, (await body(request)).code))) fail(400, 'Codice sbagliato: riprova');
+    needReauth(u);
+    if (!u.totp_on) fail(409, 'La verifica in due passaggi non è attiva');
+    if (!(await secondFactor(env, u, (await body(request)).code))) fail(400, 'Codice sbagliato: riprova');
     // Codici nuovi o 2FA spenta: i dispositivi ricordati non valgono piu'
     await env.DB.prepare('DELETE FROM totp_trust WHERE user_id = ?').bind(u.id).run();
     if (path === '/2fa/recovery') {
       const codes = await newRecovery(env, u.id);
-      await totpNotice(env, me, url.origin, 'hai creato nuovi codici di recupero: quelli di prima non valgono più.');
+      await totpNotice(env, u, url.origin, 'hai creato nuovi codici di recupero: quelli di prima non valgono più.');
       return json({ ok: true, recovery: codes });
     }
     await env.DB.batch([
       env.DB.prepare('UPDATE users SET totp_on = 0, totp_secret = NULL, totp_step = 0 WHERE id = ?').bind(u.id),
       env.DB.prepare('DELETE FROM totp_recovery WHERE user_id = ?').bind(u.id)
     ]);
-    await totpNotice(env, me, url.origin, 'hai disattivato la verifica in due passaggi: per entrare basta di nuovo la password.');
+    await totpNotice(env, u, url.origin, 'hai disattivato la verifica in due passaggi: per entrare basta di nuovo la password.');
     return json({ ok: true, on: false });
   }
   return null;
@@ -3306,12 +3266,11 @@ async function emailFree(env, email, id) {
   if (other) fail(409, 'Questa email è già di un altro account');
 }
 
-// Il nome utente di un'email. L'impronta della password si calcola sul nome utente,
-// quindi il server di casa prima chiede questo. Per un'email sconosciuta torna un nome
-// finto ma sempre uguale: da fuori non si capisce quali email hanno un account.
-async function nameForEmail(env, email) {
-  const u = await env.DB.prepare('SELECT username FROM users WHERE email = ?').bind(email).first() ||
-    await env.DB.prepare('SELECT username FROM users WHERE google_email = ?').bind(email).first();
+// Il nome utente di chi entra con l'email (u: il suo account, vedi userForEmail). L'impronta
+// della password si calcola sul nome utente, quindi il server di casa prima chiede questo.
+// Per un'email sconosciuta torna un nome finto ma sempre uguale: da fuori non si capisce
+// quali email hanno un account.
+async function nameForEmail(env, email, u) {
   if (u) return u.username;
   return 'x' + (await sha256('bunkerplex-email:' + (env.SETUP_KEY || env.GOOGLE_CLIENT_SECRET || '') + email)).slice(0, 15);
 }
@@ -3381,9 +3340,11 @@ const RESET_GAP = 60;         // un'email al minuto al massimo per account
 
 const resetOn = (env) => !!env.BREVO_API_KEY;
 
+// L'account di un'email: la sua, o quella di Google. Una domanda sola: con due, il tempo
+// della risposta direbbe se l'email ha un account
 async function userForEmail(env, email) {
-  return await env.DB.prepare('SELECT * FROM users WHERE email = ?').bind(email).first() ||
-    await env.DB.prepare('SELECT * FROM users WHERE google_email = ?').bind(email).first();
+  return env.DB.prepare('SELECT * FROM users WHERE email = ? OR google_email = ? ORDER BY email = ? DESC LIMIT 1')
+    .bind(email, email, email).first();
 }
 
 async function sendMail(env, to, subject, text, html) {
@@ -3663,17 +3624,14 @@ async function googleRoutes(request, env, url, path, method) {
       // Solo verso la PWA di questo servizio: niente link verso indirizzi scelti da altri
       if (bu.origin === origin && bu.href.length <= 300) back = bu.href;
     } catch (e) { back = ''; }
-    await env.DB.prepare('INSERT INTO google_flows(code, poll_hash, link_user, device, kind, exp, hint, back) VALUES(?,?,?,?,?,?,?,?)')
-      .bind(code, await sha256(poll), link ? link.id : null, String(b.device || '').slice(0, 80), kind, now() + GOOGLE_TTL,
-        /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(hint) && hint.length <= 120 ? hint : null, back || null).run();
-    const res = json({ code, poll, url: origin + '/g/' + code, short: origin + '/g', ttl: GOOGLE_TTL });
     // Lo stesso browser che ha chiesto il codice (la PWA di questo servizio) salta la
     // conferma del codice: lo prova un cookie che nessun altro può avere.
-    if (kind === 'browser') {
-      const same = randomHex(16);
-      await env.DB.prepare('UPDATE google_flows SET state = ? WHERE code = ?').bind('same:' + await sha256(same), code).run();
-      res.headers.append('Set-Cookie', 'bpg=' + code + '.' + same + '; Path=/g; Max-Age=' + GOOGLE_TTL + '; HttpOnly; Secure; SameSite=Lax');
-    }
+    const same = kind === 'browser' ? randomHex(16) : '';
+    await env.DB.prepare('INSERT INTO google_flows(code, poll_hash, link_user, device, kind, exp, hint, back, state) VALUES(?,?,?,?,?,?,?,?,?)')
+      .bind(code, await sha256(poll), link ? link.id : null, String(b.device || '').slice(0, 80), kind, now() + GOOGLE_TTL,
+        /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(hint) && hint.length <= 120 ? hint : null, back || null, same ? 'same:' + await sha256(same) : null).run();
+    const res = json({ code, poll, url: origin + '/g/' + code, short: origin + '/g', ttl: GOOGLE_TTL });
+    if (same) res.headers.append('Set-Cookie', 'bpg=' + code + '.' + same + '; Path=/g; Max-Age=' + GOOGLE_TTL + '; HttpOnly; Secure; SameSite=Lax');
     return res;
   }
 
@@ -3815,17 +3773,10 @@ async function googleRoutes(request, env, url, path, method) {
       // Indicato dall'amministratore: si lega adesso
       u = await env.DB.prepare('SELECT * FROM users WHERE google_email = ? AND google_sub IS NULL').bind(email).first();
       if (u) {
-        if (u.must_change && pendingName(u.username)) {
-          // Invitato: al primo accesso sceglie comunque nome e password (quella provvisoria e' nell'email)
-          await env.DB.prepare('UPDATE users SET google_sub = ? WHERE id = ?').bind(sub, u.id).run();
-        } else if (u.must_change) {
-          // La password provvisoria non serve più (e non deve restare valida): entra con Google
-          const pw = await passwordFields(randomHex(32));
-          await env.DB.prepare('UPDATE users SET google_sub = ?, salt = ?, hash = ?, must_change = 0, no_password = 1 WHERE id = ?')
-            .bind(sub, pw.salt, pw.hash, u.id).run();
-        } else {
-          await env.DB.prepare('UPDATE users SET google_sub = ? WHERE id = ?').bind(sub, u.id).run();
-        }
+        await env.DB.prepare('UPDATE users SET google_sub = ? WHERE id = ?').bind(sub, u.id).run();
+        // La password provvisoria non serve più (e non deve restare valida): entra con Google.
+        // Un invitato prima sceglie il nome (POST /name)
+        if (u.must_change && !pendingName(u.username)) u = await setPassword(env, u, null);
       }
     }
     if (!u && email) {
@@ -3888,14 +3839,14 @@ const NOTICE_KINDS = ['titles', 'friends_titles', 'watchlist', 'releases', 'frie
 const ICON_PNG = 'iVBORw0KGgoAAAANSUhEUgAAALQAAAC0CAIAAACyr5FlAAADm0lEQVR42u3czYtVZQDH8fOcc+/cGbkOOeMomArZC7ZoY5ugNi2EpI2zKUHBhQsj99KmRIgW7QoqRi2oZUWrIKQX2qgbN7Y2WrgIxMbxpav33vM8T5s0Ria4KDN453y+f8F5zvPhx11cTth2Ym8hrVTpFQgOwSE4BIfgEByCQ3AIDsEhwSE4BIfgEByCQ3AIDsEhOCQ4BIfgEByCQ3AIDsEhOASHBIfgEByCQ3AIDsEhOASH4BAcEhyCQ3AIDsEhOASH4BAcgkOCQ3AIjhULIYQQ3DEcK8gY1MN+PWiVlWuGY5mMfj3YtXn707Pbr95erMqyNCFw/HuqEO4O+89u3vHD0U8Ovfj6Uu9Wvx6aEDju+yjvDPubpqZPv/nelwff39Kd+at3w4TA8Z+PnPMw1vMvvPrLsVMH9+wzIXAs+/FRlWVMcUt3ZuGNd78yIXA8UFVWOeeY0n4TAocJgcOEwGFC4DAhcJgQOEwIHCYEDhMChwn5nwlp5v9C4BhpQupYN3BC4BhpQqYnu4u9G62yatSEwDHShJx969N9z79y7e+lmGJzJgSOkSbkqZknvz784cfzxydbnet3bjZkQuAYaUJSzimnIy/N//z2qdd2v9yQCYFjtNcUQhnKmOKu2QZNCBwmBA4TAocJgcOEwGFC4DAhcJgQOEzIepkQOEwIHCYEjsd5Qq7eXhzUwzHyAcfaTcgXB05u3ThbxzguPuBY/e5ReG5u51S7k4s0Lg/ecnerV8455tQqq1v93gc/nvns3Detqppqd1LOcDS6mFJVlq1Q/Xr54jvff/Tbn5dnN0wXRTEuMuBY/cH46fOF89+GEOa6m+pYj9dB4FibwQhjJwOONRuMPI4ngsNgwGEw4DAYcBgMOAwGHAYDDoMBh8GAw2Cs18GAw2DAYTDgMBhwGAw4DAYcBgMOgwGHwYDDYMBhMNQ8HAYDDoMBh8GAw2DAsQqDUeQ6xYmqbTDgWFbKKRRhomobDDgekJEn253e8O7JswunL3xnMB6isO3E3nV4qhD6w8Ezczs3tDvn/rg0132iKELKyX1bjiLn3GlP/H7tSsxp68aZOkWDAccyHxOtdihCnaJrhmMFH9lgPEK+CSY4BIfgEByCQ3AIDsEhOASHBIfgEByCQ3AIDsEhOASH4JDgEByCQ3AIDsEhOASH4BAcEhyCQ3AIDsEhOASH4BAcgkNwSHAIDsEhOASH4BAcgkNwCA4JDsGhR+kfx6aAFawJ73gAAAAASUVORK5CYII=';
 
 // Le chiavi delle segnalazioni gia' viste (le ultime 300), per l'account
-async function noticeSeen(env, uid) {
-  const v = await env.DB.prepare('SELECT v FROM notice_seen WHERE user_id = ?').bind(uid).first('v');
-  try { const a = JSON.parse(v || '[]'); return Array.isArray(a) ? a.filter((k) => typeof k === 'string') : []; } catch (e) { return []; }
+const seenRow = (env, uid) => env.DB.prepare('SELECT v FROM notice_seen WHERE user_id = ?').bind(uid);
+function seenKeys(row) {
+  try { const a = JSON.parse(row ? row.v : '[]'); return Array.isArray(a) ? a.filter((k) => typeof k === 'string') : []; } catch (e) { return []; }
 }
 
 async function addSeen(env, uid, keys) {
   const add = (Array.isArray(keys) ? keys : []).filter((k) => typeof k === 'string' && k && k.length <= 200).slice(0, 100);
-  const old = await noticeSeen(env, uid);
+  const old = seenKeys(await seenRow(env, uid).first());
   if (!add.length) return old;
   const all = old.filter((k) => add.indexOf(k) < 0).concat(add).slice(-300);
   await noticesRead(env, uid, JSON.stringify(all));
@@ -4099,7 +4050,7 @@ async function noticePrefs(env, uid) {
 //  - chi installa dal telefono (o dal server di casa) manda il DUID della TV
 //    (POST /samsung/tv); la TV aspetta nell'elenco;
 //  - serve un accesso all'account Samsung di chi amministra: lo fa il suo telefono
-//    (BunkerPlex → Impostazioni → Collegamento e visione → Certificato Samsung) e il
+//    (BunkerPlex → Impostazioni → Amministrazione → Certificato Samsung) e il
 //    gettone arriva qui (POST /samsung/login, dalla PWA).
 //  - la richiesta della TV non chiede l'account (dal server di casa il telefono non
 //    ha il gettone del servizio): poche TV nuove al giorno per indirizzo. Dura un po': finche' vale, le TV nuove passano
@@ -4146,7 +4097,7 @@ async function samsungKick(env) {
 
 async function samsungTellAdmins(env, title, text) {
   const ids = (await env.DB.prepare('SELECT id FROM users WHERE admin = 1').all()).results.map((r) => r.id);
-  for (const id of ids) await notifySafe(env, id, 'samsung', title, text, null, '#/settings/device');
+  for (const id of ids) await notifySafe(env, id, 'samsung', title, text, null, '#/settings/admin');
 }
 
 // Com'e' messa una TV: nel certificato (app pronta), in attesa, o sconosciuta
@@ -4189,7 +4140,7 @@ async function samsungAddTv(request, env, user) {
     const who = user ? user.username : 'Qualcuno';
     const tv = cleanText(b.name, 60) || cleanText(b.model, 40) || 'una TV Samsung';
     if (!(await samsungToken(env))) await samsungTellAdmins(env, 'TV Samsung in attesa',
-      who + ' vuole BunkerPlex su ' + tv + ': apri BunkerPlex → Impostazioni → Collegamento e visione → ' +
+      who + ' vuole BunkerPlex su ' + tv + ': apri BunkerPlex sul telefono → Impostazioni → Amministrazione → ' +
       'Certificato Samsung → Accedi a Samsung.');
     await samsungKick(env);
   }
@@ -4225,7 +4176,7 @@ async function samsungPublicRoutes(request, env, path, method) {
       if (b.error === 'token') {
         await env.DB.prepare("DELETE FROM kv WHERE k = 'samsung_token'").run();
         if (first) await samsungTellAdmins(env, 'Serve un accesso a Samsung',
-          'Una TV Samsung aspetta il certificato: apri BunkerPlex sul telefono → Impostazioni → Collegamento e visione → Certificato Samsung → Accedi a Samsung.');
+          'Una TV Samsung aspetta il certificato: apri BunkerPlex sul telefono → Impostazioni → Amministrazione → Certificato Samsung → Accedi a Samsung.');
       }
       await kvSet(env, 'samsung_cert', JSON.stringify(cert));
       return json({ ok: true });
@@ -4240,26 +4191,28 @@ async function samsungPublicRoutes(request, env, path, method) {
   return null;
 }
 
+// Per chi amministra: com'e' messo il certificato
+async function samsungCert(env) {
+  const [tok, saved, tvs] = await Promise.all([samsungToken(env), samsungKv(env, 'samsung_cert'), samsungTvs(env)]);
+  const cert = saved || {}, listed = cert.listed || [];
+  return {
+    login: tok ? { email: tok.email || '', exp: Math.floor(tok.exp) } : null,
+    cert: { tvs: listed.length, version: cert.version || '',
+      until: Math.floor(Math.min(cert.author_until || 0, cert.distributor_until || 0)),
+      error: cert.error || '', detail: cert.detail || '', t: Math.floor(cert.t || cert.error_t || 0) },
+    tvs: tvs.map((t) => ({ duid: t.duid, model: t.model || '', name: t.name || '', who: t.username || '',
+      t: Math.floor(t.t), ready: listed.includes(t.duid) }))
+  };
+}
+
 async function samsungUserRoutes(request, env, path, method, user) {
   if (!/^\/samsung\//.test(path)) return null;
   // Dal telefono o dal server di casa: questa TV vuole il certificato Samsung
   if (path === '/samsung/tv' && method === 'POST') return samsungAddTv(request, env, user);
   if (!user.admin) fail(403, 'Solo chi amministra BunkerPlex');
 
-  // Chi amministra: com'e' messo il certificato
-  if (path === '/samsung/admin' && method === 'GET') {
-    const tok = await samsungToken(env);
-    const cert = (await samsungKv(env, 'samsung_cert')) || {};
-    const listed = cert.listed || [];
-    return json({
-      login: tok ? { email: tok.email || '', exp: Math.floor(tok.exp) } : null,
-      cert: { tvs: listed.length, version: cert.version || '',
-        until: Math.floor(Math.min(cert.author_until || 0, cert.distributor_until || 0)),
-        error: cert.error || '', detail: cert.detail || '', t: Math.floor(cert.t || cert.error_t || 0) },
-      tvs: (await samsungTvs(env)).map((t) => ({ duid: t.duid, model: t.model || '', name: t.name || '', who: t.username || '',
-        t: Math.floor(t.t), ready: listed.includes(t.duid) }))
-    });
-  }
+  // Per l'app Android, in «Installa sulla TV» (la PWA lo ha con /admin/overview)
+  if (path === '/samsung/admin' && method === 'GET') return json(await samsungCert(env));
   // L'accesso a Samsung fatto dal telefono: il gettone resta qui finche' vale
   if (path === '/samsung/login' && method === 'POST') {
     const b = await body(request);
@@ -4531,10 +4484,10 @@ async function noticeAccountRoutes(request, env, url, path, method, user) {
     return json({ ok: true, sent: ids.filter(Boolean).length });
   }
   if (path === '/notices' && method === 'GET') {
-    const rows = (await env.DB.prepare('SELECT id, kind, title, body, t, read, link FROM notices WHERE user_id = ? ORDER BY id DESC LIMIT 50')
-      .bind(user.id).all()).results;
-    const unread = await env.DB.prepare('SELECT COUNT(*) n FROM notices WHERE user_id = ? AND read = 0').bind(user.id).first('n');
-    return json({ notices: rows.map(noticeJson), unread, seen: await noticeSeen(env, user.id) });
+    const [rows, [unread], [seen]] = await ask(env,
+      env.DB.prepare('SELECT id, kind, title, body, t, read, link FROM notices WHERE user_id = ? ORDER BY id DESC LIMIT 50').bind(user.id),
+      env.DB.prepare('SELECT COUNT(*) n FROM notices WHERE user_id = ? AND read = 0').bind(user.id), seenRow(env, user.id));
+    return json({ notices: rows.map(noticeJson), unread: unread.n, seen: seenKeys(seen) });
   }
   if (path === '/notices/read' && method === 'POST') {
     const b = await body(request);
@@ -4664,8 +4617,8 @@ async function route(request, env) {
 
   // Entrare con l'email: prima il nome utente (vedi nameForEmail)
   if (path === '/resolve' && method === 'POST') {
-    const b = await body(request);
-    return json({ username: await nameForEmail(env, cleanEmail(b.email) || fail(400, 'Scrivi l\'email')) });
+    const email = cleanEmail((await body(request)).email) || fail(400, 'Scrivi l\'email');
+    return json({ username: await nameForEmail(env, email, await userForEmail(env, email)) });
   }
 
   // Accesso a passi: prima l'email. activate: account invitato (o con password
@@ -4677,7 +4630,7 @@ async function route(request, env) {
     if (u && u.must_change && !u.disabled) {
       return json({ username: u.username, activate: true, needs_name: pendingName(u.username) });
     }
-    return json({ username: await nameForEmail(env, email), activate: false, needs_name: false });
+    return json({ username: await nameForEmail(env, email, u), activate: false, needs_name: false });
   }
 
   // «Mandami un link»: entrare senza password (vedi magicStart)
@@ -4893,22 +4846,17 @@ async function route(request, env) {
   // l'amministratore). Qui la rubrica: ogni account con i server che condivide e cosa
   // sta guardando (se lo mostra).
   if (path === '/friends' && method === 'GET') {
-    const rows = await env.DB.prepare('SELECT id, username, created FROM users WHERE id <> ? AND disabled = 0 ' +
-      'ORDER BY username COLLATE NOCASE LIMIT 500').bind(user.id).all();
-    // I server condivisi da tutti in una query sola (una per account superava il
-    // limite di query per richiesta di D1)
-    const shared = await env.DB.prepare(
-      "SELECT s.user_id, s.sid, s.name, s.t FROM servers s WHERE s.friends = 1 AND s.user_id <> ?"
-    ).bind(user.id).all();
+    const [[rows, shared], watching, prof] = await Promise.all([ask(env,
+      env.DB.prepare('SELECT id, username, created FROM users WHERE id <> ? AND disabled = 0 ORDER BY username COLLATE NOCASE LIMIT 500').bind(user.id),
+      env.DB.prepare('SELECT user_id, sid, name, t FROM servers WHERE friends = 1 AND user_id <> ?').bind(user.id)),
+      watchingNow(env, user.id), publicProfiles(env, url.origin)]);
     const byUser = new Map();
-    for (const s of shared.results) {
+    for (const s of shared) {
       const { user_id: uid, ...srv } = s;
       if (!byUser.has(uid)) byUser.set(uid, []);
       byUser.get(uid).push(srv);
     }
-    const out = rows.results.map((r) => ({ id: r.id, username: r.username, t: r.created, status: 'ok', servers: byUser.get(r.id) || [] }));
-    const watching = await watchingNow(env, user.id);
-    const prof = await publicProfiles(env, new URL(request.url).origin);
+    const out = rows.map((r) => ({ id: r.id, username: r.username, t: r.created, status: 'ok', servers: byUser.get(r.id) || [] }));
     for (const f of out) { f.now = watching.get(f.id) || []; f.avatar = (prof.get(f.id) || {}).avatar || ''; }
     return json({ friends: out });
   }
@@ -5046,21 +4994,18 @@ async function route(request, env) {
 
     // Amministrazione: i numeri di tutta BunkerPlex, i server pubblicati e i dispositivi nella rete
     if (path === '/admin/overview' && method === 'GET') {
-      const one = (sql) => env.DB.prepare(sql).first('n');
-      const [users, admins, disabled, temp, sessions, active, servers] = await Promise.all([
-        one('SELECT COUNT(*) n FROM users'), one('SELECT COUNT(*) n FROM users WHERE admin = 1'),
-        one('SELECT COUNT(*) n FROM users WHERE disabled = 1'), one('SELECT COUNT(*) n FROM users WHERE must_change = 1'),
-        one('SELECT COUNT(*) n FROM sessions'), env.DB.prepare('SELECT COUNT(DISTINCT user_id) n FROM sessions WHERE last_seen > ?').bind(now() - 7 * 86400).first('n'),
-        one('SELECT COUNT(*) n FROM servers')
-      ]);
-      const srv = (await env.DB.prepare(
-        'SELECT s.user_id, u.username, s.sid, s.name, s.url, s.lan, s.friends, COALESCE(c.last_seen, s.t) AS t FROM servers s ' +
-        'JOIN users u ON u.id = s.user_id LEFT JOIN server_creds c ON c.sid = s.sid AND c.owner_id = s.user_id ' +
-        'ORDER BY t DESC LIMIT 200').all()).results;
+      const [[[n], srv], samsung] = await Promise.all([ask(env,
+        env.DB.prepare('SELECT (SELECT COUNT(*) FROM users) AS users, (SELECT COUNT(*) FROM users WHERE admin = 1) AS admins, ' +
+          '(SELECT COUNT(*) FROM users WHERE disabled = 1) AS disabled, (SELECT COUNT(*) FROM users WHERE must_change = 1) AS temp, ' +
+          '(SELECT COUNT(*) FROM sessions) AS sessions, (SELECT COUNT(DISTINCT user_id) FROM sessions WHERE last_seen > ?) AS active, ' +
+          '(SELECT COUNT(*) FROM servers) AS servers').bind(now() - 7 * 86400),
+        env.DB.prepare('SELECT s.user_id, u.username, s.sid, s.name, s.url, s.lan, s.friends, COALESCE(c.last_seen, s.t) AS t FROM servers s ' +
+          'JOIN users u ON u.id = s.user_id LEFT JOIN server_creds c ON c.sid = s.sid AND c.owner_id = s.user_id ' +
+          'ORDER BY t DESC LIMIT 200')), samsungCert(env)]);
       return json({
-        counts: { users, admins, base: users - admins, disabled, temp, sessions, active, servers },
+        counts: { ...n, base: n.users - n.admins },
         servers: srv.map((r) => ({ ...r, friends: !!r.friends })),
-        services: { google: googleOn(env), tailscale: !!(env.TS_OAUTH_ID && env.TS_OAUTH_SECRET) }
+        services: { google: googleOn(env), tailscale: !!(env.TS_OAUTH_ID && env.TS_OAUTH_SECRET) }, samsung
       });
     }
 
@@ -5193,42 +5138,38 @@ async function route(request, env) {
 // Tutto di un account in una risposta, per Amministrazione. mine: l'accesso di chi guarda
 async function adminUserDetail(env, u, mine) {
   const id = u.id;
-  const rows = async (sql, ...args) => (await env.DB.prepare(sql).bind(...args).all()).results;
-  const one = async (sql, ...args) => await env.DB.prepare(sql).bind(...args).first();
+  const q = (sql, ...args) => env.DB.prepare(sql).bind(...args);
   const parse = (t) => { try { return JSON.parse(t); } catch (e) { return null; } };
 
-  const [log, sessions, profiles, owned, published, pushDevs, castTvs, samsung, activity, totals, recent,
-    stateN, pstateN, lists, reqOut, reqIn, notices, backups, prof, totp, wrong] = await Promise.all([
-    rows('SELECT id, t, ev, detail, ip, place FROM user_log WHERE user_id = ? ORDER BY id DESC LIMIT 300', id),
-    rows('SELECT rowid AS id, * FROM sessions WHERE user_id = ? ORDER BY last_seen DESC', id),
-    rows('SELECT id, name, main, created FROM profiles WHERE user_id = ? ORDER BY main DESC, id', id),
-    rows('SELECT * FROM server_creds WHERE owner_id = ? ORDER BY last_seen DESC', id),
-    rows('SELECT sid, name, url, lan, friends, t FROM servers WHERE user_id = ? ORDER BY t DESC', id),
-    rows('SELECT label, kind, created, last_seen FROM notice_devices WHERE user_id = ? ORDER BY last_seen DESC', id),
-    rows('SELECT name, t FROM cast_tvs WHERE user_id = ? ORDER BY t DESC', id),
-    rows('SELECT model, name, t FROM samsung_tvs WHERE user_id = ? ORDER BY t DESC', id),
-    rows('SELECT a.sid, a.data, a.t, c.name FROM activity a LEFT JOIN server_creds c ON c.sid = a.sid WHERE a.user_id = ? ORDER BY a.t DESC', id),
-    one("SELECT COALESCE(SUM(secs), 0) secs, COUNT(DISTINCT CASE WHEN done = 1 AND kind = 'movie' THEN k END) movies, " +
+  const [log, sessions, profiles, owned, published, pushDevs, castTvs, samsung, activity, [totals], recent,
+    [stateN], [pstateN], lists, reqOut, reqIn, notices, [backups], [prof], [totp], [wrong]] = await ask(env,
+    q('SELECT id, t, ev, detail, ip, place FROM user_log WHERE user_id = ? ORDER BY id DESC LIMIT 300', id),
+    q('SELECT rowid AS id, * FROM sessions WHERE user_id = ? ORDER BY last_seen DESC', id),
+    q('SELECT id, name, main, created FROM profiles WHERE user_id = ? ORDER BY main DESC, id', id),
+    q('SELECT c.*, h.disk_low FROM server_creds c LEFT JOIN server_health h ON h.sid = c.sid WHERE c.owner_id = ? ORDER BY c.last_seen DESC', id),
+    q('SELECT sid, name, url, lan, friends, t FROM servers WHERE user_id = ? ORDER BY t DESC', id),
+    q('SELECT label, kind, created, last_seen FROM notice_devices WHERE user_id = ? ORDER BY last_seen DESC', id),
+    q('SELECT name, t FROM cast_tvs WHERE user_id = ? ORDER BY t DESC', id),
+    q('SELECT model, name, t FROM samsung_tvs WHERE user_id = ? ORDER BY t DESC', id),
+    q('SELECT a.sid, a.data, a.t, c.name FROM activity a LEFT JOIN server_creds c ON c.sid = a.sid WHERE a.user_id = ? ORDER BY a.t DESC', id),
+    q("SELECT COALESCE(SUM(secs), 0) secs, COUNT(DISTINCT CASE WHEN done = 1 AND kind = 'movie' THEN k END) movies, " +
       "COUNT(DISTINCT CASE WHEN done = 1 AND kind = 'episode' THEN k END) episodes, MIN(day) first, MAX(day) last FROM watch_log WHERE user_id = ?", id),
-    rows('SELECT day, hour, k, kind, title, show, season, episode, secs, done FROM watch_log WHERE user_id = ? ' +
+    q('SELECT day, hour, k, kind, title, show, season, episode, secs, done FROM watch_log WHERE user_id = ? ' +
       'ORDER BY day DESC, hour DESC LIMIT 150', id),
-    one('SELECT COUNT(*) items, SUM(CASE WHEN w = 1 THEN 1 ELSE 0 END) seen, SUM(CASE WHEN fav > 0 THEN 1 ELSE 0 END) fav, ' +
+    q('SELECT COUNT(*) items, SUM(CASE WHEN w = 1 THEN 1 ELSE 0 END) seen, SUM(CASE WHEN fav > 0 THEN 1 ELSE 0 END) fav, ' +
       'SUM(CASE WHEN pos > 0 AND w = 0 THEN 1 ELSE 0 END) started FROM state WHERE user_id = ?', id),
-    one('SELECT COUNT(*) items FROM pstate WHERE user_id = ?', id),
-    rows('SELECT l.id, l.name, l.pid, l.updated, (SELECT COUNT(*) FROM list_items i WHERE i.list_id = l.id) n FROM lists l ' +
+    q('SELECT COUNT(*) items FROM pstate WHERE user_id = ?', id),
+    q('SELECT l.id, l.name, l.pid, l.updated, (SELECT COUNT(*) FROM list_items i WHERE i.list_id = l.id) n FROM lists l ' +
       'WHERE l.user_id = ? ORDER BY l.updated DESC', id),
-    rows('SELECT r.id, r.k, r.state, r.created, r.t, u.username who, ti.title FROM requests r LEFT JOIN users u ON u.id = r.by_id ' +
+    q('SELECT r.id, r.k, r.state, r.created, r.t, u.username who, ti.title FROM requests r LEFT JOIN users u ON u.id = r.by_id ' +
       'LEFT JOIN titles ti ON ti.k = r.k WHERE r.from_id = ? ORDER BY r.created DESC LIMIT 100', id),
-    rows('SELECT r.id, r.k, r.state, r.created, r.t, u.username who, ti.title FROM request_takers x JOIN requests r ON r.id = x.rid ' +
+    q('SELECT r.id, r.k, r.state, r.created, r.t, u.username who, ti.title FROM request_takers x JOIN requests r ON r.id = x.rid ' +
       'LEFT JOIN users u ON u.id = r.from_id LEFT JOIN titles ti ON ti.k = r.k WHERE x.user_id = ? ORDER BY r.created DESC LIMIT 100', id),
-    rows('SELECT kind, title, body, t FROM notices WHERE user_id = ? ORDER BY id DESC LIMIT 60', id),
-    one('SELECT COUNT(*) n, COALESCE(SUM(size), 0) size, MAX(t) last FROM backups WHERE owner_id = ?', id),
-    one('SELECT bio, av, (avatar IS NOT NULL) has_avatar FROM user_profiles WHERE user_id = ?', id),
-    one('SELECT COUNT(*) n FROM totp_trust WHERE user_id = ? AND exp > ?', id, now()),
-    one("SELECT n, until FROM tries WHERE what = 'password' AND id = ? AND until > ?", id, now())
-  ]);
-  const health = (await env.DB.prepare(`SELECT sid, disk_low FROM server_health WHERE sid ${IN_LIST}`)
-    .bind(JSON.stringify(owned.map((c) => c.sid))).all()).results;
+    q('SELECT kind, title, body, t FROM notices WHERE user_id = ? ORDER BY id DESC LIMIT 60', id),
+    q('SELECT COUNT(*) n, COALESCE(SUM(size), 0) size, MAX(t) last FROM backups WHERE owner_id = ?', id),
+    q('SELECT bio, av, (avatar IS NOT NULL) has_avatar FROM user_profiles WHERE user_id = ?', id),
+    q('SELECT COUNT(*) n FROM totp_trust WHERE user_id = ? AND exp > ?', id, now()),
+    q("SELECT n, until FROM tries WHERE what = 'password' AND id = ? AND until > ?", id, now()));
   const pubBySid = new Map(published.map((p) => [p.sid, p]));
   return {
     user: {
@@ -5243,10 +5184,9 @@ async function adminUserDetail(env, u, mine) {
     profiles,
     servers: owned.map((c) => {
       const p = pubBySid.get(c.sid) || {};
-      const h = health.find((x) => x.sid === c.sid) || {};
       return { sid: c.sid, name: c.name || p.name || c.sid, version: c.build || c.version || '', created: c.created, last_seen: c.last_seen,
         online: now() - (c.last_seen || 0) < ONLINE_SECONDS, url: p.url || '', lan: p.lan || '', shared: p.sid ? !!p.friends : null,
-        disk_low: h.disk_low || '' };
+        disk_low: c.disk_low || '' };
     }),
     published: published.filter((p) => !owned.some((c) => c.sid === p.sid)).map((p) => ({ ...p, friends: !!p.friends })),
     devices: { push: pushDevs, cast: castTvs, samsung },

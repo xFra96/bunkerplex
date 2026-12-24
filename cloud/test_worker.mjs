@@ -2160,6 +2160,24 @@ test('richieste globali: chiunque la prende in carico, evasa da sola col catalog
   assert.equal((await t.call('GET', '/requests', undefined, bob)).body.sent.length, 1);
 });
 
+test('giro di ogni ora: si toglie quello che non serve più', async () => {
+  const t = await twoFriends(), raw = t.env.DB.raw, now = Date.now() / 1000, day = Math.floor(now / 86400);
+  const ask = (k, state, days) => Number(raw.prepare('INSERT INTO requests(from_id, to_id, k, state, created, t) VALUES(?,0,?,?,?,?)')
+    .run(t.anna, k, state, now - days * 86400, now - days * 86400).lastInsertRowid);
+  const ids = [ask('m1', 'done', 61), ask('m2', 'done', 59), ask('m3', 'open', 400)];
+  for (const id of ids) raw.prepare('INSERT INTO request_takers(rid, user_id, t) VALUES(?,?,?)').run(id, t.bob, now);
+  for (const [id, days] of [['tvspenta01', 2], ['tvaccesa01', 0]]) raw.prepare("INSERT INTO cast_tvs(user_id, id, name, data, t) VALUES(?,?,'TV','{}',?)").run(t.anna, id, now - days * 86400);
+  for (const [id, end] of [[t.anna, -1], [t.bob, 60]]) raw.prepare("INSERT INTO tries(what, id, n, until) VALUES('password',?,3,?)").run(id, now + end);
+  for (const [ip, d] of [['1.1.1.1', day - 1], ['2.2.2.2', day]]) raw.prepare('INSERT INTO kv(k, v) VALUES(?,?)').run('samsung_ip:' + ip, JSON.stringify({ d, n: 1 }));
+  await worker.scheduled({ cron: '17 * * * *' }, t.env);
+  const left = (sql) => raw.prepare(sql).all().map((r) => Object.values(r)[0]);
+  assert.deepEqual(left('SELECT k FROM requests ORDER BY id'), ['m2', 'm3']);
+  assert.deepEqual(left('SELECT rid FROM request_takers ORDER BY rid'), ids.slice(1));
+  assert.deepEqual(left('SELECT id FROM cast_tvs'), ['tvaccesa01']);
+  assert.deepEqual(left('SELECT id FROM tries'), [t.bob]);
+  assert.deepEqual(left("SELECT k FROM kv WHERE k LIKE 'samsung_ip:%'"), ['samsung_ip:2.2.2.2']);
+});
+
 test('richieste: quelle vecchie a un amico diventano globali, l\'amico le ha in carico', async () => {
   const t = await twoFriends();
   const raw = t.env.DB.raw;

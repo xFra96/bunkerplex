@@ -84,11 +84,11 @@ async function adminArea() {
         akpi('pcs', n.servers, 'Server', 'pubblicati') +
         akpi('device', n.sessions, 'Accessi aperti', 'app, TV, browser e server') +
       '</div>' + todoHtml +
+      '<div class="actions"><button class="btn primary f" data-act="admintab" data-arg="users" data-key="adm-invite">Invita una persona</button></div>' +
       '<div class="panel asec"><h2>Servizi</h2><dl class="kv">' +
         '<dt>Entra con Google</dt><dd>' + astate(d.services.google, 'Attivo', 'Non configurato') + '</dd>' +
         '<dt>Rete Tailscale di BunkerPlex</dt><dd>' + astate(d.services.tailscale, 'Attiva', 'Non configurata') + '</dd>' +
-      '</dl></div>' +
-      '<div class="actions"><button class="btn primary f" data-act="admintab" data-arg="users" data-key="adm-invite">Invita una persona</button></div>';
+      '</dl></div>' + samsungCertPanel(d.samsung);
   }
 
   if (tab === 'users') {
