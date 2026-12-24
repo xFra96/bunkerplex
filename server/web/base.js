@@ -194,11 +194,6 @@ function callSafe(fn) { try { return fn(); } catch (e) { return true; } }
 var MORE = '<span class="more" data-menu title="Azioni">' + IC.dots + '</span>';
 var HINT = 'OK apre · tieni premuto OK per le altre azioni · freccia sinistra per il menu';
 
-// Preferenze di questo dispositivo (TV, telefono, PC): ognuno ha le sue
-function devicePrefs() {
-  try { return JSON.parse(localStorage.getItem('fpDevice')) || {}; } catch (e) { return {}; }
-}
-function saveDevicePrefs(p) {
-  try { localStorage.setItem('fpDevice', JSON.stringify(p)); } catch (e) { /* niente */ }
-  pushPrefs();
-}
+// Animazioni, locandine, aspetto da TV (quello che ne segue l'account: vedi prefsSync)
+function devicePrefs() { return parsed(localStorageGet('fpDevice') || '') || {}; }
+function saveDevicePrefs(p) { localStorageSet('fpDevice', JSON.stringify(p)); pushPrefs(); }

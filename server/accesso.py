@@ -678,19 +678,10 @@ def auth_resolve(body: dict = JSON_BODY):
 
 # ---- Il proprio account (password, email, Google e verifica in due passaggi si cambiano nell'app)
 
-# Preferenze di visione (animazioni, locandine, sottotitoli, velocita'...): nell'account
+# Preferenze di visione (animazioni, locandine, sottotitoli, velocita'...): nell'account. L'app le chiede al servizio;
+# qui (stesse chiamate) servono alla pagina aperta dal server stesso
 PREF_KEYS = ("device", "player", "langs")    # langs: lingua audio e sottotitoli per serie o saga
 prefs_lock = threading.Lock()                # due scelte di seguito: la seconda parte da quello che ha salvato la prima
-
-
-def merge_langs(old, new):
-    """Le lingue ricordate, da piu' dispositivi: per ogni serie o saga vale la scelta piu' recente
-    ('t'). Le piu' vecchie si dimenticano, come nell'app (150)."""
-    def when(x):
-        return x["t"] if isinstance(x, dict) and isinstance(x.get("t"), (int, float)) else 0
-    both = dict(old)
-    both.update({g: x for g, x in new.items() if when(x) >= when(both.get(g))})
-    return dict(sorted(both.items(), key=lambda e: -when(e[1]))[:150])
 
 
 @app.get("/api/me/prefs")
@@ -703,14 +694,16 @@ def me_prefs():
 
 @app.post("/api/me/prefs")
 def me_prefs_save(body: dict = JSON_BODY):
-    u = CURRENT.get()
-    if u is None:
-        return {"ok": False}
+    """Solo quello che e' cambiato (None: tolto): due dispositivi non si cancellano le scelte a vicenda. Torna tutto."""
     with prefs_lock:
-        for k in PREF_KEYS:
-            if isinstance(body.get(k), dict) and len(json.dumps(body[k])) < (40000 if k == "langs" else 8000):
-                put_user_setting(u["id"], k, merge_langs(user_setting(u["id"], k) or {}, body[k]) if k == "langs" else body[k])
-    return {"ok": True}
+        prefs = me_prefs()
+        for k in prefs:
+            if isinstance(body.get(k), dict):
+                prefs[k] = {x: v for x, v in {**prefs[k], **body[k]}.items() if v is not None}
+                if len(json.dumps(prefs[k])) > 60000:
+                    raise HTTPException(413, "Troppe preferenze")
+                put_user_setting(CURRENT.get()["id"], k, prefs[k])
+    return prefs
 
 
 # ---- Togliere un account da questo PC ----------------------------------------------

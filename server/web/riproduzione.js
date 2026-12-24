@@ -84,25 +84,17 @@ function forcedSub(subs) {
   return best;
 }
 
-// Preferenze del player, ricordate su questo dispositivo (volume, sottotitoli, salti…)
+// Preferenze del player (volume, sottotitoli, salti…): un oggetto solo, quello che ha in mano anche il player aperto
 function playerPrefs() {
-  try { return JSON.parse(localStorage.getItem('fpPlayer')) || {}; } catch (e) { return {}; }
+  return playerPrefs.now || (playerPrefs.now = parsed(localStorageGet('fpPlayer') || '') || {});
 }
-function savePlayerPrefs(prefs) {
-  try { localStorage.setItem('fpPlayer', JSON.stringify(prefs)); } catch (e) { /* niente */ }
-  pushPrefs();
-}
+function savePlayerPrefs(prefs) { localStorageSet('fpPlayer', JSON.stringify(prefs)); pushPrefs(); }
 
 // Lingua audio e sottotitoli ricordate per serie o saga (p.group dal server): scelte
 // in un episodio valgono per gli altri, dove quella lingua c'e'. Seguono l'account.
 var LANG2 = { ita: 'it', eng: 'en', spa: 'es', fre: 'fr', fra: 'fr', ger: 'de', deu: 'de', jpn: 'ja', por: 'pt', rus: 'ru', chi: 'zh', zho: 'zh', kor: 'ko' };
 function lang2(code) { code = String(code || '').toLowerCase(); return code === 'und' ? '' : (LANG2[code] || code.slice(0, 2)); }
-function langMemo() {
-  try { return JSON.parse(localStorage.getItem('fpLangs')) || {}; } catch (e) { return {}; }
-}
-function storeLangMemo(m) {
-  try { localStorage.setItem('fpLangs', JSON.stringify(m)); } catch (e) { /* niente */ }
-}
+function langMemo() { return parsed(localStorageGet('fpLangs') || '') || {}; }
 function rememberLang(group, what, value) {
   if (!group) return;
   var m = langMemo(), g = m[group] || {};
@@ -111,17 +103,8 @@ function rememberLang(group, what, value) {
   m[group] = g;
   var keys = Object.keys(m).sort(function (a, b) { return (m[b].t || 0) - (m[a].t || 0); });
   keys.slice(150).forEach(function (k) { delete m[k]; });     // le piu' vecchie si dimenticano
-  storeLangMemo(m);
-  if (auth && auth.user) post('/me/prefs', { langs: m }).catch(function () {});
-}
-// Quelle dell'account si uniscono a quelle di qui: per ogni serie vale la scelta piu' recente
-function mergeLangMemo(remote) {
-  if (!remote || typeof remote !== 'object') return;
-  var m = langMemo();
-  Object.keys(remote).forEach(function (k) {
-    if (remote[k] && (!m[k] || (remote[k].t || 0) > (m[k].t || 0))) m[k] = remote[k];
-  });
-  storeLangMemo(m);
+  localStorageSet('fpLangs', JSON.stringify(m));
+  pushPrefs();
 }
 // Lingua e sottotitoli con cui parte un titolo, nel player e su una TV: quelli scelti negli altri episodi.
 // Se no la lingua la dice il server (l'italiano, se c'e') e si accendono solo i sottotitoli forzati

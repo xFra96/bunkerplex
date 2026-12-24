@@ -3,13 +3,8 @@
 // questo PC non e' entrato nessun account c'e' solo l'utente di questo PC, in cui
 // si entra da soli, senza password e anche senza Internet. Il primo account che
 // entra lo prende con tutto quello che ha. Con piu' account, «Chi guarda?».
-// Le preferenze di visione seguono l'account su ogni dispositivo, tranne cio' che
-// dipende dal dispositivo stesso (lento o no, aspetto da TV).
 var auth = null;                     // {cloud, user, profiles, offline, setup}
-var LOCAL_ONLY = ['slow', 'tv'];             // dipendono dal dispositivo
-var PLAYER_LOCAL = ['volume', 'muted'];      // il volume di una TV non va sul PC
-var prefsTimer = 0;
-var conflicts = null;                // primo accesso: impostazioni di qui diverse da quelle dell'account
+var conflicts = null;                // primo accesso: impostazioni di questo PC diverse da quelle dell'account
 
 function loadAuth() {
   if (CENTRAL && !C.base) {
@@ -19,104 +14,87 @@ function loadAuth() {
   return api('/auth/state').then(function (a) { auth = a; return a; });      // (non risponde: chi era entrato lo resta)
 }
 
-function without(obj, keys) {
-  var out = {};
-  Object.keys(obj || {}).forEach(function (k) { if (keys.indexOf(k) < 0 && obj[k] !== undefined && obj[k] !== '') out[k] = obj[k]; });
+// Le preferenze di visione (animazioni, locandine, player, lingua di ogni serie) seguono l'account su ogni
+// dispositivo, tranne cio' che e' del dispositivo stesso: lento o no, aspetto da TV, volume.
+// fpKnown: com'erano nell'account l'ultima volta. Quello che qui e' diverso si e' scelto qui dopo: si manda solo
+// quello, cosi' due dispositivi non si cancellano le scelte a vicenda, e se non arriva parte la volta dopo.
+var HERE_ONLY = /^(slow|tv|volume|muted)$/;
+var prefsTimer = 0, prefsAt = 0;
+
+function prefsHere() {
+  var out = { device: Object.assign({}, device), player: Object.assign({}, playerPrefs()), langs: langMemo() };
+  Object.keys(out).forEach(function (kind) {
+    Object.keys(out[kind]).forEach(function (k) { if (HERE_ONLY.test(k) || out[kind][k] === '') delete out[kind][k]; });
+  });
   return out;
 }
-
-function sharedPrefs() {
-  return { device: without(device, LOCAL_ONLY), player: without(playerPrefs(), PLAYER_LOCAL) };
-}
-
-function sendPrefs() {
-  return post('/me/prefs', sharedPrefs()).catch(function () {});
-}
-
-function pushPrefs() {
-  if (!auth || !auth.user || conflicts) return;
-  clearTimeout(prefsTimer);
-  prefsTimer = setTimeout(sendPrefs, 1200);
-}
-
-// Le preferenze dell'account prendono il posto di quelle di questo dispositivo
-function applyPrefs(p) {
-  if (p.device && Object.keys(p.device).length) {
-    var dev = without(p.device, LOCAL_ONLY);
-    LOCAL_ONLY.forEach(function (k) { if (device[k] !== undefined) dev[k] = device[k]; });
-    device = dev;
-    try { localStorage.setItem('fpDevice', JSON.stringify(device)); } catch (e) { /* niente */ }
-    applyDevice();
-  }
-  if (p.player && Object.keys(p.player).length) {
-    var pl = without(p.player, PLAYER_LOCAL), mine = playerPrefs();
-    PLAYER_LOCAL.forEach(function (k) { if (mine[k] !== undefined) pl[k] = mine[k]; });
-    try { localStorage.setItem('fpPlayer', JSON.stringify(pl)); } catch (e) { /* niente */ }
-  }
-}
-
-function sorted(o) {
-  return JSON.stringify(Object.keys(o || {}).sort().map(function (k) { return [k, o[k]]; }));
-}
-
-var PREF_LABELS = { anim: 'animazioni', posters: 'locandine', subsize: 'sottotitoli', subcolor: 'colore sottotitoli', subbg: 'sfondo sottotitoli', subfont: 'carattere sottotitoli', fit: 'formato', step: 'salti', autoplay: 'episodio successivo', oslang: 'lingua dei sottotitoli' };
-function prefsSummary(p) {
-  var parts = [];
-  [p.device || {}, p.player || {}].forEach(function (o) {
-    Object.keys(o).sort().forEach(function (k) {
-      var v = o[k];
-      if (k === 'anim') v = labelOf(ANIMS, v);
-      else if (k === 'posters') v = labelOf(POSTERS, v);
-      else if (SUB_STYLE[k]) v = labelOf(SUB_STYLE[k].list, v);
-      else if (k === 'fit') v = labelOf(FITS, v).split(' (')[0];
-      else if (typeof v === 'boolean') v = v ? 'sì' : 'no';
-      parts.push((PREF_LABELS[k] || k) + ' ' + String(v).toLowerCase());
+// Da una copia all'altra cosa e' cambiato (null: tolto); e una copia con le novita' messe
+function prefsNews(old, now) {
+  var out = {};
+  Object.keys(now).forEach(function (kind) {
+    Object.keys(Object.assign({}, old[kind], now[kind])).forEach(function (k) {
+      var v = now[kind][k];
+      if (JSON.stringify(v) !== JSON.stringify((old[kind] || {})[k])) (out[kind] = out[kind] || {})[k] = v === undefined ? null : v;
     });
   });
-  return parts.join(', ') || 'nessuna';
+  return out;
 }
-
-function seenAccount() {
-  try { return localStorage.getItem('fpAccount') || ''; } catch (e) { return ''; }
-}
-function markAccount() {
-  try { localStorage.setItem('fpAccount', String(auth.user.id)); } catch (e) { /* niente */ }
-}
-
-// Al primo accesso da questo dispositivo: se le sue preferenze sono diverse da quelle
-// dell'account si chiede quali tenere; altrimenti valgono quelle dell'account.
-function checkPrefs() {
-  return api('/me/prefs').then(function (remote) {
-    mergeLangMemo(remote.langs);          // non c'e' niente da chiedere: per ogni serie vale la scelta piu' recente
-    remote = { device: without(remote.device, LOCAL_ONLY), player: without(remote.player, PLAYER_LOCAL) };
-    var local = sharedPrefs();
-    var localEmpty = !Object.keys(local.device).length && !Object.keys(local.player).length;
-    var remoteEmpty = !Object.keys(remote.device).length && !Object.keys(remote.player).length;
-    var first = seenAccount() !== String(auth.user.id);
-    if (remoteEmpty) { markAccount(); if (!localEmpty) sendPrefs(); return null; }
-    // Senza account: valgono le sue, senza domande
-    if (!first || localEmpty || !auth.user.linked) { applyPrefs(remote); markAccount(); return null; }
-    if (sorted(local.device) === sorted(remote.device) && sorted(local.player) === sorted(remote.player)) { markAccount(); return null; }
-    cache.remotePrefs = remote;
-    return { key: 'prefs', label: 'Preferenze di visione (animazioni, locandine, player)',
-      local: prefsSummary(local), cloud: prefsSummary(remote) };
-  }).catch(function () { return null; });
-}
-
-// Dopo l'accesso: impostazioni del server da confrontare (r.conflicts) e preferenze di questo dispositivo
-function afterLogin(serverConflicts) {
-  return checkPrefs().then(function (pref) {
-    var list = (serverConflicts || []).slice();
-    if (pref) list.push(pref);
-    conflicts = list.length ? list : null;
+function prefsWith(prefs, news) {
+  var out = {};
+  Object.keys(prefs).forEach(function (kind) {
+    out[kind] = Object.assign({}, prefs[kind], news[kind]);
+    Object.keys(out[kind]).forEach(function (k) { if (out[kind][k] === null) delete out[kind][k]; });
   });
+  return out;
+}
+// Sul posto: il player aperto ha in mano gli stessi oggetti
+function prefsSet(prefs) {
+  [[device, prefs.device], [playerPrefs(), prefs.player]].forEach(function (x) {
+    Object.keys(x[0]).forEach(function (k) { if (!HERE_ONLY.test(k)) delete x[0][k]; });
+    Object.keys(x[1]).forEach(function (k) { if (!HERE_ONLY.test(k)) x[0][k] = x[1][k]; });
+  });
+  localStorageSet('fpDevice', JSON.stringify(device));
+  localStorageSet('fpPlayer', JSON.stringify(playerPrefs()));
+  localStorageSet('fpLangs', JSON.stringify(prefs.langs));
+  applyDevice();
+}
+
+// Manda le novita' di qui e prende quelle degli altri dispositivi. ask: anche se di qui non ce n'e'
+function prefsSync(ask) {
+  clearTimeout(prefsTimer);
+  var known = parsed(localStorageGet('fpKnown') || ''), first = !known.device;
+  var sent = prefsHere(), news = first ? {} : prefsNews(known, sent), any = Object.keys(news).length > 0;
+  if (!(CENTRAL ? C.token : auth && auth.user) || !(any || ask || first)) return;
+  prefsAt = Date.now();
+  (CENTRAL ? cloud(any ? 'POST' : 'GET', '/me/prefs', any ? news : undefined) : any ? post('/me/prefs', news) : api('/me/prefs')).then(function (all) {
+    // Cambiate ancora mentre arrivava: valgono. La prima volta l'account vince, e prende di qui quello che non ha
+    var now = first ? prefsWith(prefsHere(), all) : prefsWith(all, prefsNews(sent, prefsHere()));
+    localStorageSet('fpKnown', JSON.stringify(all));
+    prefsSet(now);
+    if (Object.keys(prefsNews(all, now)).length) pushPrefs();
+  }, function () { /* la volta dopo */ });
+}
+function pushPrefs() {
+  clearTimeout(prefsTimer);
+  prefsTimer = setTimeout(prefsSync, 1200);
+}
+
+// L'app riaperta dopo un po': intanto un altro dispositivo puo' averle cambiate
+document.addEventListener('visibilitychange', function () {
+  if (!document.hidden && prefsAt && Date.now() - prefsAt > 600000) prefsSync(true);
+});
+
+// Dopo l'accesso alla pagina di un server: le impostazioni di questo PC da confrontare, e le preferenze di visione
+function afterLogin(serverConflicts) {
+  conflicts = serverConflicts && serverConflicts.length ? serverConflicts : null;
+  prefsSync(true);
 }
 
 function conflictsPage() {
   return '<div class="page"><div class="panel login wide"><h1>Impostazioni diverse</h1>' +
     '<p>Qui ci sono impostazioni diverse da quelle salvate nel tuo account. Quali vuoi tenere?</p>' +
     '<div class="lib">' + conflicts.map(function (c) {
-      return '<div class="folder"><div class="where"><b>' + esc(c.label) + '</b><small>Questo ' + (APP ? 'dispositivo' : 'PC') + ': ' + esc(c.local) +
+      return '<div class="folder"><div class="where"><b>' + esc(c.label) + '</b><small>Questo PC: ' + esc(c.local) +
         '<br>Account: ' + esc(c.cloud) + '</small></div></div>';
     }).join('') + '</div>' +
     '<div class="actions"><button class="btn primary f" data-autofocus data-act="resolve" data-arg="cloud" data-key="keepcloud">Usa quelle dell\'account</button>' +
@@ -460,17 +438,8 @@ Object.assign(actions, {
     });
   },
   resolve: function (keep) {
-    var list = conflicts || [];
-    var hasServer = list.some(function (c) { return c.key !== 'prefs'; });
-    var hasPrefs = list.some(function (c) { return c.key === 'prefs'; });
-    return (hasServer ? post('/auth/resolve', { keep: keep }) : Promise.resolve()).then(function () {
-      if (hasPrefs) {
-        if (keep === 'local') return sendPrefs();
-        applyPrefs(cache.remotePrefs || {});
-      }
-    }).then(function () {
+    return post('/auth/resolve', { keep: keep }).then(function () {
       conflicts = null;
-      markAccount();
       toast(keep === 'local' ? 'Fatto: l\'account ora ha le impostazioni di qui' : 'Fatto: usi le impostazioni dell\'account');
       location.replace('#/home');
       render();
@@ -481,6 +450,7 @@ Object.assign(actions, {
     var who = auth && auth.user ? auth.user.id : '';
     return post('/auth/logout').catch(function () {}).then(function () {
       try {
+        cClean();
         sessionStorage.setItem('fpNoAuto', '1');
         sessionStorage.removeItem('fpServer:' + who);
       } catch (e) { /* niente */ }

@@ -36,6 +36,7 @@
 
 const BREVO_CRON = '0 6 * * 1';   // come in wrangler.toml
 const MAX_ROWS = 40;          // righe per richiesta
+const MAX_SETTING = 60000;    // caratteri di un'impostazione (le lingue di 150 serie ne prendono piu' di 20.000)
 const TRIES = 5;              // password, codici o PIN sbagliati ogni TRY_WINDOW secondi (vedi attempt)
 const TRY_WINDOW = 300;
 
@@ -4851,7 +4852,7 @@ async function route(request, env) {
     for (const [k, e] of entries) {
       if (!/^[a-z0-9_.]{1,40}$/.test(k) || !e || typeof e.t !== 'number') continue;
       const v = JSON.stringify(e.v === undefined ? null : e.v);
-      if (v.length > 20000) continue;
+      if (v.length > MAX_SETTING) continue;
       stmts.push(env.DB.prepare(
         'INSERT INTO settings(user_id, k, v, t) VALUES(?,?,?,?) ' +
         'ON CONFLICT(user_id, k) DO UPDATE SET v = excluded.v, t = excluded.t WHERE excluded.t > settings.t'
@@ -4859,6 +4860,26 @@ async function route(request, env) {
     }
     if (stmts.length) await env.DB.batch(stmts);
     return json({ ok: true, saved: stmts.length });
+  }
+
+  // ---- Le preferenze di visione, uguali su ogni dispositivo (tra le impostazioni, dove le leggono i server). Arriva
+  // solo quello che e' cambiato (null: tolto): due dispositivi non si cancellano le scelte a vicenda. Torna tutto
+  if (path === '/me/prefs' && (method === 'GET' || method === 'POST')) {
+    const prefs = { device: {}, player: {}, langs: {} }, stmts = [];
+    const { results } = await env.DB.prepare(`SELECT k, v FROM settings WHERE user_id = ? AND k ${IN_LIST}`)
+      .bind(user.id, JSON.stringify(Object.keys(prefs))).all();
+    for (const r of results) prefs[r.k] = JSON.parse(r.v) || {};
+    const news = method === 'POST' ? await body(request) : {};
+    for (const k of Object.keys(prefs)) {
+      if (!news[k] || typeof news[k] !== 'object') continue;
+      prefs[k] = Object.fromEntries(Object.entries({ ...prefs[k], ...news[k] }).filter(([, v]) => v !== null));
+      const v = JSON.stringify(prefs[k]);
+      if (v.length > MAX_SETTING) fail(413, 'Troppe preferenze');
+      stmts.push(env.DB.prepare('INSERT INTO settings(user_id, k, v, t) VALUES(?,?,?,?) ' +
+        'ON CONFLICT(user_id, k) DO UPDATE SET v = excluded.v, t = excluded.t').bind(user.id, k, v, now()));
+    }
+    if (stmts.length) await env.DB.batch(stmts);
+    return json(prefs);
   }
 
   // ---- Visti / ripresa / lista. Chiavi: m<tmdb> film, s<tmdb> serie, e<tmdb>:<stagione>:<episodio>

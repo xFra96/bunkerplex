@@ -876,6 +876,24 @@ test('notifiche: le chiamate del dispositivo rispondono anche alla PWA di un ser
   assert.equal(t.env.DB.raw.prepare('SELECT COUNT(*) n FROM notice_devices WHERE endpoint IS NOT NULL').get().n, 1);
 });
 
+test('preferenze: ogni dispositivo manda solo quello che si e\' cambiato li\', e quello che ha scelto un altro resta', async () => {
+  const t = await twoFriends();
+  const anna = await t.login('anna', 'pwa'), bob = await t.login('bob', 'pwa');
+  const mie = { device: {}, player: {}, langs: {} };
+  assert.deepEqual((await t.call('GET', '/me/prefs', undefined, anna)).body, mie);
+  await t.call('POST', '/me/prefs', { device: { posters: 'big' }, langs: { 'show:a': { sub: { lang: 'en' }, t: 1 } } }, anna);
+  let r = await t.call('POST', '/me/prefs', { device: { anim: 'lite' }, langs: { 'show:b': { t: 2 } }, altro: { x: 1 } }, anna);
+  assert.deepEqual(r.body, { device: { posters: 'big', anim: 'lite' }, player: {}, langs: { 'show:a': { sub: { lang: 'en' }, t: 1 }, 'show:b': { t: 2 } } });
+  // Tolta, e una richiesta strana
+  await t.call('POST', '/me/prefs', { device: { posters: null }, player: 'x' }, anna);
+  assert.deepEqual((await t.call('GET', '/me/prefs', undefined, anna)).body.device, { anim: 'lite' });
+  assert.equal((await t.call('POST', '/me/prefs', { player: { x: 'y'.repeat(60000) } }, anna)).status, 413);
+  // I server le trovano tra le impostazioni, come quelle di prima; agli altri non si dicono
+  r = await t.call('GET', '/settings', undefined, anna);
+  assert.deepEqual([r.body.data.device.v, r.body.data.altro], [{ anim: 'lite' }, undefined]);
+  assert.deepEqual((await t.call('GET', '/me/prefs', undefined, bob)).body, mie);
+});
+
 test('profili: principale + aggiunti, PIN, biglietto firmato, visti separati per profilo', async () => {
   const t = await twoFriends();
   const anna = await t.login('anna', 'pwa');

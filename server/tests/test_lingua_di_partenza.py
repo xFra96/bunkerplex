@@ -32,15 +32,19 @@ class LinguaDiPartenza(unittest.TestCase):
         self.assertEqual(app.cast_audio(tracks(("jpn", 2, ""), ("ita", 2, "")), due[0]), 1)
 
     def test_scelte_su_piu_dispositivi(self):
-        en, it = {"audio": {"lang": "en"}}, {"audio": {"lang": "it"}, "sub": {"lang": "en"}}
-        salvate = {"show:a": dict(en, t=10), "show:b": dict(it, t=20)}
-        # Un dispositivo che non sa di 'b', e ha cambiato idea su 'a'
-        self.assertEqual(app.merge_langs(salvate, {"show:a": dict(it, t=30), "show:c": dict(en, t=5)}),
-                         {"show:a": dict(it, t=30), "show:b": dict(it, t=20), "show:c": dict(en, t=5)})
-        # Uno rimasto indietro non riporta quelle vecchie, e una risposta strana non rompe niente
-        self.assertEqual(app.merge_langs(salvate, {"show:a": dict(it, t=9), "show:b": None, "x": 3})["show:a"], dict(en, t=10))
-        tante = app.merge_langs(salvate, {f"show:{n}": dict(en, t=100 + n) for n in range(200)})
-        self.assertEqual((len(tante), "show:199" in tante, "show:49" in tante, "show:a" in tante), (150, True, False, False))
+        """Ognuno manda solo quello che si e' cambiato li': quello che ha scelto un altro resta."""
+        en, it = {"audio": {"lang": "en"}, "t": 10}, {"audio": {"lang": "it"}, "sub": {"lang": "en"}, "t": 20}
+        app.init_db()
+        self.addCleanup(app.CURRENT.reset, app.CURRENT.set({"id": 71}))
+        app.me_prefs_save({"device": {"posters": "big"}, "langs": {"show:a": en, "show:b": en}})
+        tutto = app.me_prefs_save({"device": {"anim": "lite"}, "langs": {"show:b": it}, "player": {"subsize": "l"}})
+        self.assertEqual(tutto, {"device": {"posters": "big", "anim": "lite"}, "langs": {"show:a": en, "show:b": it},
+                                 "player": {"subsize": "l"}})
+        # Tolto; e una richiesta strana non rompe niente
+        app.me_prefs_save({"device": {"posters": None}, "player": "x", "altro": {"a": 1}})
+        self.assertEqual(app.me_prefs(), {**tutto, "device": {"anim": "lite"}})
+        with self.assertRaises(app.HTTPException):
+            app.me_prefs_save({"player": {"x": "y" * 60000}})
 
 
 if __name__ == "__main__":

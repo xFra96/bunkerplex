@@ -161,9 +161,12 @@ function cDrop() {
 }
 
 // Quello che sul dispositivo e' dell'account: chi entra dopo non deve trovarlo
-function cClean(box) {
-  Object.keys(box).forEach(function (k) {
-    if (/^(bpCentral|bpServers|bpSess:|bpTicket:|bpParty|bp_cast_target|fpLangs|fpSeen)/.test(k)) box.removeItem(k);
+function cClean() {
+  prefsSet({ device: {}, player: {}, langs: {} });
+  [localStorage, sessionStorage].forEach(function (box) {
+    Object.keys(box).forEach(function (k) {
+      if (/^(bpCentral|bpServers|bpSess:|bpTicket:|bpParty|bp_cast_target|fpKnown|fpSeen)/.test(k)) box.removeItem(k);
+    });
   });
 }
 
@@ -177,8 +180,7 @@ function cForget(why, bye) {
       .map(function (x) { return Promise.resolve(x).catch(function () { /* niente */ }); });
     cForget.going = Promise.race([Promise.all(bye), pause(1500)]).then(function () {
       try {
-        cClean(localStorage);
-        cClean(sessionStorage);
+        cClean();
         if (why) sessionStorage.setItem('bpCentralOpen', JSON.stringify({ why: why }));
       } catch (e) { /* niente */ }
       location.reload();
@@ -410,7 +412,6 @@ async function cOpenNow(s) {
   }
   if (APP && tvApp.rememberServer && s.role === 'owner') tvApp.rememberServer(base);     // senza Internet l'app lo ritrova
   castMoved();
-  if (auth.user && !auth.user.must_change) await afterLogin([]);
   // Notifiche e stato del server appena aperto: subito, non al prossimo giro
   act.info = null; act.upd = null;
   pollActivity();
@@ -436,16 +437,15 @@ async function cNewSession(s, base, pass) {
   return Object.assign({ session: j.session, pid: j.profile }, j.media ? cKey(j.media) : {});
 }
 
-// Entra con un ingresso, salvato o nuovo. Si chiede tutto insieme: chi sei, le preferenze e,
-// se l'ingresso e' gia' sul profilo scelto, le raccolte e la Home (chi le disegna subito
-// dopo le trova gia' in viaggio). false: l'ingresso non vale piu'
+// Entra con un ingresso, salvato o nuovo. Si chiede tutto insieme: chi sei e, se l'ingresso e'
+// gia' sul profilo scelto, le raccolte e la Home (chi le disegna subito dopo le trova gia' in
+// viaggio). false: l'ingresso non vale piu'
 async function cEnter(s, base, sess) {
   C.base = base; C.role = s.role;
   C.session = sess.session; C.mkey = sess.mkey || ''; C.mexp = sess.mexp || 0; C.reads = !!sess.reads;
   auth = null;
   await cMediaKey(false).catch(function () {});
   var skip = function () {};
-  api('/me/prefs').catch(skip);
   if (s.role !== 'owner' || !C.profiles || C.pid === null || sess.pid === C.pid) {
     api('/libraries').catch(skip);
     if (/^(#\/(home|server)?)?$/.test(location.hash)) cached('/home').catch(skip);
