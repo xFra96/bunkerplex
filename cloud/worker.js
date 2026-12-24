@@ -1582,15 +1582,28 @@ async function serverRoutes(request, env, path, method) {
 
   // Il server si toglie dall'account (es. il proprietario lo scollega dal PC)
   if (path === '/server' && method === 'DELETE') {
-    await dropServerDns(env, srv.sid);
-    await env.DB.prepare('DELETE FROM catalogs WHERE sid = ?').bind(srv.sid).run();
-    await env.DB.batch([
-      env.DB.prepare('DELETE FROM server_creds WHERE sid = ?').bind(srv.sid),
-      env.DB.prepare('DELETE FROM servers WHERE user_id = ? AND sid = ?').bind(srv.owner_id, srv.sid)
-    ]);
+    await serverLeaves(env, srv.sid);
     return json({ ok: true });
   }
   fail(404, 'Non trovato');
+}
+
+// ---- Un server esce dal suo account -----------------------------------------------
+// Ceduto, tolto dall'elenco, scollegato dal suo PC, o se ne va l'account: e' sempre la stessa
+// cosa. Lascia la rete di BunkerPlex, sparisce tutto quello che qui si sa di lui (chi lo adotta
+// dopo parte da zero) e alla prima chiamata riceve 410: il PC torna alla pagina di adozione.
+// Restano i backup, che sono del proprietario: si ripristinano su un altro suo server.
+const SERVER_TABLES = ['activity', 'catalogs', 'server_creds', 'server_health', 'server_look', 'server_releases', 'servers'];
+
+async function serverLeaves(env, sid) {
+  const order = await env.DB.prepare('SELECT * FROM cert_orders WHERE sid = ?').bind(sid).first();
+  if (order) await dropOrder(env, order);
+  await dropServerDns(env, sid);
+  await tsLeave(env, 'bunkerplex-' + sid);
+  await env.DB.batch([
+    ...SERVER_TABLES.map((table) => env.DB.prepare('DELETE FROM ' + table + ' WHERE sid = ?').bind(sid)),
+    env.DB.prepare('INSERT OR REPLACE INTO server_released(sid, at) VALUES(?, ?)').bind(sid, now())
+  ]);
 }
 
 // ---- Backup dei server ------------------------------------------------------------
@@ -1662,11 +1675,6 @@ async function backupRoutes(request, env, srv, path, method) {
       data: parts.results.map((p) => p.data).join('') });
   }
   return null;
-}
-
-// Il server ha gia' la sua credenziale: allora i suoi dati li scrive solo lui
-async function hasCredential(env, uid, sid) {
-  return !!await env.DB.prepare('SELECT 1 FROM server_creds WHERE sid = ? AND owner_id = ?').bind(sid, uid).first();
 }
 
 // ---- Profili dell'account («Chi guarda?», come Netflix)
@@ -2121,13 +2129,7 @@ async function releasePublicRoutes(request, env, url, path, method) {
       '<form method="post" action="/cedi-server"><input type="hidden" name="t" value="' + esc(t) + '">' +
       '<button class="btn" type="submit">Sì, cedi il server</button></form>');
   }
-  await dropServerDns(env, row.sid);
-  await env.DB.batch([
-    env.DB.prepare('DELETE FROM server_creds WHERE sid = ? AND owner_id = ?').bind(row.sid, row.user_id),
-    env.DB.prepare('DELETE FROM servers WHERE sid = ? AND user_id = ?').bind(row.sid, row.user_id),
-    env.DB.prepare('INSERT OR REPLACE INTO server_released(sid, at) VALUES(?, ?)').bind(row.sid, now()),
-    env.DB.prepare('DELETE FROM server_releases WHERE sid = ?').bind(row.sid)
-  ]);
+  await serverLeaves(env, row.sid);
   return page('Server ceduto', '<div class="ok">✓</div><h1>Server ceduto</h1><p>«' + esc(name) + '» non è più nel tuo account. ' +
     'Tra pochi minuti il PC del server torna alla schermata di adozione: chi è lì lo collega al suo account.</p>');
 }
@@ -2187,9 +2189,11 @@ async function claimUserRoutes(request, env, path, method, user) {
   const dup = await env.DB.prepare('SELECT 1 FROM servers WHERE user_id = ? AND sid <> ? AND name = ? COLLATE NOCASE')
     .bind(user.id, target, name).first();
   if (dup) fail(409, 'Hai già un server con questo nome');
+  // Il sid nuovo era gia' tra i suoi: esce, resta quello sostituito
+  if (target !== c.sid && other) await serverLeaves(env, c.sid);
   const secret = randomHex(32);
   const t = now();
-  const stmts = [
+  await env.DB.batch([
     env.DB.prepare('INSERT INTO server_creds(sid, owner_id, secret_hash, name, version, created, last_seen, machine) VALUES(?,?,?,?,?,?,0,?) ' +
       'ON CONFLICT(sid) DO UPDATE SET owner_id = excluded.owner_id, secret_hash = excluded.secret_hash, name = excluded.name, ' +
       'version = excluded.version, last_seen = 0, machine = excluded.machine')
@@ -2198,14 +2202,10 @@ async function claimUserRoutes(request, env, path, method, user) {
       'ON CONFLICT(user_id, sid) DO UPDATE SET name = excluded.name').bind(user.id, target, name, t),
     // pc: dal QR mostrato nel browser del PC; quel browser (e solo lui) entra come proprietario
     env.DB.prepare('UPDATE claims SET user_id = ?, target = ?, secret = ?, name = ?, exp = ?, pc = ? WHERE code = ?')
-      .bind(user.id, target, secret, name, t + CLAIM_TTL, /^[0-9a-f]{32}$/.test(String(b.pc || '')) ? String(b.pc) : null, c.code)
-  ];
-  // Un server ceduto torna adottato: non e' piu' «ceduto»
-  stmts.push(env.DB.prepare('DELETE FROM server_released WHERE sid IN (?, ?)').bind(target, c.sid));
-  // Il sid nuovo era gia' stato registrato (vecchio collegamento automatico): sparisce, resta quello sostituito
-  if (target !== c.sid && other) stmts.push(env.DB.prepare('DELETE FROM server_creds WHERE sid = ?').bind(c.sid),
-    env.DB.prepare('DELETE FROM servers WHERE user_id = ? AND sid = ?').bind(user.id, c.sid));
-  await env.DB.batch(stmts);
+      .bind(user.id, target, secret, name, t + CLAIM_TTL, /^[0-9a-f]{32}$/.test(String(b.pc || '')) ? String(b.pc) : null, c.code),
+    // Un server uscito da un account torna adottato
+    env.DB.prepare('DELETE FROM server_released WHERE sid IN (?, ?)').bind(target, c.sid)
+  ]);
   return json({ ok: true, sid: target, name });
 }
 
@@ -2443,14 +2443,15 @@ async function userServerRoutes(request, env, path, method, user) {
     return json({ ok: true, mailed: true, to: maskMail(to) });
   }
 
-  // Un proprio server non lo si vuole piu' nell'elenco (anche se e' spento)
+  // Un proprio server spento non lo si vuole piu' nell'elenco. Uno acceso si cede (vedi sopra)
   const fm = /^\/servers\/([0-9a-f]{8})\/forget$/.exec(path);
   if (fm && method === 'POST') {
-    if (await hasCredential(env, user.id, fm[1])) await dropServerDns(env, fm[1]);
-    await env.DB.batch([
-      env.DB.prepare('DELETE FROM server_creds WHERE sid = ? AND owner_id = ?').bind(fm[1], user.id),
-      env.DB.prepare('DELETE FROM servers WHERE user_id = ? AND sid = ?').bind(user.id, fm[1])
-    ]);
+    const own = await env.DB.prepare('SELECT name, last_seen FROM server_creds WHERE sid = ? AND owner_id = ?').bind(fm[1], user.id).first();
+    if (own && now() - own.last_seen < ONLINE_SECONDS) {
+      fail(409, `«${own.name || 'PC'}» è acceso: per toglierlo dal tuo account usa «Cedi il server» nelle sue impostazioni`);
+    }
+    if (own) await serverLeaves(env, fm[1]);
+    else await env.DB.prepare('DELETE FROM servers WHERE user_id = ? AND sid = ?').bind(user.id, fm[1]).run();
     return json({ ok: true });
   }
   return null;
@@ -2864,22 +2865,25 @@ async function tsAccess(env) {
 // lascia leggere l'elenco (manca il permesso «Devices: Core»): allora niente limite.
 async function userDevices(env, ts, uid) {
   const rows = (await env.DB.prepare('SELECT host, label, kind, t FROM ts_devices WHERE user_id = ?').bind(uid).all()).results;
+  const list = await tsDevices(ts);
+  if (!list) return null;
+  const out = [];
+  for (const d of list) {
+    const row = rows.find((x) => sameHost(d.hostname, x.host));
+    if (!row) continue;
+    out.push({ ...d, host: row.host, label: row.label || d.hostname, kind: row.kind || 'app' });
+  }
+  return out;
+}
+
+// Tutti i dispositivi nella rete adesso, o null se Tailscale non lascia leggere l'elenco
+async function tsDevices(ts) {
   const r = await fetch('https://api.tailscale.com/api/v2/tailnet/-/devices', {
     headers: { Authorization: 'Bearer ' + ts.access }
   });
   if (!r.ok) return null;
-  const list = (await r.json()).devices || [];
-  const out = [];
-  for (const d of list) {
-    const hn = String(d.hostname || '').toLowerCase();
-    const row = rows.find((x) => sameHost(hn, x.host));
-    if (!row) continue;
-    out.push({
-      id: String(d.nodeId || d.id), host: row.host, hostname: hn, label: row.label || hn,
-      kind: row.kind || 'app', seen: d.lastSeen || '', online: d.connectedToControl === true, os: d.os || ''
-    });
-  }
-  return out;
+  return ((await r.json()).devices || []).map((d) => ({ id: String(d.nodeId || d.id), hostname: String(d.hostname || '').toLowerCase(),
+    seen: d.lastSeen || '', online: d.connectedToControl === true, os: d.os || '' }));
 }
 
 // Tailscale aggiunge "-1", "-2"... se il nome c'e' gia'
@@ -2887,14 +2891,10 @@ function sameHost(hn, host) {
   return hn === host || (hn.startsWith(host + '-') && /^\d+$/.test(hn.slice(host.length + 1)));
 }
 
-// true se un dispositivo con quel nome e' adesso nella rete, false se no,
-// null se Tailscale non lascia leggere l'elenco.
+// true se un dispositivo con quel nome e' adesso nella rete, false se no, null se non si sa
 async function tsHostInUse(ts, host) {
-  const r = await fetch('https://api.tailscale.com/api/v2/tailnet/-/devices', {
-    headers: { Authorization: 'Bearer ' + ts.access }
-  });
-  if (!r.ok) return null;
-  return ((await r.json()).devices || []).some((d) => sameHost(String(d.hostname || '').toLowerCase(), host));
+  const list = await tsDevices(ts);
+  return list && list.some((d) => sameHost(d.hostname, host));
 }
 
 async function tsDeleteDevice(ts, d) {
@@ -2902,6 +2902,17 @@ async function tsDeleteDevice(ts, d) {
     method: 'DELETE', headers: { Authorization: 'Bearer ' + ts.access }
   });
   if (!r.ok && r.status !== 404) fail(502, 'Tailscale non ha tolto il dispositivo (errore ' + r.status + ')');
+}
+
+// Il dispositivo con quel nome lascia la rete, e il posto che teneva nell'account
+async function tsLeave(env, host) {
+  if (env.TS_OAUTH_ID && env.TS_OAUTH_SECRET) {
+    try {
+      const ts = await tsAccess(env);
+      for (const d of (await tsDevices(ts)) || []) if (sameHost(d.hostname, host)) await tsDeleteDevice(ts, d);
+    } catch (e) { /* Tailscale non risponde: il server esce lo stesso, li' resta un nome senza padrone */ }
+  }
+  await env.DB.prepare('DELETE FROM ts_devices WHERE host = ?').bind(host).run();
 }
 
 // ---- Sicurezza dell'accesso: «Conferma che sei tu»
@@ -5240,33 +5251,14 @@ const newId = (table) => `(SELECT MAX(COALESCE((SELECT MAX(id) FROM ${table}), 0
 const retireId = (env, table, id) => env.DB.prepare('INSERT INTO kv(k, v) VALUES(?, ?) ON CONFLICT(k) DO UPDATE ' +
   'SET v = MAX(CAST(v AS INTEGER), CAST(excluded.v AS INTEGER))').bind('last_' + table, String(id));
 
-// Elimina un account e tutto quello che e' suo. I suoi server si scollegano come quando si
-// cedono: tornano alla pagina di adozione e chi e' davanti al PC li puo' adottare (i video
-// restano dove sono). I suoi PC escono dalla rete Tailscale di BunkerPlex.
+// Elimina un account e tutto quello che e' suo. I suoi server escono dall'account come quando si
+// cedono: chi e' davanti al PC li puo' adottare (i video restano dove sono).
 async function deleteUserEverywhere(env, u) {
   const id = u.id;
   const sids = (await env.DB.prepare('SELECT sid FROM server_creds WHERE owner_id = ?').bind(id).all()).results.map((r) => r.sid);
-  for (const sid of sids) await dropServerDns(env, sid).catch(() => null);
-  if (env.TS_OAUTH_ID && env.TS_OAUTH_SECRET) {
-    try {
-      const ts = await tsAccess(env);
-      for (const d of (await userDevices(env, ts, id)) || []) await tsDeleteDevice(ts, d).catch(() => null);
-    } catch (e) { /* Tailscale non risponde: i dispositivi escono da soli quando restano spenti */ }
-  }
+  for (const sid of sids) await serverLeaves(env, sid);
   const st = [];
   const del = (table, where, ...args) => { st.push(env.DB.prepare('DELETE FROM ' + table + ' WHERE ' + where).bind(...args)); };
-  for (const sid of sids) {
-    del('activity', 'sid = ?', sid);
-    del('catalogs', 'sid = ?', sid);
-    del('server_look', 'sid = ?', sid);
-    del('server_health', 'sid = ?', sid);
-    del('cert_orders', 'sid = ?', sid);
-    del('server_releases', 'sid = ?', sid);
-    del('claims', 'sid = ?', sid);
-    del('servers', 'sid = ?', sid);
-    st.push(env.DB.prepare('INSERT OR REPLACE INTO server_released(sid, at) VALUES(?, ?)').bind(sid, now()));
-  }
-  del('server_creds', 'owner_id = ?', id);
   del('backup_parts', 'backup_id IN (SELECT id FROM backups WHERE owner_id = ?)', id);
   del('backups', 'owner_id = ?', id);
   del('list_items', 'list_id IN (SELECT id FROM lists WHERE user_id = ?)', id);
@@ -5462,7 +5454,7 @@ async function serverHealth(env, srv, name, rawDisks) {
   const upSince = !h || h.up_since == null || t - prev > DOWN_AFTER ? t : h.up_since;
   const label = name || 'Il tuo server';
   const alerts = [];
-  if (h && h.down_sent && h.down_sent > prev) {
+  if (h && prev && h.down_sent > prev) {
     alerts.push([label + ' è di nuovo acceso', 'Risponde di nuovo dopo ' + spanText(t - prev) + ' di silenzio.']);
   }
   let low = [];
