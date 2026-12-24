@@ -20,7 +20,7 @@ from base import (
 from utenti import (
     account_token, adopt_legacy, auth_on, cloud, cloud_link, cloud_ping, cloud_status, drop_profile_state,
     friends_shared, is_manager, link_local, manager_only, mark_cloud, media_key, open_session, owner_only_error,
-    owner_row, password_token, pc_name, profile_locked, put_user_setting, server_cred, SESSION_COOKIE, session_id,
+    owner_row, password_token, pc_name, profile_locked, put_user_setting, server_cred, server_owner, SESSION_COOKIE, session_id,
     sync_soon, user_cache, user_setting, with_session)
 from pubblico import from_internet
 from servizio import access_claims, claim_info, drop_server_cred, ensure_cred_owner
@@ -797,6 +797,30 @@ async def auth_profile_delete(request: Request):
     resp = JSONResponse({"ok": True})
     resp.delete_cookie(SESSION_COOKIE, path="/")
     return resp
+
+
+@app.get("/api/server/users")
+def server_users():
+    """Chi e' entrato in questo server, per chi lo gestisce."""
+    manager_only()
+    owner = server_owner()
+    con = db(raw=True)
+    try:
+        rows = con.execute("SELECT id, name, disabled, MAX(COALESCE(last_login, 0), COALESCE((SELECT MAX(last_seen) FROM user_sessions s "
+                           "WHERE s.user_id=u.id), 0)) last FROM users u ORDER BY id=? DESC, last DESC", (owner,)).fetchall()
+    finally:
+        con.close()
+    return [{**dict(r), "disabled": bool(r["disabled"]), "owner": r["id"] == owner} for r in rows]
+
+
+@app.delete("/api/server/users/{uid}")
+async def server_user_drop(uid: int):
+    """Toglie un ospite da questo server (l'account resta: puo' rientrare)."""
+    manager_only()
+    if uid == server_owner():
+        raise HTTPException(400, "Il proprietario di questo server non si può togliere")
+    await remove_local_user(uid)
+    return {"ok": True}
 
 
 async def remove_local_user(uid):

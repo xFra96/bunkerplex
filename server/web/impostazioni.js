@@ -275,9 +275,10 @@ function groupHeadText(group, mini) {
   return '';
 }
 
-// Amministrazione: per ogni amministratore, ovunque (browser, telefono, TV)
+// Amministrazione: per ogni amministratore, ovunque (telefono, TV, browser) e con qualunque server
+// aperto, anche di un altro: e' cosa dell'account
 function adminHere() {
-  return !!(auth && auth.user && auth.user.admin);
+  return !!(C.token && C.user && C.user.admin);
 }
 
 var CHEVRON = '<svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>';
@@ -403,7 +404,7 @@ function settingsRows(i, u, sh) {
   var user = auth && auth.user || {};
   var now = {
     account: { face: user.name, label: user.name,
-      desc: user.linked ? 'Il tuo account' + (user.admin ? ' · amministratore' : '') + ' · ' + syncState().text
+      desc: user.linked ? 'Il tuo account' + (adminHere() ? ' · amministratore' : '') + ' · ' + syncState().text
         : 'Su questo PC, senza account' + (auth && auth.cloud ? ' · entra con un account' : '') },
     tvlink: { href: '#/tv' },
     libraries: { value: off ? (off === 1 ? 'Una cartella offline' : off + ' cartelle offline') : (libs.length ? String(libs.length) : 'Nessuna raccolta'),
@@ -661,8 +662,8 @@ async function settingsArea(area) {
   // senza Internet. Valgono per il server, non per l'account.
   if (area === 'sharing') {
     return settingsShell('sharing', 'Condivisione e accesso',
-      'Chi vede le raccolte di <b>' + esc(srvLabel()) + '</b>, e come entra chi è in casa.',
-      serverSharePanel(res[3]) + serverAccessPanel(auth.user));
+      'Chi vede le raccolte di <b>' + esc(srvLabel()) + '</b>, chi ci è entrato, e come entra chi è in casa.',
+      serverSharePanel(res[3]) + serverUsersPanel(await api('/server/users').catch(function () { return null; })) + serverAccessPanel(auth.user));
   }
 
   // Come si arriva a questo server. I posti nella rete servono solo al server per l'indirizzo

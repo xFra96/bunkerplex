@@ -53,27 +53,25 @@ function statSeries(st) {
 async function statsPage(uid) {
   var other = uid && (!C.user || +uid !== C.user.id);
   if (other && !adminHere()) { location.replace('#/stats'); return ''; }
-  if (other) cache.adminTab = 'stats';     // «‹ Plancia» torna sulle statistiche
-  if (!other && (!CENTRAL || !C.token)) {
+  if (other) cache.adminTab = 'stats';     // «‹ Amministrazione» torna sulle statistiche
+  if (!C.token) {
     return '<div class="page"><div class="panel"><h1>Statistiche</h1><p>Le statistiche stanno nel tuo account BunkerPlex: aprile dall\'app o da ' +
       'bunkerplex-account.bunkerplex.workers.dev dopo essere entrato.</p></div></div>';
   }
   var q = cache.stats;
-  var res;
+  var st;
   try {
-    res = [other ? await admCall('GET', '/stats?days=' + q.days + '&user=' + uid, '/admin/stats/' + uid + '?days=' + q.days)
-      : await cloud('GET', '/stats?days=' + q.days)];
+    st = await cloud('GET', '/stats?days=' + q.days + (other ? '&user=' + uid : ''));
   } catch (e) {
     return '<div class="page"><div class="panel"><h1>Statistiche</h1><p>' + esc(e.message) + '</p></div></div>';
   }
-  var st = res[0];
   var me = st.user.me;
   var periods = STATS_PERIODS.map(function (p) {
     var on = p[0] === st.days;
     return '<button class="chip f' + (on ? ' on' : '') + '"' + (on ? ' aria-pressed="true"' : '') + ' data-act="stperiod" data-arg="' + p[0] +
       '" data-key="st-p' + p[0] + '">' + p[1] + '</button>';
   }).join('');
-  var head = (me ? '' : '<div class="actions stback"><a class="btn f" href="#/settings/admin" data-key="st-back">‹ Plancia · Statistiche</a>' +
+  var head = (me ? '' : '<div class="actions stback"><a class="btn f" href="#/settings/admin" data-key="st-back">‹ Amministrazione · Statistiche</a>' +
       '<a class="btn f" href="#/settings/admin/u/' + st.user.id + '" data-key="st-card">Scheda di ' + esc(st.user.username) + '</a></div>') +
     '<div class="toolbar"><h1>' + (me ? 'Statistiche' : 'Statistiche di ' + esc(st.user.username)) + '</h1>' +
     '<div class="stperiods">' + periods + '</div></div>';
@@ -118,14 +116,13 @@ async function statsPage(uid) {
   return '<div class="page wstats">' + head + tileHtml + body + foot + '</div>';
 }
 
-// ---- Plancia → Statistiche (16/12/2026): cosa fanno gli utenti, per l'amministratore.
+// ---- Amministrazione → Statistiche (16/12/2026): cosa fanno gli utenti, per l'amministratore.
 // Filtri: periodo, ordine, nome, solo chi ha guardato. Tocchi una persona e vedi le sue
 // statistiche complete (#/stats/<id>), come le vede lei.
 var ADMST = { days: 30, sort: 'secs', q: '', active: false };
 var ADMST_SORTS = [['secs', 'Tempo'], ['movies', 'Film'], ['episodes', 'Episodi'], ['last', 'Ultima visione'], ['name', 'Nome']];
 
 function adminStatsHtml(d) {
-  if (!d) return '<div class="panel"><p>Statistiche non disponibili.</p></div>';
   var t = d.totals || {};
   var chips = function (list, cur, act) {
     return list.map(function (p) {

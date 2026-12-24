@@ -411,15 +411,13 @@ def refresh_role(uid, token):
         user_cache.clear()
 
 
-def set_disabled(cloud_id=None, uid=None, off=True):
-    """Account disattivato (o riattivato) da Amministrazione: su questo PC non si entra
-    piu', e chi ci sta dentro torna a «Chi guarda?»."""
+def set_disabled(uid):
+    """Account disattivato o eliminato: esce da questo server. Riattivato, rientra come sempre
+    (store_user, refresh_role)."""
     con = db(raw=True)
     try:
-        where, arg = ("cloud_id=?", cloud_id) if cloud_id is not None else ("id=?", uid)
-        con.execute(f"UPDATE users SET disabled=? WHERE {where}", (int(off), arg))
-        if off:
-            con.execute(f"DELETE FROM user_sessions WHERE user_id IN (SELECT id FROM users WHERE {where})", (arg,))
+        con.execute("UPDATE users SET disabled=1 WHERE id=?", (uid,))
+        con.execute("DELETE FROM user_sessions WHERE user_id=?", (uid,))
         con.commit()
     finally:
         con.close()
@@ -540,14 +538,14 @@ def sync_all():
             if ex.status == 401 and not via_cred:
                 drop_cloud_token(uid)
             elif ex.status == 403 and "disattivato" in str(ex.detail):
-                set_disabled(uid=uid)
+                set_disabled(uid)
             elif ex.status != 403:
                 print("Sincronizzazione account:", ex.detail, flush=True)
         except Exception as ex:
             print("Sincronizzazione account:", repr(ex), flush=True)
     for uid, cid in guests:
         if cid in ((news or {}).get("off") or ()):
-            set_disabled(uid=uid)         # disattivato o eliminato: non resta dentro neanche qui
+            set_disabled(uid)         # disattivato o eliminato: non resta dentro neanche qui
             continue
         try:
             sync_state(uid, cred["secret"], news_rev(news, "state", cid), guest=cid)
