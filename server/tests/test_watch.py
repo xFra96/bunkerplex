@@ -47,6 +47,15 @@ class Watch(unittest.TestCase):
             self.scan()
             self.assertEqual(app.new_videos(), {})
 
+    def test_data_nel_futuro(self):
+        """L'orologio di chi ha copiato il file era avanti: il film entra lo stesso, con la data di oggi."""
+        p = self.video("Film A (2020).mkv", age=-90 * 86400)
+        self.scan()
+        con = app.db(raw=True)
+        rows = [tuple(r) for r in con.execute("SELECT path, added_at <= ? FROM items", (time.time(),))]
+        con.close()
+        self.assertEqual(rows, [(str(p), 1)])
+
     def test_file_in_copia_aspetta(self):
         self.video("Film A (2020).mkv")
         fresh = self.video("Film B (2021).mkv", age=5)

@@ -69,7 +69,7 @@
     add('Spegnimento automatico', left, function () {
       choose('Metti in pausa da solo dopo…', [{ value: 0, label: 'Mai' }].concat([15, 30, 45, 60, 90].map(function (m) {
         return { value: m, label: m + ' minuti' };
-      })).concat([{ value: -1, label: 'Alla fine di questo video' }]), st.sleepEnd ? -1 : 0, function (m) {
+      })).concat([{ value: -1, label: 'Alla fine di questo video' }]), st.sleepEnd ? -1 : st.sleepAt ? null : 0, function (m) {
         st.sleepEnd = m === -1;
         st.sleepAt = m > 0 ? Date.now() + m * 60000 : 0;
         toast(m > 0 ? 'Pausa automatica tra ' + m + ' minuti' : (m ? 'Mi fermo alla fine di questo video' : 'Spegnimento automatico disattivato'));

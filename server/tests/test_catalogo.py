@@ -261,6 +261,83 @@ class TitoliTolti(unittest.TestCase):
         self.assertTrue((app.SUBS_DIR / str(resta) / "it.srt").exists())
 
 
+class DiscoInDifficolta(unittest.TestCase):
+    """Una cartella che non si riesce a leggere non e' vuota: i suoi titoli restano in catalogo, con i loro visti."""
+
+    def setUp(self):
+        TitoliTolti.setUp(self)
+        self.uno, self.due = self.root / "Uno", self.root / "Due"
+        for d in (self.uno, self.due):
+            d.mkdir()
+            self.video(d / f"{d.name} (2001).mkv")
+        self.scan()
+        self.prima = self.titoli()
+        self.assertEqual(len(self.prima), 2)
+
+    def video(self, path):
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(b"x")
+        os.utime(path, (1, 1))
+
+    def titoli(self):
+        return {os.path.basename(r["path"]): r["id"] for r in self.con.execute("SELECT id, path FROM items")}
+
+    def scan(self, folders=None):
+        libs = [{"id": 1, "name": "Film", "folders": [str(f) for f in folders or [self.root]], "owner": 7}]
+        with mock.patch.object(app, "get_libraries", return_value=libs), \
+                mock.patch.dict(app.config, {"libraries": libs}), \
+                mock.patch.object(app, "probe", return_value={**app.UNREADABLE, "duration": 60, "vcodec": "h264"}), \
+                mock.patch.object(app, "tmdb_key", return_value=""), \
+                mock.patch.object(app, "queue_notice"):
+            app.scan()
+        self.assertEqual(app.state["message"], "")
+
+    def test_una_cartella_non_risponde(self):
+        vera = os.scandir
+
+        def scandir(path="."):
+            if str(path) == str(self.due):
+                raise OSError(5, "Input/output error", str(path))
+            return vera(path)
+        (self.uno / "Uno (2001).mkv").unlink()
+        self.video(self.uno / "Nuovo (2002).mkv")
+        with mock.patch.object(os, "scandir", side_effect=scandir):
+            self.scan()
+        self.assertEqual(self.titoli()["Due (2001).mkv"], self.prima["Due (2001).mkv"])
+        self.assertEqual(set(self.titoli()), {"Due (2001).mkv", "Nuovo (2002).mkv"})      # il resto va avanti
+        # la cartella torna, e il film nel frattempo e' stato cancellato davvero
+        self.video(self.due / "Altro (2003).mkv")
+        (self.due / "Due (2001).mkv").unlink()
+        self.scan()
+        self.assertEqual(set(self.titoli()), {"Altro (2003).mkv", "Nuovo (2002).mkv"})
+
+    def test_il_disco_torna_a_meta_del_giro(self):
+        """Si stacca, il giro parte, e quando finisce il disco c'e' di nuovo."""
+        for vuoto in (False, True):         # il disco che manca puo' sembrare una cartella vuota
+            via = self.root / "via"
+            self.due.rename(via)
+            if vuoto:
+                self.due.mkdir()
+            vera = app.walk_videos
+
+            def walk(root, *resto):
+                yield from vera(root, *resto)
+                if root == self.uno:
+                    if vuoto:
+                        self.due.rmdir()
+                    via.rename(self.due)
+            with mock.patch.object(app, "walk_videos", side_effect=walk):
+                self.scan([self.due, self.uno])
+            self.assertTrue((self.due / "Due (2001).mkv").exists())
+            self.assertEqual(self.titoli(), self.prima)
+
+    def test_un_collegamento_rotto_non_ferma_gli_altri(self):
+        (self.uno / "A (1999).mkv").symlink_to(self.root / "non c'e'")
+        self.video(self.uno / "B (2004).mkv")
+        self.scan()
+        self.assertEqual(set(self.titoli()), {*self.prima, "B (2004).mkv"})
+
+
 class LocandinePrima(unittest.TestCase):
     """Un disco nuovo pieno di film: le locandine arrivano subito, non dopo aver letto tutti i file."""
 
