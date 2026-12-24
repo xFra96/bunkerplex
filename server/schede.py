@@ -572,7 +572,7 @@ RETRY_DAYS = (1, 3, 7, 30)
 CHANGES_GAP = 7 * DAY              # i titoli famosi cambiano su TMDB quasi ogni giorno
 CHANGES_PAGES = 100              # pagine dell'elenco «changes» (100 titoli l'una) al giorno, per tipo
 ONGOING = {"Returning Series", "In Production", "Planned", "Pilot"}
-refresh_state = {"due": 0, "queued": 0, "at": 0.0}
+refresh_state = {"due": 0, "at": 0.0}
 
 
 def day_ts(text):
@@ -735,7 +735,7 @@ def plan_refresh(con):
         con.execute(f"UPDATE {table} SET meta_done=0 WHERE id=?", (row_id,))
     con.executemany("UPDATE items SET meta_done=0 WHERE id=?", [(i,) for i in eps[:300]])
     con.commit()
-    refresh_state.update(due=len(fresh) + len(retry) - len(picked), queued=len(picked), at=now)
+    refresh_state.update(due=len(fresh) + len(retry) - len(picked), at=now)
     if picked:
         print(f"Schede da ricontrollare: {len(picked)} (in attesa: {refresh_state['due']})", flush=True)
 

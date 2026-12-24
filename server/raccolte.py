@@ -90,7 +90,7 @@ def suggest_folders(budget=8.0, max_dirs=40000):
         out.append({"path": path, "where": display_path(path), "count": g["n"], "kind": "shows" if shows else "movies",
                     "name": label if root and SUGGEST_MEDIA.search(label) else ("Serie TV" if shows else "Film")})
     out.sort(key=lambda x: -x["count"])
-    return {"folders": out[:12], "partial": time.time() - started >= budget or seen >= max_dirs}
+    return {"folders": out[:12]}
 
 
 @app.get("/api/setup/suggest")
@@ -298,22 +298,18 @@ def libraries_push_local():
     u = CURRENT.get()
     if u is None or not u.get("linked"):
         raise HTTPException(400, "Serve un account per sincronizzare le raccolte")
-    removed_folders = removed_libs = 0
     with config_lock:
         libs = config.get("libraries") or []
         for lib in list(libs):
             if lib.get("owner") != u["id"]:
                 continue
-            gone = len(lib.get("missing") or [])
-            if gone and not lib["folders"]:
+            if lib.get("missing") and not lib["folders"]:
                 libs.remove(lib)        # c'era solo su altri PC
-                removed_libs += 1
                 continue
-            removed_folders += gone
             lib["missing"] = []
         save_config()
     push_libraries(u["id"])           # con l'ora di adesso: vince su quello che c'e' online
-    return {"ok": True, "removed_folders": removed_folders, "removed_libraries": removed_libs}
+    return {"ok": True}
 
 
 @app.post("/api/libraries/{lib_id}/missing/remove")
