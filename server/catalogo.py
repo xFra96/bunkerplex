@@ -11,7 +11,6 @@ from fastapi import HTTPException
 
 from accounts import CURRENT
 from base import DATA, db, IMG, img_url, jlist, SUBS_DIR, VIDEO_EXT
-from utenti import sync_soon
 from dischi import broken, disk_of, is_offline, where_is
 from video import LANGS, probe
 from schede import saga_name
@@ -297,8 +296,8 @@ def collection_json(con, r):
 # ---- Cosa ne ha fatto chi guarda ---------------------------------------------------
 
 def set_state(con, item_ids, **fields):
-    """Visto, punto di ripresa, lista: dell'account che fa la richiesta (e poi
-    mandati al servizio account), oppure del catalogo se gli account sono spenti."""
+    """Visto, punto di ripresa, lista: dell'account che fa la richiesta (e poi mandati al servizio
+    account, col giro di sync_loop), oppure del catalogo se gli account sono spenti."""
     if not item_ids:
         return
     names = list(fields)
@@ -314,4 +313,3 @@ def set_state(con, item_ids, **fields):
                     [(sid, i) for i in item_ids])
     con.executemany(f"UPDATE user_items SET {sets}, t=?, dirty=1 WHERE user_id=? AND item_id=?",
                     [(*values, time.time(), sid, i) for i in item_ids])
-    sync_soon()

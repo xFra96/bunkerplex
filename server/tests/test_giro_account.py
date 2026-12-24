@@ -1,0 +1,152 @@
+"""Il giro col servizio account: parte quello che e' cambiato qui, si rilegge solo quello che e' cambiato
+altrove, e a riposo basta la presenza (il servizio regge 100.000 chiamate al giorno, per tutti).
+Avvio (da server/): python -m unittest tests.test_giro_account"""
+import os
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
+from tests.tutto import app  # noqa: E402
+from test_access import OWNER, prepara  # noqa: E402
+
+OSPITI = (42, 43)
+
+
+class Servizio:
+    """Il servizio account, quanto basta: visti per account e profilo, e il segno di tutto il resto."""
+
+    def __init__(self):
+        self.sign, self.rows, self.calls, self.down = "segno", {}, [], ""
+        self.profiles = [{"id": 0, "name": "anna", "main": True}, {"id": 7, "name": "Leo", "main": False}]
+
+    def seen(self, who, key, rev):
+        self.rows.setdefault(who, []).append({"k": key, "pos": 0, "w": 1, "fav": 0, "lp": rev / 1000, "t": rev / 1000, "rev": rev})
+
+    def __call__(self, method, path, body=None, token=None, timeout=12):
+        self.calls.append((method, path.split("since=")[0].rstrip("?&")))
+        if self.down and self.down in path:
+            raise app.accounts.CloudOffline("giu'")
+        if path == "/server/heartbeat":
+            top = {k: max(r["rev"] for r in rows) for k, rows in self.rows.items()}
+            return {"ok": True, "news": {"account": self.sign, "state": {str(i): top.get(i, 0) for i in [OWNER, *body["guests"]]},
+                                         "profiles": {"7": top.get("p7", 0)}}}
+        if path.startswith(("/state", "/server/state")):
+            who = int(path.split("user=")[1].split("&")[0]) if "user=" in path else "p7" if "profile=7" in path else OWNER
+            if method == "POST":
+                for r in body["rows"]:
+                    self.rows.setdefault(who, []).append(dict(r, rev=int(time.time() * 1000)))
+                return {"ok": True}
+            since = float(path.split("since=")[1])
+            return {"rows": [r for r in self.rows.get(who, []) if r["rev"] > since], "more": False}
+        return {"/profiles": {"profiles": self.profiles}, "/settings": {"data": {}}, "/me": {"user": {"admin": False, "must_change": False}},
+                "/notices": {"notices": [], "seen": []}}[path]
+
+
+class Giro(unittest.TestCase):
+    def setUp(self):
+        prepara()
+        app.account_signs.clear()
+        self.s = Servizio()
+        for p in (mock.patch.object(app.accounts, "call", side_effect=self.s), mock.patch.object(app, "heartbeat_body", return_value={})):
+            p.start()
+            self.addCleanup(p.stop)
+        con = app.db(raw=True)
+        for t in ("profiles", "user_items", "user_shows", "user_settings", "cloud_state", "items", "notice_out"):
+            con.execute(f"DELETE FROM {t}")
+        self.uid = con.execute("SELECT id FROM users").fetchone()["id"]
+        self.guests = [con.execute("INSERT INTO users(name, created, cloud_id, admin, must_change, guest, last_login) VALUES(?, 1, ?, 0, 0, 1, ?)",
+                                   (f"ospite{c}", c, time.time())).lastrowid for c in OSPITI]
+        con.executemany("INSERT INTO items(id, kind, tmdb_id, title, duration) VALUES(?, 'movie', ?, 'Film', 5400)", [(1, 501), (2, 502)])
+        con.commit()
+        con.close()
+        app.user_cache.clear()
+        self.giro()                       # il primo: rilegge tutto
+        self.primo = self.s.calls
+        self.s.calls = []
+
+    def tearDown(self):
+        con = app.db(raw=True)
+        con.execute("DELETE FROM items")
+        con.commit()
+        con.close()
+
+    def giro(self):
+        app.sync_all()
+        return self.s.calls
+
+    def visto(self, uid, item=1):
+        con = app.db(raw=True)
+        try:
+            r = con.execute("SELECT watched FROM user_items WHERE user_id=? AND item_id=?", (uid, item)).fetchone()
+            return bool(r and r[0])
+        finally:
+            con.close()
+
+    def test_all_inizio_legge_tutto(self):
+        self.assertEqual([c for c in self.primo if c[1] in ("/me", "/settings", "/profiles", "/notices")],
+                         [("GET", "/me"), ("GET", "/settings"), ("GET", "/profiles"), ("GET", "/notices")])
+
+    def test_a_riposo_basta_la_presenza(self):
+        self.assertEqual(self.giro(), [("POST", "/server/heartbeat")])
+
+    def test_un_film_visto_altrove_arriva_con_una_lettura(self):
+        self.s.seen(OWNER, "m501", 1000)
+        self.assertEqual(self.giro(), [("POST", "/server/heartbeat"), ("GET", "/state")])
+        self.assertTrue(self.visto(self.uid))
+        self.s.calls.clear()
+        self.assertEqual(self.giro(), [("POST", "/server/heartbeat")])
+        # Lo stesso per un profilo e per un ospite: si chiede solo di chi ha qualcosa di nuovo
+        self.s.seen("p7", "m501", 2000)
+        self.s.seen(43, "m502", 3000)
+        self.s.calls.clear()
+        self.assertEqual(self.giro(), [("POST", "/server/heartbeat"), ("GET", "/state?profile=7"), ("GET", "/server/state?user=43")])
+        self.assertEqual([self.visto(g, 2) for g in self.guests], [False, True])
+
+    def test_account_cambiato_si_rilegge(self):
+        self.s.sign = "altro"
+        self.s.profiles[1]["name"] = "Leonardo"
+        self.assertEqual([p for _, p in self.giro()], ["/server/heartbeat", "/me", "/settings", "/profiles", "/notices"])
+        con = app.db(raw=True)
+        self.assertEqual(con.execute("SELECT name FROM profiles").fetchone()[0], "Leonardo")
+        con.close()
+
+    def test_rete_caduta_a_meta_si_riprende_da_li(self):
+        self.s.sign, self.s.down = "altro", "/profiles"
+        self.giro()
+        self.assertFalse(app.cloud_link["online"])
+        self.s.calls, self.s.down = [], ""
+        self.assertIn(("GET", "/profiles"), self.giro())
+        self.assertTrue(app.cloud_link["online"])
+
+    def test_servizio_di_prima_si_rilegge_tutto(self):
+        vero = self.s
+        with mock.patch.object(app.accounts, "call", side_effect=lambda m, p, *a, **k: {"ok": True} if p == "/server/heartbeat" else vero(m, p, *a, **k)):
+            self.assertEqual(len(self.giro()), 4 + 2 + len(OSPITI))          # account, visti (suoi e di Leo), ospiti
+
+    def test_mentre_si_guarda_il_giro_non_parte_a_ogni_punto_di_ripresa(self):
+        u = {"id": self.uid, "libs": [0], "linked": True, "cloud_id": OWNER}
+        con = app.db(raw=True)
+        con.execute("UPDATE items SET library_id=0")
+        con.commit()
+        con.close()
+        app.sync_wake.clear()
+        tok = app.CURRENT.set(u)
+        try:
+            with mock.patch.object(app, "activity_push"):
+                app.save_progress(1, 600, 5400)
+                self.assertFalse(app.sync_wake.is_set())
+                app.save_progress(1, 5300, 5400)                 # finito: lo si dice subito, una volta
+                self.assertTrue(app.sync_wake.is_set())
+                app.sync_wake.clear()
+                app.save_progress(1, 5310, 5400)
+                self.assertFalse(app.sync_wake.is_set())
+        finally:
+            app.CURRENT.reset(tok)
+        self.assertEqual(self.giro(), [("POST", "/server/heartbeat"), ("POST", "/state")])
+        self.assertEqual(self.s.rows[OWNER][-1]["w"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

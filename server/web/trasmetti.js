@@ -30,7 +30,8 @@ function castBtn(id) {
   return canCast() && !castOn() && id && (castServer() || castViaPhone() || castState.avail) ? sheetBtn(IC.cast, 'Guarda su…', 'cast', id, 'cast') : '';
 }
 
-var castState = { sessions: [], timer: 0, dragging: false, had: false, target: null, avail: false, here: null };
+// tvs: le TV dell'account accese, dal servizio (vedi live; null finche' non si sa)
+var castState = { sessions: [], timer: 0, dragging: false, had: false, target: null, avail: false, here: null, tvs: null };
 // Ci si collega a mano (Francesco 09/12): la TV scelta vale finche' l'app resta aperta
 // (anche ricaricando la pagina), riaprendola si parte scollegati, anche a TV spenta.
 // Se una TV della stessa rete sta gia' guardando qualcosa, una barretta propone di
@@ -53,6 +54,7 @@ function setCastTarget(d, auto) {
   } catch (e) { /* niente */ }
   renderCastButton();
   renderCastRemote();
+  if (acct) live();                  // da telecomando si aspetta di meno
 }
 
 function castKindIcon(kind) {
@@ -72,14 +74,14 @@ function renderCastButton() {
   if (!b.innerHTML) b.innerHTML = IC.cast;
 }
 
-// Ogni 30 s (con l'app in primo piano) chiede al server se c'e' qualche TV accesa
+// C'e' qualche TV accesa? Ogni 30 s (con l'app in primo piano) lo si chiede al server; quelle
+// dell'account le dice il servizio, appena cambiano (acctTvs)
 function castAvail() {
   clearTimeout(castAvail.t);
   castAvail.t = setTimeout(castAvail, 30000);
   if (!auth || !auth.user || document.visibilityState !== 'visible') return;
-  var wasServer = castServer();
+  var wasServer = castServer(), live = [];
   // null: le TV non sono del server, le cerca il telefono
-  var live = [];
   var srv = castPlace() ? api('/cast/available').then(function (r) {
     castState.here = r.here !== false;
     if (castState.here) live = (r.playing || []).map(function (x) { return { id: x.device, name: x.name, kind: x.kind, item: x.item, title: x.title || '' }; });
@@ -89,19 +91,16 @@ function castAvail() {
     if (any !== null) return any;
     return castViaPhone() ? pcDo('available').then(function (r) { return !!r.any; }, function () { return false; }) : false;
   }).then(function (any) {
-    if (!castAcct()) return any;
-    return cloud('GET', '/cast/tvs' + acctNear()).then(function (r) {
-      tzOffer(r.tvs || []);
-      (r.tvs || []).forEach(function (tv) {
-        // Solo le TV della stessa rete (il servizio lo capisce dall'indirizzo): una TV
-        // dell'account in un'altra casa non si prende da sola
-        if (tv.near && tv.source === 'player' && tv.item && (tv.state === 'playing' || tv.state === 'paused') &&
-            !live.some(function (x) { return x.id === 'app-' + tv.id; })) live.push({ id: 'acct:' + tv.id, name: tv.name, kind: 'acct', item: tv.item, title: tv.title || '', tv: tv });
-      });
-      return any || (r.tvs || []).length > 0;
-    }, function () { return any; });
-  }).then(function (any) {
+    var tvs = castAcct() ? castState.tvs || [] : [];
+    tzOffer(tvs);
+    tvs.forEach(function (tv) {
+      // Solo le TV della stessa rete (il servizio lo capisce dall'indirizzo): una TV
+      // dell'account in un'altra casa non si prende da sola
+      if (tv.near && tv.source === 'player' && tv.item && (tv.state === 'playing' || tv.state === 'paused') &&
+          !live.some(function (x) { return x.id === 'app-' + tv.id; })) live.push({ id: 'acct:' + tv.id, name: tv.name, kind: 'acct', item: tv.item, title: tv.title || '' });
+    });
     castOffer(live);
+    any = any || tvs.length > 0;
     if (any === castState.avail && wasServer === castServer()) return;
     castState.avail = any;
     renderCastButton();
@@ -111,12 +110,21 @@ function castAvail() {
 setTimeout(castAvail, 1500);
 document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') castAvail(); });
 
-// Il telefono dice al servizio il suo indirizzo nella rete di casa (solo l'app lo sa):
-// con quello della TV capisce se sono nella stessa rete anche quando Internet esce da
-// indirizzi diversi
-function acctNear() {
-  var ip = tvLanIp();
-  return ip ? '?lan=' + encodeURIComponent(ip) : '';
+// Le TV dell'account, come le dice il servizio (news: e' cambiato qualcosa)
+function acctTvs(tvs, news) {
+  castState.tvs = tvs.map(function (tv) {
+    tv.at = Date.now() - tv.age * 1000;
+    // Detto prima dell'ultimo comando dato da qui: per qualche secondo vale quello che si e' chiesto
+    var mine = acctTv('acct:' + tv.id);
+    return mine && mine.guess > tv.at && Date.now() - mine.guess < 6000 ? mine : tv;
+  });
+  if (castState.target && castState.target.acct) castPoll(); else if (news) castAvail();
+}
+function acctTv(dev) { return (castState.tvs || []).filter(function (x) { return 'acct:' + x.id === dev; })[0]; }
+// Un comando appena dato si vede subito, senza aspettare che la TV lo confermi
+function acctGuess(dev, now) {
+  var tv = acctTv(dev);
+  if (tv) Object.assign(tv, now, { at: Date.now(), guess: Date.now() });
 }
 
 // Una TV della stessa rete sta gia' guardando qualcosa (avviato dalla TV o da un altro
@@ -132,10 +140,12 @@ function castSkip(k) {
   return '';
 }
 var castNear = null;                 // la visione proposta nella barretta
+// La stessa TV ha un nome dal server di casa (app-…) e uno dall'account (acct:…)
+function castMark(dev, item) { return dev.replace(/^(app-|acct:)/, '') + '|' + item; }
 function castOffer(live) {
   var skip = castSkip();
   var d = castState.target || !auth || !auth.user || !canCast() || (CENTRAL && !C.base) || location.hash.indexOf('#/play/') === 0 ? null
-    : (live || []).filter(function (x) { return skip !== x.id + '|' + x.item && (x.kind === 'acct' ? castAcct() : castServer()); })[0] || null;
+    : (live || []).filter(function (x) { return skip !== castMark(x.id, x.item) && (x.kind === 'acct' ? castAcct() : castServer()); })[0] || null;
   castNear = d;
   var bar = document.getElementById('castnear');
   if (!d) { if (bar) bar.hidden = true; return; }
@@ -149,7 +159,7 @@ function castOffer(live) {
       var b = e.target.closest('button');
       if (!b || !castNear) return;
       if (b.getAttribute('data-near') === 'go') castJoin(castNear);
-      else castSkip(castNear.id + '|' + castNear.item);
+      else castSkip(castMark(castNear.id, castNear.item));
       bar.hidden = true;
     });
   }
@@ -161,13 +171,7 @@ function castOffer(live) {
 }
 function castJoin(d) {
   setCastTarget(d, true);
-  if (d.kind === 'acct') {
-    castState.sessions = [acctSession(d.tv)];
-    castState.had = true;
-    renderCastBar();
-    castPoll();
-    return;
-  }
+  if (d.kind === 'acct') { castPoll(); return; }
   post('/cast/attach', { device: d.id }).then(function (r) {
     if (!castState.target || castState.target.id !== d.id) return;
     if (r.device) setCastTarget(r.device, true);
@@ -202,7 +206,7 @@ function castMenu() {
 function castLeave(quiet) {
   var s = castSession();
   var name = castState.target ? castState.target.name : 'la TV';
-  if (s && !quiet) castSkip(s.device + '|' + s.item);
+  if (s && !quiet) castSkip(castMark(s.device, s.item));
   clearTimeout(castState.timer);
   if (castState.target && !castState.target.phone && !castState.target.acct) api('/cast/status' + castWho() + '&bye=1').catch(function () {});
   setCastTarget(null);
@@ -240,6 +244,7 @@ function castDisconnect() {
   if (!s) { toast('Scollegato da ' + name); return; }
   castState.sessions = [];
   castState.had = false;
+  acctGuess(s.device, { state: 'stopped' });
   renderCastBar();
   castCtl({ device: s.device, action: 'stop' }).then(function () {
     toast('Trasmissione interrotta');
@@ -331,9 +336,8 @@ async function castSend(id, at, done) {
     acctCmd(t.id, { cmd: 'load', sid: C.sid, item: +id, at: at === null || at === undefined ? null : +at }).then(function () {
       castState.acctHint = hint;
       castState.acctWait = Date.now();
-      castState.sessions = [acctSession({ id: t.id.slice(5), name: t.name, state: 'loading', item: +id, position: at || 0, duration: 0, age: 0 })];
-      castState.had = true;
-      renderCastBar();
+      acctGuess(t.id, { source: 'player', state: 'loading', sid: C.sid, item: +id, title: hint.title, subtitle: hint.subtitle,
+        position: at || 0, duration: 0, audios: [], audio: 0, subs: [], sub: -1 });
       castPoll();
       if (done) done();
       if (location.hash !== '#/cast') location.hash = '#/cast';
@@ -587,7 +591,8 @@ function castDevices(refresh) {
   return base.catch(function (e) { return { devices: [], error: e.message }; }).then(function (r) {
     return cloud('GET', '/cast/tvs').then(function (a) {
       var devs = (r.devices || []).slice();
-      (a.tvs || []).forEach(function (tv) {
+      acctTvs(a.tvs);
+      a.tvs.forEach(function (tv) {
         // La stessa TV trovata anche dal server di casa: si usa quella (fa di piu')
         if (devs.some(function (d) { return d.id === 'app-' + tv.id; })) return;
         devs.push({ id: 'acct:' + tv.id, name: tv.name, kind: 'acct', online: true, label: '',
@@ -622,8 +627,9 @@ function acctCtl(b) {
 function acctSession(tv) {
   var h = castState.acctHint || {};
   var mine = h.item === tv.item;
-  // La TV scrive ogni pochi secondi: mentre va, la posizione la stima il telefono
-  var pos = (tv.position || 0) + (tv.state === 'playing' ? tv.age || 0 : 0);
+  // Mentre va, la posizione la stima il telefono: la TV si fa sentire quando cambia qualcosa
+  var pos = tv.position + (tv.state === 'playing' ? (Date.now() - tv.at) / 1000 : 0);
+  if (tv.duration > 0) pos = Math.min(pos, tv.duration);
   return { device: 'acct:' + tv.id, device_name: tv.name, kind: 'acct', item: tv.item, sid: tv.sid || '',
     title: tv.title || (mine ? h.title : '') || 'Video', subtitle: tv.subtitle || (mine ? h.subtitle : ''),
     poster: mine ? h.poster : '', state: tv.state === 'idle' ? 'loading' : tv.state, position: pos, duration: tv.duration || 0,
@@ -631,41 +637,32 @@ function acctSession(tv) {
     sub: tv.sub === undefined ? -1 : tv.sub, volume: typeof tv.volume === 'number' ? tv.volume : null, remotes: 1 };
 }
 
+// Collegati a una TV dell'account: cosa sta facendo lo dice castState.tvs, qui si tiene in pari quello
+// che si vede (la barra che scorre)
 function acctPoll() {
-  var t = castState.target;
-  cloud('GET', '/cast/tvs' + acctNear()).then(function (r) {
-    if (castState.target !== t) return;
-    var tv = (r.tvs || []).filter(function (x) { return 'acct:' + x.id === t.id; })[0];
-    var was = castState.sessions.length;
-    var on = tv && tv.source === 'player' && tv.item && tv.state !== 'stopped';
-    var waiting = Date.now() - (castState.acctWait || 0) < 40000;
-    if (on) castState.acctWait = 0;
-    castState.sessions = on ? [acctSession(tv)] : waiting && was ? castState.sessions : [];
-    if (!tv && !waiting) {
-      toast(t.name + ' non risponde: forse BunkerPlex è chiuso');
-      castState.sessions = [];
-      setCastTarget(null);
-      renderCastBar();
-      return;
-    }
-    if (was && !castState.sessions.length && castState.had) toast('Trasmissione finita');
-    castState.had = castState.sessions.length > 0;
-    if (!castState.sessions.length && t.auto && !waiting) {
-      setCastTarget(null);
-      renderCastBar();
-      castNotify();
-      castMedia();
-      return;
-    }
+  if (castState.tvs) acctShow(castState.target, acctTv(castState.target.id));
+  if (castState.target) castState.timer = setTimeout(castPoll, location.hash === '#/cast' ? 1000 : 2000);
+}
+function acctShow(t, tv) {
+  var was = castState.sessions.length;
+  var on = tv && tv.source === 'player' && tv.item && tv.state !== 'stopped';
+  var waiting = Date.now() - (castState.acctWait || 0) < 40000;
+  if (on) castState.acctWait = 0;
+  castState.sessions = on ? [acctSession(tv)] : waiting && was ? castState.sessions : [];
+  if (!tv && !waiting) {
+    toast(t.name + ' non risponde: forse BunkerPlex è chiuso');
+    castState.sessions = [];
+    setCastTarget(null);
     renderCastBar();
-    renderCastRemote();
-    castNotify();
-    castMedia();
-    if (castState.sessions.length) castState.timer = setTimeout(castPoll, location.hash === '#/cast' ? 1500 : 2500);
-    else if (castOn()) castState.timer = setTimeout(castPoll, 5000);
-  }, function () {
-    if (castOn()) castState.timer = setTimeout(castPoll, 5000);
-  });
+    return;
+  }
+  if (was && !castState.sessions.length && castState.had) toast('Trasmissione finita');
+  castState.had = castState.sessions.length > 0;
+  if (!castState.sessions.length && t.auto && !waiting) setCastTarget(null);
+  renderCastBar();
+  renderCastRemote();
+  castNotify();
+  castMedia();
 }
 
 // Il server che si sta guardando, come lo apre la TV (non attraverso l'app)
@@ -874,7 +871,11 @@ function castControl(what, to) {
   renderCastBar();
   renderCastRemote();
   if (isAcct(body.device)) {
-    acctCtl(body).then(function () { castPoll(); }, function (e) { toast(e.message); castPoll(); });
+    var now = { state: s.state, position: s.position };
+    if (body.action === 'volume' && s.volume !== null) now.volume = Math.max(0, Math.min(100, s.volume + body.to));
+    if (body.action === 'audio' || body.action === 'sub') now[body.action] = body.to;
+    acctGuess(body.device, now);
+    acctCtl(body).then(castPoll, function (e) { toast(e.message); live.seen = ''; live(); });
     return;
   }
   if (castViaPhone()) {
@@ -1124,14 +1125,13 @@ function tzOffer(tvs) {
 // puo' essere di un altro server (quello che il telefono sta guardando): la TV lo apre.
 function acctTvOk() { return CENTRAL && TVLOOK && !!castId && !!C.token; }
 function acctListen() {
-  clearTimeout(acctListen.t);
-  var later = function (ms) { acctListen.t = setTimeout(acctListen, ms); };
-  if (!acctTvOk() || document.visibilityState !== 'visible' || player || !auth || !auth.user) { later(4000); return; }
-  var me = { id: castId, name: tvName(), ip: tvLanIp(), source: 'web', state: 'idle', sid: C.sid || '' };
+  var later = function (ms) { setTimeout(acctListen, ms); };
+  if (!acctTvOk() || document.visibilityState !== 'visible' || player || !auth || !auth.user) { later(2000); return; }
+  var me = { id: castId, name: tvName(), ip: tvLanIp(), source: 'web', state: 'idle', sid: C.sid || '' }, t0 = Date.now();
   if (TIZEN_APP) me.tz = { ver: tzVersion(), latest: tzLatest.version || '', ip: tzIp() };
-  cloud('POST', '/cast/tv', me).then(function (r) {
-    (r.commands || []).forEach(acctLoad);
-    later(4000);
+  cloud('POST', '/cast/tv?wait=15', me).then(function (r) {
+    r.commands.forEach(acctLoad);
+    later(askAgain(t0, 4000));
   }, function () { later(15000); });
 }
 setTimeout(acctListen, 2500);

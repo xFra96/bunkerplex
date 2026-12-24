@@ -14,7 +14,7 @@ import accounts
 import registro
 from accounts import CURRENT
 from base import app, DATA, db, img_url, jlist, JSON_BODY, read_json, SUBS_DIR
-from utenti import cloud_id_of, is_owner, server_cred
+from utenti import cloud_id_of, is_owner, server_cred, sync_soon
 from dischi import missing_file
 from video import is_hdr, LANGS
 from schede import saga_name
@@ -316,6 +316,8 @@ def save_progress(item_id, pos, dur, ended=False):
         else:
             set_state(con, [item_id], position=pos, last_played=time.time())
         con.commit()
+        if finished and not r["watched"]:
+            sync_soon()             # il punto di ripresa invece va col giro dei 3 minuti: arriva ogni 10 secondi
         if item_id in esub_on and dur and pos > dur * 0.7:
             esub_ahead(r, next_episode(con, r))
         show = get_show(con, r["show_id"]) if r["kind"] == "episode" and r["show_id"] else None

@@ -397,7 +397,7 @@ function renderServerButton(btn) {
 
 function renderFriendsButton(btn) {
   if (!btn) return;
-  // Con l'account: quanti altri utenti sono online adesso (vedi pollOnline)
+  // Con l'account: quanti altri utenti sono online adesso (vedi live)
   var on = cFriendsSheet() ? (C.online || []).length : 0;
   var show = cFriendsSheet();
   btn.hidden = !show;
@@ -416,27 +416,46 @@ function renderFriendsButton(btn) {
   btn.setAttribute('aria-label', btn.title + (on ? ': ' + on : ': nessuno'));
 }
 
-// Utenti online: ogni minuto si dice al servizio che ci sei e si chiede chi c'e'.
-// Il numero va sull'icona Utenti (menu a sinistra e in alto)
-function pollOnline() {
-  if (pollOnline.started) return;
-  pollOnline.started = true;
-  var tick = function () {
-    clearTimeout(pollOnline.timer);
-    pollOnline.timer = setTimeout(tick, 60000);
-    if (document.hidden || !(CENTRAL && C.token)) return;
-    cloud('GET', '/social/online').then(function (r) {
-      var list = r.online || [];
-      if (JSON.stringify(list) === JSON.stringify(C.online || [])) return;
-      C.online = list;
-      renderOnlineBadge();
-      var fb = document.querySelector('.friendsbtn');
-      if (fb) renderFriendsButton(fb);
-      if (activityOpen() && modal.classList.contains('friendsnow')) renderActivity();
-    }, function () { /* niente: si riprova tra un minuto */ });
-  };
-  document.addEventListener('visibilitychange', function () { if (!document.hidden) tick(); });
-  tick();
+// Quello che arriva dal servizio account mentre si sta sulle pagine: chi e' online (e intanto si
+// dice che ci siamo), gli inviti a guardare insieme, le TV dell'account accese. Una domanda sola,
+// che aspetta: la risposta arriva appena cambia qualcosa, al piu' tardi dopo 40 secondi. Da
+// telecomando di una di quelle TV se ne aspettano 15: il servizio guarda piu' spesso (vedi waiting
+// nel Worker). Col video aperto non serve, e con l'app in secondo piano solo da telecomando.
+function live() {
+  clearTimeout(live.timer);
+  var later = function (ms) { live.timer = setTimeout(live, ms); };
+  var remote = !!(castState.target && castState.target.acct);
+  if (!CENTRAL || !C.token || player || (document.hidden && !remote)) {
+    live.seen = '';                  // al ritorno si vuole subito la risposta
+    later(2000);
+    return;
+  }
+  var who = C.token, n = live.n = (live.n || 0) + 1, t0 = Date.now(), ip = tvLanIp();
+  cloudText('GET', '/live?wait=' + (remote ? 15 : 40) + '&seen=' + encodeURIComponent(live.seen || '') + (ip ? '&lan=' + encodeURIComponent(ip) : '')).then(parsed).then(function (r) {
+    if (n !== live.n) return;
+    if (who === C.token) {
+      var news = r.seen !== live.seen;
+      live.seen = r.seen;
+      onlineNow(r.online);
+      acctTvs(r.tvs, news);
+      partyAsk(r.invites);
+    }
+    later(askAgain(t0, 1000));
+  }).catch(function () { if (n === live.n) later(15000); });
+}
+// Fra quanto rifare una domanda che aspetta: subito, se ha aspettato davvero
+function askAgain(t0, ms) { return Date.now() - t0 > 2000 ? 300 : ms; }
+setTimeout(live, 1500);
+document.addEventListener('visibilitychange', function () { if (!document.hidden) { live.seen = ''; live(); } });
+
+// Il numero degli utenti online va sull'icona Utenti (menu a sinistra e in alto)
+function onlineNow(list) {
+  if (JSON.stringify(list) === JSON.stringify(C.online || [])) return;
+  C.online = list;
+  renderOnlineBadge();
+  var fb = document.querySelector('.friendsbtn');
+  if (fb) renderFriendsButton(fb);
+  if (activityOpen() && modal.classList.contains('friendsnow')) renderActivity();
 }
 
 // Gli utenti online (dall'elenco degli account: nome e foto), prima chi sta guardando

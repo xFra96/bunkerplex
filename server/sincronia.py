@@ -2,7 +2,6 @@
 import json
 import re
 import secrets
-import sqlite3
 import time
 from pathlib import Path
 
@@ -12,8 +11,8 @@ import accounts
 from accounts import CURRENT
 from base import chunks, config, config_lock, db, save_config
 from utenti import (
-    auth_on, cloud_link, cloud_ping, drop_profile_state, mark_cloud, MAX_PROFILES, put_user_setting, server_cred,
-    settings_cache, settings_lock, sync_wake, user_cache, user_setting)
+    auth_on, cloud_id_of, cloud_link, cloud_ping, drop_profile_state, mark_cloud, MAX_PROFILES, put_user_setting,
+    server_cred, settings_cache, settings_lock, sync_wake, user_cache, user_setting)
 from dischi import display_path, folder_from_input, has_content, moved_folder
 from notifiche import flush_new_titles, notice_update_available, sync_notices
 from scansione import scan_async
@@ -159,7 +158,7 @@ def sync_libraries(uid):
 def sync_profiles(uid, token, via_cred=False):
     """I profili dell'account qui: quelli nuovi del servizio arrivano, quelli tolti se ne
     vanno (con i loro visti di qui), quelli nati qui prima della sincronizzazione salgono
-    nel servizio (con i loro visti). Torna [(id locale, id nel servizio)]."""
+    nel servizio (con i loro visti)."""
     res = accounts.call("GET", "/profiles", token=token)
     cloud = [p for p in res.get("profiles") or [] if isinstance(p, dict) and isinstance(p.get("id"), int)]
     main = next((p for p in cloud if p.get("main")), None)
@@ -208,12 +207,19 @@ def sync_profiles(uid, token, via_cred=False):
                 drop_profile_state(con, r["id"])
                 con.execute("DELETE FROM profiles WHERE id=?", (r["id"],))
         con.commit()
-        out = [(r["id"], r["cloud_pid"]) for r in con.execute(
-            "SELECT id, cloud_pid FROM profiles WHERE user_id=? AND cloud_pid IS NOT NULL", (uid,))]
     finally:
         con.close()
     user_cache.clear()
-    return out
+
+
+def linked_profiles(uid):
+    """I profili di qui che stanno nel servizio: [(id locale, id nel servizio)]."""
+    con = db(raw=True)
+    try:
+        return [(r["id"], r["cloud_pid"]) for r in con.execute(
+            "SELECT id, cloud_pid FROM profiles WHERE user_id=? AND cloud_pid IS NOT NULL", (uid,))]
+    finally:
+        con.close()
 
 
 # ---- Impostazioni, visti e liste ---------------------------------------------------
@@ -321,12 +327,16 @@ def push_state(uid, token, profile=None, guest=None):
         con.close()
 
 
-def pull_state(uid, token, profile=None, guest=None):
+def pull_state(uid, token, profile=None, guest=None, there=None):
+    """I visti cambiati altrove. there: fin dove arriva il servizio (None: non si sa): se qui c'e'
+    gia' tutto non si chiede niente."""
     # Il contatore: dell'account (users) o del profilo (profiles, uid = -id locale)
     table, rid = ("profiles", -uid) if uid < 0 else ("users", uid)
     con = db(raw=True)
     try:
         last = con.execute(f"SELECT state_rev FROM {table} WHERE id=?", (rid,)).fetchone()["state_rev"] or 0
+        if there is not None and there <= last:
+            return
         # Un po' di margine: due PC possono scrivere nello stesso istante
         since, top = max(0, last - 5000), last
         while True:
@@ -379,7 +389,7 @@ def apply_cloud_state(uid):
         con.close()
 
 
-# ---- Il giro -----------------------------------------------------------------------
+# ---- L'account --------------------------------------------------------------------
 
 def refresh_role(uid, token):
     """Ruolo (base / amministratore) e password provvisoria come li vede adesso il
@@ -428,34 +438,49 @@ def drop_cloud_token(uid):
     user_cache.clear()
 
 
-def sync_guest_state(uid, cloud_id, secret):
-    """Un amico guarda da ospite: i suoi visti e la ripresa sui titoli di qui vanno nel suo
-    account (e lo seguono su ogni server e dispositivo), quelli dell'account valgono qui."""
-    push_state(uid, secret, guest=cloud_id)
-    pull_state(uid, secret, guest=cloud_id)
-    apply_cloud_state(uid)
+# ---- Il giro -----------------------------------------------------------------------
+# Ogni 3 minuti, e subito dopo una modifica fatta qui. Quello che e' cambiato qui parte; di quello che
+# e' cambiato altrove il servizio dice solo che c'e', rispondendo alla presenza (news), e si rilegge
+# quello e basta: a riposo un giro e' una chiamata (il servizio ne regge 100.000 al giorno, per tutti).
+#   account: un segno di ruolo, impostazioni, profili e avvisi del proprietario
+#   state, profiles: fin dove arrivano (rev) i visti di ogni account e di ogni suo profilo
+account_signs = {}               # account -> il segno dell'ultima lettura
 
 
-def sync_user(uid, token, via_cred=False):
+def news_rev(news, kind, key):
+    return None if news is None else news[kind].get(str(key), 0)
+
+
+def sync_state(uid, token, there, profile=None, guest=None):
+    push_state(uid, token, profile, guest)
+    pull_state(uid, token, profile, guest, there)
+    apply_cloud_state(uid)            # anche senza novita': un titolo appena arrivato qui puo' essere gia' visto
+
+
+def sync_user(uid, token, via_cred=False, guests=()):
     """via_cred: il proprietario non ha dato la password su questo PC (e' entrato dalla
     PWA o dalla TV): si sincronizza con la credenziale del server impostazioni, visti,
-    profili e avvisi (nuovi titoli, aggiornamenti); gli amici aspettano che entri con la password."""
+    profili e avvisi (nuovi titoli, aggiornamenti); gli amici aspettano che entri con la password.
+    Torna le novita' (vedi sopra), che valgono anche per gli ospiti."""
     # Prima di tutto la presenza (acceso, indirizzi): un errore piu' avanti non deve
     # far risultare spento il server
-    publish_presence(uid, token)
-    refresh_role(uid, token)
+    news = publish_presence(uid, token, guests)
+    sign = news and news["account"]
+    changed = not sign or account_signs.get(uid) != sign
+    if changed:
+        refresh_role(uid, token)
     push_settings(uid, token)
-    pull_settings(uid, token)
+    if changed:
+        pull_settings(uid, token)
     sync_libraries(uid)               # raccolte dell'account qui, e quelle nuove di qui nell'account
     push_settings(uid, token)
-    push_state(uid, token)
-    pull_state(uid, token)
-    apply_cloud_state(uid)
-    for lid, cpid in sync_profiles(uid, token, via_cred):     # visti, ripresa e lista di ogni profilo
-        push_state(-lid, token, cpid)
-        pull_state(-lid, token, cpid)
-        apply_cloud_state(-lid)
-    sync_notices(uid, token)          # avvisi per telefoni e tablet: partono quelli in coda, arrivano gli ultimi
+    sync_state(uid, token, news_rev(news, "state", cloud_id_of(uid)))
+    if changed:
+        sync_profiles(uid, token, via_cred)
+    for lid, cpid in linked_profiles(uid):     # visti, ripresa e lista di ogni profilo
+        sync_state(-lid, token, news_rev(news, "profiles", cpid), cpid)
+    sync_notices(uid, token, changed)     # avvisi per telefoni e tablet: partono quelli in coda, arrivano gli ultimi
+    account_signs[uid] = sign
     con = db(raw=True)
     try:
         con.execute("UPDATE users SET last_sync=? WHERE id=?", (time.time(), uid))
@@ -463,81 +488,73 @@ def sync_user(uid, token, via_cred=False):
     finally:
         con.close()
     mark_cloud(True)
+    return news
+
+
+def sync_all():
+    try:
+        ensure_cred_owner()       # collegato con il codice: il proprietario ha la sua copia qui
+    except Exception as ex:
+        print("Proprietario del server:", repr(ex), flush=True)
+    try:
+        notice_update_available()
+    except Exception as ex:
+        print("Avviso dell'aggiornamento non preparato:", repr(ex), flush=True)
+    try:
+        flush_new_titles()
+    except Exception as ex:
+        print("Avvisi dei titoli nuovi non preparati:", repr(ex), flush=True)
+    guests = []
+    con = db(raw=True)
+    try:
+        users = [(r["id"], r["token"], False) for r in con.execute(
+            "SELECT id, token FROM users WHERE cloud_id IS NOT NULL AND token IS NOT NULL AND must_change=0")]
+        cred = server_cred()
+        if cred:
+            r = con.execute("SELECT id FROM users WHERE cloud_id=? AND token IS NULL "
+                            "AND COALESCE(guest, 0)=0", (cred["owner"],)).fetchone()
+            if r:
+                users.append((r["id"], cred["secret"], True))
+            # Gli ospiti passati di qui nell'ultimo mese: visti e ripresa nel loro account
+            # (e li seguono su ogni server e dispositivo), quelli dell'account valgono qui
+            guests = [(r["id"], r["cloud_id"]) for r in con.execute(
+                "SELECT id, cloud_id FROM users WHERE COALESCE(guest, 0)=1 AND cloud_id IS NOT NULL "
+                "AND COALESCE(last_login, 0) > ? ORDER BY last_login DESC", (time.time() - 30 * 86400,))]
+    finally:
+        con.close()
+    news = None
+    for uid, token, via_cred in users:
+        try:
+            # Le modifiche fatte senza Internet partono ora e si uniscono a quelle
+            # degli altri PC voce per voce (vince la piu' recente): niente da scegliere
+            news = sync_user(uid, token, via_cred, [cid for _, cid in guests]) or news
+        except accounts.CloudOffline:
+            mark_cloud(False)
+            return                # niente Internet: si riprova al prossimo giro
+        except accounts.CloudError as ex:
+            if ex.status == 401 and not via_cred:
+                drop_cloud_token(uid)
+            elif ex.status == 403 and "disattivato" in str(ex.detail):
+                set_disabled(uid=uid)
+            elif ex.status != 403:
+                print("Sincronizzazione account:", ex.detail, flush=True)
+        except Exception as ex:
+            print("Sincronizzazione account:", repr(ex), flush=True)
+    for uid, cid in guests:
+        try:
+            sync_state(uid, cred["secret"], news_rev(news, "state", cid), guest=cid)
+        except accounts.CloudOffline:
+            mark_cloud(False)
+            return
+        except Exception as ex:
+            print("Visti dell'ospite non sincronizzati:", repr(ex), flush=True)
 
 
 def sync_loop():
-    """Ogni pochi minuti, e subito dopo una modifica, manda e riceve impostazioni e visti."""
-    first = True
     while True:
-        if not first:             # offline si riprova ogni minuto, per accorgersi presto che e' tornata la rete
-            sync_wake.wait(60 if cloud_link["online"] is False else 180)
-        first = False
         time.sleep(3)             # raccoglie le modifiche fatte una dopo l'altra
         sync_wake.clear()
-        if not auth_on() or not cloud_ping():
-            continue
-        try:
-            ensure_cred_owner()       # collegato con il codice: il proprietario ha la sua copia qui
-        except Exception as ex:
-            print("Proprietario del server:", repr(ex), flush=True)
-        try:
-            notice_update_available()
-        except Exception as ex:
-            print("Avviso dell'aggiornamento non preparato:", repr(ex), flush=True)
-        try:
-            flush_new_titles()
-        except Exception as ex:
-            print("Avvisi dei titoli nuovi non preparati:", repr(ex), flush=True)
-        try:
-            con = db(raw=True)
-            try:
-                users = [(r["id"], r["token"], False) for r in con.execute(
-                    "SELECT id, token FROM users WHERE cloud_id IS NOT NULL AND token IS NOT NULL AND must_change=0")]
-                cred = server_cred()
-                if cred:
-                    r = con.execute("SELECT id FROM users WHERE cloud_id=? AND token IS NULL "
-                                    "AND COALESCE(guest, 0)=0", (cred["owner"],)).fetchone()
-                    if r:
-                        users.append((r["id"], cred["secret"], True))
-            finally:
-                con.close()
-        except sqlite3.Error:
-            continue
-        guests = []
-        try:
-            con = db(raw=True)
-            try:
-                if cred:
-                    # Gli ospiti passati di qui nell'ultimo mese: visti e ripresa nel loro account
-                    guests = [(r["id"], r["cloud_id"]) for r in con.execute(
-                        "SELECT id, cloud_id FROM users WHERE COALESCE(guest, 0)=1 AND cloud_id IS NOT NULL "
-                        "AND COALESCE(last_login, 0) > ?", (time.time() - 30 * 86400,))]
-            finally:
-                con.close()
-        except sqlite3.Error:
-            guests = []
-        for uid, cid in guests:
-            try:
-                sync_guest_state(uid, cid, cred["secret"])
-            except accounts.CloudOffline:
-                break
-            except Exception as ex:
-                print("Visti dell'ospite non sincronizzati:", repr(ex), flush=True)
-        for uid, token, via_cred in users:
-            u = {"id": uid}
-            try:
-                # Le modifiche fatte senza Internet partono ora e si uniscono a quelle
-                # degli altri PC voce per voce (vince la piu' recente): niente da scegliere
-                sync_user(uid, token, via_cred)
-            except accounts.CloudOffline:
-                mark_cloud(False)
-                break             # niente Internet: si riprova al prossimo giro
-            except accounts.CloudError as ex:
-                if ex.status == 401 and not via_cred:
-                    drop_cloud_token(u["id"])
-                elif ex.status == 403 and "disattivato" in str(ex.detail):
-                    set_disabled(uid=u["id"])
-                elif ex.status != 403:
-                    print("Sincronizzazione account:", ex.detail, flush=True)
-            except Exception as ex:
-                print("Sincronizzazione account:", repr(ex), flush=True)
+        if auth_on() and (cloud_link["online"] or cloud_ping()):
+            sync_all()
+        # offline si riprova ogni minuto, per accorgersi presto che e' tornata la rete
+        sync_wake.wait(60 if cloud_link["online"] is False else 180)

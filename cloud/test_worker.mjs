@@ -115,6 +115,34 @@ test('un server prende la credenziale, manda la presenza e compare in GET /serve
   assert.equal(old.body.friends[0].servers[0].sid, SID);
 });
 
+test('alla presenza il servizio dice cosa e\' cambiato: il server rilegge solo quello', async () => {
+  const t = await twoFriends();
+  const anna = await t.login('anna', 'pwa'), bob = await t.login('bob', 'pwa');
+  const cred = (await t.call('POST', `/servers/${SID}/claim`, {}, await t.login('anna', 'server'))).body.credential;
+  const news = async () => (await t.call('POST', '/server/heartbeat', { name: 'PC', friends: true, guests: [t.bob, 9999, 'x'] }, cred)).body.news;
+  let old = await news();
+  assert.deepEqual([old.state, old.profiles], [{ [t.anna]: 0, [t.bob]: 0 }, {}]);
+  assert.deepEqual(await news(), old);
+  // Visti: del proprietario, di un ospite, di un profilo. Il segno dell'account resta quello
+  const seen = async (path, tok) => (await t.call('POST', path, { rows: [{ k: 'm550', pos: 0, w: 1, fav: 0, lp: 5, t: Date.now() / 1000 }] }, tok)).body.rev;
+  const r1 = await seen('/state', anna), r2 = await seen('/state', bob);
+  let now = await news();
+  assert.deepEqual([now.state, now.account], [{ [t.anna]: r1, [t.bob]: r2 }, old.account]);
+  // Un profilo nuovo, un'impostazione, un avviso: cambia il segno
+  const leo = (await t.call('POST', '/profiles', { name: 'Leo' }, anna)).body.profile;
+  old = now; now = await news();
+  assert.notEqual(now.account, old.account);
+  assert.deepEqual(now.profiles, { [leo.id]: 0 });
+  const r3 = await seen('/state?profile=' + leo.id, anna);
+  old = now; now = await news();
+  assert.deepEqual([now.account, now.profiles], [old.account, { [leo.id]: r3 }]);
+  await t.call('PUT', '/settings', { data: { langs: { v: 1, t: 5 } } }, anna);
+  old = now; now = await news();
+  assert.notEqual(now.account, old.account);
+  await t.call('POST', '/notices', { kind: 'titles', title: 'Nuovo' }, anna);
+  assert.notEqual((await news()).account, now.account);
+});
+
 test('GET /servers dice quale server e in casa (stessa rete) e porta amici e richieste', async () => {
   const t = await twoFriends();
   const carla = t.addUser('carla');
@@ -482,19 +510,26 @@ test('senza dominio configurato niente nomi e niente certificati', async () => {
 
 test('PWA: GET / da browser e la pagina (con il segno centrale), con JSON e lo stato', async () => {
   const t = setup();
-  const files = { '/': '<!doctype html><html><head><title>B</title></head></html>', '/app.js': 'var x;' };
   t.env.ASSETS = { fetch: async (req) => {
-    const p = new URL(req.url).pathname;
-    return p in files ? new Response(files[p], { status: 200 }) : new Response('no', { status: 404 });
+    assert.equal(new URL(req.url).pathname, '/');
+    return new Response('<!doctype html><html><head><title>B</title></head></html>');
   } };
   const get = (path, accept) => worker.fetch(new Request('https://acc.test' + path, { headers: accept ? { Accept: accept } : {} }), t.env);
   const page = await get('/', 'text/html');
   assert.match(await page.text(), /<head>\n<meta name="bp-central" content="1">/);
   const stato = await get('/', 'application/json');
   assert.equal((await stato.json()).app, 'bunkerplex-account');
-  assert.equal(await (await get('/app.js')).text(), 'var x;');
   // Le rotte dell'API non diventano file
   assert.equal((await get('/me', 'application/json')).status, 401);
+});
+
+test("PWA: i file che il dispositivo salva li da' Cloudflare da solo, senza contare nelle richieste al giorno", () => {
+  const toml = readFileSync(join(here, 'wrangler.toml'), 'utf8');
+  const free = JSON.parse(/^run_worker_first = (\[.*\])$/m.exec(toml)[1]).filter((p) => p[0] === '!')
+    .map((p) => new RegExp('^' + p.slice(1).replace(/[.]/g, '\\.').replace(/\*/g, '.*') + '$'));
+  const sw = readFileSync(join(here, '..', 'server', 'static', 'sw.js'), 'utf8');
+  const shell = JSON.parse(/var SHELL = (\[.*\]);/.exec(sw)[1].replace(/'/g, '"'));
+  assert.deepEqual(['/sw.js', ...shell].filter((f) => !free.some((p) => p.test(f))), ['/']);
 });
 
 test("aspetto del server: icona e immagine dal proprietario, l'amico le vede, gli altri no", async () => {
@@ -1474,7 +1509,7 @@ test("trasmetti con l'account: la TV si fa viva, il telefono la vede e la comand
   const phone = await t.login('bob', 'app', 'Telefono');
   const anna = await t.login('anna', 'app');
   // La TV accesa sulle pagine
-  assert.equal((await t.call('POST', '/cast/tv', { id: 'tv1', name: 'TV salotto', source: 'web', state: 'idle', sid: 'x' }, tv)).status, 200);
+  assert.equal((await t.call('POST', '/cast/tv?wait=0', { id: 'tv1', name: 'TV salotto', source: 'web', state: 'idle', sid: 'x' }, tv)).status, 200);
   const list = (await t.call('GET', '/cast/tvs', undefined, phone)).body.tvs;
   assert.deepEqual(list.map((x) => [x.id, x.name, x.state]), [['tv1', 'TV salotto', 'idle']]);
   // Le TV degli altri account non si vedono e non si comandano
@@ -1483,28 +1518,28 @@ test("trasmetti con l'account: la TV si fa viva, il telefono la vede e la comand
   assert.equal((await t.call('POST', '/cast/tvs/tv1/cmd', { cmd: 'rm' }, phone)).status, 400);
   // Un titolo: lo prendono le pagine (aprono il server giusto)
   assert.equal((await t.call('POST', '/cast/tvs/tv1/cmd', { cmd: 'load', sid: SID, item: 7, at: 30 }, phone)).status, 200);
-  const r = await t.call('POST', '/cast/tv', { id: 'tv1', name: 'TV salotto', source: 'web', state: 'idle' }, tv);
+  const r = await t.call('POST', '/cast/tv?wait=0', { id: 'tv1', name: 'TV salotto', source: 'web', state: 'idle' }, tv);
   assert.deepEqual(r.body.commands, [{ cmd: 'load', sid: SID, item: 7, at: 30 }]);
   // Il player va: le pagine non lo coprono
-  await t.call('POST', '/cast/tv', { id: 'tv1', name: 'TV salotto', source: 'player', state: 'playing', sid: SID, item: 7,
+  await t.call('POST', '/cast/tv?wait=0', { id: 'tv1', name: 'TV salotto', source: 'player', state: 'playing', sid: SID, item: 7,
     title: 'Pilot', position: 31, duration: 2600, audios: ['ita', 'eng'], audio: 0, subs: [], sub: -1, volume: 40 }, tv);
-  await t.call('POST', '/cast/tv', { id: 'tv1', name: 'TV salotto', source: 'web', state: 'idle' }, tv);
+  await t.call('POST', '/cast/tv?wait=0', { id: 'tv1', name: 'TV salotto', source: 'web', state: 'idle' }, tv);
   const s = (await t.call('GET', '/cast/tvs', undefined, phone)).body.tvs[0];
   assert.deepEqual([s.source, s.state, s.item, s.title, s.audios.length, s.volume], ['player', 'playing', 7, 'Pilot', 2, 40]);
   // Pausa e un titolo di un altro server: il player prende la pausa, il titolo resta alle pagine
   await t.call('POST', '/cast/tvs/tv1/cmd', { cmd: 'pause' }, phone);
   await t.call('POST', '/cast/tvs/tv1/cmd', { cmd: 'stop' }, phone);
   await t.call('POST', '/cast/tvs/tv1/cmd', { cmd: 'load', sid: 'altro', item: 3 }, phone);
-  const p = await t.call('POST', '/cast/tv', { id: 'tv1', source: 'player', state: 'playing', sid: SID, item: 7 }, tv);
+  const p = await t.call('POST', '/cast/tv?wait=0', { id: 'tv1', source: 'player', state: 'playing', sid: SID, item: 7 }, tv);
   assert.deepEqual(p.body.commands.map((c) => c.cmd), ['pause', 'stop']);
-  await t.call('POST', '/cast/tv', { id: 'tv1', source: 'player', state: 'stopped', sid: SID, item: 7 }, tv);
-  const w = await t.call('POST', '/cast/tv', { id: 'tv1', source: 'web', state: 'idle' }, tv);
+  await t.call('POST', '/cast/tv?wait=0', { id: 'tv1', source: 'player', state: 'stopped', sid: SID, item: 7 }, tv);
+  const w = await t.call('POST', '/cast/tv?wait=0', { id: 'tv1', source: 'web', state: 'idle' }, tv);
   assert.deepEqual(w.body.commands, [{ cmd: 'load', sid: 'altro', item: 3, at: null }]);
   // La Samsung dice la sua versione (il telefono propone di aggiornarla)
-  await t.call('POST', '/cast/tv', { id: 'tv1', source: 'web', state: 'idle', tz: { ver: '1.2.1', latest: '1.3.0', ip: '192.168.1.40' } }, tv);
+  await t.call('POST', '/cast/tv?wait=0', { id: 'tv1', source: 'web', state: 'idle', tz: { ver: '1.2.1', latest: '1.3.0', ip: '192.168.1.40' } }, tv);
   assert.deepEqual((await t.call('GET', '/cast/tvs', undefined, phone)).body.tvs[0].tz, { ver: '1.2.1', latest: '1.3.0', ip: '192.168.1.40' });
   // Chiusa: sparisce dall'elenco
-  await t.call('POST', '/cast/tv', { id: 'tv1', source: 'web', state: 'gone' }, tv);
+  await t.call('POST', '/cast/tv?wait=0', { id: 'tv1', source: 'web', state: 'gone' }, tv);
   assert.equal((await t.call('GET', '/cast/tvs', undefined, phone)).body.tvs.length, 0);
 });
 
@@ -1513,7 +1548,7 @@ test("trasmetti con l'account: il telefono sa se la TV e' nella stessa rete (nea
   const tv = await t.login('bob', 'tv', 'TV salotto');
   const phone = await t.login('bob', 'app', 'Telefono');
   const tvs = (ip, lan) => t.call('GET', '/cast/tvs' + (lan ? '?lan=' + lan : ''), undefined, phone, ip).then((r) => r.body.tvs || assert.fail(JSON.stringify(r)));
-  await t.call('POST', '/cast/tv', { id: 'tv1', name: 'TV salotto', ip: '192.168.1.40', source: 'player', state: 'playing',
+  await t.call('POST', '/cast/tv?wait=0', { id: 'tv1', name: 'TV salotto', ip: '192.168.1.40', source: 'player', state: 'playing',
     sid: SID, item: 7, title: 'Pilot', position: 10, duration: 2600 }, tv, '93.40.1.2');
   // Stesso indirizzo su Internet: stessa casa. Indirizzi non mandati al telefono.
   const same = (await tvs('93.40.1.2'))[0];
@@ -1525,6 +1560,104 @@ test("trasmetti con l'account: il telefono sa se la TV e' nella stessa rete (nea
   assert.equal((await tvs('2a01:1:2:3:4::9', '192.168.1.77'))[0].near, true);
   assert.equal((await tvs('151.1.1.1', '192.168.5.77'))[0].near, false);
   assert.equal((await tvs('151.1.1.1', '8.8.8.8'))[0].near, false);
+});
+
+test("trasmetti con l'account: la TV aspetta i comandi, e vale solo la sua ultima chiamata", async () => {
+  const t = await twoFriends();
+  const tv = await t.login('bob', 'tv', 'TV salotto');
+  const phone = await t.login('bob', 'app', 'Telefono');
+  const say = (b, wait = 20) => t.call('POST', '/cast/tv?wait=' + wait, { id: 'tv1', name: 'TV', source: 'player', state: 'playing', sid: SID, item: 7, position: 10, ...b }, tv);
+  const first = say({});
+  await new Promise((go) => setTimeout(go, 50));
+  // Sulla TV cambia qualcosa: la chiamata nuova prende il posto di quella che aspettava
+  const second = say({ state: 'paused' });
+  assert.deepEqual((await first).body.commands, []);
+  assert.equal((await t.call('POST', '/cast/tvs/tv1/cmd', { cmd: 'play' }, phone)).status, 200);
+  assert.deepEqual((await second).body.commands, [{ cmd: 'play' }]);
+  assert.deepEqual((await say({}, 0)).body.commands, []);
+});
+
+test("trasmetti con l'account: un comando di un'ora fa non parte quando si riaccende la TV, e le TV di ieri si dimenticano", async () => {
+  const t = await twoFriends();
+  const tv = await t.login('bob', 'tv', 'TV salotto');
+  const phone = await t.login('bob', 'app', 'Telefono');
+  const say = (id) => t.call('POST', '/cast/tv?wait=0', { id, name: 'TV', source: 'web', state: 'idle' }, tv);
+  const load = () => t.call('POST', '/cast/tvs/tv1/cmd', { cmd: 'load', sid: SID, item: 7 }, phone);
+  const count = (table) => Number(t.env.DB.raw.prepare('SELECT COUNT(*) n FROM ' + table).get().n);
+  await say('tv1');
+  await load();
+  t.env.DB.raw.exec('UPDATE cast_cmds SET t = t - 3600');
+  assert.deepEqual((await say('tv1')).body.commands, []);
+  // Il comando dopo butta via quello vecchio
+  await load();
+  assert.equal(count('cast_cmds'), 1);
+  assert.equal((await say('tv1')).body.commands.length, 1);
+  await say('tv2');
+  t.env.DB.raw.exec("UPDATE cast_tvs SET t = t - 90000 WHERE id = 'tv1'");
+  await worker.scheduled({ cron: '17 * * * *' }, t.env);
+  assert.deepEqual(t.env.DB.raw.prepare('SELECT id FROM cast_tvs').all().map((r) => r.id), ['tv2']);
+});
+
+// Ogni lettura del database costa calcolo, e il piano gratis ne da' poco a richiesta
+test('chi aspetta non fa lavorare di piu\' il servizio: le letture sono poche, qualunque sia l\'attesa', async (ctx) => {
+  const t = await twoFriends();
+  const bob = await t.login('bob', 'app');
+  const cred = (await t.call('POST', `/servers/${SID}/claim`, {}, await t.login('anna', 'server'))).body.credential;
+  const seen = (await t.call('GET', '/live?wait=0', undefined, bob)).body.seen;
+  const prepare = t.env.DB.prepare, later = setTimeout;
+  let reads = 0, wait = 0;
+  t.env.DB.prepare = (sql) => { reads++; return prepare(sql); };
+  ctx.mock.method(globalThis, 'setTimeout', (go, ms) => { wait += ms / 1000; return later(go, 0); });     // l'attesa si conta, non si fa
+  for (const [secs, method, path, who] of [[25, 'GET', '/server/wake?on=0&wait=25', cred], [40, 'GET', '/live?wait=40&seen=' + encodeURIComponent(seen), bob],
+    [15, 'POST', '/cast/tv?wait=15', bob], [60, 'POST', '/cast/tv?wait=999', bob], [2, 'POST', '/cast/tv?wait=2', bob]]) {
+    reads = wait = 0;
+    await t.call(method, path, method === 'POST' ? { id: 'tv1', name: 'TV', source: 'web', state: 'idle' } : undefined, who);
+    assert.equal(Math.round(wait), secs, path);
+    assert.ok(reads <= 18, `${path}: ${reads} letture`);
+  }
+});
+
+test('le pagine aperte fanno una domanda sola: chi e\' online, gli inviti e le TV, appena cambia qualcosa', async () => {
+  const t = await twoFriends();
+  const tv = await t.login('bob', 'tv', 'TV salotto');
+  const bob = await t.login('bob', 'app');
+  const anna = await t.login('anna', 'app');
+  const live = async (seen, wait = 20) => (await t.call('GET', '/live?wait=' + wait + '&seen=' + encodeURIComponent(seen || ''), undefined, bob)).body;
+  const say = (b) => t.call('POST', '/cast/tv?wait=0', { id: 'tv1', name: 'TV', source: 'player', state: 'playing', sid: SID, item: 7, position: 10, ...b }, tv);
+  const back = (s) => t.env.DB.raw.prepare('UPDATE cast_tvs SET t = t - ?').run(s);
+  let r = await live('');
+  assert.deepEqual([r.online, r.invites, r.tvs], [[], [], []]);
+  // La TV si accende: la risposta arriva subito, e non dice quello che serve solo al servizio
+  let next = live(r.seen);
+  await say({});
+  r = await next;
+  assert.deepEqual([r.tvs[0].id, r.tvs[0].item, r.tvs[0].position, 'since' in r.tvs[0], 'net' in r.tvs[0]], ['tv1', 7, 10, false, false]);
+  // Il video va avanti da solo: il telefono la posizione la sa gia'. Un salto o una pausa si'
+  back(20);
+  await say({ position: 31 });
+  assert.equal((await live(r.seen, 0)).seen, r.seen);
+  back(20);
+  await say({ position: 300 });
+  let after = await live(r.seen, 0);
+  assert.notEqual(after.seen, r.seen);
+  assert.equal(after.tvs[0].position, 300);
+  await say({ position: 300, state: 'paused' });
+  assert.notEqual((await live(after.seen, 0)).seen, after.seen);
+  // Un invito a guardare insieme; e chi chiede risulta online per gli altri
+  r = await live('', 0);
+  next = live(r.seen);
+  await t.call('POST', `/servers/${SID}/claim`, { name: 'PC Anna' }, await t.login('anna', 'server'));
+  t.env.DB.raw.prepare('UPDATE servers SET friends = 1').run();
+  const room = await t.call('POST', '/party', { sid: SID, item: 7, title: 'Pilot', invite: [t.bob] }, anna);
+  assert.equal(room.body.sent, 1);
+  assert.deepEqual((await next).invites.map((i) => [i.code, i.from.name, i.title]), [[room.body.code, 'anna', 'Pilot']]);
+  assert.deepEqual((await t.call('GET', '/live?wait=0&seen=', undefined, anna)).body.online, [t.bob]);
+  // Spenta: dopo CAST_ONLINE secondi non c'e' piu', e la risposta cambia
+  r = await live('', 0);
+  back(60);
+  after = await live(r.seen, 0);
+  assert.notEqual(after.seen, r.seen);
+  assert.deepEqual(after.tvs, []);
 });
 
 test('backup del server: si salva a pezzi, si elenca e si riprende solo dal proprietario', async () => {
