@@ -1,6 +1,7 @@
 // ---------------------------------------------------------------- Amministrazione
 // Due ruoli per tutta BunkerPlex: base (guarda e gestisce le sue cose) e
-// amministratore (gestisce tutto). Amministrazione ha cinque schede.
+// amministratore (gestisce tutto). Gli account si chiedono al servizio account, qualunque
+// server sia aperto; solo «Questo server» si chiede al server, e la vede chi lo gestisce.
 var ADMIN_TABS = [['home', 'Riepilogo'], ['users', 'Utenti'], ['stats', 'Statistiche'], ['access', 'Accessi'], ['net', 'Server e rete'], ['server', 'Questo server']];
 
 function when(sec) {
@@ -28,92 +29,90 @@ function astate(on, yes, no) {
   return '<span class="achip ' + (on ? 'ok' : 'warn') + '">' + esc(on ? yes : no) + '</span>';
 }
 
+function accountOf(id) {
+  return (cache.accounts || []).filter(function (x) { return String(x.id) === String(id); })[0];
+}
+// Un invito non ancora accettato ha un nome provvisorio: si riconosce dall'email
+function isInvite(a) { return /^invito-[0-9a-f]{6}$/i.test(a.username); }
+function accName(a) { return isInvite(a) && a.email || a.username; }
+
 // Le azioni su un account, tutte in un menu: la riga resta pulita (e col telecomando
 // e' una pressione sola per arrivarci)
 function accMenu(id) {
-  var a = (cache.accounts || []).filter(function (x) { return String(x.id) === String(id); })[0];
+  var a = accountOf(id);
   if (!a) return;
-  var isMe = a.username.toLowerCase() === auth.user.name.toLowerCase();
-  var invited = /^invito-[0-9a-f]{6}$/i.test(a.username);
+  var isMe = a.id === C.user.id, invited = isInvite(a);
   var opts = [{ value: 'accopen', label: 'Apri la scheda (registro, visioni, server…)' }];
   if (!isMe) opts.push({ value: 'accrole', label: a.admin ? 'Rendi base' : 'Rendi amministratore' });
   if (!isMe) opts.push({ value: 'accactive', label: a.disabled ? 'Riattiva' : 'Disattiva' });
   opts.push({ value: 'accemail', label: a.email ? 'Cambia email' : 'Aggiungi email' });
   if (a.must_change && (a.email || a.google)) opts.push({ value: 'acclink', label: 'Copia link di attivazione' });
-  opts.push({ value: 'accreset', label: invited ? 'Rimanda l\'invito' : 'Nuova password provvisoria' });
+  if (!isMe) opts.push({ value: 'accreset', label: invited ? 'Rimanda l\'invito' : 'Nuova password provvisoria' });
   if (!isMe) opts.push({ value: 'accremove', label: invited ? 'Annulla invito' : 'Elimina account' });
-  openPicker(invited ? (a.email || a.username) : a.username, opts, null, function (v) { actions[v](a.id); });
+  openPicker(accName(a), opts, null, function (v) { actions[v](a.id); });
 }
 
 async function adminArea() {
   if (!adminHere()) { location.replace('#/settings'); return ''; }
-  var tab = cache.adminTab || 'home';
-  var data, list = null, sess = null;
-  try {
-    var calls = [api('/admin/overview')];
-    if (tab === 'users') calls.push(api('/accounts'));
-    if (tab === 'access') calls.push(api('/admin/sessions').catch(function (e) { return { error: e.message }; }));
-    if (tab === 'stats') calls.push(admCall('GET', '/admin/stats?days=' + ADMST.days, '/admin/stats?days=' + ADMST.days));
-    var res = await Promise.all(calls);
-    data = res[0];
-    if (tab === 'stats') cache.admStats = res[1];
-    if (tab === 'users') list = res[1];
-    if (tab === 'access') sess = res[1];
-  } catch (e) {
-    return settingsShell('admin', 'Amministrazione', '', '<div class="panel"><p>' + dot(false) + ' ' + esc(e.message) + '</p></div>');
-  }
-  cache.admin = data;
-  var c = data.cloud, srv = data.server;
-  var tabs = '<div class="atabs" role="tablist">' + ADMIN_TABS.map(function (t) {
+  var here = !!(auth && auth.user && auth.user.manager);
+  var shown = ADMIN_TABS.filter(function (t) { return t[0] !== 'server' || here; });
+  var tab = shown.some(function (t) { return t[0] === cache.adminTab; }) ? cache.adminTab : 'home';
+  var tabs = '<div class="atabs" role="tablist">' + shown.map(function (t) {
     return '<button class="atab f' + (t[0] === tab ? ' on' : '') + '" role="tab" aria-selected="' + (t[0] === tab) + '" data-act="admintab" data-arg="' + t[0] + '" data-key="atab-' + t[0] + '">' + esc(t[1]) + '</button>';
   }).join('') + '</div>';
-  var cloudNote = data.cloud_error ? '<div class="panel"><p>' + dot(false) + ' ' + esc(data.cloud_error) + '</p></div>' : '';
+  var ask = { home: '/admin/overview', users: '/admin/users', stats: '/admin/stats?days=' + ADMST.days, access: '/admin/sessions', net: '/admin/overview' }[tab];
+  var d, srv;
+  try {
+    var res = await Promise.all([
+      ask && cloud('GET', ask),
+      here && (tab === 'home' || tab === 'server') && api('/admin/overview').catch(function (e) { if (tab === 'server') throw e; })
+    ]);
+    d = res[0];
+    srv = res[1] && res[1].server;
+  } catch (e) {
+    return settingsShell('admin', 'Amministrazione', '', tabs + '<div class="panel"><p>' + dot(false) + ' ' + esc(e.message) + '</p></div>');
+  }
   var body = '';
 
-  if (tab === 'stats') body = adminStatsHtml(cache.admStats);
+  if (tab === 'stats') body = adminStatsHtml(d);
   if (tab === 'home') {
-    var n = c ? c.counts : null;
+    var n = d.counts;
     // Cosa chiede attenzione: righe gialle che portano dove si sistema
     var todo = [];
-    if (n && n.temp) todo.push(['users', n.temp === 1 ? 'Un account con la password provvisoria' : n.temp + ' account con la password provvisoria']);
-    if (n && n.disabled) todo.push(['users', n.disabled === 1 ? 'Un account disattivato' : n.disabled + ' account disattivati']);
-    if (n && n.pending) todo.push(['net', n.pending === 1 ? 'Una richiesta in attesa' : n.pending + ' richieste in attesa']);
-    if (srv.update) todo.push(['upd', 'Aggiornamento del server disponibile']);
+    if (n.temp) todo.push(['users', n.temp === 1 ? 'Un account con la password provvisoria' : n.temp + ' account con la password provvisoria']);
+    if (n.disabled) todo.push(['users', n.disabled === 1 ? 'Un account disattivato' : n.disabled + ' account disattivati']);
+    if (srv && srv.update) todo.push(['upd', 'Aggiornamento del server disponibile']);
     var todoHtml = todo.length ? '<div class="atodo">' + todo.map(function (t, k) {
       return t[0] === 'upd'
         ? '<a class="atodorow f" href="#/settings/updates" data-key="atodo-' + k + '"><span class="salic">!</span><span>' + esc(t[1]) + '</span>' + CHEVRON + '</a>'
         : '<button class="atodorow f" data-act="admintab" data-arg="' + t[0] + '" data-key="atodo-' + k + '"><span class="salic">!</span><span>' + esc(t[1]) + '</span>' + CHEVRON + '</button>';
     }).join('') + '</div>' : '';
-    body = (n ? '<div class="akpis">' +
+    body = '<div class="akpis">' +
         akpi('people', n.users, 'Account', n.admins + (n.admins === 1 ? ' amministratore' : ' amministratori') + ' · ' + n.base + ' base') +
         akpi('active', n.active, 'Attivi', 'negli ultimi 7 giorni') +
         akpi('pcs', n.servers, 'Server', 'pubblicati') +
         akpi('device', n.devices, 'Dispositivi', 'nella rete') +
       '</div>' + todoHtml +
       '<div class="panel asec"><h2>Servizi</h2><dl class="kv">' +
-        '<dt>Entra con Google</dt><dd>' + astate(c.services.google, 'Attivo', 'Non configurato') + '</dd>' +
-        '<dt>Rete Tailscale di BunkerPlex</dt><dd>' + astate(c.services.tailscale, 'Attiva', 'Non configurata') + '</dd>' +
+        '<dt>Entra con Google</dt><dd>' + astate(d.services.google, 'Attivo', 'Non configurato') + '</dd>' +
+        '<dt>Rete Tailscale di BunkerPlex</dt><dd>' + astate(d.services.tailscale, 'Attiva', 'Non configurata') + '</dd>' +
         '<dt>Accessi aperti</dt><dd class="num">' + n.sessions + '</dd>' +
-        '<dt>Utenti</dt><dd class="num">' + n.friends + '</dd>' +
-      '</dl></div>' : cloudNote) +
-      '<div class="panel asec"><h2>Questo server · ' + esc(srv.name) + '</h2><dl class="kv">' +
+      '</dl></div>' +
+      (srv ? '<div class="panel asec"><h2>Questo server · ' + esc(srv.name) + '</h2><dl class="kv">' +
         '<dt>Versione</dt><dd><span class="num">' + esc(srv.release || '—') + '</span>' + (srv.update ? ' ' + astate(false, '', 'Aggiornamento disponibile') : '') + '</dd>' +
         '<dt>Aggiornamento automatico</dt><dd>' + astate(srv.auto_update, 'Attivo', 'Spento') + '</dd>' +
         '<dt>Condivisione</dt><dd>' + astate(srv.share, 'Attiva', 'Spenta') + '</dd>' +
         '<dt>Raccolte</dt><dd class="num">' + srv.libraries + '</dd>' +
         '<dt>Account entrati qui</dt><dd class="num">' + srv.users.length + '</dd>' +
-      '</dl></div>' +
+      '</dl></div>' : '') +
       '<div class="actions"><button class="btn primary f" data-act="admintab" data-arg="users" data-key="adm-invite">Invita una persona</button>' +
-        '<a class="btn f" href="#/settings/updates" data-key="adm-upd">Aggiornamenti</a></div>';
+        (srv ? '<a class="btn f" href="#/settings/updates" data-key="adm-upd">Aggiornamenti</a>' : '') + '</div>';
   }
 
   if (tab === 'users') {
-    cache.accounts = list;
-    var me = auth.user.name.toLowerCase();
+    var list = cache.accounts = d.users;
     var rows = list.map(function (a) {
-      var isMe = a.username.toLowerCase() === me;
-      var invited = /^invito-[0-9a-f]{6}$/i.test(a.username);
-      var title = invited ? (a.email || a.username) : a.username;
+      var isMe = a.id === C.user.id, invited = isInvite(a), title = accName(a);
       // Lo stato piu' importante in una pastiglia; il resto in una riga piccola
       var status = a.disabled ? '<span class="achip warn">Disattivato</span>'
         : invited ? '<span class="achip warn">Invitato</span>'
@@ -146,38 +145,26 @@ async function adminArea() {
   }
 
   if (tab === 'access') {
-    var rowsA = sess && sess.sessions ? sess.sessions.map(function (x) {
-      return '<div class="acct">' + face(x.username, 'mid') + '<div class="ptext"><b>' + esc(x.username) + '</b><span class="pill">' + esc(x.device || 'Server') + '</span>' +
-        '<small>Entrato il ' + when(x.created) + ' · ultimo uso ' + ago(x.last_seen) + '</small></div>' +
-        '<div class="pacts"><button class="btn danger f" data-act="admsess" data-arg="' + x.id + '" data-key="asess-' + x.id + '">Chiudi</button></div></div>';
-    }).join('') : '';
-    var rowsL = srv.sessions.map(function (x) {
-      return '<div class="acct">' + face(x.name || '?', 'mid') + '<div class="ptext"><b>' + esc(x.name || 'Account tolto') + '</b><span class="pill">' + esc(deviceLabel(x.device)) + '</span>' +
-        '<small>Entrato il ' + when(x.created) + ' · ultimo uso ' + ago(x.last_seen) + '</small></div>' +
-        '<div class="pacts"><button class="btn danger f" data-act="admlsess" data-arg="' + x.id + '" data-key="alsess-' + x.id + '">Chiudi</button></div></div>';
-    }).join('');
-    body = (sess && sess.error ? '<div class="panel"><p>' + dot(false) + ' ' + esc(sess.error) + '</p></div>'
-        : asection('Server collegati agli account', 'Ogni server in cui un account è entrato. Chiudendolo smette di sincronizzare finché non si rientra con la password.',
-          rowsA, 'Nessun accesso aperto.')) +
-      asection('Su questo server', 'Browser, TV e telefoni entrati in ' + esc(srv.name) + '. Chiudendone uno, lì si torna a «Chi guarda?».', rowsL, 'Nessun accesso.');
+    body = asection('Accessi degli account', 'App, TV, browser e server in cui un account è entrato. Chiudendone uno, lì si deve rientrare.', d.sessions.map(function (x) {
+      return '<div class="acct">' + face(x.username, 'mid') + '<div class="ptext"><b>' + esc(x.username) + '</b><span class="pill">' + (UKIND[x.kind] || 'Server') + '</span>' +
+        '<small>' + (x.device ? esc(x.device) + ' · ' : '') + 'entrato il ' + when(x.created) + ' · ultimo uso ' + ago(x.last_seen) + '</small></div>' +
+        '<div class="pacts">' + sessBtn(x) + '</div></div>';
+    }).join(''), 'Nessun accesso aperto.');
   }
 
   if (tab === 'net') {
-    if (!c) body = cloudNote;
-    else {
-      var srvRows = c.servers.map(function (x) {
-        return '<div class="acct"><div class="ptext"><b>' + esc(x.name || x.sid) + '</b><span class="pill">' + esc(x.username) + '</span>' +
-          (x.friends ? '<span class="pill">Condiviso con tutti</span>' : '<span class="pill">Solo i suoi PC</span>') +
-          '<small>' + esc(x.url) + (x.lan ? ' · in casa ' + esc(x.lan) : '') + ' · aggiornato ' + ago(x.t) + '</small></div>' +
-          '<div class="pacts"><button class="btn danger f" data-act="admsrv" data-arg="' + x.user_id + ':' + esc(x.sid) + '" data-key="asrv-' + esc(x.sid) + '-' + x.user_id + '">Togli dalla rubrica</button></div></div>';
-      }).join('');
-      var devRows = c.devices.map(function (x) {
-        return '<div class="acct"><div class="ptext"><b>' + esc(x.label || x.host) + '</b><span class="pill">' + esc(x.username || '—') + '</span>' +
-          '<span class="pill">' + (x.kind === 'app' ? 'App' : 'PC') + '</span><small>' + esc(x.host) + ' · entrato ' + ago(x.t) + '</small></div></div>';
-      }).join('');
-      body = asection('Server pubblicati', 'I server che si fanno trovare da tutti gli altri account o dagli altri PC dello stesso account.', srvRows, 'Nessuno.') +
-        asection('Dispositivi nella rete', 'PC e app entrati nella rete Tailscale di BunkerPlex (al massimo 4 per account).', devRows, 'Nessuno.');
-    }
+    var srvRows = d.servers.map(function (x) {
+      return '<div class="acct"><div class="ptext"><b>' + esc(x.name || x.sid) + '</b><span class="pill">' + esc(x.username) + '</span>' +
+        (x.friends ? '<span class="pill">Condiviso con tutti</span>' : '<span class="pill">Solo i suoi PC</span>') +
+        '<small>' + [x.url, x.lan && 'in casa ' + x.lan, 'aggiornato ' + ago(x.t)].filter(Boolean).map(esc).join(' · ') + '</small></div>' +
+        '<div class="pacts"><button class="btn danger f" data-act="admsrv" data-arg="' + x.user_id + ':' + esc(x.sid) + '" data-key="asrv-' + esc(x.sid) + '-' + x.user_id + '">Togli dalla rubrica</button></div></div>';
+    }).join('');
+    var devRows = d.devices.map(function (x) {
+      return '<div class="acct"><div class="ptext"><b>' + esc(x.label || x.host) + '</b><span class="pill">' + esc(x.username || '—') + '</span>' +
+        '<span class="pill">' + (x.kind === 'app' ? 'App' : 'PC') + '</span><small>' + esc(x.host) + ' · entrato ' + ago(x.t) + '</small></div></div>';
+    }).join('');
+    body = asection('Server pubblicati', 'I server che si fanno trovare da tutti gli altri account o dagli altri PC dello stesso account.', srvRows, 'Nessuno.') +
+      asection('Dispositivi nella rete', 'PC e app entrati nella rete Tailscale di BunkerPlex (al massimo 4 per account).', devRows, 'Nessuno.');
   }
 
   if (tab === 'server') {
@@ -213,14 +200,13 @@ async function adminArea() {
   return settingsShell('admin', 'Amministrazione', 'Gestisci tutta BunkerPlex. Sei <b>amministratore</b>.', tabs + body);
 }
 
-// Plancia → Utenti → scheda di un account: tutto quello che serve per gestirlo.
-// Nella PWA centrale si chiede direttamente al servizio account (vale con qualunque
-// server scelto); dal browser di un server passa dal server di casa.
-function admCall(method, wpath, spath) {
-  if (CENTRAL && C.token) return cloud(method, wpath, method === 'GET' || method === 'DELETE' ? undefined : {});
-  return method === 'GET' ? api(spath) : api(spath, { method: method, headers: { 'Content-Type': 'application/json' }, body: '{}' });
+// L'accesso che si sta usando non si chiude da qui
+function sessBtn(x) {
+  return x.here ? '<span class="achip ok">Questo dispositivo</span>'
+    : '<button class="btn danger f" data-act="admsess" data-arg="' + x.id + '" data-key="asess-' + x.id + '">Chiudi</button>';
 }
 
+// Amministrazione → Utenti → scheda di un account: tutto quello che serve per gestirlo
 var ULOG = { login: ['Entrato', 'ok'], login_fail: ['Password sbagliata', 'warn'], locked: ['Bloccato', 'warn'],
   logout: ['Uscito', ''], password: ['Password', ''], admin: ['Amministrazione', 'admin'] };
 
@@ -247,17 +233,16 @@ async function adminUserPage(id) {
   if (!adminHere()) { location.replace('#/settings'); return ''; }
   var d;
   try {
-    var res = await Promise.all([admCall('GET', '/admin/users/' + id + '/detail', '/accounts/' + id + '/detail'),
-      admCall('GET', '/admin/users', '/accounts').then(function (r) { return r.users || r; })]);
+    var res = await Promise.all([cloud('GET', '/admin/users/' + id + '/detail'), cloud('GET', '/admin/users')]);
     d = res[0];
-    cache.accounts = res[1];
+    cache.accounts = res[1].users;
   } catch (e) {
     return settingsShell('admin', 'Utente', '', '<div class="panel"><p>' + dot(false) + ' ' + esc(e.message) + '</p></div>' +
       '<div class="actions"><a class="btn f" href="#/settings/admin" data-key="ub-back">Torna agli utenti</a></div>');
   }
   cache.adminTab = 'users';
   cache.udetail = d;
-  var u = d.user, isMe = auth.user && u.username.toLowerCase() === String(auth.user.name).toLowerCase();
+  var u = d.user, isMe = u.id === C.user.id;
   var title = u.invited ? (u.email || u.username) : u.username;
   var chips = (isMe ? '<span class="achip">Tu</span>' : '') +
     '<span class="achip' + (u.admin ? ' admin' : '') + '">' + (u.admin ? 'Amministratore' : 'Base') + '</span>' +
@@ -295,7 +280,7 @@ async function adminUserPage(id) {
   if (!isMe) acts.push('<button class="btn f" data-act="accrole" data-arg="' + u.id + '" data-key="ua-role">' + (u.admin ? 'Rendi base' : 'Rendi amministratore') + '</button>');
   if (!isMe) acts.push('<button class="btn f" data-act="accactive" data-arg="' + u.id + '" data-key="ua-active">' + (u.disabled ? 'Riattiva' : 'Disattiva') + '</button>');
   acts.push('<button class="btn f" data-act="accemail" data-arg="' + u.id + '" data-key="ua-email">' + (u.email ? 'Cambia email' : 'Aggiungi email') + '</button>');
-  acts.push('<button class="btn f" data-act="accreset" data-arg="' + u.id + '" data-key="ua-reset">' + (u.invited ? 'Rimanda l\'invito' : 'Nuova password provvisoria') + '</button>');
+  if (!isMe) acts.push('<button class="btn f" data-act="accreset" data-arg="' + u.id + '" data-key="ua-reset">' + (u.invited ? 'Rimanda l\'invito' : 'Nuova password provvisoria') + '</button>');
   if (u.must_change && (u.email || u.google)) acts.push('<button class="btn f" data-act="acclink" data-arg="' + u.id + '" data-key="ua-link">Copia link di attivazione</button>');
   if (!isMe && d.sessions.length) acts.push('<button class="btn f" data-act="ulogoutall" data-arg="' + u.id + '" data-key="ua-out">Esci ovunque</button>');
   if (u.totp) acts.push('<button class="btn f" data-act="utotpoff" data-arg="' + u.id + '" data-key="ua-totp">Spegni verifica in due passaggi</button>');
@@ -314,8 +299,7 @@ async function adminUserPage(id) {
     (!logAll && d.log.length > 40 ? '<div class="actions"><button class="btn f" data-act="ulogall" data-arg="' + u.id + '" data-key="ua-logall">Mostra tutto</button></div>' : '') + '</div>';
 
   var sess = d.sessions.map(function (x) {
-    return uline(x.device || 'Dispositivo', [[UKIND[x.kind] || 'Server']], 'Entrato il ' + ustamp(x.created) + ' · ultimo uso ' + ago(x.last_seen),
-      '<button class="btn danger f" data-act="admsess" data-arg="' + x.id + '" data-key="us-' + x.id + '">Chiudi</button>');
+    return uline(x.device || 'Dispositivo', [[UKIND[x.kind] || 'Server']], 'Entrato il ' + ustamp(x.created) + ' · ultimo uso ' + ago(x.last_seen), sessBtn(x));
   }).join('');
 
   var dv = d.devices;
@@ -384,7 +368,7 @@ async function adminUserPage(id) {
     head + kpis + actions + info +
     (nowW ? asection('Sta guardando adesso', '', nowW) : '') +
     log +
-    asection('Accessi aperti', 'Server, app, TV e browser in cui è entrato. Chiudendone uno lì deve rientrare con la password.', sess, 'Nessun accesso aperto.') +
+    asection('Accessi aperti', 'App, TV, browser e server in cui è entrato. Chiudendone uno, lì si deve rientrare.', sess, 'Nessun accesso aperto.') +
     asection('Dispositivi', 'Nella rete di BunkerPlex, con le notifiche, TV per Trasmetti.', devs, 'Nessuno.') +
     asection('Server', 'I server che ha adottato (e quelli solo nella sua rubrica).', srvs, 'Nessun server: guarda quelli degli altri.') +
     asection('Visioni recenti', 'Ora per ora, dalle statistiche (le ultime 150 righe).', seen, 'Nessuna visione registrata.') +
@@ -502,47 +486,42 @@ Object.assign(actions, {
   },
   admintab: function (tab) { cache.adminTab = tab; render(); },
   accrole: function (id) {
-    var a = (cache.accounts || []).filter(function (x) { return String(x.id) === String(id); })[0];
+    var a = accountOf(id);
     if (!a) return;
-    var to = a.admin ? 'base' : 'admin';
-    confirmBox(to === 'admin' ? 'Rendere «' + a.username + '» amministratore? Potrà gestire tutta BunkerPlex.'
-      : 'Rendere «' + a.username + '» un utente base? Non potrà più gestire BunkerPlex.', 'Sì, cambia ruolo', function () {
-      send('PUT', '/accounts/' + a.id + '/role', { role: to }).then(function () {
-        toast(to === 'admin' ? a.username + ' ora è amministratore' : a.username + ' ora è un utente base'); render();
+    var to = a.admin ? 'base' : 'admin', who = accName(a);
+    confirmBox(to === 'admin' ? 'Rendere «' + who + '» amministratore? Potrà gestire tutta BunkerPlex.'
+      : 'Rendere «' + who + '» un utente base? Non potrà più gestire BunkerPlex.', 'Sì, cambia ruolo', function () {
+      cloud('PUT', '/admin/users/' + a.id + '/role', { role: to }).then(function () {
+        toast(who + (to === 'admin' ? ' ora è amministratore' : ' ora è un utente base')); render();
       }, function (e) { toast(e.message); });
     });
   },
   accactive: function (id) {
-    var a = (cache.accounts || []).filter(function (x) { return String(x.id) === String(id); })[0];
+    var a = accountOf(id);
     if (!a) return;
     var go = function () {
-      send('PUT', '/accounts/' + a.id + '/active', { active: !!a.disabled }).then(function () {
-        toast(a.disabled ? a.username + ' è di nuovo attivo' : a.username + ' è disattivato'); render();
+      cloud('PUT', '/admin/users/' + a.id + '/active', { active: !!a.disabled }).then(function () {
+        toast(accName(a) + (a.disabled ? ' è di nuovo attivo' : ' è disattivato')); render();
       }, function (e) { toast(e.message); });
     };
     if (a.disabled) go();
-    else confirmBox('Disattivare «' + a.username + '»? Esce da tutti i server e non può rientrare finché non lo riattivi.', 'Sì, disattiva', go);
+    else confirmBox('Disattivare «' + accName(a) + '»? Entro pochi minuti esce da tutti i server, e non può rientrare finché non lo riattivi.', 'Sì, disattiva', go);
   },
   accemail: function (id) {
-    var a = (cache.accounts || []).filter(function (x) { return String(x.id) === String(id); })[0];
+    var a = accountOf(id);
     if (!a) return;
     cache.editEmail = cache.editEmail === a.id ? null : a.id;
     render();
   },
   accemailsave: function (id) {
     id = id || cache.editEmail;
-    send('PUT', '/accounts/' + id + '/email', { email: fieldValue('acmail-' + id).trim() }).then(function () {
+    cloud('PUT', '/admin/users/' + id + '/email', { email: fieldValue('acmail-' + id).trim() }).then(function () {
       cache.editEmail = null; toast('Email salvata'); render();
     }, function (e) { toast(e.message); });
   },
   admsess: function (id) {
-    confirmBox('Chiudere questo accesso? Quel server dovrà rientrare con la password.', 'Sì, chiudi', function () {
-      api('/admin/sessions/' + id, { method: 'DELETE' }).then(function () { toast('Accesso chiuso'); render(); }, function (e) { toast(e.message); });
-    });
-  },
-  admlsess: function (id) {
-    confirmBox('Chiudere questo accesso a questo server?', 'Sì, chiudi', function () {
-      api('/admin/local-sessions/' + id, { method: 'DELETE' }).then(function () { toast('Accesso chiuso'); render(); }, function (e) { toast(e.message); });
+    confirmBox('Chiudere questo accesso? Su quel dispositivo si dovrà rientrare.', 'Sì, chiudi', function () {
+      cloud('DELETE', '/admin/sessions/' + id).then(function () { toast('Accesso chiuso'); render(); }, function (e) { toast(e.message); });
     });
   },
   admluser: function (id) {
@@ -553,42 +532,44 @@ Object.assign(actions, {
   admsrv: function (arg) {
     var p = arg.split(':');
     confirmBox('Togliere questo server dalla rubrica? Se è acceso si ripubblica da solo.', 'Sì, togli', function () {
-      api('/admin/servers/' + p[0] + '/' + encodeURIComponent(p[1]), { method: 'DELETE' }).then(function () { toast('Tolto'); render(); }, function (e) { toast(e.message); });
+      cloud('DELETE', '/admin/servers/' + p[0] + '/' + encodeURIComponent(p[1])).then(function () { toast('Tolto'); render(); }, function (e) { toast(e.message); });
     });
   },
   admpcname: function () {
     post('/pc-name', { name: fieldValue('pcname') }).then(function () { toast('Nome salvato'); render(); }, function (e) { toast(e.message); });
   },
-  acccreate: function () {
+  // Invito: l'account nasce con un nome provvisorio, la persona sceglie il suo al primo accesso
+  acccreate: async function () {
     var email = fieldValue('agoogle').trim(), pass = tempPassword();
+    var name = 'invito-' + ('00000' + Math.floor(Math.random() * 0x1000000).toString(16)).slice(-6);
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { toast('Scrivi l\'email della persona da invitare'); return; }
     toast('Mando l\'invito…');
-    post('/accounts', { email: email, password: pass, admin: !!cache.newAdmin }).then(function (r) {
-      render().then(function () {
-        if (r && r.mailed) toast('Invito mandato a ' + email);
-        else showSecret('Invito creato', email, pass, 'Email');
-      });
-    }, function (e) { toast(e.message); });
+    try {
+      var r = await cloud('POST', '/admin/users', { username: name, verifier: await cVerifier(name, pass), email: email, password: pass, admin: !!cache.newAdmin });
+      await render();
+      if (r.mailed) toast('Invito mandato a ' + email);
+      else showSecret('Invito creato', email, pass, 'Email');
+    } catch (e) { toast(e.message); }
   },
   accreset: function (id) {
-    var a = (cache.accounts || []).filter(function (x) { return String(x.id) === String(id); })[0];
+    var a = accountOf(id);
     if (!a) return;
-    var invited = /^invito-[0-9a-f]{6}$/i.test(a.username), who = invited ? (a.email || a.username) : a.username;
+    var invited = isInvite(a), who = accName(a);
     confirmBox(invited ? 'Rimandare l\'invito a ' + who + ' con una nuova password provvisoria?'
-      : 'Dare a «' + a.username + '» una nuova password provvisoria? Uscirà da tutti i PC.', invited ? 'Sì, rimanda' : 'Sì, nuova password', function () {
+      : 'Dare a «' + a.username + '» una nuova password provvisoria? Uscirà da tutti i dispositivi.', invited ? 'Sì, rimanda' : 'Sì, nuova password', async function () {
       var pass = tempPassword();
-      post('/accounts/' + a.id + '/password', { username: a.username, password: pass }).then(function (r) {
-        render().then(function () {
-          if (r && r.mailed) toast('Password provvisoria mandata a ' + (a.email || a.google));
-          else showSecret(invited ? 'Invito' : 'Nuova password provvisoria', invited ? who : a.username, pass, invited ? 'Email' : 'Nome utente');
-        });
-      }, function (e) { toast(e.message); });
+      try {
+        var r = await cloud('POST', '/admin/users/' + a.id + '/password', { verifier: await cVerifier(a.username, pass), password: pass });
+        await render();
+        if (r.mailed) toast('Password provvisoria mandata a ' + (a.email || a.google));
+        else showSecret(invited ? 'Invito' : 'Nuova password provvisoria', who, pass, invited ? 'Email' : 'Nome utente');
+      } catch (e) { toast(e.message); }
     });
   },
   accmenu: function (id) { accMenu(id); },
   // Il link di attivazione da mandare a mano (WhatsApp, messaggio...)
   acclink: function (id) {
-    post('/accounts/' + id + '/link', {}).then(function (r) {
+    cloud('POST', '/admin/users/' + id + '/link', {}).then(function (r) {
       return copyText(r.link).then(function (ok) {
         toast(ok ? 'Link copiato: mandalo alla persona (vale 14 giorni)' : 'Non riesco a copiare: ' + r.link);
       });
@@ -617,7 +598,7 @@ Object.assign(actions, {
     var typed = d.user.invited ? '' : fieldValue('udelname').trim();
     if (!d.user.invited && typed.toLowerCase() !== d.user.username.toLowerCase()) { toast('Scrivi esattamente «' + d.user.username + '» per confermare'); return; }
     var q = typed ? '?confirm=' + encodeURIComponent(typed) : '';
-    admCall('DELETE', '/admin/users/' + id + q, '/accounts/' + id + q).then(function (r) {
+    cloud('DELETE', '/admin/users/' + id + q).then(function (r) {
       cache.udel = null; cache.udetail = null; cache.accounts = null;
       toast(d.user.invited ? 'Invito annullato' : 'Account eliminato' + (r && r.servers ? ': ' + r.servers + ' server scollegati' : ''));
       location.hash = '#/settings/admin';
@@ -625,14 +606,14 @@ Object.assign(actions, {
   },
   ulogoutall: function (id) {
     confirmBox('Chiudere tutti gli accessi di questo account? Dovrà rientrare con la password su ogni dispositivo.', 'Sì, esci ovunque', function () {
-      admCall('POST', '/admin/users/' + id + '/logout-all', '/accounts/' + id + '/logout-all').then(function (r) {
+      cloud('POST', '/admin/users/' + id + '/logout-all', {}).then(function (r) {
         toast('Accessi chiusi: ' + (r.closed || 0)); render();
       }, function (e) { toast(e.message); });
     });
   },
   utotpoff: function (id) {
     confirmBox('Spegnere la verifica in due passaggi? Per entrare basterà la password (utile se ha perso il telefono).', 'Sì, spegni', function () {
-      admCall('DELETE', '/admin/users/' + id + '/totp', '/accounts/' + id + '/totp').then(function () { toast('Verifica in due passaggi spenta'); render(); },
+      cloud('DELETE', '/admin/users/' + id + '/totp').then(function () { toast('Verifica in due passaggi spenta'); render(); },
         function (e) { toast(e.message); });
     });
   },

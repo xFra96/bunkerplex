@@ -2131,7 +2131,7 @@ test('utenti online: chi ha l\'app aperta da poco, senza chi nasconde cosa guard
   assert.deepEqual((await t.call('GET', '/social/online', undefined, anna)).body.online, []);
 });
 
-test('plancia: statistiche di tutti gli utenti, solo per l\'amministratore', async () => {
+test('amministrazione: statistiche di tutti gli utenti, solo per l\'amministratore', async () => {
   const t = await twoFriends();
   const raw = t.env.DB.raw;
   const anna = await t.login('anna', 'app');
@@ -2190,7 +2190,7 @@ test('profilo: foto e descrizione, commenti alle visioni, visti in comune', asyn
   assert.equal((await t.call('GET', '/social/users/' + t.anna, undefined, anna)).body.common, null);
 });
 
-test('plancia: scheda completa di un account, registro, esci ovunque ed eliminazione completa', async () => {
+test('amministrazione: scheda completa di un account, registro, esci ovunque ed eliminazione completa', async () => {
   const t = await twoFriends();
   const raw = t.env.DB.raw;
   raw.prepare('UPDATE users SET admin = 1 WHERE id = ?').run(t.anna);
@@ -2218,6 +2218,13 @@ test('plancia: scheda completa di un account, registro, esci ovunque ed eliminaz
   assert.deepEqual([d.watch.movies, d.watch.secs, d.library.seen], [1, 6000, 1]);
   assert.equal(d.servers[0].name, 'PC Bob');
   assert.equal(d.social, undefined);
+  // gli accessi di tutti, e qual e' quello di chi guarda; il ruolo arriva con l'elenco dei server
+  assert.equal((await t.call('GET', '/admin/sessions', undefined, bob)).status, 403);
+  const open = (await t.call('GET', '/admin/sessions', undefined, admin)).body.sessions;
+  assert.deepEqual(open.filter((x) => x.here).map((x) => [x.username, x.kind]), [['anna', 'pwa']]);
+  assert.deepEqual(open.filter((x) => x.username === 'bob').map((x) => x.kind).sort(), ['app', 'server']);
+  assert.ok(d.sessions.every((x) => !x.here));
+  assert.deepEqual([(await t.call('GET', '/servers', undefined, admin)).body.me.admin, (await t.call('GET', '/servers', undefined, bob)).body.me.admin], [true, false]);
 
   // esci ovunque
   assert.equal((await t.call('POST', '/admin/users/' + t.bob + '/logout-all', undefined, admin)).body.closed, 2);

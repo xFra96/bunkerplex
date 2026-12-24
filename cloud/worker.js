@@ -109,7 +109,7 @@ async function waiting(request, check, silent = 0) {
 }
 const SUBS_DAY_MAX = 10;            // download Subdl con la chiave comune, per account al giorno
 
-// ---- Registro di ogni account (per la Plancia dell'amministratore)
+// ---- Registro di ogni account (per Amministrazione)
 // Accessi riusciti e sbagliati, uscite, password cambiate e le azioni dell'amministratore
 // su quell'account, con la rete da cui arrivano (spesso e' il server di casa a chiamare:
 // allora l'IP e' quello della sua casa). Si tengono gli ultimi USER_LOG_KEEP per account.
@@ -453,7 +453,7 @@ async function statsFor(env, uid, days) {
   };
 }
 
-// Plancia → Statistiche: i numeri di ogni account e di tutta BunkerPlex nel periodo
+// Amministrazione → Statistiche: i numeri di ogni account e di tutta BunkerPlex nel periodo
 async function adminStats(env, days) {
   const t = now();
   const since = statsSince(days, t);
@@ -563,7 +563,7 @@ async function statsRoutes(request, env, url, path, method, user) {
   }
   if (method !== 'GET') return null;
   // Statistiche personali: di un altro si vede il profilo (/social/users/:id), non i numeri.
-  // L'amministratore invece vede anche quelle degli altri (Plancia → Statistiche)
+  // L'amministratore invece vede anche quelle degli altri (Amministrazione → Statistiche)
   const want = Number(url.searchParams.get('user') || user.id);
   let who = user;
   if (want !== user.id) {
@@ -2290,7 +2290,7 @@ async function claimUserRoutes(request, env, path, method, user) {
 const SERVER_AS_OWNER = [['GET', /^\/me$/], ['GET', /^\/settings$/], ['PUT', /^\/settings$/], ['GET', /^\/state$/],
   ['POST', /^\/state$/], ['GET', /^\/profiles$/], ['POST', /^\/profiles\/\d{1,12}\/open$/],
   ['POST', /^\/notices$/], ['GET', /^\/notices$/], ['POST', /^\/notices\/read$/], ['POST', /^\/samsung\/tv$/],
-  ['GET', /^\/samsung\/admin$/], ['POST', /^\/samsung\/login$/], ['POST', /^\/tailscale\/key$/],
+  ['POST', /^\/tailscale\/key$/],
   ['GET', /^\/tailscale\/devices$/], ['DELETE', /^\/tailscale\/devices\/[A-Za-z0-9]{1,40}$/],
   ['POST', /^\/servers\/[0-9a-f]{8}\/release$/]];
 
@@ -2394,7 +2394,7 @@ async function userServerRoutes(request, env, path, method, user) {
       .bind(user.id).all()).results.map((r) => ({ id: r.id, username: r.username, status: 'ok' }));
     const looks = await looksFor(env, new URL(request.url).origin, servers.map((s) => s.sid));
     for (const s of servers) s.look = looks.get(s.sid) || { icon: '', image: '' };
-    return json({ me: { id: user.id, username: user.username }, servers, friends });
+    return json({ me: userJson(user), servers, friends });
   }
 
   // I titoli consigliati (m<id>, s<id>): su quali server tuoi o degli amici si trovano.
@@ -4163,7 +4163,7 @@ async function noticePrefs(env, uid) {
 //    (POST /samsung/tv); la TV aspetta nell'elenco;
 //  - serve un accesso all'account Samsung di chi amministra: lo fa il suo telefono
 //    (BunkerPlex → Impostazioni → Collegamento e visione → Certificato Samsung) e il
-//    gettone arriva qui (POST /samsung/login: dalla PWA centrale o dal server di casa).
+//    gettone arriva qui (POST /samsung/login, dalla PWA).
 //  - la richiesta della TV non chiede l'account (dal server di casa il telefono non
 //    ha il gettone del servizio): poche TV nuove al giorno per indirizzo. Dura un po': finche' vale, le TV nuove passano
 //    da sole. Quando serve di nuovo, chi amministra riceve un avviso;
@@ -4307,7 +4307,6 @@ async function samsungUserRoutes(request, env, path, method, user) {
   if (!/^\/samsung\//.test(path)) return null;
   // Dal telefono o dal server di casa: questa TV vuole il certificato Samsung
   if (path === '/samsung/tv' && method === 'POST') return samsungAddTv(request, env, user);
-  // Chi amministra: dal suo gettone o dal server di casa di cui e' proprietario
   if (!user.admin) fail(403, 'Solo chi amministra BunkerPlex');
 
   // Chi amministra: com'e' messo il certificato
@@ -5148,12 +5147,11 @@ async function route(request, env) {
 
     // Accessi (attivazioni): ogni PC, TV o telefono in cui un account e' entrato
     if (path === '/admin/sessions' && method === 'GET') {
-      const uid = Number(url.searchParams.get('user') || 0);
       const rows = (await env.DB.prepare(
-        'SELECT s.rowid AS id, s.user_id, u.username, s.device, s.created, s.last_seen FROM sessions s ' +
-        'JOIN users u ON u.id = s.user_id ' + (uid ? 'WHERE s.user_id = ? ' : '') + 'ORDER BY s.last_seen DESC LIMIT 300'
-      ).bind(...(uid ? [uid] : [])).all()).results;
-      return json({ sessions: rows });
+        'SELECT s.rowid AS id, s.user_id, u.username, s.device, s.kind, s.created, s.last_seen, s.token_hash = ? AS here FROM sessions s ' +
+        'JOIN users u ON u.id = s.user_id ORDER BY s.last_seen DESC LIMIT 300'
+      ).bind(user.token_hash).all()).results;
+      return json({ sessions: rows.map((r) => ({ ...r, here: !!r.here })) });
     }
     const sm2 = /^\/admin\/sessions\/(\d+)$/.exec(path);
     if (sm2 && method === 'DELETE') {
@@ -5173,20 +5171,13 @@ async function route(request, env) {
       return json({ ok: true });
     }
 
-    // Un'amicizia (o una richiesta) tra due account
-    const fv = /^\/admin\/friends\/(\d+)\/(\d+)$/.exec(path);
-    if (fv && method === 'DELETE') {
-      await env.DB.prepare('DELETE FROM friends WHERE a = ? AND b = ?').bind(Number(fv[1]), Number(fv[2])).run();
-      return json({ ok: true });
-    }
-
-    const m = /^\/admin\/users\/(\d+)(\/password|\/google|\/email|\/role|\/active|\/link|\/detail|\/logout-all|\/totp)?$/.exec(path);
+    const m = /^\/admin\/users\/(\d+)(\/password|\/email|\/role|\/active|\/link|\/detail|\/logout-all|\/totp)?$/.exec(path);
     if (m) {
       const id = Number(m[1]);
       const target = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(id).first();
       if (!target) fail(404, 'Account non trovato');
       // La scheda completa dell'account: chi e', da dove entra, cosa guarda, cosa fa
-      if (m[2] === '/detail' && method === 'GET') return json(await adminUserDetail(env, target));
+      if (m[2] === '/detail' && method === 'GET') return json(await adminUserDetail(env, target, user.token_hash));
       // Esci ovunque: chiude tutti gli accessi (server, app, TV); rientra con la password
       if (m[2] === '/logout-all' && method === 'POST') {
         if (id === user.id) fail(400, 'Per te stesso usa «Esci» sui singoli accessi');
@@ -5242,20 +5233,6 @@ async function route(request, env) {
         await userLog(env, id, 'admin', (on ? 'Riattivato' : 'Disattivato') + ' da ' + user.username);
         return json({ ok: true, active: on });
       }
-      if (m[2] === '/google' && method === 'PUT') {
-        // L'email Google con cui l'account potra' entrare (si lega al primo «Entra con Google»).
-        // Vuota: toglie anche il collegamento, se l'account ha comunque una password.
-        const gmail = cleanEmail((await body(request)).google);
-        if (!gmail && target.no_password) fail(409, 'Questo account entra solo con Google: dagli prima una password provvisoria');
-        if (gmail) {
-          const other = await env.DB.prepare('SELECT id FROM users WHERE google_email = ? AND id <> ?').bind(gmail, id).first();
-          if (other) fail(409, 'Questa email Google è già di un altro account');
-        }
-        await env.DB.prepare('UPDATE users SET google_email = ?, google_sub = CASE WHEN ? = google_email THEN google_sub ELSE NULL END WHERE id = ?')
-          .bind(gmail || null, gmail, id).run();
-        await userLog(env, id, 'admin', (gmail ? 'Google: ' + gmail : 'Google tolto') + ' da ' + user.username);
-        return json({ ok: true });
-      }
       if (m[2] === '/password' && method === 'POST') {
         // Password provvisoria nuova: al prossimo accesso va cambiata; i server collegati escono
         const b = await body(request);
@@ -5298,10 +5275,10 @@ async function route(request, env) {
   fail(404, 'Non trovato');
 }
 
-// ------------------------------------------------------------ scheda e eliminazione account (Plancia)
+// ------------------------------------------------------------ scheda e eliminazione account (Amministrazione)
 
-// Tutto di un account in una risposta, per la Plancia.
-async function adminUserDetail(env, u) {
+// Tutto di un account in una risposta, per Amministrazione. mine: l'accesso di chi guarda
+async function adminUserDetail(env, u, mine) {
   const id = u.id;
   const rows = async (sql, ...args) => (await env.DB.prepare(sql).bind(...args).all()).results;
   const one = async (sql, ...args) => await env.DB.prepare(sql).bind(...args).first();
@@ -5350,7 +5327,7 @@ async function adminUserDetail(env, u) {
       bio: prof ? prof.bio || '' : '', avatar: prof && prof.has_avatar ? '/avatars/' + id + '.jpg?v=' + Math.round(prof.av || 0) : ''
     },
     log,
-    sessions: sessions.map((x) => ({ id: x.id, device: x.device || '', kind: x.kind || '', created: x.created, last_seen: x.last_seen })),
+    sessions: sessions.map((x) => ({ id: x.id, device: x.device || '', kind: x.kind || '', created: x.created, last_seen: x.last_seen, here: x.token_hash === mine })),
     profiles,
     servers: owned.map((c) => {
       const p = pubBySid.get(c.sid) || {};

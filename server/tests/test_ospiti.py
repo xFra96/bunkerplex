@@ -31,7 +31,7 @@ DEL_PROPRIETARIO = [
     ("GET", "/api/posters"), ("POST", "/api/poster"), ("POST", "/api/refresh"), ("GET", "/api/duplicates"),
     ("POST", "/api/duplicates/trash"), ("GET", "/api/tv"), ("POST", "/api/tv/scan"), ("GET", "/api/network"),
     ("GET", "/api/public"), ("POST", "/api/sharing"), ("GET", "/api/update"), ("POST", "/api/update/install"),
-    ("GET", "/api/accounts"), ("GET", "/api/backup"), ("GET", "/api/playlog"), ("POST", "/api/server/release"),
+    ("GET", "/api/admin/overview"), ("GET", "/api/backup"), ("GET", "/api/playlog"), ("POST", "/api/server/release"),
 ]
 
 

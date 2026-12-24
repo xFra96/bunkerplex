@@ -439,6 +439,8 @@ async function cServers(force) {
   if (!C.list || force) {
     var r = await cloud('GET', '/servers').then(function (r) {
       C.down = false;
+      C.user = r.me;                        // il ruolo o l'email possono essere cambiati altrove
+      cSave();
       try { localStorage.setItem('bpServers', JSON.stringify(r)); } catch (e) { /* niente */ }
       return r;
     }, function (e) {

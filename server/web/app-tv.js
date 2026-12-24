@@ -314,18 +314,12 @@ function localStorageGet(k) {
 // chi installa manda il codice della TV, GitHub rifa' il certificato da solo, ma serve
 // un accesso all'account Samsung di chi amministra. Lo fa l'app Android del telefono
 // (ascolta dove Samsung rimanda, come Tizen Studio) e lo passa a questa pagina, che lo
-// manda al servizio: dal server di casa (con la sua credenziale) o dal servizio stesso.
+// manda al servizio account.
 function ssCanLogin() { return PHONE_APP && typeof tvApp.ssLogin === 'function'; }
 
-function ssCertCall(method, path, body) {
-  if (CENTRAL && C.token && !C.base) return cloud(method, '/samsung' + (path === '/cert' ? '/admin' : path), body);
-  return method === 'GET' ? api('/tv/samsung' + path) : send(method, '/tv/samsung' + path, body);
-}
-
 async function samsungCertPanel() {
-  var me = (auth && auth.user) || C.user;
-  if (!me || !me.admin || TV) return '';
-  var a = await ssCertCall('GET', '/cert').catch(function () { return null; });
+  if (!adminHere() || TV) return '';
+  var a = await cloud('GET', '/samsung/admin').catch(function () { return null; });
   if (!a) return '';
   var when = function (t) { return new Date(t * 1000).toLocaleDateString('it-IT', { day: 'numeric', month: 'short', year: 'numeric' }); };
   var waiting = (a.tvs || []).filter(function (x) { return !x.ready; });
@@ -349,7 +343,7 @@ async function samsungCertPanel() {
 // sulla TV»): lo si manda al servizio e si avvisa
 function ssDeliver(code) {
   if (!code) return;
-  ssCertCall('POST', '/login', { code: code }).then(function () {
+  cloud('POST', '/samsung/login', { code: code }).then(function () {
     toast('Accesso a Samsung fatto: le TV in attesa ricevono il certificato in pochi minuti');
     if (/^#\/settings\/device/.test(location.hash)) render();
   }, function (e) { toast('Accesso a Samsung non riuscito: ' + e.message); });
@@ -357,7 +351,7 @@ function ssDeliver(code) {
 
 function ssPending() {
   if (!APP || typeof tvApp.ssPendingCode !== 'function') return;
-  if (!((auth && auth.user) || (CENTRAL && C.token))) return;
+  if (!C.token) return;
   var code = callSafe(function () { return tvApp.ssPendingCode(); });
   if (typeof code === 'string' && code) ssDeliver(code);
 }
