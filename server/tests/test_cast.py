@@ -65,12 +65,12 @@ class Telecomando(unittest.TestCase):
         self.assertEqual(s["audios"], ["Italiano", "English"])
         self.assertEqual(s["sub"], -1)
         # Sottotitoli: il video riparte con la traccia di testo (SRT per le TV DLNA)
-        r = cast.control(1, self.tv.id, "sub", 0)
+        r = cast.control(self.tv.id, "sub", 0)
         self.assertEqual(r["sub"], 0)
         self.assertTrue(self.tv.loads[-1][1]["sub_url"].endswith("/sub/0/0/sub.srt"))
         # Seconda lingua: si converte l'audio, dal punto in cui era
         cast._sessions[self.tv.id].position = 42
-        r = cast.control(1, self.tv.id, "audio", 1)
+        r = cast.control(self.tv.id, "audio", 1)
         self.assertEqual(r["audio"], 1)
         url = self.tv.loads[-1][0]
         self.assertIn("/42/video", url)
@@ -84,10 +84,10 @@ class Telecomando(unittest.TestCase):
                    start=lambda item, plan, at: at - 5 * plan["vcopy"])
         cast.start(self.user, self.tv.id, 1, at=0)
         s = cast._sessions[self.tv.id]
-        cast.control(1, self.tv.id, "sub", 0)
+        cast.control(self.tv.id, "sub", 0)
         self.assertEqual(s.offset, 0)                   # originale: nessuna conversione
         s.position = 42
-        cast.control(1, self.tv.id, "audio", 1)
+        cast.control(self.tv.id, "audio", 1)
         self.assertEqual(s.offset, 37)
         self.assertIn("/42/video", self.tv.loads[-1][0])
         self.assertTrue(self.tv.loads[-1][1]["sub_url"].endswith("/sub/0/42/sub.srt"))
@@ -98,7 +98,7 @@ class Telecomando(unittest.TestCase):
         cast.setup(lambda: "192.168.1.5", media, lambda *a: False, lambda u, i: 2, sub_ready=lambda item, i: state["ready"])
         cast.start(self.user, self.tv.id, 1, at=0)
         s = cast._sessions[self.tv.id]
-        r = cast.control(1, self.tv.id, "sub", 0)
+        r = cast.control(self.tv.id, "sub", 0)
         self.assertEqual((r["sub"], r["sub_wait"], len(self.tv.loads)), (0, True, 1))
         state["ready"] = True
         s.wake.set()
@@ -111,18 +111,18 @@ class Telecomando(unittest.TestCase):
         # Non si leggono: lo si dice, e il video non riparte
         state["ready"] = None
         with self.assertRaises(cast.CastError):
-            cast.control(1, self.tv.id, "sub", 1)
+            cast.control(self.tv.id, "sub", 1)
         self.assertEqual((s.sub, len(self.tv.loads)), (-1, 2))
 
     def test_volume(self):
         cast.start(self.user, self.tv.id, 1, at=0)
-        self.assertEqual(cast.control(1, self.tv.id, "volume", 10)["volume"], 40)
+        self.assertEqual(cast.control(self.tv.id, "volume", 10)["volume"], 40)
 
     def test_episodio_dopo_tiene_le_scelte(self):
         cast.start(self.user, self.tv.id, 1, at=0)
-        cast.control(1, self.tv.id, "sub", 0)          # Italiano
-        cast.control(1, self.tv.id, "audio", 1)
-        r = cast.control(1, self.tv.id, "next")
+        cast.control(self.tv.id, "sub", 0)          # Italiano
+        cast.control(self.tv.id, "audio", 1)
+        r = cast.control(self.tv.id, "next")
         self.assertEqual((r["item"], r["audio"]), (2, 1))
         self.assertEqual(r["sub"], 1)                   # Italiano, che qui e' il secondo
 
@@ -141,10 +141,10 @@ class Telecomando(unittest.TestCase):
                                    "item": 1, "audios": ["ITA", "ENG"], "audio": 1, "subs": ["ITA"], "sub": -1,
                                    "volume": 7, "wait": 0}))
         cast.start(self.user, tv.id, 1, at=0)
-        r = cast.control(1, tv.id, "sub", 0)
+        r = cast.control(tv.id, "sub", 0)
         self.assertEqual(r["audios"], ["ITA", "ENG"])
         self.assertEqual(r["volume"], 7)
-        cast.control(1, tv.id, "volume", -5)
+        cast.control(tv.id, "volume", -5)
         self.assertEqual([c["cmd"] for c in tv.queue], ["load", "sub", "volume"])
 
 
@@ -201,7 +201,7 @@ class SempreApp(unittest.TestCase):
         r = cast.attach(self.user, "cast-9")
         self.assertEqual((r["device"], r["item"], r["state"], r["position"]), ("app-tv1", 7, "paused", 300))
         self.assertEqual(cast.attach(self.user, "app-tv1")["device"], "app-tv1")     # gia' agganciato
-        self.assertEqual(cast.control(1, "app-tv1", "play")["device"], "app-tv1")
+        self.assertEqual(cast.control("app-tv1", "play")["device"], "app-tv1")
 
     def test_collegandosi_si_apre(self):
         cast._app_ips.add("192.168.1.9")
@@ -244,9 +244,31 @@ class SempreApp(unittest.TestCase):
         cast._tried["192.168.1.9"] = time.time()     # niente app da aprire
         cast.start({"id": 2}, "cast-9", 1, at=0)
         self.assertEqual([p["device"] for p in cast.playing()], ["cast-9"])
-        self.assertEqual(cast.status(1), [])
-        self.assertEqual([s["device"] for s in cast.status(1, "cast-9")], ["cast-9"])
-        self.assertEqual(cast.control(1, "cast-9", "volume", 5)["volume"], 35)
+        self.assertEqual(cast.session_on("cast-9").device.id, "cast-9")
+        self.assertEqual(cast.control("cast-9", "volume", 5)["volume"], 35)
+
+    def test_solo_la_tv_a_cui_si_e_collegati(self):
+        """Due TV e lo stesso account: finito il video su una, il telefono non passa a comandare l'altra."""
+        self.poll(source="web", state="idle")
+        camera = FakeTv()
+        camera.id = "dlna-2"
+        cast._devices[camera.id] = camera
+        cast.start(self.user, "dlna-2", 1, at=0)
+        self.assertIsNone(cast.session_on("app-tv1"))
+        with self.assertRaises(cast.CastError):
+            cast.control("app-tv1", "pause")
+        self.assertEqual(cast.session_on("dlna-2").item, 1)
+
+    def test_il_chromecast_finche_va_poi_l_app(self):
+        """Si trasmette al Chromecast e intanto sulla TV si apre l'app: finche' va resta quello che si comanda."""
+        self.poll(source="web", state="idle")
+        s = cast.Session(cast._devices["cast-9"], self.user, 1, {"title": "Dune", "item": 1, "seekable": True})
+        cast._sessions["cast-9"] = s
+        self.assertIs(cast.session_on("cast-9"), s)
+        cast._sessions.pop("cast-9")
+        self.poll(state="playing", item=7, position=30, duration=1000, title="Dune")
+        cast.attach(self.user, "cast-9")
+        self.assertEqual(cast.session_on("cast-9").device.id, "app-tv1")
 
     def test_rete_di_docker(self):
         self.assertFalse(cast.same_lan("172.19.0.1", "192.168.1.72"))

@@ -963,31 +963,13 @@ def _load(s, pos):
     s.position = pos
 
 
-def session_for(user_id, device_id=None):
-    """Le visioni di chi chiede. Con 'device_id' anche quella di un altro di casa su
-    quella TV: come col Chromecast, chi e' nella stessa rete puo' farle da telecomando
-    (a queste API arriva solo chi e' di casa, vedi cast_here in trasmetti.py)."""
+def session_on(device_id):
+    """La visione della TV a cui il telefono e' collegato, anche se l'ha avviata un altro: come
+    col Chromecast, chi e' nella stessa rete puo' farle da telecomando (a queste API arriva solo
+    chi e' di casa, vedi cast_here in trasmetti.py). Se intanto li' si guarda con l'app, la sua."""
+    dev = device_for(device_id)
     with _lock:
-        mine = [s for s in _sessions.values() if s.user["id"] == user_id]
-        if device_id:
-            mine = [s for s in mine if s.device.id == device_id]
-            if not mine and device_id in _sessions:
-                mine = [_sessions[device_id]]
-    return mine
-
-
-def status(user_id, device_id=None):
-    """Le tue visioni, piu' quella della TV a cui sei collegato (anche se l'ha avviata
-    un altro di casa)."""
-    found = session_for(user_id)
-    if device_id:
-        dev = device_for(device_id)
-        want = dev["id"] if dev else device_id
-        with _lock:
-            other = _sessions.get(want)
-        if other and other not in found:
-            found.append(other)
-    return [s.public() for s in found]
+        return _sessions.get(device_id) or (dev and _sessions.get(dev["id"]))
 
 
 def playing():
@@ -1013,11 +995,10 @@ def playing():
     return out
 
 
-def control(user_id, device_id, action, to=None):
-    found = session_for(user_id, device_id)
-    if not found:
+def control(device_id, action, to=None):
+    s = session_on(device_id)
+    if not s:
         raise CastError("Questa TV non sta trasmettendo niente")
-    s = found[0]
     if action == "pause":
         s.device.pause()
         s.state = "paused"

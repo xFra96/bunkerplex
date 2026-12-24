@@ -55,13 +55,7 @@ function partyRoom() {
 async function partyJoin(code) {
   var room;
   try { room = await cloud('POST', '/party/' + code + '/join', {}); } catch (e) { toast(e.message); return; }
-  if (room.sid !== C.sid || !C.base) {
-    var s = (await cServers(true).catch(function () { return []; })).filter(function (x) { return x.sid === room.sid; })[0];
-    if (!s) { toast('Il server di questo titolo non è tra quelli che vedi'); return; }
-    try { await cOpen(s); } catch (e) { render(); return; }
-    location.replace('#/home');
-    await render();
-  }
+  if (!(await cOpenFor(room.sid))) return;
   party = { code: room.code, me: C.user.id, ver: room.ver, item: room.item, sid: room.sid, names: [] };
   partySave();
   toast('Guardi insieme a ' + room.members.filter(function (m) { return !m.me; }).map(function (m) { return m.name; }).join(', '));

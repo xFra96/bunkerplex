@@ -150,30 +150,6 @@ function noticeHash(h) {
   if (location.hash === h) render(); else location.hash = h;
 }
 
-// Il server dell'avviso: nella PWA centrale ci si collega (se non lo si sta già usando)
-async function noticeServer(sid) {
-  if (!CENTRAL) {
-    if (act.info && act.info.sid && act.info.sid !== sid) {
-      toast('Questo avviso riguarda un altro server: aprilo dall\'app BunkerPlex');
-      return false;
-    }
-    return true;
-  }
-  if (!C.token) return false;
-  if (C.base && C.sid === sid) return true;
-  var list = await cServers(false).catch(function () { return C.list || []; });
-  var s = list.filter(function (x) { return x.sid === sid; })
-    .sort(function (a, b) { return (a.role === 'owner' ? 0 : 1) - (b.role === 'owner' ? 0 : 1); })[0];
-  if (!s) { toast('Questo server non è più tra quelli che puoi aprire'); return false; }
-  if (s.online === false) { toast((s.name || 'Il server') + ' ora è spento'); return false; }
-  if (cOpenBusy()) return false;
-  try { await cOpen(s); return true; } catch (e) {
-    location.replace('#/home');           // l'errore si legge sopra l'elenco dei server
-    render();
-    return false;
-  }
-}
-
 async function noticeGo(link) {
   link = String(link || '');
   if (!NOTICE_LINK.test(link)) return;
@@ -185,7 +161,11 @@ async function noticeGo(link) {
   }
   var sid = '', rest = link;
   if ((m = /^@([A-Za-z0-9_-]+)\/(.*)$/.exec(link))) { sid = m[1]; rest = m[2]; }
-  if (sid && !(await noticeServer(sid))) return;
+  if (sid && CENTRAL && !(await cOpenSid(sid))) return;
+  if (sid && !CENTRAL && act.info && act.info.sid && act.info.sid !== sid) {
+    toast('Questo avviso riguarda un altro server: aprilo dall\'app BunkerPlex');
+    return;
+  }
   var km = /^k\/([ms]\d+)$/.exec(rest);
   if (!km) { noticeHash(rest); return; }
   // Un titolo senza server: quello acceso che lo ha (o, se nessuno, chiederlo o metterlo in «Da vedere»)

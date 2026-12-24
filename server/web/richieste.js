@@ -14,7 +14,7 @@ function reqRow(r, mine) {
   var who = mine ? 'Chiesta a tutti' : 'Chiesta da ' + r.from.name;
   var btns = '';
   if (mine && r.state === 'done' && r.where) {
-    btns += '<button class="btn primary f" data-act="recopen" data-arg="' + esc(r.where.sid + ':' + r.where.owner + ':' + r.k) +
+    btns += '<button class="btn primary f" data-act="recopen" data-arg="' + esc(r.where.sid + ':' + r.k) +
       '" data-key="rq-go' + r.id + '">' + IC.play + 'Guarda</button>';
   }
   if (mine) btns += '<button class="btn f" data-act="reqact" data-arg="' + r.id + ':cancel" data-key="rq-x' + r.id + '">' +

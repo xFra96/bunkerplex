@@ -33,6 +33,7 @@ function fromHere(p) {
   // Il player dell'app TV si fa vivo col server con questo nome: dal telefono lo si comanda (Guarda su)
   if (TV && castId) {
     p.cast_id = castId; p.cast_name = tvName();
+    p.cast_home = castHome();       // fuori casa il server non ha comandi da dargli
     // Anche col servizio account (Trasmetti dai telefoni dello stesso account, ovunque)
     if (acctTvOk()) { p.cast_cloud = new URL('/cast/tv', location.href).href; p.cast_auth = 'Bearer ' + C.token; p.cast_sid = C.sid; }
   }
@@ -188,6 +189,7 @@ var PIC = {
   fsOn: '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg>',
   fsOff: '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4v5H4M15 4v5h5M15 20v-5h5M9 20v-5H4"/></svg>',
   pip: '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M12.5 12H18v4h-5.5z"/></svg>',
+  here: '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="2.5" width="10" height="19" rx="2.2"/><path d="M12 7v7M9.3 11.6 12 14.3l2.7-2.7"/></svg>',
   airplay: '<svg class="ic line" viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 17H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-1.5"/><path d="M12 14.5 17 20H7z"/></svg>'
 };
 // Apple TV: dall'iPhone, dall'iPad o dal Mac (Safari) il video va all'Apple TV con AirPlay.
