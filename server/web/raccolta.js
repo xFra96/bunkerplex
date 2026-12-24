@@ -105,7 +105,7 @@ var FILTERS = [
   { key: 'state', label: 'Stato', all: 'Tutti',
     names: { unwatched: 'Non visti', fresh: 'Mai iniziati', started: 'Iniziati', watched: 'Già visti', fav: 'In «Da vedere»' },
     values: function (x) {
-      var started = x.kind === 'show' ? x.unwatched > 0 && x.unwatched < x.episodes : x.position > 20 && !x.watched;
+      var started = x.kind === 'show' ? x.unwatched > 0 && x.unwatched < x.episodes : halfway(x);
       var out = [x.watched ? 'watched' : 'unwatched'];
       if (started) out.push('started'); else if (!x.watched) out.push('fresh');
       if (x.fav) out.push('fav');

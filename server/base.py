@@ -349,6 +349,8 @@ def init_db():
     -- Titoli gia' passati dal catalogo, anche se poi tolti (m:<tmdb>, e:<serie>:<s>:<e>,
     -- f:<nome file>): un titolo riletto (disco sostituito, nuova scansione) non e' una novita'
     CREATE TABLE IF NOT EXISTS seen_titles(k TEXT PRIMARY KEY, t REAL);
+    -- Fino al 24/12/2026 il punto di un titolo gia' visto restava scritto ma non serviva a niente: non e' da riprendere
+    UPDATE user_items SET position=0 WHERE watched=1 AND last_played<1798156800;
     -- (la copia del catalogo nell'account non c'e' piu': il catalogo resta sui dischi)
     DROP TABLE IF EXISTS cloud_catalog;
     """)

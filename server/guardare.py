@@ -100,7 +100,7 @@ def play_info(con, r):
             "acodec": r["acodec"] or "",
             # Le lingue: il player parte subito con quella ricordata, o con "audio"
             "audios": audios, "audio": first_audio(audios),
-            "start": 0 if r["watched"] else (r["position"] or 0),
+            "start": r["position"] or 0,
             "duration": r["duration"] or 0, "subs": subs,
             # Bitrate del file (kbit/s): online, se la linea regge, si guarda l'originale
             "kbps": int((r["size"] or 0) * 8 / 1000 / r["duration"]) if r["duration"] else 0, "orig_ok": True,

@@ -48,8 +48,11 @@ function markRail(h) {
 
 // ---------------------------------------------------------------- schede
 
+// Lasciato a meta', anche se l'aveva gia' visto: finito, o segnato visto, il punto torna a zero
+function halfway(x) { return x.position > 20; }
+
 function progressBar(x) {
-  if (x.watched || !x.position || !x.duration) return '';
+  if (!halfway(x) || !x.duration) return '';
   var pct = Math.max(3, Math.min(100, x.position / x.duration * 100));
   return '<div class="bar"><i style="width:' + pct.toFixed(1) + '%"></i></div>';
 }
@@ -159,7 +162,7 @@ function wideCard(x, prefix) {
   var isEp = x.kind === 'episode';
   var title = isEp ? (x.show_title || x.title) : x.title;
   var sub = isEp ? 'S' + x.season + ' · E' + x.episode + ' · ' + esc(x.title) : (x.year || '');
-  if (x.position && x.duration && !x.watched) sub += ' · mancano ' + fmtDur(x.duration - x.position);
+  if (halfway(x) && x.duration) sub += ' · mancano ' + fmtDur(x.duration - x.position);
   var img = isEp ? x.thumb : (small(x.backdrop, 780) || x.thumb);
   return '<button class="card wide f' + (x.offline ? ' off' : '') + '" data-act="play" data-arg="' + x.id + '" data-key="' + prefix + '-' + x.kind + x.id + '">' +
     '<div class="art" style="--h:' + hue(title) + '">' +

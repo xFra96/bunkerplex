@@ -109,7 +109,7 @@ def cast_media(user, item_id, kind, audio=None):
             "mime": (MIME.get(ext) or mimetypes.guess_type(r["path"])[0] or "video/mp4") if direct else "video/mp4",
             "ext": ext if direct else ".mp4", "seekable": direct, "plan": plan,
             "poster": tmdb_art(poster), "poster_path": img_url(poster) or "",
-            "resume": 0 if r["watched"] else float(r["position"] or 0),
+            "resume": float(r["position"] or 0),
             "next_title": f"S{nxt['season']} · E{nxt['episode']}" if nxt else "",
             "next_item": nxt["id"] if nxt else 0, "audios": audios, "audio": audio, "want": want, "subs": subs,
         }

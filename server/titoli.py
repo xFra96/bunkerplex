@@ -15,7 +15,7 @@ from schede import (
     apply_movie, apply_show, enrich_episodes, fetch_image, find_movie, find_show, merge_duplicate_show, saga_name,
     search_tmdb, tmdb, tmdb_by_imdb)
 from catalogo import (
-    collection_json, collection_rows, get_item, get_show, item_json, next_episode, set_state, show_json)
+    collection_json, collection_rows, get_item, get_show, item_json, next_episode, set_state, show_json, to_watch)
 from scansione import scan_async
 from raccolte import slim
 
@@ -31,8 +31,9 @@ def home():
         def j(r):
             return item_json(r, shows.get(r["show_id"]))
 
+        # Lasciati a meta', anche se li aveva gia' visti: finito il titolo, o segnato visto, il punto torna a zero
         cont = [dict(j(r), last_played=r["last_played"]) for r in con.execute(
-            "SELECT * FROM items WHERE position>20 AND watched=0 ORDER BY last_played DESC LIMIT 20")]
+            "SELECT * FROM items WHERE position>20 ORDER BY last_played DESC LIMIT 20")]
         cont_ids = {c["id"] for c in cont}
 
         # Prossimo episodio delle serie che stai seguendo
@@ -40,13 +41,9 @@ def home():
         for s in con.execute(
                 "SELECT show_id, MAX(last_played) lp FROM items WHERE show_id IS NOT NULL "
                 "AND last_played>0 GROUP BY show_id ORDER BY lp DESC LIMIT 20").fetchall():
-            last = con.execute(
-                "SELECT * FROM items WHERE show_id=? ORDER BY last_played DESC LIMIT 1",
-                (s["show_id"],)).fetchone()
-            if last["watched"]:
-                n = next_episode(con, last)
-                if n and not n["watched"] and n["id"] not in cont_ids:
-                    nextup.append(j(n))
+            n = to_watch(con, s["show_id"])
+            if n and n["id"] not in cont_ids:
+                nextup.append(j(n))
 
         top_movies = [j(r) for r in con.execute(
             "SELECT * FROM items WHERE kind='movie' AND rating>=7 AND watched=0 "
@@ -230,7 +227,7 @@ def collection_detail(coll_id: int):
         today = time.strftime("%Y-%m-%d")
         d["missing"] = [{"title": p["title"], "year": _year(p["date"], None)} for p in parts
                         if p["id"] not in owned and p.get("date") and p["date"] <= today]
-        started = [x for x in d["items"] if x["position"] > 20 and not x["watched"]]
+        started = [x for x in d["items"] if x["position"] > 20]
         unwatched = [x for x in d["items"] if not x["watched"]]
         d["up_next"] = started[0] if started else (unwatched[0] if unwatched else d["items"][0])
         return d
@@ -259,11 +256,10 @@ def show_detail(show_id: int):
         for e in eps:
             seasons.setdefault(e["season"], []).append(e)
         d["seasons"] = [{"season": k, "episodes": v} for k, v in sorted(seasons.items())]
-        # Episodio da proporre: quello in corso, altrimenti il primo non visto
-        started = [e for e in eps if e["position"] > 20 and not e["watched"]]
-        unwatched = [e for e in eps if not e["watched"]]
-        up = started[0] if started else (unwatched[0] if unwatched else (eps[0] if eps else None))
-        d["up_next"] = up
+        # Da proporre: la stessa della Home. Mai cominciata, o finita: la prima non vista, con gli speciali in fondo
+        up = to_watch(con, show_id) or con.execute(
+            "SELECT * FROM items WHERE show_id=? ORDER BY watched, season=0, season, episode, piece LIMIT 1", (show_id,)).fetchone()
+        d["up_next"] = item_json(up, s) if up else None
         return d
     finally:
         con.close()

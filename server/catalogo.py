@@ -101,6 +101,18 @@ def next_episode(con, r):
         (r["show_id"], r["season"], r["episode"], r["piece"])).fetchone()
 
 
+def to_watch(con, show_id):
+    """La puntata da guardare adesso: l'ultima aperta finche' non e' finita, poi la prima non vista dopo di lei."""
+    last = con.execute("SELECT * FROM items WHERE show_id=? AND last_played>0 ORDER BY last_played DESC LIMIT 1",
+                       (show_id,)).fetchone()
+    if not last or not last["watched"] or last["position"] > 20:
+        return last
+    return con.execute(
+        "SELECT * FROM items WHERE show_id=? AND watched=0 AND (season, episode, piece) > (?,?,?) "
+        "ORDER BY season, episode, piece LIMIT 1",
+        (show_id, last["season"], last["episode"], last["piece"])).fetchone()
+
+
 # ---- Sottotitoli accanto al video --------------------------------------------------
 SUB_EXT = {".srt", ".vtt"}
 SUB_TAGS = {"forced", "forzati", "forzato", "sdh", "hi", "cc", "full", "default"}
