@@ -54,7 +54,7 @@ function placesPanel(dv) {
   return '<div class="panel"><h2>Posti finiti</h2><p>' + dot(false) + ' ' + PLACES_FULL + ' Scegli quale lascia il posto.</p><div class="lib">' +
     dv.devices.map(function (d) {
       return '<div class="folder"><div class="where"><b>' + esc(d.label) + '</b><small>' + dot(d.online) + (d.online ? ' collegato' : ' spento') + '</small></div>' +
-        '<button class="btn f" data-act="devreplace" data-arg="' + esc(d.id) + '" data-key="dev-' + esc(d.id) + '">Togli e fai posto a questo PC</button></div>';
+        '<button class="btn f" data-act="devreplace" data-arg="' + esc(d.id) + '" data-key="dev-' + esc(d.id) + '">Togli</button></div>';
     }).join('') + '</div></div>';
 }
 
