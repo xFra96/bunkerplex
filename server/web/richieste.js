@@ -142,7 +142,7 @@ async function sagasPage() {
 
 // Le liste dell'account: «Da vedere» e quelle personali, con i titoli di tutti i server
 async function listsPage() {
-  var lists = await listsLoad(false);
+  var lists = await listsLoad();
   var here = await listsHere(lists);
   var watch = {};
   (lists[0] ? lists[0].items : []).forEach(function (i) { watch[i.k] = 1; });
@@ -164,9 +164,10 @@ async function listsPage() {
 }
 
 async function listPage(id) {
-  var lists = await listsLoad(false);
-  var l = lists.filter(function (x) { return String(x.id) === id; })[0];
-  if (!l) { lists = await listsLoad(true); l = lists.filter(function (x) { return String(x.id) === id; })[0]; }
+  var named = function (x) { return String(x.id) === id; };
+  var lists = await listsLoad();
+  if (!lists.some(named)) lists = await listsLoad(true);
+  var l = lists.filter(named)[0];
   if (!l) return '<div class="page"><div class="empty"><p>Questa lista non c\'è più.</p>' +
     '<div class="actions"><a class="btn primary f" href="#/mylist" data-key="to-lists">Le tue liste</a></div></div></div>';
   var here = await listsHere([l]);

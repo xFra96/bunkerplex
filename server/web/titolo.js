@@ -43,7 +43,8 @@ function setFav(kind, id, on) {
   var meta = listMeta[kind + ':' + id];
   return Promise.all([
     post('/fav', { kind: kind, id: +id, fav: !!on }),
-    meta && listsOn() ? listToggle('watch', meta, on) : null
+    // (se il servizio non risponde ci pensa il server, appena puo')
+    meta && listsOn() ? listToggle('watch', meta, on).catch(function () { /* vedi sopra */ }) : null
   ]).then(function () {
     toast(on ? 'Aggiunto a «Da vedere»' : 'Tolto da «Da vedere»');
     popKeys = ['fav'];
@@ -56,7 +57,7 @@ function setFav(kind, id, on) {
 // TMDB: si vedono e si riempiono da ogni dispositivo e da ogni server, il proprio e
 // quelli degli amici. Un titolo si apre dal server scelto, se ce l'ha.
 var listMeta = {};               // 'movie:12' -> {k, title, year}: per scrivere nelle liste
-var LISTS = { data: null, at: 0 };
+var LISTS = {};                  // l'ultima copia: di che profilo (who), il testo, da quando
 
 function listsOn() { return CENTRAL && !!C.token; }
 function listsQ() { return C.pid ? '?profile=' + C.pid : ''; }
@@ -68,18 +69,40 @@ function listMetaOf(x) {
   return m;
 }
 
-function listsLoad(force) {
-  if (!force && LISTS.data && Date.now() - LISTS.at < 30000) return Promise.resolve(LISTS.data);
-  return cloud('GET', '/me/lists' + listsQ()).then(function (r) {
-    LISTS.data = r.lists || [];
-    LISTS.at = Date.now();
-    return LISTS.data;
+// Come le altre pagine (vedi cached): subito quelle dell'ultima volta, e se intanto sono cambiate, magari da un
+// altro dispositivo, la pagina si ridisegna. fresh: si aspettano quelle di adesso
+function listsLoad(fresh) {
+  var who = listsQ(), was = LISTS, hit = !fresh && was.who === who && was.text, token = renderToken;
+  var lists = function (text) { return parsed(text).lists || []; };
+  if (hit && Date.now() - was.at < 3000) return Promise.resolve(lists(hit));
+  var req = cloudText('GET', '/me/lists' + who).then(function (text) {
+    if (LISTS === was) LISTS = { who: who, text: text, at: Date.now() };      // (se no nel frattempo sono cambiate)
+    if (hit && hit !== text && token === renderToken) redraw();
+    return lists(text);
+  });
+  if (!hit) return req;
+  req.catch(function () { /* restano quelle */ });
+  return Promise.resolve(lists(hit));
+}
+function listNamed(id) {
+  return ((parsed(LISTS.text || '').lists || []).filter(function (l) { return String(l.id) === id; })[0] || { name: '' }).name;
+}
+
+// Una modifica alle liste (path: '' = tutte). Comunque vada, la copia di qui non vale piu': la risposta puo' essersi
+// persa, o la lista averla tolta un altro dispositivo (404: era da togliere, o la pagina aperta lo dice)
+function listDo(method, path, body) {
+  var old = function () { LISTS = { text: LISTS.text }; };
+  return cloud(method, '/me/lists' + path + listsQ(), body).then(function (r) { old(); return r; }, function (e) {
+    old();
+    if (e.status !== 404) throw e;
+    if (method === 'DELETE') return;
+    render();
+    throw e;
   });
 }
 
 function listToggle(id, meta, on) {
-  return cloud('POST', '/me/lists/' + id + '/items' + listsQ(), { k: meta.k, on: !!on, title: meta.title, year: meta.year })
-    .then(function (r) { LISTS.at = 0; return r; });
+  return listDo('POST', '/' + id + '/items', { k: meta.k, on: !!on, title: meta.title, year: meta.year });
 }
 
 function listHas(l, k) { return (l.items || []).some(function (i) { return i.k === k; }); }
@@ -97,7 +120,7 @@ async function listsPicker(kind, id) {
   openPicker('Liste di «' + meta.title + '»', opts, null, function (v) {
     if (v === 'new') {
       nameBox('Nuova lista', '', function (name) {
-        return cloud('POST', '/me/lists' + listsQ(), { name: name }).then(function (r) {
+        return listDo('POST', '', { name: name }).then(function (r) {
           return listToggle(r.id, meta, true).then(function () { toast('Aggiunto a «' + r.name + '»'); });
         });
       });
@@ -238,25 +261,17 @@ Object.assign(actions, {
   namecancel: function () { closeModal(); },
   listnew: function () {
     nameBox('Nuova lista', '', function (name) {
-      return cloud('POST', '/me/lists' + listsQ(), { name: name }).then(function (r) {
-        LISTS.at = 0;
-        location.hash = '#/lista/' + r.id;
-      });
+      return listDo('POST', '', { name: name }).then(function (r) { location.hash = '#/lista/' + r.id; });
     });
   },
   listrename: function (arg) {
-    var l = (LISTS.data || []).filter(function (x) { return String(x.id) === arg; })[0];
-    nameBox('Rinomina la lista', l ? l.name : '', function (name) {
-      return cloud('PUT', '/me/lists/' + arg + listsQ(), { name: name }).then(function () { LISTS.at = 0; });
+    nameBox('Rinomina la lista', listNamed(arg), function (name) {
+      return listDo('PUT', '/' + arg, { name: name });
     });
   },
   listdel: function (arg) {
-    var l = (LISTS.data || []).filter(function (x) { return String(x.id) === arg; })[0];
-    confirmBox('Togliere la lista «' + (l ? l.name : '') + '»? I titoli restano dove sono.', 'Togli la lista', function () {
-      return cloud('DELETE', '/me/lists/' + arg + listsQ()).then(function () {
-        LISTS.at = 0;
-        location.hash = '#/mylist';
-      });
+    confirmBox('Togliere la lista «' + listNamed(arg) + '»? I titoli restano dove sono.', 'Togli la lista', function () {
+      return listDo('DELETE', '/' + arg).then(function () { location.hash = '#/mylist'; });
     });
   },
   listaway: function (key) {

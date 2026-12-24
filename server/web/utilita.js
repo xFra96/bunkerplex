@@ -78,6 +78,11 @@ var KEEP = /^\/(home(\?src=\w+)?|mylist|movies|shows|collections|libraries\/\d+\
 var kept = { map: {}, order: [] };
 
 function dropCached() { kept.map = {}; kept.order = []; asked = {}; }
+// Qualcosa e' cambiato da un altro dispositivo: le copie si mostrano ancora subito, ma si richiedono tutte
+function ageCached() {
+  Object.keys(kept.map).forEach(function (p) { kept.map[p].at = 0; });
+  LISTS.at = 0;
+}
 
 // La pagina che si ridisegna da sola passa sempre di qui, e mai sotto le mani: aspetta che non ci siano una
 // finestra aperta, un campo in cui si scrive, OK tenuto premuto, un tocco, la pagina che scorre

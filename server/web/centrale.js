@@ -194,22 +194,24 @@ function cLogout() {
 
 // Il biglietto di un profilo (POST /profiles/:id/open, 30 giorni): si tiene per
 // profilo e si ripassa a ogni server, cosi' il PIN si chiede solo quando si sceglie
+// (pin: da quando c'era il PIN con cui si e' aperto; messo o cambiato dopo, si richiede)
 function cTicketKey(pid) { return 'bpTicket:' + (C.user && (C.user.id || C.user.username) || '') + ':' + pid; }
 function cTicketGet(pid) {
   if (pid === null || pid === undefined) return '';
   try {
-    var t = JSON.parse(localStorage.getItem(cTicketKey(pid)));
+    var t = JSON.parse(localStorage.getItem(cTicketKey(pid))), p = C.profiles && profById(pid);
+    if (p && (p.pin_at || 0) !== (t.pin || 0)) return '';
     return t && t.ticket && t.exp - Date.now() / 1000 > 300 ? t.ticket : '';
   } catch (e) { return ''; }
 }
-function cTicketSet(pid, ticket, exp) {
+function cTicketSet(pid, ticket, exp, pin) {
   try {
-    if (ticket) localStorage.setItem(cTicketKey(pid), JSON.stringify({ ticket: ticket, exp: exp || 0 }));
+    if (ticket) localStorage.setItem(cTicketKey(pid), JSON.stringify({ ticket: ticket, exp: exp || 0, pin: pin || 0 }));
     else localStorage.removeItem(cTicketKey(pid));
   } catch (e) { /* niente */ }
 }
 
-// I profili dell'account dal servizio: una volta per apertura (e dopo ogni modifica)
+// I profili dell'account dal servizio: una volta per apertura, e dopo ogni modifica (vedi cSyncProfile)
 async function cProfiles(force) {
   if (C.profiles && !force) return C.profiles;
   // Non riuscito da poco (servizio irraggiungibile o di prima): non si richiede a ogni pagina
@@ -217,7 +219,7 @@ async function cProfiles(force) {
   try {
     var r = await cloud('GET', '/profiles');
     C.profiles = r.profiles || [];
-    if (C.pid !== null && !C.profiles.some(function (p) { return p.id === C.pid; })) { C.pid = null; cSave(); }
+    if (C.pid !== null && !profById(C.pid)) { C.pid = null; cSave(); toast('Questo profilo non c\'è più'); }
   } catch (e) {
     // Servizio irraggiungibile (o di prima, senza profili): C.profiles resta null e
     // «Chi guarda?» lo chiede il server, come prima
@@ -244,7 +246,7 @@ function cNeedWho() {
 // Se c'e' gia' un tuo server aperto, il profilo cambia anche li'.
 async function cWhoOpen(id, pin) {
   var r = await cloud('POST', '/profiles/' + id + '/open', pin ? { pin: pin } : {});
-  cTicketSet(id, r.ticket, r.exp);
+  cTicketSet(id, r.ticket, r.exp, r.profile && r.profile.pin_at);
   C.pid = id;
   cSave();
   if (C.base && C.role === 'owner' && auth && auth.user) {
@@ -253,15 +255,22 @@ async function cWhoOpen(id, pin) {
   }
 }
 
-// Sul tuo server aperto il profilo e' un altro (sessione ripresa): si porta quello scelto
+// Il tuo server aperto guarda col profilo scelto qui? Se la sessione e' ripresa con un altro gli si porta il tuo; se
+// un altro dispositivo ha cambiato i profili (uno tolto, un PIN messo) si rileggono, e se serve si torna a «Chi
+// guarda?» (cNeedWho): da un profilo tolto si guarderebbe coi visti del principale
 async function cSyncProfile() {
-  if (!C.profiles || C.pid === null || C.role !== 'owner' || !auth || !auth.user || auth.user.watcher === C.pid) return;
+  if (!C.profiles || C.pid === null || C.role !== 'owner' || !auth || !auth.user) return;
+  var had = cSyncProfile.had, has = cSyncProfile.had = JSON.stringify(auth.user.watchers);
+  if (had && had !== has) await cProfiles(true);
+  if (C.pid === null || auth.user.watcher === C.pid) return;
   var t = cTicketGet(C.pid);
   if (!t && C.pid !== 0) return;
   try {
     await post('/profiles/select', t ? { id: C.pid, ticket: t } : { id: C.pid });
     await loadAuth();
-  } catch (e) { /* il server chiedera' lui chi guarda */ }
+  } catch (e) {
+    if (e.status === 404) await cProfiles(true);
+  }
 }
 
 // La scadenza si conta con l'orologio di QUESTO dispositivo (quanto manca, non l'ora

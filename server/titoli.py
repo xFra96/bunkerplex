@@ -91,46 +91,34 @@ def mylist():
         con.close()
 
 
-def set_show_fav(con, show_id, fav):
-    u = CURRENT.get()
-    if u is None:
-        return con.execute("UPDATE shows SET fav=? WHERE id=?", (fav, show_id)).rowcount
-    if not get_show(con, show_id):
-        return 0
-    sid = u.get("sid") or u["id"]
-    con.execute("INSERT INTO user_shows(user_id, show_id, fav, t, dirty) VALUES(?,?,?,?,1) "
-                "ON CONFLICT(user_id, show_id) DO UPDATE SET fav=excluded.fav, t=excluded.t, dirty=1",
-                (sid, show_id, fav, time.time()))
-    sync_soon()
-    return 1
-
-
 @app.post("/api/fav")
 def set_fav(body: dict = JSON_BODY):
-    """Aggiunge o toglie un film o una serie dalla lista."""
-    table = {"movie": "items", "show": "shows"}.get(body.get("kind"))
-    if not table:
+    """Mette un film o una serie in «Da vedere», o lo toglie: fav e' l'ora in cui si e' scelto, negativa se si toglie.
+    Visto e ripresa hanno la loro (t), che qui non cambia (vedi union in sincronia.py)."""
+    what = {"movie": "item", "show": "show"}.get(body.get("kind"))
+    if not what:
         raise HTTPException(400, "Richiesta non valida")
     try:
         target = int(body.get("id"))
     except (TypeError, ValueError):
         raise HTTPException(400, "Richiesta non valida")
+    fav, u = time.time() if body.get("fav") else -time.time(), CURRENT.get()
     con = db()
     try:
-        fav = time.time() if body.get("fav") else 0
-        if table == "items":
-            found = con.execute("SELECT id FROM items WHERE id=? AND kind='movie'", (target,)).fetchone()
-            if found:
-                set_state(con, [target], fav=fav)
-                sync_soon()
-        else:
-            found = set_show_fav(con, target, fav)
-        con.commit()
-        if not found:
+        if not con.execute(f"SELECT 1 FROM {what}s WHERE id=?" + (" AND kind='movie'" if what == "item" else ""),
+                           (target,)).fetchone():
             raise HTTPException(404, "Elemento non trovato")
-        return {"ok": True}
+        if u is None:
+            con.execute(f"UPDATE {what}s SET fav=? WHERE id=?", (fav, target))
+        else:
+            con.execute(f"INSERT INTO user_{what}s(user_id, {what}_id, fav, dirty) VALUES(?,?,?,1) "
+                        f"ON CONFLICT(user_id, {what}_id) DO UPDATE SET fav=excluded.fav, dirty=1",
+                        (u.get("sid") or u["id"], target, fav))
+        con.commit()
     finally:
         con.close()
+    sync_soon()
+    return {"ok": True}
 
 
 @app.post("/api/shows/{show_id}/watched")

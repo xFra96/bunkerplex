@@ -319,7 +319,8 @@ def init_db():
     -- punti di ripresa e lista. In user_items / user_shows stanno con user_id = -id
     CREATE TABLE IF NOT EXISTS profiles(
         id INTEGER PRIMARY KEY, user_id INT, name TEXT COLLATE NOCASE, created REAL);
-    -- Visti, punti di ripresa e lista di ogni account. dirty: da mandare al servizio
+    -- Visti, punti di ripresa e «Da vedere» di ogni account. t: ora di visto e ripresa (fav ha la sua);
+    -- dirty: da mandare al servizio
     CREATE TABLE IF NOT EXISTS user_items(
         user_id INT, item_id INT, position REAL DEFAULT 0, watched INT DEFAULT 0,
         last_played REAL DEFAULT 0, fav REAL DEFAULT 0, t REAL DEFAULT 0, dirty INT DEFAULT 0,
@@ -357,7 +358,7 @@ def init_db():
     # library_id: la raccolta a cui appartiene il titolo (aggiunta in un secondo momento)
     # collection_id: la saga TMDB di cui il film fa parte (id della tabella collections);
     # coll_done: 1 quando si e' gia' controllato se il film appartiene a una saga.
-    # fav: "La mia lista". 0 = no, altrimenti il momento in cui il titolo e' stato aggiunto.
+    # fav: «Da vedere». L'ora in cui il titolo e' stato messo, negativa se poi e' stato tolto; 0 = mai scelto.
     for table, column in (("items", "library_id INT"), ("shows", "library_id INT"),
                           ("items", "collection_id INT"), ("items", "coll_done INT DEFAULT 0"),
                           ("items", "fav REAL DEFAULT 0"), ("shows", "fav REAL DEFAULT 0"),

@@ -226,6 +226,14 @@ function pEditKeep() {
   if (b) ed.pin2 = b.value;
 }
 
+// Una modifica ai profili nel servizio. Se non riesce si rileggono: la risposta puo' essersi persa per strada, o li
+// ha cambiati un altro dispositivo (tolto due volte: va bene lo stesso)
+function profileDo(method, path, body) {
+  return cloud(method, '/profiles' + path, body).then(function (r) { C.profiles = r.profiles || C.profiles; }, function (e) {
+    return cProfiles(true).then(function () { if (method !== 'DELETE' || e.status !== 404) throw e; });
+  });
+}
+
 async function profileSave() {
   pEditKeep();
   var ed = cache.pEdit;
@@ -242,8 +250,8 @@ async function profileSave() {
   }
   if (CENTRAL && C.profiles) {
     // Direttamente nel servizio; poi il tuo server aperto li rilegge
-    var r = ed.id === null ? await cloud('POST', '/profiles', body) : await cloud('PUT', '/profiles/' + ed.id, body);
-    C.profiles = r.profiles || C.profiles;
+    await (ed.id === null ? profileDo('POST', '', body) : profileDo('PUT', '/' + ed.id, body));
+    if (body.pin && ed.id === C.pid) await cWhoOpen(ed.id, body.pin);        // chi l'ha appena messo e' gia' dentro
     await cServerProfiles();
   } else {
     if (ed.id === null) await post('/profiles', body); else await send('PUT', '/profiles/' + ed.id, body);
@@ -256,8 +264,7 @@ async function profileSave() {
 
 async function profileDelete(id) {
   if (CENTRAL && C.profiles) {
-    var r = await cloud('DELETE', '/profiles/' + id);
-    C.profiles = r.profiles || C.profiles;
+    await profileDo('DELETE', '/' + id);
     cTicketSet(id, '');
     if (C.pid === id) { C.pid = null; cSave(); }
     await cServerProfiles();
