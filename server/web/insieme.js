@@ -21,29 +21,25 @@ window.fpPartyEnd = function () { party = null; partySave(); };
 // Dalla scheda: scegli l'amico, si apre la sala e parte il video (l'amico lo raggiunge)
 async function partyStart(id) {
   if (!partyOk()) return;
-  var x;
-  try {
-    var r = await Promise.all([cloud('GET', '/party/friends?sid=' + encodeURIComponent(C.sid)), api('/play/' + id)]);
-    x = r[1];
-    var friends = r[0].friends || [];
-    if (!friends.length) {
-      openPicker('Nessuno può vedere questo titolo', [{ value: 'ok', label: 'OK' }], 'ok', function () {});
-      var h = modal.querySelector('.sheet h3');
-      if (h) h.insertAdjacentHTML('afterend', '<p class="fine">Per guardare insieme il titolo deve stare su un server condiviso.</p>');
-      return;
-    }
-    openPicker('Guarda insieme a…', friends.map(function (f) { return { value: String(f.id), label: f.name }; }), null, function (v) {
-      var pick = friends.filter(function (f) { return String(f.id) === v; })[0];
-      var at = x.start > 0 ? x.start : 0;
-      cloud('POST', '/party', { sid: C.sid, item: x.id, title: x.title, subtitle: x.subtitle || '', pos: at, invite: [pick.id] }).then(function (room) {
-        party = { code: room.code, me: C.user.id, ver: room.ver, item: room.item, sid: room.sid, names: [] };
-        partySave();
-        toast('Invito mandato a ' + pick.name + ': quando entra guardate insieme');
-        play.at = 0;
-        play(x.id, false, at, true);
-      }).catch(function (e) { toast(e.message); });
+  var r = await Promise.all([cloud('GET', '/party/friends?sid=' + encodeURIComponent(C.sid)), api('/play/' + id)]);
+  var x = r[1], friends = r[0].friends || [];
+  if (!friends.length) {
+    openPicker('Nessuno può vedere questo titolo', [{ value: 'ok', label: 'OK' }], 'ok', function () {});
+    var h = modal.querySelector('.sheet h3');
+    if (h) h.insertAdjacentHTML('afterend', '<p class="fine">Per guardare insieme il titolo deve stare su un server condiviso.</p>');
+    return;
+  }
+  openPicker('Guarda insieme a…', friends.map(function (f) { return { value: String(f.id), label: f.name }; }), null, function (v) {
+    var pick = friends.filter(function (f) { return String(f.id) === v; })[0];
+    var at = x.start > 0 ? x.start : 0;
+    return cloud('POST', '/party', { sid: C.sid, item: x.id, title: x.title, subtitle: x.subtitle || '', pos: at, invite: [pick.id] }).then(function (room) {
+      party = { code: room.code, me: C.user.id, ver: room.ver, item: room.item, sid: room.sid, names: [] };
+      partySave();
+      toast('Invito mandato a ' + pick.name + ': quando entra guardate insieme');
+      play.at = 0;
+      return play(x.id, false, at, true);
     });
-  } catch (e) { toast(e.message); }
+  });
 }
 // Dove si entra: se il video va, poco piu' avanti (il tempo di aprirsi)
 function partyAt(room) { return room.pos + (room.playing && !room.hold ? 3 : 0); }
@@ -53,14 +49,13 @@ function partyRoom() {
 }
 // Entra in una sala (invito o codice): apre il server del titolo e il video al punto giusto
 async function partyJoin(code) {
-  var room;
-  try { room = await cloud('POST', '/party/' + code + '/join', {}); } catch (e) { toast(e.message); return; }
+  var room = await cloud('POST', '/party/' + code + '/join', {});
   if (!(await cOpenFor(room.sid))) return;
   party = { code: room.code, me: C.user.id, ver: room.ver, item: room.item, sid: room.sid, names: [] };
   partySave();
   toast('Guardi insieme a ' + room.members.filter(function (m) { return !m.me; }).map(function (m) { return m.name; }).join(', '));
   play.at = 0;
-  play(room.item, false, partyAt(room), true);
+  await play(room.item, false, partyAt(room), true);
 }
 // Gli inviti arrivano da live() (e come notifica): una finestra per ognuno. Se adesso non si puo'
 // chiedere (un'altra finestra aperta), alla prossima risposta
@@ -72,8 +67,8 @@ function partyAsk(invites) {
   openPicker(inv.from.name + ' ti invita a guardare insieme', [
     { value: 'yes', label: 'Unisciti · ' + inv.title + (inv.subtitle ? ' · ' + inv.subtitle : '') },
     { value: 'no', label: 'No, grazie' }], 'yes', function (v) {
-    if (v === 'yes') partyJoin(inv.code);
-    else cloud('POST', '/party/' + inv.code + '/decline', {}).catch(function () {});
+    if (v === 'yes') return partyJoin(inv.code);
+    cloud('POST', '/party/' + inv.code + '/decline', {}).catch(function () {});
   });
 }
 // Un comando di qui: vale per tutti. Finche' la sala non ha risposto, quello che dice e' vecchio

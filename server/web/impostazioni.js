@@ -733,17 +733,17 @@ Object.assign(actions, {
     var body = arg === 'remove' ? { remove: true }
       : { key: val('oskey').trim(), user: val('osuser').trim(), password: val('ospass') };
     toast(arg === 'remove' ? 'Tolgo l\'account…' : 'Provo l\'account su OpenSubtitles…');
-    post('/settings/opensubtitles', body).then(function () {
+    return post('/settings/opensubtitles', body).then(function () {
       toast(arg === 'remove' ? 'Account OpenSubtitles tolto: i sottotitoli restano attivi' : 'Fatto: il tuo account OpenSubtitles è collegato');
       render();
-    }, function (e) { toast(e.message); });
+    });
   },
   copysecret: function () {
     copyText(cache.secret || '').then(function (ok) { toast(ok ? 'Copiati negli appunti' : 'Non riesco a copiare: scrivili a mano'); });
   },
   resetserver: function () { if (APP) tvApp.resetServer(); },
   refreshall: function () {
-    confirmBox('Riscaricare locandine e schede di tutto il catalogo?', 'Sì, riscarica tutto', function () { forceRefresh({ all: true }); });
+    confirmBox('Riscaricare locandine e schede di tutto il catalogo?', 'Sì, riscarica tutto', function () { return forceRefresh({ all: true }); });
   },
   refreshmenu: refreshMenu
 });

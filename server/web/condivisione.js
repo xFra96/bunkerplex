@@ -61,31 +61,30 @@ function placesPanel(dv) {
 Object.assign(actions, {
   srvuserdel: function (id) {
     confirmBox('Togliere questo ospite da questo server? Potrà rientrare.', 'Sì, togli', function () {
-      send('DELETE', '/server/users/' + id).then(function () { toast('Tolto da questo server'); render(); }, function (e) { toast(e.message); });
+      return send('DELETE', '/server/users/' + id).then(function () { toast('Tolto da questo server'); render(); });
     });
   },
   pcname: function () {
-    post('/pc-name', { name: fieldValue('pcname') }).then(function (r) {
+    return post('/pc-name', { name: fieldValue('pcname') }).then(function (r) {
       toast('Questo PC ora si chiama «' + r.pc + '»');
       render();
-    }, function (e) { toast(e.message); });
+    });
   },
   guestq: function (arg) {
-    post('/sharing', { guest_quality: arg }).then(function () { toast('Qualità per gli altri utenti salvata'); render(); }, function (e) { toast(e.message); });
+    return post('/sharing', { guest_quality: arg }).then(function () { toast('Qualità per gli altri utenti salvata'); render(); });
   },
   afshare: function (arg) {
-    post('/sharing', { on: arg === '1' }).then(function () { render(); }, function (e) { toast(e.message); });
+    return post('/sharing', { on: arg === '1' }).then(render);
   },
   homeoff: function (arg) {
-    post('/auth/home-offline', { on: arg === '1' }).then(function () {
+    return post('/auth/home-offline', { on: arg === '1' }).then(function () {
       toast(arg === '1' ? 'Senza Internet, chi è in casa entra senza password' : 'Anche senza Internet serve il tuo account');
       auth = null;
       render();
-    }, function (e) { toast(e.message); });
+    });
   },
   devreplace: function (id) {
     toast('Faccio posto a questo PC…');
-    post('/devices/replace', { id: id }).then(function () { toast('Fatto: ora si apre anche da fuori casa'); render(); },
-      function (e) { toast(e.message); });
+    return post('/devices/replace', { id: id }).then(function () { toast('Fatto: ora si apre anche da fuori casa'); render(); });
   }
 });

@@ -321,17 +321,16 @@ function noticeLabel(kind) {
 Object.assign(actions, {
   noticeon: function (arg) {
     if (arg === 'push') {                    // PWA: notifiche push del browser
-      pushOn().catch(function (e) { toast(e.message); render(); });
-      return;
+      return pushOn().catch(function (e) { toast(e.message); render(); });
     }
     // App Android: il dispositivo nell'account, poi l'app chiede il permesso e collega Firebase
     noticeAutoOff(false);
-    noticeApi('POST', '/notices/devices', { kind: 'android', label: noticeLabel('android'), open: location.origin + '/' }).then(function (r) {
+    return noticeApi('POST', '/notices/devices', { kind: 'android', label: noticeLabel('android'), open: location.origin + '/' }).then(function (r) {
       tvApp.noticesSet(r.url);
       toast('Notifiche attive su questo dispositivo');
       if (typeof tvApp.noticesPush === 'function' && tvCall('noticesPush')) noticeDropChrome();
       setTimeout(render, 1500);
-    }, function (e) { toast(e.message); });
+    });
   },
   noticetest: function () {
     if (PHONE_APP) {
@@ -341,7 +340,7 @@ Object.assign(actions, {
     var dev = pushSaved();
     if (!dev || dev.off) return;
     toast('Mando una prova…');
-    pushCall(dev, '/test', 'POST').then(function () { window.fpNoticeTest(''); }, function (e) { toast(e.message); });
+    return pushCall(dev, '/test', 'POST').then(function () { window.fpNoticeTest(''); });
   },
   noticeoff: function () {
     var done = function () { toast('Notifiche spente su questo dispositivo'); render(); };
@@ -351,15 +350,15 @@ Object.assign(actions, {
       done();
       return;
     }
-    pushOff().then(done, done);
+    return pushOff().then(done, done);
   },
   noticeperm: function () { if (typeof tvApp.noticesSettings === 'function') tvApp.noticesSettings(); },
   noticepref: function (arg) {
     var p = String(arg).split(':'), body = {};
     body[p[0]] = p[1] === '1';
-    noticeApi('PUT', '/notices/prefs', body).then(function () { render(); }, function (e) { toast(e.message); });
+    return noticeApi('PUT', '/notices/prefs', body).then(render);
   },
   noticedel: function (arg) {
-    noticeApi('DELETE', '/notices/devices/' + arg).then(function () { toast('Dispositivo tolto'); render(); }, function (e) { toast(e.message); });
+    return noticeApi('DELETE', '/notices/devices/' + arg).then(function () { toast('Dispositivo tolto'); render(); });
   }
 });

@@ -121,6 +121,13 @@ def _clean_name(raw):
     return name
 
 
+def _named(name):
+    """La raccolta di questo account che si chiama gia' cosi', se c'e' (da usare tenendo config_lock)."""
+    u = CURRENT.get()
+    return next((x for x in config["libraries"]
+                 if x["name"].lower() == name.lower() and (u is None or x.get("owner") == u["id"])), None)
+
+
 def _paths(raw):
     """Le cartelle chieste. Si guardano sul disco prima di prendere config_lock: uno che dorme ci mette
     secondi, e intanto aspetterebbe ogni richiesta."""
@@ -128,22 +135,18 @@ def _paths(raw):
 
 
 def _add_folders(lib, paths):
-    """Aggiunge cartelle a una raccolta; restituisce quelle davvero aggiunte."""
-    added = []
-    for path in paths:
+    """Aggiunge cartelle a una raccolta (tutte o nessuna); restituisce quelle che non c'erano."""
+    u = CURRENT.get()
+    new = [p for p in dict.fromkeys(paths) if p not in lib["folders"]]
+    for path in new:
         for other in config["libraries"]:
             if path in other["folders"]:
-                if other is lib:
-                    break
-                u = CURRENT.get()
                 if u is not None and other.get("owner") != u["id"]:
                     raise HTTPException(409, f"{display_path(path)} è già in una raccolta di un altro account "
                                              "di questo PC: chiedigli di condividerla")
                 raise HTTPException(409, f"{display_path(path)} è già nella raccolta «{other['name']}»")
-        else:
-            lib["folders"].append(path)
-            added.append(display_path(path))
-    return added
+    lib["folders"] += new
+    return [display_path(p) for p in new]
 
 
 def folder_state(path):
@@ -213,25 +216,27 @@ def library_items(lib_id: int):
 
 @app.post("/api/libraries")
 def libraries_create(body: dict = JSON_BODY):
+    """Una raccolta nuova. Se ce n'e' gia' una con quel nome e' quella: la risposta puo' perdersi per
+    strada, e chi preme «Crea» di nuovo non deve trovarsene due uguali."""
     name, paths = _clean_name(body.get("name")), _paths(body.get("folders"))
     get_libraries()
     u = CURRENT.get()
     with config_lock:
-        lib = {"id": max([x["id"] for x in config["libraries"]] + [0]) + 1,
-               "name": name, "folders": []}
-        if u is not None:
-            lib["owner"] = u["id"]
-            u["libs"].append(lib["id"])
-        config["libraries"].append(lib)
-        try:
-            _add_folders(lib, paths)
-        except HTTPException:
-            config["libraries"].remove(lib)
-            raise
+        lib = _named(name)
+        already = lib is not None
+        if not already:
+            lib = {"id": max([x["id"] for x in config["libraries"]] + [0]) + 1, "name": name, "folders": []}
+            if u is not None:
+                lib["owner"] = u["id"]
+        _add_folders(lib, paths)
+        if not already:
+            config["libraries"].append(lib)
+            if u is not None:
+                u["libs"].append(lib["id"])
         save_config()
     lib_changed()
     scan_async()
-    return {"ok": True, "id": lib["id"]}
+    return {"ok": True, "id": lib["id"], "name": lib["name"], "already": already}
 
 
 @app.patch("/api/libraries/{lib_id}")
@@ -243,7 +248,10 @@ def libraries_rename(lib_id: int, body: dict = JSON_BODY):
     with config_lock:
         lib = _library(lib_id)
         if "name" in body:
-            lib["name"] = _clean_name(body.get("name"))
+            name = _clean_name(body.get("name"))
+            if _named(name) not in (None, lib):
+                raise HTTPException(409, f"C'è già una raccolta «{name}»")
+            lib["name"] = name
         if "shared" in body:      # visibile anche agli altri account di questo PC
             lib["shared"] = bool(body.get("shared"))
         save_config()
@@ -253,10 +261,12 @@ def libraries_rename(lib_id: int, body: dict = JSON_BODY):
 
 @app.delete("/api/libraries/{lib_id}")
 def libraries_delete(lib_id: int):
+    """Qui e per le cartelle: togliere cio' che non c'e' piu' va bene (la risposta di prima si era persa)."""
     get_libraries()
     with config_lock:
-        config["libraries"].remove(_library(lib_id))
-        save_config()
+        if any(x["id"] == lib_id for x in config["libraries"]):
+            config["libraries"].remove(_library(lib_id))
+            save_config()
     lib_changed()
     scan_async()   # i suoi titoli escono dal catalogo; i file sul disco non si toccano
     return {"ok": True}
@@ -284,10 +294,9 @@ def libraries_remove_folder(lib_id: int, body: dict = JSON_BODY):
     get_libraries()
     with config_lock:
         lib = _library(lib_id)
-        if body.get("path") not in lib["folders"]:
-            raise HTTPException(404, "Cartella non trovata")
-        lib["folders"].remove(body["path"])
-        save_config()
+        if body.get("path") in lib["folders"]:
+            lib["folders"].remove(body["path"])
+            save_config()
     lib_changed()
     scan_async()
     return {"ok": True}
@@ -321,10 +330,7 @@ def libraries_remove_missing(lib_id: int, body: dict = JSON_BODY):
     get_libraries()
     with config_lock:
         lib = _library(lib_id)
-        before = len(lib.get("missing") or [])
         lib["missing"] = [m for m in lib.get("missing") or [] if m.get("display") != body.get("display")]
-        if len(lib["missing"]) == before:
-            raise HTTPException(404, "Cartella non trovata")
         save_config()
     lib_changed()
     return {"ok": True}
@@ -341,6 +347,8 @@ def libraries_relocate_folder(lib_id: int, body: dict = JSON_BODY):
     with config_lock:
         lib = _library(lib_id)
         if old not in lib["folders"]:
+            if new in lib["folders"]:
+                return {"ok": True, "display": display_path(new)}
             raise HTTPException(404, "Cartella non trovata")
         for other in config["libraries"]:
             if new in other["folders"]:

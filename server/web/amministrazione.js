@@ -338,21 +338,21 @@ Object.assign(actions, {
     var to = a.admin ? 'base' : 'admin', who = accName(a);
     confirmBox(to === 'admin' ? 'Rendere «' + who + '» amministratore? Potrà gestire tutta BunkerPlex.'
       : 'Rendere «' + who + '» un utente base? Non potrà più gestire BunkerPlex.', 'Sì, cambia ruolo', function () {
-      cloud('PUT', '/admin/users/' + a.id + '/role', { role: to }).then(function () {
+      return cloud('PUT', '/admin/users/' + a.id + '/role', { role: to }).then(function () {
         toast(who + (to === 'admin' ? ' ora è amministratore' : ' ora è un utente base')); render();
-      }, function (e) { toast(e.message); });
+      });
     });
   },
   accactive: function (id) {
     var a = accountOf(id);
     if (!a) return;
     var go = function () {
-      cloud('PUT', '/admin/users/' + a.id + '/active', { active: !!a.disabled }).then(function () {
+      return cloud('PUT', '/admin/users/' + a.id + '/active', { active: !!a.disabled }).then(function () {
         toast(accName(a) + (a.disabled ? ' è di nuovo attivo' : ' è disattivato')); render();
-      }, function (e) { toast(e.message); });
+      });
     };
-    if (a.disabled) go();
-    else confirmBox('Disattivare «' + accName(a) + '»? Entro pochi minuti esce da tutti i server, e non può rientrare finché non lo riattivi.', 'Sì, disattiva', go);
+    if (a.disabled) return go();
+    confirmBox('Disattivare «' + accName(a) + '»? Entro pochi minuti esce da tutti i server, e non può rientrare finché non lo riattivi.', 'Sì, disattiva', go);
   },
   accemail: function (id) {
     var a = accountOf(id);
@@ -362,19 +362,19 @@ Object.assign(actions, {
   },
   accemailsave: function (id) {
     id = id || cache.editEmail;
-    cloud('PUT', '/admin/users/' + id + '/email', { email: fieldValue('acmail-' + id).trim() }).then(function () {
+    return cloud('PUT', '/admin/users/' + id + '/email', { email: fieldValue('acmail-' + id).trim() }).then(function () {
       cache.editEmail = null; toast('Email salvata'); render();
-    }, function (e) { toast(e.message); });
+    });
   },
   admsess: function (id) {
     confirmBox('Chiudere questo accesso? Su quel dispositivo si dovrà rientrare.', 'Sì, chiudi', function () {
-      cloud('DELETE', '/admin/sessions/' + id).then(function () { toast('Accesso chiuso'); render(); }, function (e) { toast(e.message); });
+      return cloud('DELETE', '/admin/sessions/' + id).then(function () { toast('Accesso chiuso'); render(); });
     });
   },
   admsrv: function (arg) {
     var p = arg.split(':');
     confirmBox('Togliere questo server dalla rubrica? Se è acceso si ripubblica da solo.', 'Sì, togli', function () {
-      cloud('DELETE', '/admin/servers/' + p[0] + '/' + encodeURIComponent(p[1])).then(function () { toast('Tolto'); render(); }, function (e) { toast(e.message); });
+      return cloud('DELETE', '/admin/servers/' + p[0] + '/' + encodeURIComponent(p[1])).then(function () { toast('Tolto'); render(); });
     });
   },
   // Invito: l'account nasce con un nome provvisorio, la persona sceglie il suo al primo accesso
@@ -383,12 +383,10 @@ Object.assign(actions, {
     var name = 'invito-' + ('00000' + Math.floor(Math.random() * 0x1000000).toString(16)).slice(-6);
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { toast('Scrivi l\'email della persona da invitare'); return; }
     toast('Mando l\'invito…');
-    try {
-      var r = await cloud('POST', '/admin/users', { username: name, verifier: await cVerifier(name, pass), email: email, password: pass, admin: !!cache.newAdmin });
-      await render();
-      if (r.mailed) toast('Invito mandato a ' + email);
-      else showSecret('Invito creato', email, pass, 'Email');
-    } catch (e) { toast(e.message); }
+    var r = await cloud('POST', '/admin/users', { username: name, verifier: await cVerifier(name, pass), email: email, password: pass, admin: !!cache.newAdmin });
+    await render();
+    if (r.mailed) toast('Invito mandato a ' + email);
+    else showSecret('Invito creato', email, pass, 'Email');
   },
   accreset: function (id) {
     var a = accountOf(id);
@@ -397,22 +395,20 @@ Object.assign(actions, {
     confirmBox(invited ? 'Rimandare l\'invito a ' + who + ' con una nuova password provvisoria?'
       : 'Dare a «' + a.username + '» una nuova password provvisoria? Uscirà da tutti i dispositivi.', invited ? 'Sì, rimanda' : 'Sì, nuova password', async function () {
       var pass = tempPassword();
-      try {
-        var r = await cloud('POST', '/admin/users/' + a.id + '/password', { verifier: await cVerifier(a.username, pass), password: pass });
-        await render();
-        if (r.mailed) toast('Password provvisoria mandata a ' + (a.email || a.google));
-        else showSecret(invited ? 'Invito' : 'Nuova password provvisoria', who, pass, invited ? 'Email' : 'Nome utente');
-      } catch (e) { toast(e.message); }
+      var r = await cloud('POST', '/admin/users/' + a.id + '/password', { verifier: await cVerifier(a.username, pass), password: pass });
+      await render();
+      if (r.mailed) toast('Password provvisoria mandata a ' + (a.email || a.google));
+      else showSecret(invited ? 'Invito' : 'Nuova password provvisoria', who, pass, invited ? 'Email' : 'Nome utente');
     });
   },
   accmenu: function (id) { accMenu(id); },
   // Il link di attivazione da mandare a mano (WhatsApp, messaggio...)
   acclink: function (id) {
-    cloud('POST', '/admin/users/' + id + '/link', {}).then(function (r) {
+    return cloud('POST', '/admin/users/' + id + '/link', {}).then(function (r) {
       return copyText(r.link).then(function (ok) {
         toast(ok ? 'Link copiato: mandalo alla persona (vale 14 giorni)' : 'Non riesco a copiare: ' + r.link);
       });
-    }, function (e) { toast(e.message); });
+    });
   },
   accremove: function (id) {
     // Eliminare si fa dalla scheda, scrivendo il nome dell'account
@@ -424,7 +420,7 @@ Object.assign(actions, {
   udelask: function (id) {
     var d = cache.udetail;
     if (d && d.user.invited) {
-      confirmBox('Annullare l\'invito a ' + (d.user.email || d.user.username) + '?', 'Sì, annulla', function () { actions.udelgo(id); });
+      confirmBox('Annullare l\'invito a ' + (d.user.email || d.user.username) + '?', 'Sì, annulla', function () { return actions.udelgo(id); });
       return;
     }
     cache.udel = Number(id); render();
@@ -437,23 +433,22 @@ Object.assign(actions, {
     var typed = d.user.invited ? '' : fieldValue('udelname').trim();
     if (!d.user.invited && typed.toLowerCase() !== d.user.username.toLowerCase()) { toast('Scrivi esattamente «' + d.user.username + '» per confermare'); return; }
     var q = typed ? '?confirm=' + encodeURIComponent(typed) : '';
-    cloud('DELETE', '/admin/users/' + id + q).then(function (r) {
+    return cloud('DELETE', '/admin/users/' + id + q).then(function (r) {
       cache.udel = null; cache.udetail = null; cache.accounts = null;
       toast(d.user.invited ? 'Invito annullato' : 'Account eliminato' + (r && r.servers ? ': ' + r.servers + ' server scollegati' : ''));
       location.hash = '#/settings/admin';
-    }, function (e) { toast(e.message); });
+    });
   },
   ulogoutall: function (id) {
     confirmBox('Chiudere tutti gli accessi di questo account? Dovrà rientrare con la password su ogni dispositivo.', 'Sì, esci ovunque', function () {
-      cloud('POST', '/admin/users/' + id + '/logout-all', {}).then(function (r) {
+      return cloud('POST', '/admin/users/' + id + '/logout-all', {}).then(function (r) {
         toast('Accessi chiusi: ' + (r.closed || 0)); render();
-      }, function (e) { toast(e.message); });
+      });
     });
   },
   utotpoff: function (id) {
     confirmBox('Spegnere la verifica in due passaggi? Per entrare basterà la password (utile se ha perso il telefono).', 'Sì, spegni', function () {
-      cloud('DELETE', '/admin/users/' + id + '/totp').then(function () { toast('Verifica in due passaggi spenta'); render(); },
-        function (e) { toast(e.message); });
+      return cloud('DELETE', '/admin/users/' + id + '/totp').then(function () { toast('Verifica in due passaggi spenta'); render(); });
     });
   }
 });

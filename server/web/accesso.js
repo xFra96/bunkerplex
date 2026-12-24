@@ -468,10 +468,10 @@ Object.assign(actions, {
     location.hash = '#/google';
   },
   pairme: function (code) {
-    post('/auth/pair/' + code, { session: 1 }).then(function (r) {
+    return post('/auth/pair/' + code, { session: 1 }).then(function (r) {
       cache.pairDone = { code: code, name: r.name };
       render();
-    }, function (e) { toast(e.message); });
+    });
   },
   pairother: function (code) { cache.pairPw = code; render(); },
   pairsend: function (code) {

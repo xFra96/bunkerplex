@@ -252,9 +252,9 @@ function watchServerUpdate() {
 // Il server si spegne per un minuto: chi sta guardando (anche un ospite da fuori casa, che da qui
 // non si vede) resta fermo. Se c'e' qualcuno lo si dice prima
 function startServerUpdate() {
-  var go = function () { post('/update/install').then(watchServerUpdate, function (e) { toast(e.message); }); };
-  api('/update').then(function (u) {
-    if (!u.watching) { go(); return; }
+  var go = function () { return post('/update/install').then(watchServerUpdate); };
+  return api('/update').then(function (u) {
+    if (!u.watching) return go();
     confirmBox('Qualcuno sta guardando un video: se aggiorni adesso si ferma per circa un minuto.' +
       (u.auto ? ' Se aspetti, il server si aggiorna da solo quando ha finito.' : ''), 'Aggiorna adesso', go);
   }, go);
@@ -278,17 +278,17 @@ Object.assign(actions, {
   cappupdate: function () { startUpdate(); },
   updcheck: function () {
     toast('Controllo…');
-    post('/update/check').then(function (u) {
+    return post('/update/check').then(function (u) {
       toast(u.error || (u.available ? 'C\'è un aggiornamento' + updateWhat(u) : 'BunkerPlex è già aggiornato'));
       render();
-    }, function (e) { toast(e.message); });
+    });
   },
-  updinstall: function () { startServerUpdate(); },
+  updinstall: startServerUpdate,
   updauto: function (arg) {
-    post('/update/auto', { auto: arg === '1' }).then(function () {
+    return post('/update/auto', { auto: arg === '1' }).then(function () {
       toast(arg === '1' ? 'Aggiornamento automatico attivo' : 'Aggiornamento manuale: ti avviso quando ce n\'è uno');
       cache.srvHome = null;
       render();
-    }, function (e) { toast(e.message); });
+    });
   }
 });

@@ -421,7 +421,7 @@ Object.assign(actions, {
     return post('/auth/setup', { username: name, password: pass, device: devName() }).then(enterApp, function (e) { authErr(e.message); });
   },
   profile: function (id) {
-    post('/auth/profile', { id: +id, device: devName() }).then(enterApp, function (e) {
+    return post('/auth/profile', { id: +id, device: devName() }).then(enterApp, function (e) {
       // Sulla TV la password non si scrive: si entra dal telefono
       if (/password/.test(e.message)) { if (TVLOGIN) location.hash = '#/tvlogin'; else { cache.whoMode = 'pw:' + id; render(); } return; }
       toast(e.message);
@@ -463,7 +463,7 @@ Object.assign(actions, {
     var list = conflicts || [];
     var hasServer = list.some(function (c) { return c.key !== 'prefs'; });
     var hasPrefs = list.some(function (c) { return c.key === 'prefs'; });
-    (hasServer ? post('/auth/resolve', { keep: keep }) : Promise.resolve()).then(function () {
+    return (hasServer ? post('/auth/resolve', { keep: keep }) : Promise.resolve()).then(function () {
       if (hasPrefs) {
         if (keep === 'local') return sendPrefs();
         applyPrefs(cache.remotePrefs || {});
@@ -474,12 +474,12 @@ Object.assign(actions, {
       toast(keep === 'local' ? 'Fatto: l\'account ora ha le impostazioni di qui' : 'Fatto: usi le impostazioni dell\'account');
       location.replace('#/home');
       render();
-    }, function (e) { toast(e.message); });
+    });
   },
   logout: function () {
     if (CENTRAL) { cLogout(); return; }
     var who = auth && auth.user ? auth.user.id : '';
-    post('/auth/logout').catch(function () {}).then(function () {
+    return post('/auth/logout').catch(function () {}).then(function () {
       try {
         sessionStorage.setItem('fpNoAuto', '1');
         sessionStorage.removeItem('fpServer:' + who);

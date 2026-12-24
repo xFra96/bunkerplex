@@ -154,7 +154,7 @@ function tvRefresh() {
 }
 
 function tvSend(path, body) {
-  return post('/tv/' + path, body).then(tvShow, function (e) { toast(e.message); });
+  return post('/tv/' + path, body).then(tvShow);
 }
 
 async function tvPanel() {
@@ -227,7 +227,7 @@ function ssShow(t) {
 }
 
 function ssSend(path, body) {
-  return post('/tv/samsung/' + path, body).then(ssShow, function (e) { toast(e.message); });
+  return post('/tv/samsung/' + path, body).then(ssShow);
 }
 
 async function samsungPanel() {
@@ -368,27 +368,27 @@ function phoneTvPanel() {
 }
 
 Object.assign(actions, {
-  tvscan: function () { tvSend('scan'); },
+  tvscan: function () { return tvSend('scan'); },
   tvconnect: function () {
     var v = (document.getElementById('tvaddr') || {}).value || '';
     if (!v.trim()) { toast('Scrivi l\'indirizzo della TV (Impostazioni → Rete sulla TV)'); return; }
-    tvSend('connect', { target: v.trim() });
+    return tvSend('connect', { target: v.trim() });
   },
   tvpair: function () {
     var a = (document.getElementById('tvpairaddr') || {}).value || '', c = (document.getElementById('tvpaircode') || {}).value || '';
     if (!a.trim() || !c.trim()) { toast('Scrivi indirizzo:porta e codice che mostra la TV'); return; }
-    tvSend('pair', { target: a.trim(), code: c.trim() });
+    return tvSend('pair', { target: a.trim(), code: c.trim() });
   },
-  tvinstall: function (serial) { tvSend('install', { target: serial }); },
-  tvcancel: function () { tvSend('cancel'); },
+  tvinstall: function (serial) { return tvSend('install', { target: serial }); },
+  tvcancel: function () { return tvSend('cancel'); },
   tvcopylog: function () {
-    api('/tv/log').then(function (r) { return copyText(r.text || ''); }).then(function (ok) {
+    return api('/tv/log').then(function (r) { return copyText(r.text || ''); }).then(function (ok) {
       toast(ok ? 'Log copiato: incollalo in un messaggio a chi ti aiuta' : 'Non riesco a copiare il log');
-    }, function (e) { toast(e.message); });
+    });
   },
   tvreplace: function (serial) {
     confirmBox('Togliere dalla TV la BunkerPlex che c\'è e mettere questa? Sulla TV andrà rifatto l\'accesso.', 'Sì, sostituiscila', function () {
-      tvSend('install', { target: serial, replace: true });
+      return tvSend('install', { target: serial, replace: true });
     });
   },
   phonetv: function () {
@@ -398,24 +398,24 @@ Object.assign(actions, {
     if (CENTRAL && C.token && typeof tvApp.ssAccount === 'function') callSafe(function () { tvApp.ssAccount(C.token); });
     tvApp.openTvInstall();
   },
-  ssscan: function () { ssSend('scan'); },
-  ssinstall: function (ip) { ssSend('install', { ip: ip }); },
+  ssscan: function () { return ssSend('scan'); },
+  ssinstall: function (ip) { return ssSend('install', { ip: ip }); },
   ssaddrgo: function () {
     var ip = fieldValue('ssaddr').trim();
     if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) { toast('Scrivi l\'indirizzo della TV, es. 192.168.1.180'); return; }
-    ssSend('install', { ip: ip });
+    return ssSend('install', { ip: ip });
   },
-  sscancel: function () { ssSend('cancel'); },
+  sscancel: function () { return ssSend('cancel'); },
   sslogin: function () { if (ssCanLogin()) tvApp.ssLogin(); },
   // App Samsung: aggiornamento installato dal server di casa, controllo, lettore della TV
   tzupdate: function () {
     var ip = tzIp();
     if (!ip) { toast('Non trovo l\'indirizzo di questa TV: aggiornala dal telefono (Installa sulla TV → TV Samsung)'); return; }
     toast('Il server installa la nuova app: la TV la riapre da sola tra poco');
-    post('/tv/samsung/install', { ip: ip }).then(function () { render(); }, function (e) { toast(e.message); });
+    return post('/tv/samsung/install', { ip: ip }).then(render);
   },
   tzcheck: function () {
-    tzCheck(true).then(function () {
+    return tzCheck(true).then(function () {
       toast(tzOld() ? 'È uscita la versione ' + tzLatest.version + ' dell\'app' : 'L\'app è aggiornata');
       render();
     });

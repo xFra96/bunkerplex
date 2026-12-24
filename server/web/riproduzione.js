@@ -8,16 +8,12 @@ async function play(id, fromStart, at, viaParty) {
   // Un OK ripetuto mentre il video si prepara non apre un secondo player
   if (Date.now() - (play.at || 0) < 2500) return;
   play.at = Date.now();
-  // Subito un segno sul pulsante: il server puo' metterci un attimo a rispondere
-  var btn = document.activeElement;
-  var mark = btn && btn.classList && btn.classList.contains('btn');
-  if (mark) btn.classList.add('busy');
   var p, page = location.hash;
   try { p = await api('/play/' + id); } catch (e) {
     play.at = 0;
     if (e.data && e.data.missing) missingBox(e.data.missing); else toast(e.message);
     return;
-  } finally { if (mark) btn.classList.remove('busy'); }
+  }
   // Intanto si e' tornati indietro: non si apre piu' (quello mandato dal telefono, «at», si')
   if (at === undefined && location.hash !== page) { play.at = 0; return; }
   p.pressed = play.at;

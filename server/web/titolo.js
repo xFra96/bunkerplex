@@ -48,7 +48,7 @@ function setFav(kind, id, on) {
     toast(on ? 'Aggiunto a «Da vedere»' : 'Tolto da «Da vedere»');
     popKeys = ['fav'];
     render();
-  }, function (e) { toast(e.message); });
+  });
 }
 
 // ---------------------------------------------------------------- Liste dell'account
@@ -88,8 +88,7 @@ function listHas(l, k) { return (l.items || []).some(function (i) { return i.k =
 async function listsPicker(kind, id) {
   var meta = listMeta[kind + ':' + id];
   if (!meta) return;
-  var lists;
-  try { lists = await listsLoad(true); } catch (e) { toast(e.message); return; }
+  var lists = await listsLoad(true);
   var opts = lists.map(function (l) {
     var on = listHas(l, meta.k);
     return { value: String(l.id), label: l.name, on: on, count: l.items.length };
@@ -106,10 +105,9 @@ async function listsPicker(kind, id) {
     }
     var l = lists.filter(function (x) { return String(x.id) === v; })[0];
     var on = !listHas(l, meta.k);
-    var p = v === 'watch' ? setFav(kind, id, on) : listToggle(v, meta, on).then(function () {
+    return v === 'watch' ? setFav(kind, id, on) : listToggle(v, meta, on).then(function () {
       toast((on ? 'Aggiunto a «' : 'Tolto da «') + l.name + '»');
     });
-    Promise.resolve(p).catch(function (e) { toast(e.message); });
   });
 }
 
@@ -118,7 +116,7 @@ async function listsPicker(kind, id) {
 function nameBox(title, value, onOk, opt) {
   opt = opt || {};
   modal.classList.remove('corner', 'friendsnow');
-  modalState = { options: [], onPick: function () {}, onName: onOk, empty: !!opt.empty, returnFocus: document.activeElement };
+  modalState = { options: [], onPick: function () {}, onName: onOk, empty: !!opt.empty, returnFocus: document.activeElement, from: acting };
   modal.innerHTML = '<div class="sheet"><h3>' + esc(title) + '</h3>' +
     '<input class="field f" id="namebox" data-key="namebox" maxlength="' + (opt.max || 40) + '" autocomplete="off" data-enter="nameok"' +
     (opt.placeholder ? ' placeholder="' + esc(opt.placeholder) + '"' : '') + ' value="' + esc(value) + '">' +
@@ -200,8 +198,8 @@ async function item(id) {
 }
 
 Object.assign(actions, {
-  play: function (arg) { play(arg, false); },
-  playstart: function (arg) { play(arg, true); },
+  play: function (arg) { return play(arg, false); },
+  playstart: function (arg) { return play(arg, true); },
   goshow: function (id) { location.hash = '#/show/' + id; },
   // Un sito fuori dall'app: Google, YouTube
   gopen: function (url) {
@@ -210,24 +208,24 @@ Object.assign(actions, {
   },
   watched: function (arg) {
     var parts = arg.split(':');
-    post('/watched/' + parts[0], { watched: parts[1] === '1' }).then(function () {
+    return post('/watched/' + parts[0], { watched: parts[1] === '1' }).then(function () {
       popKeys = ['watched', 'seen-' + parts[0]];
       return render();
-    }, function (e) { toast(e.message); });
+    });
   },
   // Iniziato per sbaglio: punto di ripresa azzerato, fuori da «Continua a guardare»
   unseen: function (id) {
-    post('/watched/' + id, { watched: false }).then(function () {
+    return post('/watched/' + id, { watched: false }).then(function () {
       toast('Segnato come non visto');
       // Il pulsante premuto sparisce: il fuoco va sul visto dell'episodio o su Riproduci
       if (byKey('unseen') || byKey('unseen-' + id)) focusMemory[location.hash] = byKey('seen-' + id) ? 'seen-' + id : 'play';
       popKeys = ['watched', 'seen-' + id];
       return render();
-    }, function (e) { toast(e.message); });
+    });
   },
   fav: function (arg) {
     var parts = arg.split(':');
-    setFav(parts[0], parts[1], parts[2] === '1');
+    return setFav(parts[0], parts[1], parts[2] === '1');
   },
   nameok: function () {
     var st = modalState, f = document.getElementById('namebox');
@@ -235,7 +233,7 @@ Object.assign(actions, {
     var v = f.value.replace(/\s+/g, ' ').trim();
     if (!v && !st.empty) { toast('Scrivi un nome'); return; }
     closeModal();
-    Promise.resolve(st.onName(v)).then(function () { render(); }, function (e) { toast(e.message); });
+    return st.onName(v).then(function () { render(); });
   },
   namecancel: function () { closeModal(); },
   listnew: function () {
@@ -255,10 +253,10 @@ Object.assign(actions, {
   listdel: function (arg) {
     var l = (LISTS.data || []).filter(function (x) { return String(x.id) === arg; })[0];
     confirmBox('Togliere la lista «' + (l ? l.name : '') + '»? I titoli restano dove sono.', 'Togli la lista', function () {
-      cloud('DELETE', '/me/lists/' + arg + listsQ()).then(function () {
+      return cloud('DELETE', '/me/lists/' + arg + listsQ()).then(function () {
         LISTS.at = 0;
         location.hash = '#/mylist';
-      }, function (e) { toast(e.message); });
+      });
     });
   },
   listaway: function (key) {
@@ -273,7 +271,7 @@ Object.assign(actions, {
     ].filter(Boolean), 'srv', function (v) {
       if (v === 'srv') location.hash = '#/server';
       if (v === 'ask') reqAsk({ k: i.k, title: i.title, year: i.year });
-      if (v === 'rm') listToggle(listId, i, false).then(function () { toast('Tolto dalla lista'); render(); }, function (e) { toast(e.message); });
+      if (v === 'rm') return listToggle(listId, i, false).then(function () { toast('Tolto dalla lista'); render(); });
     });
   }
 });

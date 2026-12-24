@@ -127,12 +127,12 @@ function whoChoose(id, pin) {
   var p = profById(id);
   if (!p) return;
   if (p.pin && !pin) { cache.pinAsk = { id: p.id, err: '' }; render(); return; }
-  if (whoChoose.busy) return;
+  if (whoChoose.busy) return;             // il PIN parte da solo alla quarta cifra
   whoChoose.busy = true;
   var cloudSide = CENTRAL && C.profiles;
   var go = cloudSide ? cWhoOpen(p.id, pin)
     : post('/profiles/select', pin ? { id: p.id, pin: pin } : { id: p.id }).then(watcherChanged);
-  go.then(function () {
+  return go.then(function () {
     whoChoose.busy = false;
     cache.pinAsk = null;
     toast('Ciao ' + p.name);
@@ -240,38 +240,34 @@ async function profileSave() {
   } else if (ed.pinOp === 'del') {
     body.pin = '';
   }
-  try {
-    if (CENTRAL && C.profiles) {
-      // Direttamente nel servizio; poi il tuo server aperto li rilegge
-      var r = ed.id === null ? await cloud('POST', '/profiles', body) : await cloud('PUT', '/profiles/' + ed.id, body);
-      C.profiles = r.profiles || C.profiles;
-      await cServerProfiles();
-    } else {
-      if (ed.id === null) await post('/profiles', body); else await send('PUT', '/profiles/' + ed.id, body);
-      await watcherChanged();
-    }
-    cache.pEdit = null;
-    toast(ed.id === null ? 'Profilo «' + name + '» aggiunto' : 'Profilo salvato');
-    render();
-  } catch (e) { toast(e.message); }
+  if (CENTRAL && C.profiles) {
+    // Direttamente nel servizio; poi il tuo server aperto li rilegge
+    var r = ed.id === null ? await cloud('POST', '/profiles', body) : await cloud('PUT', '/profiles/' + ed.id, body);
+    C.profiles = r.profiles || C.profiles;
+    await cServerProfiles();
+  } else {
+    if (ed.id === null) await post('/profiles', body); else await send('PUT', '/profiles/' + ed.id, body);
+    await watcherChanged();
+  }
+  cache.pEdit = null;
+  toast(ed.id === null ? 'Profilo «' + name + '» aggiunto' : 'Profilo salvato');
+  render();
 }
 
 async function profileDelete(id) {
-  try {
-    if (CENTRAL && C.profiles) {
-      var r = await cloud('DELETE', '/profiles/' + id);
-      C.profiles = r.profiles || C.profiles;
-      cTicketSet(id, '');
-      if (C.pid === id) { C.pid = null; cSave(); }
-      await cServerProfiles();
-    } else {
-      await send('DELETE', '/profiles/' + id);
-      await watcherChanged();
-    }
-    cache.pEdit = null;
-    toast('Profilo tolto');
-    render();
-  } catch (e) { toast(e.message); }
+  if (CENTRAL && C.profiles) {
+    var r = await cloud('DELETE', '/profiles/' + id);
+    C.profiles = r.profiles || C.profiles;
+    cTicketSet(id, '');
+    if (C.pid === id) { C.pid = null; cSave(); }
+    await cServerProfiles();
+  } else {
+    await send('DELETE', '/profiles/' + id);
+    await watcherChanged();
+  }
+  cache.pEdit = null;
+  toast('Profilo tolto');
+  render();
 }
 
 // Dopo una modifica fatta nel servizio: il tuo server aperto la rilegge subito
@@ -306,7 +302,7 @@ function watcherChanged(r) {
 }
 
 Object.assign(actions, {
-  watcher: function (id) { whoChoose(+id, ''); },
+  watcher: function (id) { return whoChoose(+id, ''); },
   pinkey: function (k) {
     var input = document.getElementById('pin');
     if (!input) return;
@@ -318,7 +314,7 @@ Object.assign(actions, {
     var a = cache.pinAsk, pin = fieldValue('pin').replace(/\D/g, '');
     if (!a) return;
     if (pin.length !== 4) { toast('Il PIN è di 4 cifre'); return; }
-    whoChoose(a.id, pin);
+    return whoChoose(a.id, pin);
   },
   pincancel: function () { cache.pinAsk = null; render(); },
   pedit: function (id) {
@@ -336,26 +332,26 @@ Object.assign(actions, {
   pcolor: function (c) { pEditKeep(); cache.pEdit.color = c || ''; render(); },
   ppin: function (op) { pEditKeep(); cache.pEdit.pinOp = cache.pEdit.pinOp === op ? '' : op; render(); },
   pcancel: function () { cache.pEdit = null; render(); },
-  psave: function () { profileSave(); },
+  psave: profileSave,
   pdel: function () {
     var ed = cache.pEdit;
     if (!ed || ed.id === null || ed.main) return;
     confirmBox('Togliere il profilo «' + ed.name + '»? Si perdono i suoi visti, la sua ripresa e la sua lista, su ogni server. L\'account e le raccolte non si toccano.',
-      'Sì, togli il profilo', function () { profileDelete(ed.id); });
+      'Sì, togli il profilo', function () { return profileDelete(ed.id); });
   },
   delprofile: function () {
     var u = auth.user, heir = (auth.profiles || []).filter(function (p) { return p.id !== u.id; })[0];
     confirmBox('Togliere l\'account «' + u.name + '» da questo PC? L\'account resta online con visti, ripresa e lista già sincronizzati. ' +
       'Le sue raccolte di qui passano a ' + (heir ? heir.name : 'un altro account') + ': i video non si toccano.',
       'Sì, togli l\'account', function () {
-        send('DELETE', '/auth/profile').then(function () {
+        return send('DELETE', '/auth/profile').then(function () {
           try { sessionStorage.setItem('fpNoAuto', '1'); } catch (e) { /* niente */ }
           auth = null;
           conflicts = null;
           toast('Account tolto da questo PC');
           location.replace('#/home');
           render();
-        }, function (e) { toast(e.message); });
+        });
       });
   }
 });
