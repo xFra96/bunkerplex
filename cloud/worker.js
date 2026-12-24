@@ -36,8 +36,8 @@
 
 const BREVO_CRON = '0 6 * * 1';   // come in wrangler.toml
 const MAX_ROWS = 40;          // righe per richiesta
-const LOCK_FAILS = 5;         // password sbagliate prima del blocco
-const LOCK_SECONDS = 300;
+const TRIES = 5;              // password, codici o PIN sbagliati ogni TRY_WINDOW secondi (vedi attempt)
+const TRY_WINDOW = 300;
 
 export default {
   async fetch(request, env) {
@@ -69,8 +69,9 @@ export default {
     }
     await announceApp(env).catch(() => null);
     await pruneBackups(env).catch(() => null);
-    // Le TV spente da un giorno: chi aspetta su /live le rilegge a ogni occhiata
-    await env.DB.prepare('DELETE FROM cast_tvs WHERE t < ?').bind(now() - 86400).run();
+    // Le TV spente da un giorno (chi aspetta su /live le rilegge a ogni occhiata) e i tentativi scaduti
+    await env.DB.batch([env.DB.prepare('DELETE FROM cast_tvs WHERE t < ?').bind(now() - 86400),
+      env.DB.prepare('DELETE FROM tries WHERE until < ?').bind(now())]);
   }
 };
 
@@ -165,14 +166,14 @@ const KIND_LABEL = { server: 'Server', pwa: 'App web', tv: 'TV', app: 'App', bro
 async function authServer(request, env) {
   const m = /^Bearer s_([0-9a-f]{8})_([0-9a-f]{64})$/.exec(request.headers.get('Authorization') || '');
   if (!m) fail(401, 'Credenziale del server mancante');
-  const c = await env.DB.prepare('SELECT * FROM server_creds WHERE sid = ?').bind(m[1]).first();
+  const c = await env.DB.prepare('SELECT c.*, u.username AS owner_name, u.disabled FROM server_creds c ' +
+    'LEFT JOIN users u ON u.id = c.owner_id WHERE c.sid = ?').bind(m[1]).first();
   if (!c && await env.DB.prepare('SELECT 1 FROM server_released WHERE sid = ?').bind(m[1]).first()) {
     throw new Reply(json({ detail: 'Il proprietario ha ceduto questo server: si adotta di nuovo', released: true }, 410));
   }
   if (!c || !sameString(c.secret_hash, await sha256(m[2]))) fail(401, 'Credenziale del server non valida: va ripresa');
-  const owner = await env.DB.prepare('SELECT id, username, disabled FROM users WHERE id = ?').bind(c.owner_id).first();
-  if (!owner || owner.disabled) fail(403, "L'account del proprietario è disattivato");
-  return { ...c, owner };
+  if (!c.owner_name || c.disabled) fail(403, "L'account del proprietario è disattivato");
+  return { ...c, owner: { id: c.owner_id, username: c.owner_name } };
 }
 
 function cleanUrl(raw) {
@@ -1467,14 +1468,16 @@ async function serverRoutes(request, env, path, method) {
       env.DB.prepare('UPDATE server_creds SET last_seen = ?, name = ?, version = ?, secure_port = ?, machine = COALESCE(?, machine), ' +
         'build = ? WHERE sid = ?')
         .bind(t, name, String(b.version || '').slice(0, 40), securePort, cleanMachine(b.machine) || null, cleanBuild(b), srv.sid),
-      env.DB.prepare("INSERT INTO servers(user_id, sid, name, url, lan, public, friends, pin, t, ip, token_hash) VALUES(?,?,?,'',?,?,?,'',?,?,NULL) " +
-        "ON CONFLICT(user_id, sid) DO UPDATE SET name = excluded.name, url = '', lan = excluded.lan, " +
-        "public = excluded.public, friends = excluded.friends, pin = '', t = excluded.t, ip = excluded.ip, token_hash = NULL")
+      // Arriva ogni tre minuti da ogni server, e le scritture al giorno sono contate: solo se cambia qualcosa
+      env.DB.prepare("INSERT INTO servers(user_id, sid, name, url, lan, public, friends, pin, t, ip) VALUES(?,?,?,'',?,?,?,'',?,?) " +
+        'ON CONFLICT(user_id, sid) DO UPDATE SET name = excluded.name, lan = excluded.lan, public = excluded.public, ' +
+        'friends = excluded.friends, t = excluded.t, ip = excluded.ip ' +
+        'WHERE (name, lan, public, friends, ip) IS NOT (excluded.name, excluded.lan, excluded.public, excluded.friends, excluded.ip)')
         .bind(srv.owner_id, srv.sid, name, lan, pub, b.friends === true ? 1 : 0, t, netKey(request))
     ]);
-    // Il nome nella rete di casa (per il certificato valido): dall'indirizzo lan
     // Salute: tornato acceso dopo un avviso, dischi quasi pieni (vedi checkServers)
     await serverHealth(env, srv, name, b.disks).catch(() => null);
+    // Il nome nella rete di casa (per il certificato valido): dall'indirizzo lan
     const names = await syncServerDns(env, srv.sid, lan ? new URL(lan).hostname : '');
     return json({ ok: true, owner: { id: srv.owner.id, username: srv.owner.username },
       domain: certOn(env) ? env.SERVER_DOMAIN : '', names, news: await serverNews(env, srv.owner_id, b.guests) });
@@ -1487,9 +1490,9 @@ async function serverRoutes(request, env, path, method) {
     const q = new URL(request.url).searchParams;
     if (q.has('on')) {
       const on = q.get('on') !== '1' ? 0 : q.get('open') === '1' ? FUNNEL_OPEN : 1;
-      // Si scrive solo se cambia o sta per scadere: il server chiama di continuo
+      // Il server chiama di continuo: si scrive solo se cambia, o se e' acceso e sta per scadere (spento vale finche' non cambia)
       await env.DB.prepare('UPDATE server_creds SET funnel_seen = ?, funnel_on = ? WHERE sid = ? AND (funnel_on IS NOT ? OR funnel_seen < ?)')
-        .bind(now(), on, srv.sid, on, now() - FUNNEL_FRESH / 2).run();
+        .bind(now(), on, srv.sid, on, on ? now() - FUNNEL_FRESH / 2 : 1).run();
     }
     return json({ wake: await waiting(request, async () => {
       const r = await env.DB.prepare('SELECT wake FROM server_creds WHERE sid = ?').bind(srv.sid).first();
@@ -1687,8 +1690,6 @@ const MAX_PROFILES = 5;            // oltre al principale
 const PROFILE_TTL = 30 * 86400;
 const PROFILE_AVATARS = ['', 'cat', 'fox', 'panda', 'frog', 'lion', 'penguin', 'octopus', 'unicorn', 'rocket', 'ball', 'game', 'film'];
 const PROFILE_COLORS = ['', '#e50914', '#f5a623', '#2ecc71', '#1abc9c', '#3498db', '#9b59b6', '#e84393', '#7f8c8d'];
-const PIN_FAILS = 5;
-const PIN_LOCK = 300;
 
 function profileJson(user, r) {
   const main = !r || !!r.main;
@@ -1746,7 +1747,7 @@ async function profileFields(b, user, id) {
   return out;
 }
 
-// Il PIN di un profilo: 4 cifre, impronta legata ad account e profilo; dopo 5 errori 5 minuti di blocco
+// Il PIN di un profilo: 4 cifre, impronta legata ad account e profilo
 const pinHash = (uid, pid, pin) => sha256('bunkerplex-pin:' + uid + ':' + pid + ':' + pin);
 
 async function profileTicket(env, user, id) {
@@ -1787,9 +1788,9 @@ async function profileRoutes(request, env, url, path, method, user) {
         .bind(user.id, f.name || null, f.avatar || '', f.color || '', f.pin_hash || null, now()).run();
     } else if (Object.keys(f).length) {
       const cols = Object.keys(f);
-      await env.DB.prepare('UPDATE profiles SET ' + cols.map((c) => c + ' = ?').join(', ') +
-        (f.pin_hash !== undefined ? ', pin_fails = 0, pin_locked = 0' : '') + ' WHERE id = ?')
+      await env.DB.prepare('UPDATE profiles SET ' + cols.map((c) => c + ' = ?').join(', ') + ' WHERE id = ?')
         .bind(...cols.map((c) => f[c]), row.id).run();
+      if (f.pin_hash !== undefined) await forgive(env, 'pin', row.id).run();
     }
     const profiles = await profilesOf(env, user);
     return json({ ok: true, profile: profiles.find((p) => p.id === id), profiles });
@@ -1813,15 +1814,8 @@ async function profileRoutes(request, env, url, path, method, user) {
     const id = Number(om[1]);
     const row = await profileRow(env, user, id);
     if (row && row.pin_hash) {
-      if (row.pin_locked > now()) fail(429, 'Troppi PIN sbagliati: riprova tra qualche minuto');
-      const pin = String((await body(request)).pin || '');
-      if (!sameString(await pinHash(user.id, id, pin), row.pin_hash)) {
-        const fails = row.pin_fails + 1;
-        const locked = fails >= PIN_FAILS ? now() + PIN_LOCK : 0;
-        await env.DB.prepare('UPDATE profiles SET pin_fails = ?, pin_locked = ? WHERE id = ?').bind(locked ? 0 : fails, locked, row.id).run();
-        fail(pin ? 401 : 412, pin ? 'PIN sbagliato' : 'Questo profilo ha un PIN');
-      }
-      if (row.pin_fails) await env.DB.prepare('UPDATE profiles SET pin_fails = 0 WHERE id = ?').bind(row.id).run();
+      const pin = String((await body(request)).pin || '') || fail(412, 'Questo profilo ha un PIN');
+      if (await attempt(env, 'pin', row.id, async () => sameString(await pinHash(user.id, id, pin), row.pin_hash))) fail(401, 'PIN sbagliato');
     }
     return json({ ok: true, ticket: await profileTicket(env, user, id), exp: Math.floor(now()) + PROFILE_TTL,
       profile: profileJson(user, row) });
@@ -1834,14 +1828,15 @@ async function profileRoutes(request, env, url, path, method, user) {
 // dove arrivano (rev) i suoi visti, quelli degli ospiti passati di li' e quelli dei suoi profili
 async function serverNews(env, owner, guests) {
   const ids = [owner, ...(Array.isArray(guests) ? guests : []).filter(Number.isInteger)];
-  const accounts = (await env.DB.prepare('SELECT u.id, (SELECT MAX(rev) FROM state WHERE user_id = u.id) AS rev FROM users u ' +
-    `WHERE u.disabled = 0 AND u.id ${IN_LIST}`).bind(JSON.stringify(ids)).all()).results;
-  const profiles = (await env.DB.prepare('SELECT id, main, name, avatar, color, pin_hash, ' +
-    '(SELECT MAX(rev) FROM pstate WHERE user_id = p.user_id AND pid = p.id) AS rev FROM profiles p WHERE user_id = ? ORDER BY id')
-    .bind(owner).all()).results;
-  // Le impostazioni portano l'ora del dispositivo che le salva, anche indietro: la somma cambia sempre, l'ultima no
-  const mine = await env.DB.prepare('SELECT username, admin, must_change, (SELECT SUM(t) FROM settings WHERE user_id = u.id) AS settings, ' +
-    `${NOTICES_SIGN} AS notices FROM users u WHERE id = ?`).bind(owner, owner, owner).first();
+  const [accounts, profiles, [mine]] = (await env.DB.batch([
+    env.DB.prepare('SELECT u.id, (SELECT MAX(rev) FROM state WHERE user_id = u.id) AS rev FROM users u ' +
+      `WHERE u.disabled = 0 AND u.id ${IN_LIST}`).bind(JSON.stringify(ids)),
+    env.DB.prepare('SELECT id, main, name, avatar, color, pin_hash, ' +
+      '(SELECT MAX(rev) FROM pstate WHERE user_id = p.user_id AND pid = p.id) AS rev FROM profiles p WHERE user_id = ? ORDER BY id').bind(owner),
+    // Le impostazioni portano l'ora del dispositivo che le salva, anche indietro: la somma cambia sempre, l'ultima no
+    env.DB.prepare('SELECT username, admin, must_change, (SELECT SUM(t) FROM settings WHERE user_id = u.id) AS settings, ' +
+      `${NOTICES_SIGN} AS notices FROM users u WHERE id = ?`).bind(owner, owner, owner)
+  ])).map((r) => r.results);
   const revs = (rows) => Object.fromEntries(rows.map((r) => [r.id, r.rev || 0]));
   const state = revs(accounts);
   // off: gli ospiti che non hanno piu' un account attivo (disattivato o eliminato): escono anche da quel server
@@ -2825,27 +2820,46 @@ async function auth(request, env) {
   return u;
 }
 
+// Un tentativo di indovinare (what: che cosa, id: di chi): al massimo TRIES sbagliati ogni TRY_WINDOW secondi.
+// Si conta prima di guardare se e' giusto, in una mossa sola: vale anche per quelli mandati tutti insieme.
+// Torna quanti sono gli sbagliati finora; 0 = giusto, e il conto riparte.
+async function attempt(env, what, id, check) {
+  const t = now();
+  const n = await env.DB.prepare('INSERT INTO tries(what, id, n, until) VALUES(?,?,1,?) ON CONFLICT(what, id) DO UPDATE SET ' +
+    'n = CASE WHEN until > ? THEN n + 1 ELSE 1 END, until = CASE WHEN until > ? THEN until ELSE excluded.until END ' +
+    'WHERE until <= ? OR n < ? RETURNING n').bind(what, id, t + TRY_WINDOW, t, t, t, TRIES).first('n');
+  if (!n) fail(429, 'Troppi tentativi sbagliati: riprova tra qualche minuto');
+  if (!await check()) return n;
+  await forgive(env, what, id).run();
+  return 0;
+}
+const forgive = (env, what, id) => env.DB.prepare('DELETE FROM tries WHERE what = ? AND id = ?').bind(what, id);
+
 async function checkPassword(env, user, verifier) {
-  if (user.locked_until > now()) {
-    fail(429, 'Troppe password sbagliate: riprova tra qualche minuto');
-  }
-  const ok = sameString(await sha256(user.salt + verifier), user.hash);
-  if (!ok) {
-    const fails = user.fails + 1;
-    const locked = fails >= LOCK_FAILS ? now() + LOCK_SECONDS : 0;
-    await env.DB.prepare('UPDATE users SET fails = ?, locked_until = ? WHERE id = ?')
-      .bind(locked ? 0 : fails, locked, user.id).run();
-    await userLog(env, user.id, locked ? 'locked' : 'login_fail', locked ? 'Bloccato per 5 minuti dopo ' + LOCK_FAILS + ' tentativi' : 'Tentativo ' + fails);
-    fail(401, 'Nome utente o password sbagliati');
-  }
-  if (user.fails || user.locked_until) {
-    await env.DB.prepare('UPDATE users SET fails = 0, locked_until = 0 WHERE id = ?').bind(user.id).run();
-  }
+  const wrong = await attempt(env, 'password', user.id, async () => sameString(await sha256(user.salt + verifier), user.hash));
+  if (!wrong) return;
+  await userLog(env, user.id, wrong < TRIES ? 'login_fail' : 'locked', wrong < TRIES ? 'Tentativo ' + wrong : 'Bloccato per qualche minuto dopo ' + TRIES + ' tentativi');
+  fail(401, 'Nome utente o password sbagliati');
 }
 
 async function passwordFields(verifier) {
   const salt = randomHex(16);
   return { salt, hash: await sha256(salt + verifier) };
+}
+
+// Una password nuova (verifier null: nessuna, l'account entra con Google). Chi era entrato con quella di prima
+// rientra, tranne `keep` (la sessione che la cambia); codici, link e dispositivi ricordati di prima non valgono piu'.
+async function setPassword(env, user, verifier, { username = user.username, must_change = 0, keep = '' } = {}) {
+  const pw = await passwordFields(verifier || randomHex(32));
+  const no_password = verifier ? 0 : 1;
+  await env.DB.batch([
+    env.DB.prepare('UPDATE users SET username = ?, salt = ?, hash = ?, must_change = ?, no_password = ? WHERE id = ?')
+      .bind(username, pw.salt, pw.hash, must_change, no_password, user.id),
+    env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?').bind(user.id, keep),
+    ...['activations', 'magic_links', 'reset_codes', 'totp_trust'].map((t) => env.DB.prepare('DELETE FROM ' + t + ' WHERE user_id = ?').bind(user.id)),
+    forgive(env, 'password', user.id)
+  ]);
+  return { ...user, username, must_change, no_password };
 }
 
 // ---- Tailscale (rete di BunkerPlex)
@@ -2980,11 +2994,10 @@ async function needReauth(env, u) {
 // confermare chi sei; ogni cambio arriva anche via email.
 //
 // /login (e /magic/finish, /reset/finish) con la 2FA accesa non danno il gettone ma
-// {need_2fa, ticket}: il gettone arriva da /login/2fa {ticket, code} (5 minuti, 5 tentativi).
+// {need_2fa, ticket}: il gettone arriva da /login/2fa {ticket, code} (5 minuti).
 
 const TOTP_STEP = 30;
 const TOTP_TICKET_TTL = 300;
-const TOTP_TRIES = 5;
 const RECOVERY_CODES = 10;
 const TRUST_TTL = 30 * 86400;    // «Ricorda questo dispositivo»: niente codice per 30 giorni
 const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
@@ -3052,7 +3065,8 @@ async function newRecovery(env, userId) {
 }
 
 // Il codice dell'app o uno di recupero (che si consuma). true se va bene.
-async function secondFactor(env, u, raw) {
+const secondFactor = async (env, u, raw) => !await attempt(env, 'code', u.id, () => codeOk(env, u, raw));
+async function codeOk(env, u, raw) {
   const step = await totpMatch(u.totp_secret, raw, u.totp_step);
   if (step) {
     // Il passo usato: solo se nessun'altra richiesta l'ha appena preso
@@ -3103,13 +3117,10 @@ async function totpRoutes(request, env, url, path, method) {
     const b = await body(request);
     const th = await sha256(String(b.ticket || ''));
     const t = await env.DB.prepare('SELECT * FROM login_2fa WHERE ticket_hash = ?').bind(th).first();
-    if (!t || t.exp < now() || t.tries >= TOTP_TRIES) fail(401, 'Tempo scaduto: rientra con la password');
+    if (!t || t.exp < now()) fail(401, 'Tempo scaduto: rientra con la password');
     const u = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(t.user_id).first();
     if (!u || !u.totp_on) fail(401, 'Tempo scaduto: rientra con la password');
-    if (!(await secondFactor(env, u, b.code))) {
-      await env.DB.prepare('UPDATE login_2fa SET tries = tries + 1 WHERE ticket_hash = ?').bind(th).run();
-      fail(401, t.tries + 1 >= TOTP_TRIES ? 'Troppi codici sbagliati: rientra con la password' : 'Codice sbagliato: riprova');
-    }
+    if (!(await secondFactor(env, u, b.code))) fail(401, 'Codice sbagliato: riprova');
     await env.DB.prepare('DELETE FROM login_2fa WHERE ticket_hash = ?').bind(th).run();
     const out = { token: await newSession(env, u, b.device || t.device, b.kind || t.kind), user: userJson(u) };
     if (b.remember) {
@@ -3366,7 +3377,6 @@ function b64urlJson(part) {
 // di casa calcola la verifica sul nome utente, che prima chiede a /resolve.
 
 const RESET_TTL = 900;        // il codice vale 15 minuti
-const RESET_TRIES = 5;        // codici sbagliati prima che scada
 const RESET_GAP = 60;         // un'email al minuto al massimo per account
 
 const resetOn = (env) => !!env.BREVO_API_KEY;
@@ -3481,7 +3491,7 @@ async function resetStart(env, email, origin) {
   const a = new Uint32Array(1);
   crypto.getRandomValues(a);
   const code = String(a[0] % 1000000).padStart(6, '0');
-  await env.DB.prepare('INSERT OR REPLACE INTO reset_codes(user_id, code_hash, exp, tries, sent) VALUES(?,?,?,0,?)')
+  await env.DB.prepare('INSERT OR REPLACE INTO reset_codes(user_id, code_hash, exp, sent) VALUES(?,?,?,?)')
     .bind(user.id, await sha256(user.id + ':' + code), now() + RESET_TTL, now()).run();
   const shown = code.slice(0, 3) + ' ' + code.slice(3);
   const link = mailLink(origin, 'reset', { email, code });
@@ -3539,20 +3549,9 @@ async function resetFinish(env, email, rawCode, verifier) {
   const user = await userForEmail(env, email);
   if (!user || code.length !== 6) bad();
   const row = await env.DB.prepare('SELECT * FROM reset_codes WHERE user_id = ?').bind(user.id).first();
-  if (!row || row.exp < now() || row.tries >= RESET_TRIES) bad();
-  if (!sameString(await sha256(user.id + ':' + code), row.code_hash)) {
-    await env.DB.prepare('UPDATE reset_codes SET tries = tries + 1 WHERE user_id = ?').bind(user.id).run();
-    bad();
-  }
-  const pw = await passwordFields(verifier);
-  await env.DB.batch([
-    env.DB.prepare('UPDATE users SET salt = ?, hash = ?, must_change = 0, fails = 0, locked_until = 0, no_password = 0 WHERE id = ?')
-      .bind(pw.salt, pw.hash, user.id),
-    // Con la password nuova gli altri server collegati devono rientrare
-    env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(user.id),
-    env.DB.prepare('DELETE FROM reset_codes WHERE user_id = ?').bind(user.id)
-  ]);
-  return { ...user, must_change: 0, no_password: 0 };
+  if (!row || row.exp < now()) bad();
+  if (await attempt(env, 'reset', user.id, async () => sameString(await sha256(user.id + ':' + code), row.code_hash))) bad();
+  return setPassword(env, user, verifier);
 }
 
 async function flowByCode(env, code) {
@@ -4709,14 +4708,7 @@ async function route(request, env) {
       const other = await env.DB.prepare('SELECT id FROM users WHERE username = ? AND id <> ?').bind(username, user.id).first();
       if (other) fail(409, 'Questo nome è già di un altro account: scegline un altro');
     }
-    const pw = await passwordFields(cleanVerifier(b.verifier));
-    await env.DB.batch([
-      env.DB.prepare('UPDATE users SET username = ?, salt = ?, hash = ?, must_change = 0, fails = 0, locked_until = 0 WHERE id = ?')
-        .bind(username, pw.salt, pw.hash, user.id),
-      env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(user.id),
-      env.DB.prepare('DELETE FROM activations WHERE user_id = ?').bind(user.id)
-    ]);
-    const fresh = { ...user, username, must_change: 0 };
+    const fresh = await setPassword(env, user, cleanVerifier(b.verifier), { username });
     return json({ token: await newSession(env, fresh, b.device, b.kind), user: userJson(fresh) });
   }
 
@@ -4792,7 +4784,7 @@ async function route(request, env) {
   if (path === '/password' && method === 'POST') {
     const b = await body(request);
     await checkPassword(env, user, cleanVerifier(b.verifier));
-    const pw = await passwordFields(cleanVerifier(b.new_verifier));
+    const verifier = cleanVerifier(b.new_verifier);
     // Primo accesso di un invitato: insieme alla password sceglie il suo nome (la verifica
     // nuova il server di casa la calcola gia' su questo nome)
     let username = user.username;
@@ -4805,15 +4797,9 @@ async function route(request, env) {
     } else if (pendingName(user.username)) {
       fail(400, 'Scegli il tuo nome');
     }
-    await env.DB.batch([
-      env.DB.prepare('UPDATE users SET username = ?, salt = ?, hash = ?, must_change = 0 WHERE id = ?').bind(username, pw.salt, pw.hash, user.id),
-      // Gli altri server collegati devono rientrare con la password nuova
-      env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?').bind(user.id, user.token_hash)
-    ]);
-    // Password nuova: i dispositivi ricordati per la verifica in due passaggi chiedono di nuovo il codice
-    await env.DB.prepare('DELETE FROM totp_trust WHERE user_id = ?').bind(user.id).run();
+    const fresh = await setPassword(env, user, verifier, { username, keep: user.token_hash });
     await userLog(env, user.id, 'password', username !== user.username ? 'Primo accesso: ha scelto il nome «' + username + '»' : 'Password cambiata');
-    return json({ ok: true, user: userJson({ ...user, username, must_change: 0 }) });
+    return json({ ok: true, user: userJson(fresh) });
   }
 
   // Invitato entrato con Google: sceglie solo il nome. Da qui entra con Google (la
@@ -4827,13 +4813,9 @@ async function route(request, env) {
       const other = await env.DB.prepare('SELECT id FROM users WHERE username = ? AND id <> ?').bind(username, user.id).first();
       if (other) fail(409, 'Questo nome è già di un altro account: scegline un altro');
     }
-    const pw = await passwordFields(randomHex(32));
-    await env.DB.prepare('UPDATE users SET username = ?, salt = ?, hash = ?, must_change = 0, no_password = 1 WHERE id = ?')
-      .bind(username, pw.salt, pw.hash, user.id).run();
-    return json({ ok: true, user: userJson({ ...user, username, must_change: 0, no_password: 1 }) });
+    return json({ ok: true, user: userJson(await setPassword(env, user, null, { username, keep: user.token_hash })) });
   }
 
-  // L'email con cui l'account entra (vuota: la toglie; resta il nome utente)
   // «Mostra agli amici cosa stai guardando»: vale per l'account, su ogni server
   if (path === '/me/activity' && method === 'PUT') {
     const on = !!(await body(request)).on;
@@ -4842,6 +4824,7 @@ async function route(request, env) {
     return json({ ok: true, user: userJson({ ...user, share_activity: on ? 1 : 0 }) });
   }
 
+  // L'email con cui l'account entra (vuota: la toglie; resta il nome utente)
   if (path === '/email' && method === 'PUT') {
     const email = cleanEmail((await body(request)).email);
     if (email) await emailFree(env, email, user.id);
@@ -5071,8 +5054,9 @@ async function route(request, env) {
         one('SELECT COUNT(*) n FROM servers')
       ]);
       const srv = (await env.DB.prepare(
-        'SELECT s.user_id, u.username, s.sid, s.name, s.url, s.lan, s.friends, s.t FROM servers s JOIN users u ON u.id = s.user_id ' +
-        'ORDER BY s.t DESC LIMIT 200').all()).results;
+        'SELECT s.user_id, u.username, s.sid, s.name, s.url, s.lan, s.friends, COALESCE(c.last_seen, s.t) AS t FROM servers s ' +
+        'JOIN users u ON u.id = s.user_id LEFT JOIN server_creds c ON c.sid = s.sid AND c.owner_id = s.user_id ' +
+        'ORDER BY t DESC LIMIT 200').all()).results;
       return json({
         counts: { users, admins, base: users - admins, disabled, temp, sessions, active, servers },
         servers: srv.map((r) => ({ ...r, friends: !!r.friends })),
@@ -5171,13 +5155,7 @@ async function route(request, env) {
       if (m[2] === '/password' && method === 'POST') {
         // Password provvisoria nuova: al prossimo accesso va cambiata; i server collegati escono
         const b = await body(request);
-        const pw = await passwordFields(cleanVerifier(b.verifier));
-        await env.DB.batch([
-          env.DB.prepare('UPDATE users SET salt = ?, hash = ?, must_change = 1, fails = 0, locked_until = 0, no_password = 0 WHERE id = ?')
-            .bind(pw.salt, pw.hash, id),
-          env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id),
-          env.DB.prepare('DELETE FROM reset_codes WHERE user_id = ?').bind(id)
-        ]);
+        await setPassword(env, target, cleanVerifier(b.verifier), { must_change: 1 });
         // Con l'email dell'account la password provvisoria parte da sola (invito rimandato)
         const to = target.email || target.google_email;
         const plain = tempPlain(b.password);
@@ -5220,7 +5198,7 @@ async function adminUserDetail(env, u, mine) {
   const parse = (t) => { try { return JSON.parse(t); } catch (e) { return null; } };
 
   const [log, sessions, profiles, owned, published, pushDevs, castTvs, samsung, activity, totals, recent,
-    stateN, pstateN, lists, reqOut, reqIn, notices, backups, prof, totp] = await Promise.all([
+    stateN, pstateN, lists, reqOut, reqIn, notices, backups, prof, totp, wrong] = await Promise.all([
     rows('SELECT id, t, ev, detail, ip, place FROM user_log WHERE user_id = ? ORDER BY id DESC LIMIT 300', id),
     rows('SELECT rowid AS id, * FROM sessions WHERE user_id = ? ORDER BY last_seen DESC', id),
     rows('SELECT id, name, main, created FROM profiles WHERE user_id = ? ORDER BY main DESC, id', id),
@@ -5246,9 +5224,10 @@ async function adminUserDetail(env, u, mine) {
     rows('SELECT kind, title, body, t FROM notices WHERE user_id = ? ORDER BY id DESC LIMIT 60', id),
     one('SELECT COUNT(*) n, COALESCE(SUM(size), 0) size, MAX(t) last FROM backups WHERE owner_id = ?', id),
     one('SELECT bio, av, (avatar IS NOT NULL) has_avatar FROM user_profiles WHERE user_id = ?', id),
-    one('SELECT COUNT(*) n FROM totp_trust WHERE user_id = ? AND exp > ?', id, now())
+    one('SELECT COUNT(*) n FROM totp_trust WHERE user_id = ? AND exp > ?', id, now()),
+    one("SELECT n, until FROM tries WHERE what = 'password' AND id = ? AND until > ?", id, now())
   ]);
-  const health = (await env.DB.prepare(`SELECT sid, up_since, disks, disk_low FROM server_health WHERE sid ${IN_LIST}`)
+  const health = (await env.DB.prepare(`SELECT sid, disk_low FROM server_health WHERE sid ${IN_LIST}`)
     .bind(JSON.stringify(owned.map((c) => c.sid))).all()).results;
   const pubBySid = new Map(published.map((p) => [p.sid, p]));
   return {
@@ -5256,7 +5235,7 @@ async function adminUserDetail(env, u, mine) {
       id, username: u.username, email: u.email || '', google: u.google_email || '', google_linked: !!u.google_sub,
       admin: !!u.admin, disabled: !!u.disabled, must_change: !!u.must_change, invited: pendingName(u.username),
       created: u.created, no_password: !!u.no_password, totp: !!u.totp_on, totp_trusted: totp ? totp.n : 0,
-      share_activity: u.share_activity !== 0, fails: u.fails || 0, locked_until: u.locked_until > now() ? u.locked_until : 0,
+      share_activity: u.share_activity !== 0, fails: wrong ? wrong.n : 0, locked_until: wrong && wrong.n >= TRIES ? wrong.until : 0,
       bio: prof ? prof.bio || '' : '', avatar: prof && prof.has_avatar ? '/avatars/' + id + '.jpg?v=' + Math.round(prof.av || 0) : ''
     },
     log,
@@ -5481,7 +5460,7 @@ async function sendFcmTopic(env, sa, topic, payload) {
 // Spento: il cron ogni 10 minuti guarda l'ultima presenza (il server la manda ogni
 // ~3 minuti). Si avvisa una volta per spegnimento, e solo per i server che erano
 // accesi di continuo da almeno ALWAYS_ON: chi spegne il PC la sera non riceve nulla.
-// Dischi: il server manda nella presenza lo spazio dei dischi che usa (disks); un
+// Dischi: il server manda nella presenza lo spazio dei dischi che usa; un
 // disco avvisa una volta quando scende sotto la soglia, e di nuovo solo dopo essere
 // tornato sopra quella di «a posto» (cosi' non avvisa a ogni oscillazione).
 const HEALTH_CRON = '*/10 * * * *';
@@ -5535,10 +5514,12 @@ async function serverHealth(env, srv, name, rawDisks) {
     }
     low = next;
   }
-  await env.DB.prepare('INSERT INTO server_health(sid, up_since, down_sent, disks, disk_low) VALUES(?,?,0,?,?) ' +
-    'ON CONFLICT(sid) DO UPDATE SET up_since = excluded.up_since, down_sent = 0, ' +
-    'disks = COALESCE(excluded.disks, server_health.disks), disk_low = excluded.disk_low')
-    .bind(srv.sid, upSince, disks ? JSON.stringify(disks) : null, JSON.stringify(low)).run();
+  const lowText = JSON.stringify(low);
+  if (!h || h.up_since !== upSince || h.down_sent || h.disk_low !== lowText) {
+    await env.DB.prepare('INSERT INTO server_health(sid, up_since, down_sent, disk_low) VALUES(?,?,0,?) ' +
+      'ON CONFLICT(sid) DO UPDATE SET up_since = excluded.up_since, down_sent = 0, disk_low = excluded.disk_low')
+      .bind(srv.sid, upSince, lowText).run();
+  }
   for (const [title, text] of alerts) await notifySafe(env, srv.owner_id, 'health', title, text, null, '#/server');
 }
 

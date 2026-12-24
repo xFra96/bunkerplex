@@ -24,6 +24,7 @@ function fakeD1() {
   }
   // I limiti di D1 che SQLite da solo non ha: oltre, la domanda fallisce
   const stmt = (sql, args = []) => ({
+    reads: /^SELECT/.test(sql),
     bind: (...a) => {
       if (a.length > 100) throw new Error('too many SQL variables');
       if (a.some((x) => x === undefined)) throw new Error('D1_TYPE_ERROR: Type \'undefined\' not supported');
@@ -43,7 +44,7 @@ function fakeD1() {
   return {
     raw: db,
     prepare: (sql) => stmt(sql),
-    batch: async (list) => { const out = []; for (const s of list) out.push(await s.run()); return out; }
+    batch: async (list) => { const out = []; for (const s of list) out.push(await (s.reads ? s.all() : s.run())); return out; }
   };
 }
 
@@ -1155,9 +1156,10 @@ test('2FA: si attiva con un codice giusto, poi dopo la password serve il codice 
   assert.equal((await t.call('POST', '/login/2fa', { ticket: third.ticket, code: en.recovery[0] })).status, 401);
   assert.equal((await t.call('GET', '/2fa', undefined, ok.body.token)).body.recovery_left, 9);
 
-  // Troppi tentativi: il biglietto non vale piu'
-  for (let i = 0; i < 5; i++) await t.call('POST', '/login/2fa', { ticket: third.ticket, code: '999999' });
-  assert.equal((await t.call('POST', '/login/2fa', { ticket: third.ticket, code: en.recovery[1] })).status, 401);
+  // Troppi tentativi (uno sbagliato c'e' gia'): per qualche minuto non vale neanche il codice giusto
+  for (let i = 0; i < 4; i++) await t.call('POST', '/login/2fa', { ticket: third.ticket, code: '999999' });
+  assert.equal((await t.call('POST', '/login/2fa', { ticket: third.ticket, code: en.recovery[1] })).status, 429);
+  t.env.DB.raw.exec('UPDATE tries SET until = 0');
 
   // Disattivare: conferma + codice
   const tok2 = ok.body.token;
@@ -1816,6 +1818,67 @@ test('novità degli amici: avviso quando un titolo «Da vedere» arriva sul serv
   await t.call('PUT', '/notices/prefs', { watchlist: false }, bob);
   await t.call('POST', '/server/catalog', { own: ['m1', 's20', 'm30'], shared: ['m1', 's20', 'm30'] }, cred);
   assert.equal(mine().length, 1);
+});
+
+test('tentativi sbagliati: ne passano cinque anche mandandoli tutti insieme, per password, codice via email e PIN', async () => {
+  const t = await twoFriends();
+  const raw = t.env.DB.raw;
+  t.env.BREVO_API_KEY = 'k';
+  raw.exec("UPDATE users SET email = 'anna@example.it' WHERE username = 'anna'");
+  const anna = await t.login('anna', 'app');
+  const pid = (await t.call('POST', '/profiles', { name: 'Papà', pin: '4321' }, anna)).body.profile.id;
+  raw.prepare('INSERT INTO reset_codes(user_id, code_hash, exp, sent) VALUES(?, ?, ?, 0)').run(t.anna, sha(t.anna + ':000030'), Date.now() / 1000 + 900);
+  const doors = {
+    password: (i) => t.call('POST', '/login', { username: 'anna', verifier: i === 30 ? VER : String(i).padStart(64, '0') }),
+    pin: (i) => t.call('POST', `/profiles/${pid}/open`, { pin: String(i === 30 ? 4321 : 1000 + i) }, anna),
+    reset: (i) => t.call('POST', '/reset/finish', { email: 'anna@example.it', code: String(i).padStart(6, '0'), verifier: 'c'.repeat(64) })
+  };
+  for (const [what, door] of Object.entries(doors)) {
+    const all = (await Promise.all(Array.from({ length: 40 }, (_, i) => door(i)))).map((r) => r.status);
+    assert.equal(all.filter((s) => s === 429).length, 35, what);
+    assert.equal(all.includes(200), false, what);
+    assert.equal((await door(30)).status, 429, what + ': bloccato anche quello giusto');
+    // Passati i cinque minuti si riprova; quello giusto fa ripartire il conto
+    raw.exec('UPDATE tries SET until = 0');
+    for (let i = 0; i < 4; i++) assert.notEqual((await door(i)).status, 429, what);
+    assert.equal((await door(30)).status, 200, what);
+    assert.equal(raw.prepare('SELECT COUNT(*) n FROM tries').get().n, 0, what);
+  }
+  // Senza PIN non e' un tentativo: si dice solo che c'e'
+  const tok = (await t.call('POST', '/login', { username: 'anna', verifier: 'c'.repeat(64), kind: 'app' })).body.token;
+  for (let i = 0; i < 7; i++) assert.equal((await t.call('POST', `/profiles/${pid}/open`, {}, tok)).status, 412);
+});
+
+test('presenza: un server a riposo riscrive solo quando si e\' sentito', async () => {
+  const t = await twoFriends();
+  const raw = t.env.DB.raw;
+  const cred = (await t.call('POST', `/servers/${SID}/claim`, { name: 'PC' }, await t.login('anna', 'server'))).body.credential;
+  const written = async (...call) => {
+    const n = raw.prepare('SELECT total_changes() n').get().n;
+    assert.equal((await t.call(...call)).status, 200);
+    return raw.prepare('SELECT total_changes() n').get().n - n;
+  };
+  const beat = (more = {}) => written('POST', '/server/heartbeat',
+    { name: 'PC', lan: 'http://192.168.1.5:32500', friends: true, disks: [{ name: 'E:', free: 9e11, total: 5e12 }], ...more }, cred, '5.6.7.8');
+  await beat();
+  assert.equal(await beat(), 1);
+  assert.equal(await beat({ disks: [{ name: 'E:', free: 8e11, total: 5e12 }] }), 1);
+  assert.equal(await beat({ friends: false }), 2);
+  const own = (await t.call('GET', '/servers', undefined, await t.login('anna', 'app'), '5.6.7.8')).body.servers[0];
+  assert.deepEqual([own.shared, own.local, own.online, own.addresses.lan], [false, true, true, 'http://192.168.1.5:32500']);
+  // L'indirizzo pubblico: spento si dice una volta, acceso va confermato
+  const later = () => raw.exec('UPDATE server_creds SET funnel_seen = funnel_seen - 60');
+  const says = (on) => written('GET', '/server/wake?wait=0&on=' + on, undefined, cred);
+  const isOn = async () => (await t.call('POST', `/servers/${SID}/wake`, {}, await t.login('anna', 'app'))).body.on;
+  assert.equal(await isOn(), null);
+  assert.equal(await says(0), 1);
+  later();
+  assert.deepEqual([await says(0), await isOn()], [0, false]);
+  assert.equal(await says(1), 1);
+  later();
+  assert.deepEqual([await says(1), await isOn()], [1, true]);
+  later();
+  assert.deepEqual([await says(0), await isOn()], [1, false]);
 });
 
 // D1 accetta 100 parametri per domanda (vedi fakeD1): qui le voci sono molte di piu'
