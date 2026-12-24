@@ -24,7 +24,7 @@ function answer(path, opt) {
     throw e;
   }).then(function (got) {
     var r = got.r;
-    if (missed) { missed = false; setTimeout(function () { if (calm()) render(); }, 0); }
+    if (missed) { missed = false; redraw(); }
     if (APP && Date.now() - t0 > 1000 && !/^\/cast\/(app\/poll|attach)/.test(path)) console.warn('[lag] api ' + path.split('?')[0] + ': ' + (Date.now() - t0) + ' ms');
     if (r.ok) return got.text;
     var j = parsed(got.text) || {};
@@ -76,15 +76,24 @@ function api(path, opt) {
 // la pagina si ridisegna da sola. Tornare indietro col telecomando e' immediato.
 var KEEP = /^\/(home(\?src=\w+)?|mylist|movies|shows|collections|libraries\/\d+\/items|items\/\d+|shows\/\d+|collections\/\d+)$/;
 var kept = { map: {}, order: [] };
-var keptRedraw = 0;
 
 function dropCached() { kept.map = {}; kept.order = []; asked = {}; }
 
-// La pagina si puo' ridisegnare da sola? Mai sotto le mani: una finestra aperta, il video, un
-// campo in cui si scrive, OK tenuto premuto
-function calm() {
-  var a = document.activeElement;
-  return modal.hidden && !player && !press && !(a && a.tagName === 'INPUT');
+// La pagina che si ridisegna da sola passa sempre di qui, e mai sotto le mani: aspetta che non ci siano una
+// finestra aperta, un campo in cui si scrive, OK tenuto premuto, un tocco, la pagina che scorre
+var movedAt = 0;
+['touchstart', 'touchmove', 'mousedown', 'scroll'].forEach(function (n) {
+  document.addEventListener(n, function () { movedAt = Date.now(); }, { capture: true, passive: true });
+});
+function redraw() {
+  var token = renderToken;
+  clearTimeout(redraw.timer);
+  redraw.timer = setTimeout(function again() {
+    if (player || token !== renderToken) return;           // intanto si e' aperto un video, o un'altra pagina
+    var a = document.activeElement;
+    var hands = !modal.hidden || press || (a && /^(INPUT|TEXTAREA)$/.test(a.tagName)) || Date.now() - movedAt < 300;
+    if (hands) redraw.timer = setTimeout(again, 200); else render();
+  }, 50);
 }
 
 // Indietro, ma mai fuori da BunkerPlex: dalle prime pagine (Home, accesso, elenco dei server) non si va da
@@ -112,13 +121,7 @@ function cached(path) {
   var req = readText(path).then(function (text) {
     var changed = hit && kept.map[path] === hit && hit.text !== text;
     if (kept.map === map) keepCopy(path, text);       // nel frattempo e' cambiato qualcosa: questa e' gia' vecchia
-    // Dati nuovi per la pagina che si sta guardando: si ridisegna
-    if (changed && token === renderToken && hash === location.hash && !keptRedraw) {
-      keptRedraw = setTimeout(function () {
-        keptRedraw = 0;
-        if (token === renderToken && hash === location.hash && calm()) render();
-      }, 50);
-    }
+    if (changed && token === renderToken && hash === location.hash) redraw();       // dati nuovi per la pagina aperta
     return text;
   });
   // Se intanto si e' cambiata pagina, quella che aspettava questi dati si ferma qui: andando avanti

@@ -99,6 +99,19 @@ class NelFile(unittest.TestCase):
             self.assertEqual([x for x in some if x[0] > 195], [x for x in whole if 195 < x[0] <= some[-1][0]])
             self.assertTrue(485 < some[-1][0] < 501, some[-1])
 
+    def test_minuti_senza_battute(self):
+        """I «forzati» sono poche battute in tutto il film: i minuti dopo un punto possono non averne nessuna."""
+        for path in (self.film, self.senza):
+            r = self.row(48, path)
+            text = app.esub_make(r, [app.sub_streams(r)[0]], at=2000)[0]
+            self.assertEqual((text[:6], self.lines(text)), ("WEBVTT", []))
+
+    def test_se_ffmpeg_non_scrive_dice_perche(self):
+        r = self.row(49, self.film)
+        with mock.patch.object(mkv, "only_subs", return_value=b"non e' un film"), self.assertRaises(OSError) as no:
+            app.esub_make(r, app.sub_streams(r))
+        self.assertIn("Invalid data", str(no.exception))
+
     def test_subito_un_pezzo_poi_tutto(self):
         r = self.row(44, self.film)
         self.assertEqual([(x["label"], x["ready"]) for x in app.esub_info(r)],

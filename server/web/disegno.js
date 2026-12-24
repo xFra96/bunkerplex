@@ -16,6 +16,27 @@ function settingsScroll() {
   return col && main ? { col: col.scrollTop, main: main.scrollTop } : null;
 }
 
+// Le file scorse di lato: tornando sulla pagina, o se si ridisegna, sono ancora li'. Se intanto la prima scheda e'
+// un'altra (un titolo nuovo, quello appena guardato) si riparte da lei. Col telecomando ci pensa il fuoco
+function rowKey(row) { return currentHash + ' ' + row.firstElementChild.getAttribute('data-key'); }
+view.addEventListener('scroll', function (e) {
+  if (e.target.classList.contains('row')) rowMemory[rowKey(e.target)] = e.target.scrollLeft;
+}, true);
+function rowsBack(box) {
+  if (kb) return;
+  Array.prototype.forEach.call(box.querySelectorAll('.row'), function (row) {
+    var x = rowMemory[rowKey(row)];
+    if (x) row.scrollLeft = x;
+  });
+}
+
+// Un altro server, o un altro profilo: ogni pagina si riapre dall'inizio
+function forgetPlaces() {
+  focusMemory = {}; scrollMemory = {}; rowMemory = {}; shownMemory = {};
+  cache.homeScroll = 0;
+  act.shelf = '';
+}
+
 // Sagome grigie al posto della pagina che sta arrivando
 function skeleton(h) {
   function boxes(n, cls) { var b = ''; for (var i = 0; i < n; i++) b += '<div class="card ' + cls + '"><div class="art skel"></div></div>'; return b; }
@@ -176,6 +197,7 @@ async function render() {
   markLoadedImages(view);            // gia' pronte (dalla cache): subito, senza dissolvenza
   popKeys.forEach(function (k) { var p = byKey(k); if (p && view.contains(p)) p.classList.add('popped'); });
   popKeys = [];
+  rowsBack(view);
   if (out.mount) out.mount();
   if (h !== '#/login') setTimeout(voicePending, 0);
   setTimeout(function () { noticePending(h); }, 0);
@@ -228,24 +250,6 @@ window.fpBack = function () {
 };
 window.fpRefresh = function () { libsLoadedAt = 0; dropCached(); render(); };
 
-// Mentre il server legge le cartelle la pagina si aggiorna da sola quando ha finito
-setInterval(function () {
-  if (!scanWatch || player) return;
-  api('/info').then(function (i) {
-    var msg = document.getElementById('scanmsg');
-    if (msg) msg.innerHTML = scanStatus(i);
-    if (i.scanning && calm() && /^#\/(home|lib\/|sagas)/.test(currentHash) && Date.now() - lastAutoRefresh > 30000) {
-      lastAutoRefresh = Date.now();
-      libsLoadedAt = 0;
-      render();
-    }
-    if (!i.scanning) {
-      scanWatch = false;
-      if (calm()) { libsLoadedAt = 0; render(); }
-    }
-  }).catch(function () {});
-}, 3000);
-
 // Ogni mezzo minuto: e' andata via (o tornata) la rete? Si aggiorna il segnale «Offline»
 // e, se e' cambiato qualcosa (account collegato, password da ridare...), la pagina
 setInterval(function () {
@@ -255,7 +259,7 @@ setInterval(function () {
   loadAuth().then(function () {
     markOffline();
     markMe();
-    if (sig() !== before && calm()) render();
+    if (sig() !== before) redraw();
   }, function () { /* non risponde: si riprova */ });
 }, 30000);
 

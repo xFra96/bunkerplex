@@ -4,7 +4,7 @@
 // notifiche (richieste degli amici, cartelle non raggiungibili, account offline...).
 // Ogni notifica porta all'area delle impostazioni che la risolve.
 
-var act = { info: null, upd: null, lastUpd: 0, timer: 0, news: null, newsSign: '', seen: {}, seenAcct: {} };
+var act = { info: null, shelf: '', shelfAt: 0, upd: null, lastUpd: 0, timer: 0, news: null, newsSign: '', seen: {}, seenAcct: {} };
 try { act.seen = JSON.parse(localStorage.getItem('fpSeen')) || {}; } catch (e) { act.seen = {}; }
 
 // Segnalazioni aperte: valgono per l'account (le tiene il servizio account, ogni dispositivo
@@ -574,6 +574,20 @@ function renderActivity() {
   }
 }
 
+// Titoli o schede nuovi, o qualcosa visto da un altro dispositivo: menu e pagina aperta si rileggono da soli.
+// Mentre il server legge le cartelle cambia di continuo: una volta ogni mezzo minuto, e quando ha finito
+function shelfNow(i) {
+  var msg = document.getElementById('scanmsg');
+  if (msg) msg.innerHTML = scanStatus(i);
+  if (i.shelf === act.shelf || (i.scanning && Date.now() - act.shelfAt < 30000)) return;
+  var known = act.shelf;
+  act.shelf = i.shelf;
+  act.shelfAt = Date.now();
+  if (!known) return;                // il server si e' appena aperto
+  loadLibs(true).catch(function () {});
+  if (/^#\/(home|lib\/|sagas?\b|show\/|item\/|mylist|settings\/libraries)/.test(currentHash)) redraw();
+}
+
 // Si chiede al server ogni 3 secondi mentre lavora (o il riquadro e' aperto), ogni 20 se no
 function pollActivity() {
   clearTimeout(act.timer);
@@ -582,9 +596,8 @@ function pollActivity() {
   if (player || document.hidden) return;
   if (activityOpen() && modal.classList.contains('friendsnow') && Date.now() - friendsWatchingAt > 15000) loadFriendsWatching();
   api('/info').then(function (i) {
-    var wasScanning = act.info && act.info.scanning;
     serverInfo(i);
-    if (wasScanning && !i.scanning) libsLoadedAt = 0;      // finita la lettura: raccolte e menu da rileggere
+    shelfNow(i);
     announceUpdate(i.updated);
     var want = !i.login && !guestHere() && (i.update || (act.upd && act.upd.phase)) && Date.now() - act.lastUpd > 15000;
     return want ? api('/update').then(function (u) { act.upd = u; act.lastUpd = Date.now(); }, function () {}) : null;

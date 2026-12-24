@@ -48,6 +48,12 @@ def info():
     owner_view, manager, guest = is_owner(me), is_manager(me), watch_only(me)
     try:
         key = tmdb_key()
+        # (con MAX l'id e' quello della riga trovata: l'ultimo titolo guardato)
+        n = con.execute(
+            "SELECT SUM(kind='movie') AS movies, SUM(kind='episode') AS episodes, "
+            "SUM(kind='movie' AND tmdb_id IS NULL) AS unmatched, SUM(meta_done), SUM(watched), SUM(position>20), "
+            "CAST(SUM(position) / 300 AS INT), SUM(fav>0), id, MAX(last_played) FROM items").fetchone()
+        shows = con.execute("SELECT COUNT(*) AS n, SUM(meta_done), SUM(fav>0) FROM shows").fetchone()
         return {
             "app": "bunkerplex", "name": SERVER_NAME, "version": VERSION, "api": API_LEVEL,
             # Numero di versione del programma (es. 2026.11.23.2) e commit installato
@@ -55,11 +61,10 @@ def info():
             "cloud": accounts.cloud_url(), "sid": pc_id(),
             # Niente indirizzo pubblico: l'account non ha piu' posti nella rete di BunkerPlex
             "devices_full": not guest and tailnet["limit"] is not None,
-            "movies": con.execute("SELECT COUNT(*) FROM items WHERE kind='movie'").fetchone()[0],
-            "shows": con.execute("SELECT COUNT(*) FROM shows").fetchone()[0],
-            "episodes": con.execute("SELECT COUNT(*) FROM items WHERE kind='episode'").fetchone()[0],
-            "unmatched": con.execute(
-                "SELECT COUNT(*) FROM items WHERE kind='movie' AND tmdb_id IS NULL").fetchone()[0],
+            "movies": n["movies"] or 0, "shows": shows["n"], "episodes": n["episodes"] or 0, "unmatched": n["unmatched"] or 0,
+            # Un segno di quello che si vede nelle pagine: cambia con un titolo o una scheda nuovi, o se si guarda
+            # qualcosa da un altro dispositivo (ogni 5 minuti di film). La pagina aperta allora si rilegge
+            "shelf": "-".join(str(x or 0) for x in (*tuple(n)[:-1], *shows)),
             # Chi guarda soltanto non sa niente del PC: cartelle, chiavi e nomi di chi lo gestisce
             "scanning": state["scanning"], "message": "" if guest else state["message"],
             "last_scan": state["last_scan"],

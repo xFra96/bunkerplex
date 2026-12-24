@@ -147,7 +147,7 @@ def line(fd, starts, time, number, cluster, place):
 
 def only_subs(path, wanted, start=0, end=float("inf")):
     """L'MKV piccolo con le battute delle tracce «wanted» (numerate come in ffmpeg: 0:s:N), o solo quelle
-    che compaiono fra i secondi «start» e «end»."""
+    che compaiono fra i secondi «start» e «end». Vuoto se li' non ce n'e' nessuna."""
     fd = os.open(path, os.O_RDONLY)
     try:
         top, info, tracks, lines = index(fd)
@@ -166,4 +166,6 @@ def only_subs(path, wanted, start=0, end=float("inf")):
         raise NoIndex("indice rovinato")
     finally:
         os.close(fd)
+    if not found:
+        return b""
     return top + element(SEGMENT, info + element(TRACKS, b"".join(x for _, x in tracks)) + b"".join(found))

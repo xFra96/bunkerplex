@@ -77,6 +77,7 @@ async function home() {
           setTimeout(function () {
             if (!box.isConnected) return;   // nel frattempo si e' cambiata pagina
             box.insertAdjacentHTML('beforeend', later);
+            rowsBack(box);
             if (!kb && cache.homeScroll) box.scrollTop = cache.homeScroll;
           }, 0);
         });
@@ -114,6 +115,7 @@ async function loadSolog(map) {
   if (!box || stageMap !== map) return;
   box.innerHTML = sologHtml(out);
   markLoadedImages(box);
+  rowsBack(box);
 }
 
 function sologCard(x, key, live) {
@@ -180,6 +182,7 @@ async function loadRecs(map) {
   if (!box || key !== recsKey() || stageMap !== map) return;     // nel frattempo si e' cambiata pagina
   box.innerHTML = recsHtml(out, function (x, prefix, kicker) { map[prefix + '-' + x.kind + x.id] = { x: x, kicker: kicker }; return x; });
   markLoadedImages(box);
+  rowsBack(box);
 }
 
 function recsHtml(d, reg) {

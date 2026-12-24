@@ -305,7 +305,7 @@ function cHealMedia(src) {
     var step = ++mkeyHeal.step;
     if (step === 1) {
       return cMediaKey(true).then(function () {
-        if (src.indexOf(C.mkey) < 0) { dropCached(); if (calm()) render(); }       // aveva quella di prima
+        if (src.indexOf(C.mkey) < 0) { dropCached(); redraw(); }       // aveva quella di prima
       }, function () {             // non e' la chiave: il server non risponde piu' li' (vedi answer)
         mkeyHeal.step = 0;
         missed = true;
@@ -341,6 +341,7 @@ function cOpenBusy() {
 async function cOpen(s) {
   var name = cOpening = s.name || 'PC';
   if (activityOpen()) closeModal(true);
+  if (C.sid !== s.sid) forgetPlaces();
   cDrop();
   C.server = s; C.name = name;
   try {
@@ -759,7 +760,7 @@ function cPollServers() {
 function cRefresh() {
   var before = cServersSig(C.list);
   return cServers(true).then(function (list) {
-    if (cChoosing() && calm() && cServersSig(list) !== before) render();
+    if (cChoosing() && cServersSig(list) !== before) redraw();
     return list;
   });
 }
