@@ -9,13 +9,14 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from itertools import islice
 from pathlib import Path
 
 import accounts
 from base import _year, config, config_lock, db, IMG, save_config, SUBS_DIR
 from utenti import server_cred, tmdb_key
-from dischi import broken, display_path, drive_roots, get_libraries, has_content, is_offline, moved_folder
-from video import probe, UNREADABLE
+from dischi import broken, display_path, drive_roots, get_libraries, has_content, moved_folder
+from video import has_holes, probe, READER, UNREADABLE
 from nomi import classify, EP_PIECE, local_art, parse_title, show_key, store_local_art, walk_videos
 from schede import (
     apply_movie, apply_show, cast_people, enrich_episodes, extras_fill, find_movie, find_show, find_tmdb,
@@ -27,51 +28,58 @@ from notifiche import announce_new, remember_titles
 
 # ---- Lettura -----------------------------------------------------------------------
 FRESH_FILE_SEC = 60              # un video modificato da meno di cosi' si sta ancora copiando
+COPY_MAX_SEC = 6 * 3600          # finche' gli mancano dei pezzi si aspetta fino a qui: poi la copia si e' interrotta
 state = {"scanning": False, "last_scan": 0.0, "message": ""}
 scan_lock = threading.Lock()
 esub_jobs = {}                   # id del titolo -> {traccia di sottotitoli: "in corso" / "errore"}
 subs_rejected = {}                 # video -> file_id scartati perche' non combaciano con l'audio
 
 
-def tracks_fill(limit=400):
-    """Legge i file in catalogo da prima che se ne tenessero HDR, lingue e tracce:
-    qualche centinaio per giro, saltando i dischi scollegati."""
+def copying(path, mtime):
+    """Sta ancora arrivando? Entra in catalogo, e si annuncia, quando c'e' tutto."""
+    age = time.time() - mtime
+    return age < FRESH_FILE_SEC or age < COPY_MAX_SEC and has_holes(path)
+
+
+def read_broken():
+    """Riprova i file rovinati, quelli senza un video intero: di solito una copia o uno scaricamento rimasti
+    a meta', pieni di zeri. Si rileggono solo quando cambiano, cosi' appena sono completi tornano buoni."""
     con = db(raw=True)
     try:
-        for r in con.execute("SELECT id, path FROM items WHERE tracks IS NULL AND kind IN ('movie', 'episode') "
-                             "ORDER BY added_at DESC LIMIT ?", (limit,)).fetchall():
-            if is_offline(r["path"]):
+        rows = con.execute("SELECT id, path FROM items WHERE vcodec=''").fetchall()
+        for gone in broken.keys() - {r["id"] for r in rows}:
+            broken.pop(gone, None)
+        for r in rows:
+            try:
+                st = os.stat(r["path"])
+            except OSError:
+                broken.pop(r["id"], None)      # disco scollegato: del file non si sa niente
+                continue
+            now = (st.st_size, st.st_mtime)
+            if broken.get(r["id"]) == now:
                 continue
             info = probe(r["path"])
-            if info is None and not os.path.exists(r["path"]):
-                continue
-            # Un file che ffprobe non legge non si riprova, ma resta quello che se ne sapeva
-            save_probe(con, r["id"], info or {k: UNREADABLE[k] for k in ("hdr", "alangs", "slangs", "tracks")})
+            if info and info["vcodec"]:
+                save_probe(con, r["id"], dict(info, size=st.st_size))
+                broken.pop(r["id"], None)
+            else:
+                broken[r["id"]] = now
     finally:
         con.close()
 
 
-def read_broken(con):
-    """Riprova i file in cui non si e' trovato un video: di solito una copia o uno scaricamento rimasti a
-    meta', pieni di zeri. Si rileggono solo quando cambiano, cosi' appena sono completi tornano buoni."""
-    rows = con.execute("SELECT id, path FROM items WHERE vcodec=''").fetchall()
-    for gone in broken.keys() - {r["id"] for r in rows}:
-        broken.pop(gone, None)
-    for r in rows:
-        try:
-            st = os.stat(r["path"])
-        except OSError:
-            broken.pop(r["id"], None)      # disco scollegato: del file non si sa niente
-            continue
-        now = (st.st_size, st.st_mtime)
-        if broken.get(r["id"]) == now:
-            continue
-        info = probe(r["path"])
-        if info and info["vcodec"]:
-            save_probe(con, r["id"], dict(info, size=st.st_size))
-            broken.pop(r["id"], None)
-        else:
-            broken[r["id"]] = now
+def reread(limit=400):
+    """I file entrati in catalogo quando probe() guardava meno cose (READER) si rileggono, qualche
+    centinaio per giro. Quelli su un disco scollegato aspettano che torni."""
+    con = db(raw=True)
+    try:
+        old = con.execute("SELECT id, path FROM items WHERE reader<? ORDER BY added_at DESC", (READER,)).fetchall()
+        for r in islice((r for r in old if os.path.exists(r["path"])), limit):
+            save_probe(con, r["id"], probe(r["path"]) or UNREADABLE)
+    finally:
+        con.close()
+    if old:
+        read_broken()       # se era solo un intoppo del disco, il titolo torna buono subito
 
 
 def drop_orphans(con):
@@ -165,8 +173,8 @@ def scan():
                         known[sp] = lib_id
                     continue
                 st = p.stat()
-                if now - st.st_mtime < FRESH_FILE_SEC:
-                    continue          # si sta ancora copiando: lo prende il prossimo giro (vedi watch_loop)
+                if copying(sp, st.st_mtime):
+                    continue          # lo prende il prossimo giro (vedi watch_loop)
                 added = min(st.st_mtime, now)
                 episode = classify(p, root, sibling_cache)
                 if episode is None:
@@ -228,7 +236,7 @@ def scan():
         state["message"] = "Analizzo i file video..."
         for r in con.execute("SELECT id, path FROM items WHERE duration IS NULL").fetchall():
             save_probe(con, r["id"], probe(r["path"]) or UNREADABLE)
-        read_broken(con)
+        read_broken()
 
         if tmdb_key():
             state["message"] = "Scarico locandine e schede..."
@@ -581,7 +589,8 @@ def watch_loop():
     rilegge solo l'elenco dei file; quando ne compare uno nuovo e ha smesso di
     crescere (stessa dimensione e data del giro prima: copia o download finiti)
     parte la lettura delle raccolte. Un file che la lettura non riesce a prendere
-    non la fa ripartire all'infinito: al massimo WATCH_TRIES volte."""
+    non la fa ripartire all'infinito: al massimo WATCH_TRIES volte. Allo stesso giro
+    si riprovano i file rovinati: quello sostituito torna buono in un minuto."""
     WATCH_TRIES = 3
     prev, tries = {}, {}
     time.sleep(90)                    # all'avvio la lettura completa la fa gia' scan_loop
@@ -590,7 +599,7 @@ def watch_loop():
         try:
             now = new_videos()
             ready = [p for p, sig in now.items()
-                     if prev.get(p) == sig and time.time() - sig[1] >= FRESH_FILE_SEC
+                     if prev.get(p) == sig and not copying(p, sig[1])
                      and tries.get(p, 0) < WATCH_TRIES]
             prev = now
             tries = {p: n for p, n in tries.items() if p in now}
@@ -599,6 +608,7 @@ def watch_loop():
                     tries[p] = tries.get(p, 0) + 1
                 print(f"Video nuovi nelle raccolte: {len(ready)}, li leggo", flush=True)
                 scan_async()
+            read_broken()
         except Exception as ex:
             print("Controllo dei video nuovi non riuscito:", repr(ex), flush=True)
 
@@ -742,7 +752,7 @@ def scan_loop():
         except Exception as ex:   # TMDB non raggiungibile: si riprova al prossimo giro
             print("Trailer e FRC Meter non scaricati:", repr(ex), flush=True)
         try:
-            tracks_fill()
+            reread()
         except Exception as ex:
-            print("HDR e lingue dei file non letti:", repr(ex), flush=True)
+            print("File del catalogo non riletti:", repr(ex), flush=True)
         time.sleep(max(1, SCAN_INTERVAL_MIN) * 60)

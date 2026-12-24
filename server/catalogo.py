@@ -21,7 +21,8 @@ from schede import saga_name
 # Di un file si legge tutto in una volta (ffprobe), quando entra in catalogo: durata, formato,
 # HDR, lingue e tracce restano nelle colonne di items, e da li' li prendono schede, filtri
 # e player. Prima ognuno rileggeva il file per conto suo: anche quattro volte per un Play.
-FILE_COLS = ("size", "duration", "vcodec", "acodec", "pix", "width", "height", "fps", "hdr", "alangs", "slangs", "tracks")
+FILE_COLS = ("size", "duration", "vcodec", "acodec", "pix", "width", "height", "fps", "hdr", "alangs", "slangs", "tracks",
+             "reader")
 
 
 def save_probe(con, item_id, info):

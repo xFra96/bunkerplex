@@ -148,7 +148,7 @@ function sagaCard(x, prefix) {
 function offWhy(x) {
   return x.broken ? 'File rovinato' : x.unplugged === false ? 'File non trovato' : 'Disco ' + (x.disk || '') + ' non collegato';
 }
-function offWhere(x) { return x.broken ? 'Dentro non c\'è un video, di solito perché la copia è rimasta a metà. Serve una copia nuova di' : 'Il file dovrebbe trovarsi in'; }
+function offWhere(x) { return x.broken ? 'Dentro manca il video, o un pezzo: di solito la copia è rimasta a metà. Serve una copia nuova di' : 'Il file dovrebbe trovarsi in'; }
 // Sulla locandina: piu' scura, con il nome del disco da collegare
 function offBadge(x) {
   return x.offline ? '<span class="q offb" title="' + esc(offWhere(x) + ' ' + (x.where || '')) + '">' + IC.disk + esc(x.broken ? 'Rovinato' : x.disk || 'Non collegato') + '</span>' : '';

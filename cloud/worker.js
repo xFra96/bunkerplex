@@ -5629,7 +5629,7 @@ async function checkServers(env) {
       .bind(t, r.sid, r.last_seen).run();
     if (!claim.meta.changes) continue;
     await notifySafe(env, r.owner_id, 'health', (r.name || 'Il tuo server') + ' non risponde',
-      'Non si fa sentire da ' + spanText(t - r.last_seen) + ': forse il PC è spento o senza internet, o Docker si è fermato.', null, '#/server');
+      'Non si fa sentire da ' + spanText(t - r.last_seen) + '. Forse il PC è spento o senza Internet. Se si è riavviato, BunkerPlex riparte quando qualcuno fa l\'accesso a quel PC.', null, '#/server');
     sent++;
   }
   return sent;

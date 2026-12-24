@@ -114,7 +114,7 @@ def is_offline(path):
     return any(path.startswith(root + "/") for root in offline_roots())
 
 
-# I titoli il cui file c'e' ma dentro non ha un video (vedi read_broken): id -> (peso, data)
+# I titoli il cui file c'e' ma non e' un video intero (vedi read_broken): id -> (peso, data)
 broken = {}
 
 
