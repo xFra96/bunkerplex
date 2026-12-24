@@ -45,6 +45,7 @@ class PuntateDivise(unittest.TestCase):
         self.assertEqual(seen, [1, 2, 3, 4, 6, 7])
         with mock.patch.object(app, "get_libraries", return_value=[]):
             eps = [e for s in app.show_detail(1)["seasons"] for e in s["episodes"]]
+            self.assertEqual([app.item_detail(i)["next"] for i in (1, 3, 7)], [2, 4, 0])    # «Successivo» nel telecomando
         self.assertEqual([e["title"] for e in eps][:4], ["E9", "E10 · parte 1", "E10 · parte 2", "E11"])
         self.con.execute("UPDATE items SET title='part 1' WHERE id=2")      # senza scheda: il titolo del file
         self.assertEqual(app.item_json(app.get_item(self.con, 2))["title"], "part 1")
