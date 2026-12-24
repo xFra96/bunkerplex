@@ -157,7 +157,7 @@ async function item(id) {
   var x = await cached('/items/' + id);
   cache.navLib = x.library_id;
   var isEp = x.kind === 'episode';
-  var resume = x.position > 20 && !x.watched;
+  var resume = halfway(x);
   var base = '#/lib/' + x.library_id;
   var tech = [x.filename, fmtSize(x.size), [x.vcodec, x.acodec].filter(Boolean).join(' + ').toUpperCase()].filter(Boolean).join('  ·  ');
 
@@ -213,12 +213,12 @@ Object.assign(actions, {
       return render();
     });
   },
-  // Iniziato per sbaglio: punto di ripresa azzerato, fuori da «Continua a guardare»
-  unseen: function (id) {
-    return post('/watched/' + id, { watched: false }).then(function () {
-      toast('Segnato come non visto');
-      // Il pulsante premuto sparisce: il fuoco va sul visto dell'episodio o su Riproduci
-      if (byKey('unseen') || byKey('unseen-' + id)) focusMemory[location.hash] = byKey('seen-' + id) ? 'seen-' + id : 'play';
+  // Iniziato per sbaglio: punto di ripresa azzerato, fuori da «Continua a guardare». Se l'aveva gia' visto, resta visto
+  unseen: function (arg) {
+    var id = arg.split(':')[0], seen = arg.split(':')[1] === '1';
+    return post('/watched/' + id, { watched: seen }).then(function () {
+      toast(seen ? 'Tolto da «Continua a guardare»' : 'Segnato come non visto');
+      if (byKey('unseen-' + id)) focusMemory[location.hash] = 'seen-' + id;      // il pulsante premuto sparisce
       popKeys = ['watched', 'seen-' + id];
       return render();
     });

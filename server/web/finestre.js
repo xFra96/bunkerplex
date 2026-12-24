@@ -49,7 +49,7 @@ function cardActions(key) {
   var x = cardData[key], sheet = key === 'sheet';
   var isShow = x.kind === 'show', isEp = x.kind === 'episode';
   var video = isShow ? x.up_next : x;            // di una serie: l'episodio da guardare adesso
-  var resume = !!video && video.position > 20 && !video.watched;
+  var resume = !!video && halfway(video);
   var ep = isShow && video ? 'S' + video.season + ' · E' + video.episode : '';
   var opts = [];
   function add(label, fn) { opts.push({ value: String(opts.length), label: label, fn: fn }); }
@@ -65,13 +65,14 @@ function cardActions(key) {
   }
   if (sheet && partyOk() && video && !video.offline) add('Guarda insieme' + (ep && ' ' + ep), function () { return partyStart(video.id); });
   if (isShow) {
-    add(x.watched ? 'Segna tutta la serie come da vedere' : 'Segna tutta la serie come vista', function () {
+    add(x.watched ? 'Segna tutta la serie come non vista' : 'Segna tutta la serie come vista', function () {
       return post('/shows/' + x.id + '/watched', { watched: !x.watched }).then(render);
     });
   } else if (!sheet) {
-    add(x.watched ? 'Segna come da vedere' : 'Segna come visto', function () { return post('/watched/' + x.id, { watched: !x.watched }).then(render); });
+    add(x.watched ? 'Segna come non visto' : 'Segna come visto', function () { return post('/watched/' + x.id, { watched: !x.watched }).then(render); });
   }
-  if (resume) add('Segna ' + (ep && ep + ' ') + 'come non visto (togli da Continua a guardare)', function () { return actions.unseen(String(video.id)); });
+  if (resume) add(video.watched ? 'Togli ' + (ep && ep + ' ') + 'da «Continua a guardare»' : 'Segna ' + (ep && ep + ' ') + 'come non visto (togli da Continua a guardare)',
+    function () { return actions.unseen(video.id + ':' + +video.watched); });
   if (isEp) return opts;
   var listed = listMetaOf(x);
   if (!sheet) add(x.fav ? 'Togli da «Da vedere»' : 'Aggiungi a «Da vedere»', function () { return setFav(x.kind, x.id, !x.fav); });

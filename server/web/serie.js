@@ -26,8 +26,8 @@ function pickSeason(s, current, fn) {
 function pickEpisode(s, id, fn) {
   (function list(x) {
     var rows = x.episodes.map(function (e) {
-      return { value: e.id, label: e.episode + '. ' + e.title, count: e.offline ? esc(offWhy(e)) : e.watched ? 'visto' :
-        e.position > 20 ? 'mancano ' + fmtDur(e.duration - e.position) : fmtDur(e.duration) };
+      return { value: e.id, label: e.episode + '. ' + e.title, count: e.offline ? esc(offWhy(e)) :
+        halfway(e) ? 'mancano ' + fmtDur(e.duration - e.position) : e.watched ? 'visto' : fmtDur(e.duration) };
     });
     if (s.seasons.length > 1) rows.push({ value: 0, label: 'Altre stagioni…' });
     openPicker(s.title + ' · ' + seasonName(x.season), rows, id, function (v) {
@@ -54,7 +54,7 @@ async function show(id) {
   // Episodi come su Netflix: numero grande, miniatura con ▶, titolo e durata, trama sotto.
   // L'episodio da vedere adesso ha il fondo piu' chiaro.
   var eps = season ? season.episodes.map(function (e) {
-    var started = e.position > 20 && !e.watched;
+    var started = halfway(e);
     return '<div class="eprow' + (up && up.id === e.id ? ' cur' : '') + (e.watched ? ' seen' : '') + (e.offline ? ' off' : '') + '"' +
         (e.offline ? ' title="' + esc(offWhere(e) + ' ' + e.where) + '"' : '') + '>' +
       '<button class="ep f" data-act="play" data-arg="' + e.id + '" data-key="ep-' + e.id + '">' +
@@ -67,12 +67,13 @@ async function show(id) {
               : started ? 'mancano ' + fmtDur(e.duration - e.position) : fmtDur(e.duration)) + '</span></div>' +
         '<p>' + esc(e.overview || '') + '</p>' +
       '</button>' +
-      // Iniziato per sbaglio: torna come mai visto e sparisce da «Continua a guardare»
-      (started ? '<button class="seenbtn reset f" data-act="unseen" data-arg="' + e.id + '" data-key="unseen-' + e.id +
-        '" title="Segna come non visto" aria-label="Segna come non visto">' + IC.undo + '</button>' : '') +
+      // Iniziato per sbaglio: torna com'era e sparisce da «Continua a guardare»
+      (started ? '<button class="seenbtn reset f" data-act="unseen" data-arg="' + e.id + ':' + +e.watched + '" data-key="unseen-' + e.id +
+        '" title="' + (e.watched ? 'Togli da «Continua a guardare»' : 'Segna come non visto') +
+        '" aria-label="' + (e.watched ? 'Togli da «Continua a guardare»' : 'Segna come non visto') + '">' + IC.undo + '</button>' : '') +
       '<button class="seenbtn f' + (e.watched ? ' on' : '') + '" data-act="watched" data-arg="' + e.id + ':' + (e.watched ? 0 : 1) +
-        '" data-key="seen-' + e.id + '" title="' + (e.watched ? 'Visto: segna come da vedere' : 'Segna come visto') +
-        '" aria-label="' + (e.watched ? 'Segna come da vedere' : 'Segna come visto') + '">' + IC.check + '</button>' +
+        '" data-key="seen-' + e.id + '" title="' + (e.watched ? 'Visto: segna come non visto' : 'Segna come visto') +
+        '" aria-label="' + (e.watched ? 'Segna come non visto' : 'Segna come visto') + '">' + IC.check + '</button>' +
     '</div>';
   }).join('') : '';
 
@@ -103,8 +104,8 @@ async function show(id) {
       '<p class="overview">' + esc(s.overview || '') + '</p>' +
       '<div class="actions sheetacts">' +
         (up ? '<button class="btn primary f" data-act="play" data-arg="' + up.id + '" data-key="play">' + IC.play +
-          (up.position > 20 ? 'Riprendi' : 'Riproduci') + ' S' + up.season + ' · E' + up.episode + '</button>' : '') +
-        trailerBtn(s, s.unwatched < s.episodes || (up && up.position > 20)) +
+          (halfway(up) ? 'Riprendi' : 'Riproduci') + ' S' + up.season + ' · E' + up.episode + '</button>' : '') +
+        trailerBtn(s, s.unwatched < s.episodes || (up && halfway(up))) +
         favButton(s) +
         (shuffleEps(s).length > 1 ? sheetBtn(IC.shuffle, 'A caso', 'randomep', s.id, 'randomep') : '') +
         (up && !up.offline ? castBtn(up.id) : '') +

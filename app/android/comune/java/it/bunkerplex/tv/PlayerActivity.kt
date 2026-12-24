@@ -2289,8 +2289,8 @@ class PlayerActivity : AppCompatActivity() {
             val left = e.optDouble("duration", 0.0) - e.optDouble("position", 0.0)
             "${e.optInt("episode")}. ${e.optString("title")}" + when {
                 e.optBoolean("offline") -> "  ·  non disponibile"
-                e.optBoolean("watched") -> "  ·  visto"
                 e.optDouble("position", 0.0) > 20 && left > 0 -> "  ·  mancano ${(left / 60).toInt().coerceAtLeast(1)} min"
+                e.optBoolean("watched") -> "  ·  visto"
                 else -> ""
             }
         }

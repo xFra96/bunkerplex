@@ -303,7 +303,7 @@ function paintStage(key) {
   var x = s.x, isEp = x.kind === 'episode', isShow = x.kind === 'show', isSaga = x.kind === 'collection';
   var info = el.querySelector('.info');
   var pb = el.querySelector('[data-act="stageplay"] span');
-  if (pb) pb.textContent = isShow || isSaga ? 'Apri' : x.position > 20 && !x.watched ? 'Riprendi' : 'Guarda';
+  if (pb) pb.textContent = isShow || isSaga ? 'Apri' : halfway(x) ? 'Riprendi' : 'Guarda';
   var dots = document.getElementById('sdots');
   if (dots) Array.prototype.forEach.call(dots.children, function (d, n) { d.className = stageFeat[n] === key ? 'on' : ''; });
   info.innerHTML =
@@ -316,7 +316,7 @@ function paintStage(key) {
         : (isSaga ? x.count + ' film' + (x.total > x.count ? ' su ' + x.total : '') : fmtDur(x.duration)),
       stars(x),
       (x.genres || []).slice(0, 3).map(esc).join(', '),
-      !isShow && x.position > 20 && !x.watched ? 'mancano ' + fmtDur(x.duration - x.position) : ''
+      !isShow && halfway(x) ? 'mancano ' + fmtDur(x.duration - x.position) : ''
     ]) +
     (x.overview ? '<p class="overview">' + esc(x.overview) + '</p>' : '') +
     '<p class="hint">' + HINT + '</p>';

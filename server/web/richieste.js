@@ -200,7 +200,7 @@ async function myListPage() {
 async function sagaPage(id) {
   var s = await cached('/collections/' + id);
   var up = s.up_next;
-  var resume = up && up.position > 20 && !up.watched;
+  var resume = up && halfway(up);
   var missing = (s.missing || []).map(function (m) { return esc(m.title) + (m.year ? ' (' + m.year + ')' : ''); });
   return '<header class="hero short">' + heroBg(s) + '<div class="in">' + cover(s) + '<div class="txt">' +
       '<h1>' + esc(s.title) + '</h1>' +
