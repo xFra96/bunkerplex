@@ -218,10 +218,9 @@ window.fpBack = function () {
   if (closeModal()) return true;
   if (player && player.leaveRow && player.leaveRow()) return true;   // Indietro esce dai comandi del video
   if (!player && settingsBack()) return true;                         // Impostazioni: area → elenco → barra
-  // Dalla Home Indietro chiude l'app: prima si chiede conferma (serve un'app che
-  // sappia chiudersi su richiesta; con una versione vecchia si esce come prima)
+  // Serve un'app che sappia chiudersi su richiesta: con una versione vecchia si esce senza chiedere
   if (!player && currentHash === '#/home' && firstPage(location.hash) && APP && typeof tvApp.exit === 'function') {
-    confirmBox('Vuoi uscire da BunkerPlex?', 'Esci', function () { tvApp.exit(); });
+    askExit(function () { tvApp.exit(); });
     return true;
   }
   if (rail.contains(document.activeElement)) { focusView(); return true; }

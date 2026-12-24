@@ -87,6 +87,7 @@ if (TIZEN_APP) {
   })();
 }
 function appExit() {
+  if (!TIZEN_APP) { window.parent.postMessage({ bp: 'exit' }, '*'); return; }       // l'app Samsung di prima: la pagina sta in un riquadro
   try { tizen.application.getCurrentApplication().exit(); } catch (e) { window.close(); }
 }
 // Che dispositivo e browser e': si legge UNA volta qui dall'userAgent e si usa UA.*

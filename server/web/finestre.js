@@ -40,6 +40,8 @@ function confirmBox(question, yesLabel, onYes) {
     if (answer === 'yes') onYes();
   });
 }
+// Dalla Home Indietro chiude l'app, ma prima si chiede: basterebbe premerlo una volta di troppo
+function askExit(exit) { confirmBox('Vuoi uscire da BunkerPlex?', 'Esci', exit); }
 
 // Le azioni di un titolo: menu ⋯ di una locandina (anche tasto destro, o OK tenuto premuto) e
 // «Altro» nella sua scheda (key 'sheet'), dove non si ripete cio' che ha gia' un pulsante
