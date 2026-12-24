@@ -11,9 +11,9 @@ from fastapi import HTTPException
 
 from accounts import CURRENT
 from base import DATA, db, IMG, img_url, jlist, SUBS_DIR, VIDEO_EXT
-from utenti import sync_soon
 from dischi import broken, disk_of, is_offline, where_is
 from video import LANGS, probe
+from nomi import EP_PIECE
 from schede import saga_name
 
 
@@ -89,12 +89,13 @@ def file_tracks(r, kind):
 
 
 def next_episode(con, r):
+    """L'episodio dopo; di una puntata divisa in piu' file, prima il pezzo che segue."""
     if r["kind"] != "episode":
         return None
     return con.execute(
-        "SELECT * FROM items WHERE show_id=? AND (season>? OR (season=? AND episode>?)) "
-        "ORDER BY season, episode LIMIT 1",
-        (r["show_id"], r["season"], r["season"], r["episode"])).fetchone()
+        "SELECT * FROM items WHERE show_id=? AND (season, episode, piece) > (?,?,?) "
+        "ORDER BY season, episode, piece LIMIT 1",
+        (r["show_id"], r["season"], r["episode"], r["piece"])).fetchone()
 
 
 # ---- Sottotitoli accanto al video --------------------------------------------------
@@ -217,6 +218,8 @@ def item_json(r, show=None):
     if r["kind"] == "episode":
         if not d["title"]:
             d["title"] = f"Episodio {r['episode']}"
+        if r["piece"] and not EP_PIECE.search(d["title"]):    # senza scheda il titolo e' quello del file: lo dice gia'
+            d["title"] += f" · parte {r['piece']}"
         if show is not None:
             d["show_title"] = show["title"]
             d["poster"] = img_url(show["poster"])
@@ -297,8 +300,8 @@ def collection_json(con, r):
 # ---- Cosa ne ha fatto chi guarda ---------------------------------------------------
 
 def set_state(con, item_ids, **fields):
-    """Visto, punto di ripresa, lista: dell'account che fa la richiesta (e poi
-    mandati al servizio account), oppure del catalogo se gli account sono spenti."""
+    """Visto, punto di ripresa, lista: dell'account che fa la richiesta (e poi mandati al servizio
+    account, col giro di sync_loop), oppure del catalogo se gli account sono spenti."""
     if not item_ids:
         return
     names = list(fields)
@@ -314,4 +317,3 @@ def set_state(con, item_ids, **fields):
                     [(sid, i) for i in item_ids])
     con.executemany(f"UPDATE user_items SET {sets}, t=?, dirty=1 WHERE user_id=? AND item_id=?",
                     [(*values, time.time(), sid, i) for i in item_ids])
-    sync_soon()

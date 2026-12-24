@@ -249,8 +249,15 @@ function watchServerUpdate() {
   }, 2000);
 }
 
+// Il server si spegne per un minuto: chi sta guardando (anche un ospite da fuori casa, che da qui
+// non si vede) resta fermo. Se c'e' qualcuno lo si dice prima
 function startServerUpdate() {
-  post('/update/install').then(watchServerUpdate, function (e) { toast(e.message); });
+  var go = function () { post('/update/install').then(watchServerUpdate, function (e) { toast(e.message); }); };
+  api('/update').then(function (u) {
+    if (!u.watching) { go(); return; }
+    confirmBox('Qualcuno sta guardando un video: se aggiorni adesso si ferma per circa un minuto.' +
+      (u.auto ? ' Se aspetti, il server si aggiorna da solo quando ha finito.' : ''), 'Aggiorna adesso', go);
+  }, go);
 }
 
 // Solo per seguire un aggiornamento gia' partito (da un altro dispositivo, o il server si e'

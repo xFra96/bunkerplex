@@ -211,7 +211,7 @@ async function cTvLoginPage() {
 async function cGate() {
   if (APP && !cGate.probed) {
     cGate.probed = true;
-    fetch('/', { headers: { Accept: 'application/json' }, cache: 'no-store' }).catch(cOffline);
+    fetch('/', { headers: { Accept: 'application/json' }, cache: 'no-store' }).catch(function () { if (!cKept()) cOffline(); });
   }
   // Il QR (o il codice) di un server appena installato: si conferma dopo l'accesso
   var clm = /^#\/collega\/([A-Za-z0-9-]{8,9})(?:\/([0-9a-f]{32}))?$/.exec(location.hash);
@@ -497,8 +497,8 @@ function srvVersion(v) {
 }
 
 // Un tuo server spento: com'era, chi c'e' sulla stessa macchina, provarlo o toglierlo dall'elenco
-function cOffSheet(idx) {
-  var s = (C.list || [])[Number(idx)];
+function cOffSheet(ref) {
+  var s = cByRef(ref);
   if (!s) return;
   var twins = s.machine ? (C.list || []).filter(function (x) { return x !== s && x.role === 'owner' && x.machine === s.machine; }) : [];
   modalState = { options: [], onPick: function () {}, returnFocus: document.activeElement };
@@ -508,7 +508,7 @@ function cOffSheet(idx) {
     (twins.length ? '<p class="secretnote">Sulla stessa macchina: ' + twins.map(function (t) {
       return '<b>' + esc(t.name || 'PC') + '</b> (' + (t.online === false ? 'spento' : 'acceso') + ')';
     }).join(', ') + '. Se l\'hai reinstallato, questo è quello di prima: puoi toglierlo.</p>' : '') +
-    '<div class="actions"><button class="btn f" data-act="cpick" data-arg="' + esc(idx) + '" data-key="off-try">Prova a collegarti</button>' +
+    '<div class="actions"><button class="btn f" data-act="cpick" data-arg="' + esc(ref) + '" data-key="off-try">Prova a collegarti</button>' +
       '<button class="btn danger f" data-act="cforget" data-arg="' + esc(s.sid) + '" data-key="off-forget">Togli dall\'elenco</button>' +
       '<button class="btn f" data-act="closemodal" data-key="off-close">Chiudi</button></div></div>';
   modal.hidden = false;

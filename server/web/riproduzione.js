@@ -18,12 +18,14 @@ async function play(id, fromStart, at, viaParty) {
     if (e.data && e.data.missing) missingBox(e.data.missing); else toast(e.message);
     return;
   } finally { if (mark) btn.classList.remove('busy'); }
+  p.pressed = play.at;
   if (fromStart) p.start = 0;
   if (at > 0 || viaParty) p.start = at;      // (insieme: dal punto della sala, anche se e' l'inizio)
   fromHere(p);
   if (APP) { appPlay(p); return; }
   cache.pendingPlay = p;
-  location.hash = '#/play/' + id;
+  // Mandato dal telefono mentre se ne guarda un altro: ne prende il posto (Indietro non torna a quello)
+  if (player) location.replace('#/play/' + id); else location.hash = '#/play/' + id;
 }
 
 // Quello che il player deve sapere di qui: chi lo comanda, con chi si guarda, come si arriva al server

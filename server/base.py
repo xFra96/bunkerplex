@@ -421,7 +421,9 @@ def init_db():
                           # file come codici ISO separati da virgole. NULL = file non ancora letto
                           ("items", "hdr TEXT"), ("items", "alangs TEXT"), ("items", "slangs TEXT"),
                           # Tracce audio e sottotitoli del file (JSON, vedi probe), NULL = da leggere
-                          ("items", "tracks TEXT")):
+                          ("items", "tracks TEXT"),
+                          # Puntata divisa in piu' file (vedi mark_pieces): 1, 2...; 0 = tutta in uno
+                          ("items", "piece INT DEFAULT 0")):
         if column.split()[0] not in {r[1] for r in con.execute(f"PRAGMA table_info({table})")}:
             con.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
     con.execute("CREATE INDEX IF NOT EXISTS items_collection ON items(collection_id)")

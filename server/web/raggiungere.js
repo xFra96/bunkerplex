@@ -115,7 +115,7 @@ function cReach(s) {
 // L'indirizzo pubblico del server (Funnel) si accende solo quando serve. Si chiede al servizio
 // di svegliarlo e si aspetta che il server dica «acceso» PRIMA di cercarne il nome: a Funnel
 // spento il nome non esiste, e il telefono si ricorda «inesistente» per minuti (un amico da
-// iPhone ha aspettato 5 minuti, 20/12). Il servizio risponde appena e' acceso, o dopo 20
+// iPhone ha aspettato 5 minuti, 20/12). Il servizio risponde appena e' acceso, o dopo 7
 // secondi: allora si richiede, come quando manca Internet, finche' over() non dice basta.
 // Un server di prima della 3.104.1 non lo dice (on: null): si prova subito. Se non risponde
 // si ricomincia dalla domanda: puo' essersi appena spento, o il server lo sta riavviando.
@@ -123,9 +123,9 @@ async function cWake(s, over) {
   var pub = lanUrl(s.addresses && s.addresses.public);
   if (!pub) throw new Error('nessun indirizzo');
   while (!over()) {
-    var w = await cloud('POST', '/servers/' + s.sid + '/wake?wait=20').catch(function (e) {
-      if (e.status && e.status < 500) throw e;         // non e' piu' tra quelli che si possono aprire
-      return pause(2000);
+    var w = await cloud('POST', '/servers/' + s.sid + '/wake?wait=7').catch(function (e) {
+      if (!e.down) throw e;                            // non e' piu' tra quelli che si possono aprire
+      return e.status ? { on: null } : pause(2000);    // il servizio e' fermo (l'indirizzo puo' essere acceso), o manca Internet
     });
     if (!w || w.on === false) continue;
     if (w.fresh) await pause(4000);     // il nome appena acceso fa il giro di Internet

@@ -210,6 +210,7 @@ function startPlayer(p) {
   v.addEventListener('seeked', function () { st.indexed = true; if (v.paused) st.waiting = false; busy(); });
   v.addEventListener('playing', function () {
     st.opening = st.waiting = false;
+    started();
     setNote('');
     pipPass(v);
     if (st.still) { v.pause(); st.still = false; v.muted = !!prefs.muted; return; }      // c'e' l'immagine: resta in pausa
@@ -343,6 +344,7 @@ function startPlayer(p) {
   // (collegamento caduto dopo una pausa lunga, salto rimasto appeso…) lo si riapre.
   st.watch = setInterval(function () {
     var now = Date.now();
+    if (st.castSee) st.castSee();
     if (st.sleepAt && now >= st.sleepAt) {
       st.sleepAt = 0;
       partyEnd();              // insieme a qualcuno: gli altri vanno avanti
@@ -434,15 +436,28 @@ function startPlayer(p) {
       post('/cast/app/poll', Object.assign(castBody('stopped'), { wait: 0 })).catch(function () {});
       if (acctTvOk()) cloud('POST', '/cast/tv', Object.assign(castBody('stopped'), { sid: castSid })).catch(function () {});
     };
-    // Anche col servizio account: i telefoni dello stesso account la comandano da ovunque
-    if (acctTvOk()) (function acctLink() {
-      if (player !== st) return;
-      cloud('POST', '/cast/tv', Object.assign(castBody(), { sid: castSid })).then(function (r) {
+    // Anche col servizio account: i telefoni dello stesso account la comandano da ovunque. La chiamata
+    // aspetta i comandi; se intanto qui cambia qualcosa (castSee) se ne fa una nuova: vale l'ultima
+    if (acctTvOk()) {
+      var told;
+      var acctLink = function () {
         if (player !== st) return;
-        (r.commands || []).forEach(castCmd);
-        setTimeout(acctLink, 1500);
-      }, function () { setTimeout(acctLink, 5000); });
-    })();
+        var me = told = castBody(), t0 = me.at = Date.now();
+        var again = function (ms) { setTimeout(function () { if (told === me) acctLink(); }, ms); };
+        cloud('POST', '/cast/tv?wait=15', Object.assign({ sid: castSid }, me)).then(function (r) {
+          if (player !== st) return;
+          r.commands.forEach(castCmd);
+          again(askAgain(t0, 1500));
+        }, function () { again(5000); });
+      };
+      st.castSee = function () {
+        var me = castBody(), there = told.position + (told.state === 'playing' ? (Date.now() - told.at) / 1000 * (st.rate || 1) : 0);
+        if (Math.abs(me.position - there) > 3 || ['state', 'audio', 'sub', 'volume', 'audios', 'subs'].some(function (k) {
+          return String(me[k]) !== String(told[k]);
+        })) acctLink();
+      };
+      acctLink();
+    }
     (function link() {
       if (player !== st) return;
       post('/cast/app/poll', castBody()).then(function (r) {

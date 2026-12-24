@@ -1,0 +1,4 @@
+# Per Cloudflare (vedi [assets] in cloud/wrangler.toml). Il carattere lo chiedono anche pagine
+# di altre origini (l'app Samsung, file://): i font vogliono il CORS
+/vendor/*
+  Access-Control-Allow-Origin: *

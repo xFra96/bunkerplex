@@ -68,26 +68,20 @@ async function partyJoin(code) {
   play.at = 0;
   play(room.item, false, partyAt(room), true);
 }
-// Gli inviti arrivano qui (e come notifica): una finestra per ognuno
+// Gli inviti arrivano da live() (e come notifica): una finestra per ognuno. Se adesso non si puo'
+// chiedere (un'altra finestra aperta), alla prossima risposta
 var partySeen = {};
-function partyInvites() {
-  clearTimeout(partyInvites.t);
-  partyInvites.t = setTimeout(partyInvites, 20000);
-  if (!CENTRAL || !C.token || !C.user || player || document.visibilityState !== 'visible' || !modal.hidden) return;
-  cloud('GET', '/party/invites').then(function (r) {
-    var inv = (r.invites || []).filter(function (i) { return !partySeen[i.code] && (!party || party.code !== i.code); })[0];
-    if (!inv || player || !modal.hidden) return;
-    partySeen[inv.code] = 1;
-    openPicker(inv.from.name + ' ti invita a guardare insieme', [
-      { value: 'yes', label: 'Unisciti · ' + inv.title + (inv.subtitle ? ' · ' + inv.subtitle : '') },
-      { value: 'no', label: 'No, grazie' }], 'yes', function (v) {
-      if (v === 'yes') partyJoin(inv.code);
-      else cloud('POST', '/party/' + inv.code + '/decline', {}).catch(function () {});
-    });
-  }).catch(function () {});
+function partyAsk(invites) {
+  var inv = invites.filter(function (i) { return !partySeen[i.code] && (!party || party.code !== i.code); })[0];
+  if (!inv || player || document.hidden || !modal.hidden) return;
+  partySeen[inv.code] = 1;
+  openPicker(inv.from.name + ' ti invita a guardare insieme', [
+    { value: 'yes', label: 'Unisciti · ' + inv.title + (inv.subtitle ? ' · ' + inv.subtitle : '') },
+    { value: 'no', label: 'No, grazie' }], 'yes', function (v) {
+    if (v === 'yes') partyJoin(inv.code);
+    else cloud('POST', '/party/' + inv.code + '/decline', {}).catch(function () {});
+  });
 }
-setTimeout(partyInvites, 4000);
-document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') setTimeout(partyInvites, 800); });
 // Un comando di qui: vale per tutti. Finche' la sala non ha risposto, quello che dice e' vecchio
 var partyBusy = 0;
 function partyAct(b) {

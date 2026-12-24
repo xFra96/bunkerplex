@@ -10,7 +10,7 @@ var CENTRAL = !!document.querySelector('meta[name="bp-central"]');
 // profiles: i profili dell'account (GET /profiles, null = non ancora letti o servizio
 // irraggiungibile); pid: il profilo scelto in «Chi guarda?» su questo dispositivo
 // server: quello aperto, com'e' nell'elenco; last: l'ultimo aperto da questo dispositivo (sid)
-var C = { token: '', user: null, sid: '', owner: 0, name: '', role: '', base: '', session: '', mkey: '', mexp: 0, reads: false, list: null, friends: [], error: '',
+var C = { token: '', user: null, sid: '', owner: 0, name: '', role: '', base: '', session: '', mkey: '', mexp: 0, reads: false, list: null, down: false, friends: [], error: '',
   profiles: null, pid: null, server: null, last: '' };
 var C_SAVED = ['token', 'user', 'pid', 'last'];
 // Il server aperto vale solo finche' l'app (o la scheda) resta aperta: a ogni nuova
@@ -69,9 +69,10 @@ function cloudText(method, path, body) {
   var h = { Accept: 'application/json' };
   if (body !== undefined) h['Content-Type'] = 'application/json';
   if (C.token) h.Authorization = 'Bearer ' + C.token;
-  return fetch(path, { method: method, headers: h, body: body === undefined ? undefined : JSON.stringify(body) }).catch(function () {
-    cOffline();
-    throw new Error('Il servizio account non risponde: controlla la connessione');
+  var go = function () { return fetch(path, { method: method, headers: h, body: body === undefined ? undefined : JSON.stringify(body) }); };
+  return (method === 'GET' ? cAsk(path, go) : go()).catch(function () {
+    if (!cKept()) cOffline();
+    throw cDown();
   }).then(function (r) {
     return r.text().then(function (text) {
       // (un PIN sbagliato e' 401 ma non vuol dire che l'accesso e' scaduto)
@@ -80,13 +81,33 @@ function cloudText(method, path, body) {
         setTimeout(render, 0);
       }
       if (r.ok) return text;
-      var j = parsed(text) || {};
-      var err = new Error(j.detail || ('Errore ' + r.status));
+      // Senza un motivo (detail) non ha risposto il servizio, ma chi gli sta davanti: e' fermo
+      var j = parsed(text) || {}, err = j.detail ? new Error(j.detail) : cDown();
+      if (r.status >= 500) err.down = true;
       err.data = j;
       err.status = r.status;
       throw err;
     });
   });
+}
+// Il Wi-Fi c'e' ma Internet no: una domanda puo' restare appesa per minuti. Si aspetta poco per
+// quello che si ha gia' da parte (vedi cKept), se no 12 secondi, piu' quelli chiesti con ?wait=;
+// poi per altri 10 non ci si riprova
+var cStuck = 0;
+function cAsk(path, go) {
+  var t = Date.now(), wait = /[?&]wait=(\d+)/.exec(path);
+  var limit = /^\/(servers|profiles)$/.test(path) && cKept() ? 4000 : 12000 + (wait ? wait[1] * 1000 : 0);
+  if (t - cStuck < 10000) return Promise.reject();
+  return Promise.race([go(), pause(limit)]).then(function (r) {
+    if (r) return r;
+    if (Date.now() - t < limit + 3000) cStuck = Date.now();        // (piu' tardi: il telefono dormiva)
+    throw new Error('tempo scaduto');
+  });
+}
+function cDown() {
+  var e = new Error('Il servizio account non risponde: controlla la connessione');
+  e.down = true;
+  return e;
 }
 
 // La password non lascia mai il dispositivo: al servizio va l'impronta (come dal server)
@@ -133,6 +154,7 @@ function cForget() {
   cDrop();
   C.token = ''; C.user = null; C.sid = C.last = ''; C.list = null; C.friends = []; C.profiles = null; C.pid = null;
   cache.pinAsk = null; cache.pEdit = null;
+  try { localStorage.removeItem('bpServers'); } catch (e) { /* niente */ }
   cSave();
 }
 
@@ -294,6 +316,7 @@ async function cOpen(s) {
   } catch (e) {
     cDrop();
     delete cFound[s.sid];
+    if (C.down) cOffline();
     // Il consiglio sull'indirizzo pubblico solo se il server non si raggiunge
     C.error = e.message = name + ': ' + e.message + (!e.net ? ''
       : s.role === 'owner' ? ' (da fuori casa non risponde: guarda sul PC, Impostazioni → Rete e indirizzi)'
@@ -368,12 +391,30 @@ async function cEnter(s, base, sess) {
   return true;
 }
 
+// Il servizio account e' fermo, o manca Internet: in casa si guarda lo stesso. Sul dispositivo
+// resta l'ultimo elenco; valgono i server di cui c'e' gia' un ingresso (per farne uno nuovo serve
+// il servizio). null: nessuno
+function cKept() {
+  var r = parsed(localStorageGet('bpServers') || ''), list = (r.servers || []).filter(function (s) { return cSessGet(s.sid); });
+  list.forEach(function (s) { delete s.online; });          // adesso non si sa
+  return list.length ? { servers: list, friends: r.friends } : null;
+}
+
 // L'elenco dei server: prima quello in casa (stessa rete), poi gli accesi, i tuoi
 // prima di quelli degli amici, in fondo gli spenti. Con l'elenco arrivano anche gli
-// amici e le richieste (per aggiungerli da qui).
+// amici e le richieste (per aggiungerli da qui). down: il servizio e' fermo, e' quello di prima
 async function cServers(force) {
   if (!C.list || force) {
-    var r = await cloud('GET', '/servers');
+    var r = await cloud('GET', '/servers').then(function (r) {
+      C.down = false;
+      try { localStorage.setItem('bpServers', JSON.stringify(r)); } catch (e) { /* niente */ }
+      return r;
+    }, function (e) {
+      var old = e.down && cKept();
+      if (!old) throw e;
+      C.down = true;
+      return old;
+    });
     var list = r.servers || [];
     list.forEach(function (s) { s.netLocal = !!s.local; });     // stessa rete secondo il servizio
     C.friends = r.friends || [];
@@ -392,6 +433,10 @@ async function cServers(force) {
   }
   return C.list;
 }
+
+// Un server dell'elenco, com'e' scritto sui pulsanti: l'elenco si riordina da solo, il posto non basta
+function cRef(s) { return s.sid + ':' + s.owner.id; }
+function cByRef(ref) { return (C.list || []).filter(function (s) { return cRef(s) === ref; })[0]; }
 
 function cSort(list) {
   function rank(s) {
@@ -587,7 +632,7 @@ async function cServersPage() {
       : (off ? 'Spento' : REACH[reach] ? REACH[reach].card : s.online ? 'Acceso, da fuori casa non ancora' : 'Il tuo server') +
         (s.version ? ' · ' + esc(srvVersion(s.version)) : '');
     var edit = !friend && cache.cEdit;
-    var card = srvCard({ act: edit ? 'clook' : !friend && off ? 'csrvoff' : 'cpick', arg: edit ? s.sid : i, key: 'csrv-' + s.sid + '-' + (friend ? s.owner.id : 0),
+    var card = srvCard({ act: edit ? 'clook' : !friend && off ? 'csrvoff' : 'cpick', arg: edit ? s.sid : cRef(s), key: 'csrv-' + s.sid + '-' + (friend ? s.owner.id : 0),
       name: s.name || 'PC', sub: sub, icon: friend ? FRIEND_ICON : SRV_ICON, off: off && !edit, on: C.sid === s.sid,
       first: i === 0, reach: reach, find: friend ? s.owner.username : '', look: s.look, edit: edit });
     if (friend) theirs.push(card);
@@ -620,6 +665,8 @@ async function cServersPage() {
     lnaNote = '<p class="authnote">Per collegarti in locale quando sei in casa (più veloce, e va anche senza Internet) permetti a BunkerPlex la <b>rete locale</b>: tocca l\'icona a sinistra dell\'indirizzo, poi <b>Impostazioni sito</b> e metti <b>Consenti</b> su «Accesso alla rete locale» (e su «App su questo dispositivo»). Poi <button class="link f" data-act="crefresh" data-key="clnare">aggiorna l\'elenco</button>.</p>';
   }
   return { html: authShell('<h1>Cosa guardi oggi?</h1><p class="authsub">' + (ownNone ? 'I server degli altri utenti' : 'Scegli il server: i tuoi e quelli degli altri utenti') + '</p>' + reachLegend(kinds) +
+    (C.down ? '<p class="authnote">Il servizio account non risponde: questi sono i server dell\'ultima volta. In casa si guarda lo stesso. ' +
+      '<button class="link f" data-act="crefresh" data-key="crefresh">Riprova</button></p>' : '') +
     (C.error ? '<p class="authnote">' + esc(C.error) + '</p>' : '') + lnaNote + welcome +
     srvGrid(ownNone ? [friendsSec] : mineSecs.concat([friendsSec]),
       mine.length + theirs.length + same.reduce(function (n, g) { return n + g.cards.length; }, 0)) +
@@ -768,8 +815,8 @@ function cGooglePanel(me) {
     '<div class="actions"><button class="btn f" data-act="cglink" data-key="cglink">Collega Google</button></div>';
 }
 
-// Nell'app Android senza servizio account (niente Internet): la ricerca del server
-// sulla rete di casa, con l'indirizzo da scrivere solo se non lo trova
+// Nell'app Android senza Internet, e senza un server che si apra lo stesso (vedi cKept): la
+// ricerca del server sulla rete di casa, con l'indirizzo da scrivere solo se non lo trova
 // Un intoppo solo (rete mobile che cambia, telefono appena sveglio) non basta: si riprova.
 function cOffline() {
   if (!(APP && tvApp.resetServer) || cOffline.done || cOffline.busy) return;

@@ -76,7 +76,9 @@
   }
 
   function openNext(id, resume) {
+    var now = Date.now();
     return api('/play/' + id).then(function (n) {
+      n.pressed = now;
       if (!resume) n.start = 0;
       // Insieme: l'episodio dopo vale per tutti
       if (st.party && party && party.code === st.party) {

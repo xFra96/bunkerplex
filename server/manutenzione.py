@@ -337,7 +337,7 @@ def backup_json(request, cloud=True):
     out = {"last": b.get("last") or 0, "last_size": b.get("last_size") or 0, "error": b.get("error") or "",
            "cloud_last": b.get("cloud_last") or 0, "cloud_error": b.get("cloud_error") or "",
            "restored": b.get("restored") or 0, "running": backup_now["running"],
-           "local": backup.listing(DATA), "home": home_client(request), "every_hours": backup.EVERY // 3600}
+           "local": backup.listing(DATA), "home": home_client(request)}
     if cloud:
         out["cloud"], out["cloud_list_error"] = backup_cloud_list()
     return out

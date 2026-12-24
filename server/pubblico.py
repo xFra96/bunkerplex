@@ -43,6 +43,11 @@ wake_tick = threading.Event()    # il Funnel si e' appena acceso o spento: lo si
 _linked = {"at": 0.0, "ids": []}
 
 
+def from_internet(scope):
+    """La richiesta arriva dall'indirizzo pubblico? Ha una porta tutta sua (in casa si usa la 32500)."""
+    return bool(PUBLIC_PORT) and (scope.get("server") or ("", 0))[1] == PUBLIC_PORT
+
+
 def linked_ids():
     """I profili collegati a un account su questo PC (ricontati ogni 5 secondi)."""
     if not auth_on():

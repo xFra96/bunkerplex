@@ -543,8 +543,7 @@ def subs_quota_all(force=False):
 def subs_online_quota():
     """Quanti sottotitoli si possono ancora scaricare oggi, per sito (Impostazioni)."""
     q = subs_quota_all()
-    return {"ok": True, "quota": q, "own": bool(os_own_conf()["user"] or os_own_conf()["key"]),
-            "resets": "01:00"}
+    return {"ok": True, "quota": q, "own": bool(os_own_conf()["user"] or os_own_conf()["key"])}
 
 
 # ---- Cercare e scaricare -----------------------------------------------------------

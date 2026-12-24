@@ -174,10 +174,12 @@ function fmtTime(sec) {
   return (h ? h + ':' + (m < 10 ? '0' : '') : '') + m + ':' + (s < 10 ? '0' : '') + s;
 }
 
+function fmtDec(n) { return n.toFixed(1).replace('.', ','); }
+
 function fmtSize(bytes) {
   if (!bytes) return '';
   var gb = bytes / 1073741824;
-  return gb >= 1 ? gb.toFixed(1).replace('.', ',') + ' GB' : Math.round(bytes / 1048576) + ' MB';
+  return gb >= 1 ? fmtDec(gb) + ' GB' : Math.round(bytes / 1048576) + ' MB';
 }
 
 function norm(s) {

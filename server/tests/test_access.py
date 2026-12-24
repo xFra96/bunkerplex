@@ -262,7 +262,7 @@ class IndirizzoPubblico(unittest.TestCase):
     """Dall'indirizzo pubblico (*.ts.net) l'invito su Android scarica l'APK prima
     dell'accesso: /BunkerPlex.apk passa senza login, le API no."""
 
-    def passa(self, path):
+    def passa(self, path, porta=0):
         visto = []
 
         async def inner(scope, receive, send):
@@ -275,7 +275,7 @@ class IndirizzoPubblico(unittest.TestCase):
         async def send(m):
             sent.append(m)
 
-        scope = {"type": "http", "path": path, "headers": [], "server": ("127.0.0.1", app.PUBLIC_PORT),
+        scope = {"type": "http", "method": "GET", "path": path, "headers": [], "server": ("127.0.0.1", porta or app.PUBLIC_PORT),
                  "client": ("127.0.0.1", 5000)}
         asyncio.run(app.AuthGate(inner)(scope, None, send))
         return bool(visto), sent[0]["status"]
@@ -293,6 +293,21 @@ class IndirizzoPubblico(unittest.TestCase):
 
     def test_api_chiedono_l_accesso(self):
         self.assertEqual(self.passa("/api/home"), (False, 401))
+
+    def test_da_internet_non_si_entra_con_la_password(self):
+        """L'indirizzo pubblico lo trova chiunque: password, codici della TV e «Chi guarda?» restano in casa."""
+        for path in ("login", "login/2fa", "setup", "profile", "home", "pair", "pair/ABC234", "google", "reset/start"):
+            self.assertEqual(self.passa("/api/auth/" + path), (False, 403), path)
+            self.assertEqual(self.passa("/api/auth/" + path, porta=32500), (True, 200), path)
+        for path in ("access", "state", "logout"):
+            self.assertEqual(self.passa("/api/auth/" + path), (True, 200), path)
+
+    def test_da_internet_nessun_nome(self):
+        chiede = mock.Mock(scope={"server": ("127.0.0.1", app.PUBLIC_PORT)})
+        with mock.patch.object(app, "CURRENT", mock.Mock(get=lambda: None)):
+            stato = app.auth_state(chiede)
+        self.assertEqual((stato["user"], stato["profiles"]), (None, []))
+        self.assertEqual(set(stato) & {"owner", "pc", "server", "claim"}, set())
 
 
 if __name__ == "__main__":

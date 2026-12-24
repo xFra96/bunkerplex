@@ -125,6 +125,7 @@ def set_fav(body: dict = JSON_BODY):
             found = con.execute("SELECT id FROM items WHERE id=? AND kind='movie'", (target,)).fetchone()
             if found:
                 set_state(con, [target], fav=fav)
+                sync_soon()
         else:
             found = set_show_fav(con, target, fav)
         con.commit()
@@ -152,6 +153,7 @@ def show_watched(show_id: int, body: dict = JSON_BODY):
         else:
             set_state(con, ids, watched=0, position=0, last_played=0)
         con.commit()
+        sync_soon()
         return {"ok": True}
     finally:
         con.close()
@@ -169,6 +171,7 @@ def set_watched(item_id: int, body: dict = JSON_BODY):
             # non conta piu' come ultimo episodio guardato della serie
             set_state(con, [item_id], watched=0, position=0, last_played=0)
         con.commit()
+        sync_soon()
         return {"ok": True}
     finally:
         con.close()
@@ -251,7 +254,7 @@ def show_detail(show_id: int):
         d["cast"] = people_json(s["people"])
         d["trailer"] = s["trailer"] or ""
         eps = [item_json(r, s) for r in con.execute(
-            "SELECT * FROM items WHERE show_id=? ORDER BY season, episode, path", (show_id,))]
+            "SELECT * FROM items WHERE show_id=? ORDER BY season, episode, piece, path", (show_id,))]
         seasons = {}
         for e in eps:
             seasons.setdefault(e["season"], []).append(e)

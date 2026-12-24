@@ -261,7 +261,8 @@ def notice_update_available():
 
 # ---- L'elenco degli avvisi ---------------------------------------------------------
 
-def sync_notices(uid, token):
+def sync_notices(uid, token, read=True):
+    """Partono gli avvisi in coda; read: si rileggono anche quelli dell'account."""
     con = db(raw=True)
     try:
         con.execute("DELETE FROM notice_out WHERE t < ?", (time.time() - NOTICE_MAX_AGE,))
@@ -282,6 +283,8 @@ def sync_notices(uid, token):
             con.commit()
         finally:
             con.close()
+    if not read:
+        return
     try:
         notices_cloud[uid] = notices_entry(accounts.call("GET", "/notices", token=token))
     except accounts.CloudError:

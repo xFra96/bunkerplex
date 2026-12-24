@@ -22,7 +22,7 @@ from utenti import (
     is_manager, link_local, manager_only, mark_cloud, media_key, open_session, owner_only_error, owner_row, pc_name,
     profile_locked, put_user_setting, server_cred, SESSION_COOKIE, session_id, sync_soon, user_cache, user_setting,
     with_session)
-from pubblico import PUBLIC_PORT
+from pubblico import from_internet
 from servizio import access_claims, claim_info, drop_server_cred, ensure_cred_owner
 from sincronia import pull_settings, sync_libraries
 from profili import learn_profile, profile_ticket_ok, profiles_of, select_profile
@@ -176,19 +176,14 @@ def cloud_ready():
     return cloud_status["ready"]
 
 
-def pending_changes(con, uid):
-    """Modifiche fatte su questo PC e non ancora mandate all'account."""
-    return (con.execute("SELECT COUNT(*) FROM user_items WHERE user_id=? AND dirty=1", (uid,)).fetchone()[0]
-            + con.execute("SELECT COUNT(*) FROM user_shows WHERE user_id=? AND dirty=1", (uid,)).fetchone()[0]
-            + con.execute("SELECT COUNT(*) FROM user_settings WHERE user_id=? AND dirty=1 "
-                          "AND k NOT LIKE 'pending.%'", (uid,)).fetchone()[0])
-
-
 @app.get("/api/auth/state")
-def auth_state():
+def auth_state(request: Request):
     """Chi sta guardando, gli account entrati su questo PC (profiles, per «Chi guarda?»)
     e com'e' messo il collegamento con il servizio account."""
     u = CURRENT.get()
+    if u is None and from_internet(request.scope):
+        # A uno sconosciuto da Internet non si dice di chi e' il PC, ne' chi ci guarda
+        return {"on": True, "cloud": True, "user": None, "profiles": [], "central": accounts.cloud_url()}
     cloud_on = auth_on()
     if cloud_on and cloud_link["online"] is None:
         cloud_ping()
@@ -214,10 +209,9 @@ def auth_state():
                         manager=is_manager(u),
                         google=me["google"] or "", email=me["email"] or "",
                         last_sync=me["last_sync"] or 0,
-                        pending=pending_changes(con, me["id"]) if linked else 0,
                         # «Chi guarda?» dopo il login: i profili dell'account e quello scelto qui
                         watchers=profiles_of(con, me), watcher=u.get("profile"),
-                        profiles_cloud=linked, home=bool(u.get("home")))
+                        home=bool(u.get("home")))
     finally:
         con.close()
     return {"on": True, "cloud": cloud_on, "user": user, "offline": offline, "profiles": profiles,
@@ -552,7 +546,7 @@ def internet_reachable():
 def home_client(request):
     """Chi chiede e' nella rete di casa (indirizzo privato) o su questo PC? Mai dalla
     porta dell'indirizzo pubblico (Funnel), che arriva anche lei da 127.0.0.1."""
-    if (request.scope.get("server") or ("", 0))[1] == PUBLIC_PORT:
+    if from_internet(request.scope):
         return False
     try:
         a = ipaddress.ip_address(request.client.host if request.client else "")
