@@ -78,6 +78,7 @@
   function openNext(id, resume) {
     var now = Date.now();
     return api('/play/' + id).then(function (n) {
+      if (player !== st) return;             // intanto si e' usciti dal video
       n.pressed = now;
       if (!resume) n.start = 0;
       // Insieme: l'episodio dopo vale per tutti

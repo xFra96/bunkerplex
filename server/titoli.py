@@ -278,6 +278,8 @@ def item_detail(item_id: int):
         d = item_json(r, show)
         d["cast"] = people_json(r["people"])
         d["trailer"] = r["trailer"] or ""
+        nxt = next_episode(con, r)
+        d["next"] = nxt["id"] if nxt else 0
         d["collection"] = None
         if r["collection_id"]:
             saga = collection_rows(con, r["collection_id"])

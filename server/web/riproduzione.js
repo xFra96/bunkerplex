@@ -12,12 +12,14 @@ async function play(id, fromStart, at, viaParty) {
   var btn = document.activeElement;
   var mark = btn && btn.classList && btn.classList.contains('btn');
   if (mark) btn.classList.add('busy');
-  var p;
+  var p, page = location.hash;
   try { p = await api('/play/' + id); } catch (e) {
     play.at = 0;
     if (e.data && e.data.missing) missingBox(e.data.missing); else toast(e.message);
     return;
   } finally { if (mark) btn.classList.remove('busy'); }
+  // Intanto si e' tornati indietro: non si apre piu' (quello mandato dal telefono, «at», si')
+  if (at === undefined && location.hash !== page) { play.at = 0; return; }
   p.pressed = play.at;
   if (fromStart) p.start = 0;
   if (at > 0 || viaParty) p.start = at;      // (insieme: dal punto della sala, anche se e' l'inizio)
