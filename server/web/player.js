@@ -433,7 +433,7 @@ function startPlayer(p) {
     };
     var castSid = C.sid;
     st.castStop = function () {
-      post('/cast/app/poll', Object.assign(castBody('stopped'), { wait: 0 })).catch(function () {});
+      if (castHome()) post('/cast/app/poll', Object.assign(castBody('stopped'), { wait: 0 })).catch(function () {});
       if (acctTvOk()) cloud('POST', '/cast/tv', Object.assign(castBody('stopped'), { sid: castSid })).catch(function () {});
     };
     // Anche col servizio account: i telefoni dello stesso account la comandano da ovunque. La chiamata
@@ -459,7 +459,7 @@ function startPlayer(p) {
       acctLink();
     }
     (function link() {
-      if (player !== st) return;
+      if (player !== st || !castHome()) return;
       post('/cast/app/poll', castBody()).then(function (r) {
         if (player !== st) return;
         (r.commands || []).forEach(castCmd);

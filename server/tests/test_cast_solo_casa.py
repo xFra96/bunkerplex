@@ -1,7 +1,9 @@
 """Trasmetti: le TV trovate dal server sono quelle della sua casa. Le vede solo chi e'
 li' ed e' di casa; un amico (ospite) o chi arriva da fuori non le vede mai."""
+import asyncio
 import os
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -45,11 +47,33 @@ class SoloInCasa(unittest.TestCase):
                 app.cast_devices(req)
 
 
+class TvChiedeComandi(unittest.TestCase):
+    """La TV con l'app chiede i comandi appena ha la risposta: a quella che non e' di casa si risponde con calma."""
+
+    def chiede(self, user, ip, **body):
+        tok = app.CURRENT.set(user)
+        t0 = time.time()
+        try:
+            with mock.patch.object(app, "read_json", mock.AsyncMock(return_value={"id": "tv1", "state": "idle", **body})), \
+                    mock.patch.object(app.cast, "app_poll", mock.AsyncMock(return_value=[{"cmd": "pause"}])), \
+                    mock.patch.object(app, "CAST_AWAY_WAIT", 0.3):
+                return asyncio.run(app.cast_app_poll(richiesta(ip)))["commands"], time.time() - t0 >= 0.3
+        finally:
+            app.CURRENT.reset(tok)
+
+    def test_solo_quella_di_casa_ha_i_comandi(self):
+        self.assertEqual(self.chiede({"id": 1}, "192.168.1.20"), ([{"cmd": "pause"}], False))
+        self.assertEqual(self.chiede({"id": 1}, "8.8.8.8"), ([], True))
+        self.assertEqual(self.chiede({"id": 5, "guest": 1}, "192.168.1.20"), ([], True))
+
+    def test_l_ultimo_segnale_non_aspetta(self):
+        self.assertEqual(self.chiede({"id": 1}, "8.8.8.8", state="stopped", wait=0), ([], False))
+
+
 class DalTelefono(unittest.TestCase):
     """Sul server di un amico le TV le comanda il telefono: qui solo il video col biglietto."""
 
     def chiedi(self, body):
-        import asyncio
         req = mock.Mock()
         tok = app.CURRENT.set({"id": 5, "guest": 1})
         try:

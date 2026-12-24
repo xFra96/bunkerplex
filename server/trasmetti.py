@@ -1,4 +1,5 @@
 """«Guarda su»: TV DLNA (Samsung, LG...) e Chromecast, senza app (il protocollo: cast.py)."""
+import asyncio
 import ipaddress
 import mimetypes
 import os
@@ -22,6 +23,7 @@ from accesso import home_client
 
 cast_host = {"h": ""}                 # l'ultimo indirizzo di casa con cui e' stata aperta la pagina
 CAST_NO_DTS = ("dts", "truehd", "mlp")   # audio che le TV di oggi non leggono piu' (Samsung dal 2018)
+CAST_AWAY_WAIT = 6                    # secondi prima di dire «niente» a una TV che non e' di casa (il player aspetta 8)
 
 
 def tmdb_art(name, w=342):
@@ -263,10 +265,13 @@ async def cast_app_poll(request: Request):
     u = CURRENT.get()
     if not u:
         raise HTTPException(401, "Scegli chi guarda per continuare")
-    # La TV di un amico (o fuori casa) non entra fra le TV di questa casa
-    if not cast_here(request, u):
-        return {"commands": [], "remotes": 0}
     body = await read_json(request)
+    # La TV di un amico (o fuori casa) non entra fra le TV di questa casa: comandi non ne avra' mai.
+    # Il player Android richiama appena ha la risposta: senza aspettare chiamerebbe tre volte al secondo
+    if not cast_here(request, u):
+        if body.get("wait") != 0:
+            await asyncio.sleep(CAST_AWAY_WAIT)
+        return {"commands": [], "remotes": 0}
     # L'indirizzo nella rete di casa: lo dice l'app (dentro Docker quello della richiesta
     # puo' essere quello del PC), altrimenti quello da cui arriva la richiesta
     # Solo indirizzi della rete di casa del PC: dentro Docker la richiesta puo' arrivare
