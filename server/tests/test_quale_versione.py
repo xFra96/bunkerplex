@@ -126,9 +126,11 @@ class QualeVersione(unittest.TestCase):
 
     def test_mentre_si_guarda_niente(self):
         self.copia(QUI)
+        self.assertFalse(updater.snapshot()["watching"])
         updater.playing()
         self.assertEqual(self.giri(True, lambda: None), 0)
         self.assertEqual(self.chieste, [])
+        self.assertTrue(updater.snapshot()["watching"])         # chi preme «Aggiorna ora» viene avvisato
 
 
 class Numeri(unittest.TestCase):

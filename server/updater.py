@@ -564,6 +564,8 @@ def snapshot():
         "remote": out["remote"][:7],
         "agent": bool(agent()),
         "available": bool(out["code"] or out["docker"]),
+        # Un player aperto si fa sentire ogni 10 secondi, anche in pausa
+        "watching": time.time() - _last_play < 40,
     })
     return out
 
