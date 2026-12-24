@@ -2283,10 +2283,14 @@ async function claimUserRoutes(request, env, path, method, user) {
 // il proprietario e' entrato solo dalla PWA o dalla TV (gettone d'accesso, nessuna password).
 // /notices: il server collegato con il codice manda gli avvisi (nuovi titoli, aggiornamenti) al
 // telefono del proprietario anche se lui sul PC non ha mai scritto la password.
+// /tailscale: il suo posto nella rete di BunkerPlex, per aprirlo da fuori casa.
+// /servers/<sid>/release: «Cedi il server» dalla sua pagina (si conferma comunque dall'email).
 const SERVER_AS_OWNER = [['GET', /^\/me$/], ['GET', /^\/settings$/], ['PUT', /^\/settings$/], ['GET', /^\/state$/],
   ['POST', /^\/state$/], ['GET', /^\/profiles$/], ['POST', /^\/profiles\/\d{1,12}\/open$/],
-  ['POST', /^\/notices$/], ['GET', /^\/notices$/], ['POST', /^\/samsung\/tv$/],
-  ['GET', /^\/samsung\/admin$/], ['POST', /^\/samsung\/login$/]];
+  ['POST', /^\/notices$/], ['GET', /^\/notices$/], ['POST', /^\/notices\/read$/], ['POST', /^\/samsung\/tv$/],
+  ['GET', /^\/samsung\/admin$/], ['POST', /^\/samsung\/login$/], ['POST', /^\/tailscale\/key$/],
+  ['GET', /^\/tailscale\/devices$/], ['DELETE', /^\/tailscale\/devices\/[A-Za-z0-9]{1,40}$/],
+  ['POST', /^\/servers\/[0-9a-f]{8}\/release$/]];
 
 async function serverAsOwner(request, env, path, method) {
   if (!/^Bearer s_/.test(request.headers.get('Authorization') || '')) return null;
@@ -2505,6 +2509,7 @@ async function userServerRoutes(request, env, path, method, user) {
   const rm = /^\/servers\/([0-9a-f]{8})\/release$/.exec(path);
   if (rm && method === 'POST') {
     const sid = rm[1];
+    if (user.via_server && user.via_server !== sid) fail(403, 'Un server cede solo se stesso');
     const own = await env.DB.prepare('SELECT s.name FROM servers s JOIN server_creds c ON c.sid = s.sid AND c.owner_id = s.user_id ' +
       'WHERE s.user_id = ? AND s.sid = ?').bind(user.id, sid).first();
     if (!own) fail(404, 'Questo server non è tuo');
@@ -5009,6 +5014,7 @@ async function route(request, env) {
     const ephemeral = b.ephemeral === true;      // l'app: sparisce da sola quando si spegne
     // Senza nome non si potrebbe contare il dispositivo: il limite si salterebbe
     if (!host) fail(400, 'Manca il nome del dispositivo: aggiorna BunkerPlex');
+    if (user.via_server && host !== 'bunkerplex-' + user.via_server) fail(403, 'Un server chiede la chiave solo per se stesso');
     {
       // Un nome che e' gia' di un altro account non si prende finche' quel dispositivo
       // e' nella rete (prima l'ultimo che chiedeva diventava il padrone, e poteva

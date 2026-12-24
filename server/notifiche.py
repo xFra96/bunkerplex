@@ -12,7 +12,8 @@ import updater
 from accounts import CURRENT
 from base import app, chunks, config, config_lock, DAY, db, read_json, save_config
 from utenti import (
-    auto_update, cloud, friends_shared, is_owner, pc_id, pc_name, profile_token, server_owner, sync_soon)
+    auto_update, cloud, friends_shared, is_owner, linked_id, password_token, pc_id, pc_name, profile_token, server_owner,
+    sync_soon)
 
 # Gli avvisi (nuovi film ed episodi, aggiornamento disponibile) partono da qui verso
 # il servizio account, che li gira ai telefoni e tablet dell'account: push web per
@@ -329,7 +330,8 @@ async def notices_get():
     u = CURRENT.get()
     if u is None or not u["linked"]:
         return {"linked": False}
-    uid, token = profile_token()
+    uid = u["id"]
+    token = password_token(uid)
     prefs, devices = await asyncio.gather(cloud("GET", "/notices/prefs", None, token),
                                           cloud("GET", "/notices/devices", None, token))
     try:
@@ -346,7 +348,7 @@ async def notices_get():
 
 @app.put("/api/notices/prefs")
 async def notices_prefs(request: Request):
-    _, token = profile_token()
+    token = password_token(linked_id())
     body = await read_json(request)
     return await cloud("PUT", "/notices/prefs", {k: bool(v) for k, v in body.items()
                                                  if k in ("titles", "friends_titles", "watchlist", "releases",
@@ -356,7 +358,7 @@ async def notices_prefs(request: Request):
 @app.post("/api/notices/devices")
 async def notices_device_add(request: Request):
     """Un telefono o tablet si iscrive: il servizio account gli da' il suo gettone."""
-    _, token = profile_token()
+    token = password_token(linked_id())
     body = await read_json(request)
     kind = body.get("kind") if body.get("kind") in ("ios", "android", "web") else "web"
     label = re.sub(r"\s+", " ", str(body.get("label") or "")).strip()[:60]
@@ -368,5 +370,5 @@ async def notices_device_add(request: Request):
 
 @app.delete("/api/notices/devices/{dev_id}")
 async def notices_device_remove(dev_id: int):
-    _, token = profile_token()
+    token = password_token(linked_id())
     return await cloud("DELETE", f"/notices/devices/{dev_id}", None, token)

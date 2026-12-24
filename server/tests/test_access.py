@@ -169,6 +169,49 @@ class GettoniAccesso(unittest.TestCase):
         self.assertEqual(sent[0]["status"], 401)
 
 
+class SenzaPassword(unittest.TestCase):
+    """Server collegato con il codice (o password cambiata altrove): qui il gettone dell'account non c'e',
+    e tutto quello che riguarda il server va avanti con la sua credenziale."""
+
+    def setUp(self):
+        prepara()
+        self.uid = app.server_owner()
+        self.calls = []
+
+        def cloud(method, path, body=None, token=None, timeout=12):
+            self.calls.append((method, path, token))
+            return {"key": "tskey-1", "tag": "tag:x"}
+        for p in (mock.patch.object(app.accounts, "call", side_effect=cloud), mock.patch.object(app, "sync_soon"),
+                  mock.patch.object(app, "DATA_PROBLEM", "")):     # nei test la cartella dati non ha il segno del disco
+            p.start()
+            self.addCleanup(p.stop)
+        t = app.CURRENT.set({"id": self.uid, "name": "anna", "linked": True, "admin": False, "guest": False})
+        self.addCleanup(app.CURRENT.reset, t)
+
+    def test_da_fuori_casa_si_apre(self):
+        self.assertTrue(app.public_allowed())
+        self.assertEqual(app.tailnet_key(), "tskey-1")
+        self.assertEqual(self.calls, [("POST", "/tailscale/key", CRED)])
+        app.set_server_cred(None)
+        self.assertFalse(app.public_allowed())
+        with self.assertRaises(app.TailnetError):
+            app.tailnet_key()
+
+    def test_si_condivide(self):
+        self.assertTrue(app.sharing_set({"on": True})["sharing"])
+        self.assertFalse(app.sharing_set({"on": False})["sharing"])
+        self.assertFalse(app.sharing_status()["sharing"])
+
+    def test_solo_le_cose_dell_account_vogliono_la_password(self):
+        me = app.auth_state(mock.Mock(scope={"server": ("127.0.0.1", 32500), "client": ("127.0.0.1", 5000), "headers": []},
+                                      headers={}, cookies={}, client=mock.Mock(host="127.0.0.1")))["user"]
+        self.assertEqual((me["online"], me["password"]), (True, False))
+        self.assertEqual(app.profile_token(), (self.uid, CRED))
+        with self.assertRaises(app.HTTPException) as e:
+            app.password_token(self.uid)
+        self.assertEqual(e.exception.status_code, 401)
+
+
 class VerificaDalServizio(unittest.TestCase):
     """Immagine Docker senza cryptography: il gettone lo controlla il servizio account."""
 

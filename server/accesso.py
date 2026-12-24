@@ -18,10 +18,10 @@ from accounts import CURRENT
 from base import (
     app, config, config_lock, DATA, db, in_thread, JSON_BODY, read_json, save_config, SERVER_NAME, token_hash)
 from utenti import (
-    adopt_legacy, auth_on, cloud, cloud_link, cloud_ping, cloud_status, drop_profile_state, friends_shared,
-    is_manager, link_local, manager_only, mark_cloud, media_key, open_session, owner_only_error, owner_row, pc_name,
-    profile_locked, put_user_setting, server_cred, SESSION_COOKIE, session_id, sync_soon, user_cache, user_setting,
-    with_session)
+    account_token, adopt_legacy, auth_on, cloud, cloud_link, cloud_ping, cloud_status, drop_profile_state,
+    friends_shared, is_manager, link_local, manager_only, mark_cloud, media_key, open_session, owner_only_error,
+    owner_row, password_token, pc_name, profile_locked, put_user_setting, server_cred, SESSION_COOKIE, session_id,
+    sync_soon, user_cache, user_setting, with_session)
 from pubblico import from_internet
 from servizio import access_claims, claim_info, drop_server_cred, ensure_cred_owner
 from sincronia import pull_settings, sync_libraries
@@ -205,7 +205,9 @@ def auth_state(request: Request):
         user = None
         if me:
             linked = me["cloud_id"] is not None
-            user = dict(user_json(me), tv_quick=bool(me["tv_quick"]), online=linked and bool(me["token"]),
+            user = dict(user_json(me), tv_quick=bool(me["tv_quick"]),
+                        # online: il server parla al servizio per lui; password: anche come lui
+                        online=linked and bool(account_token(me["id"])[0]), password=linked and bool(me["token"]),
                         manager=is_manager(u),
                         google=me["google"] or "", email=me["email"] or "",
                         last_sync=me["last_sync"] or 0,
@@ -685,17 +687,6 @@ def auth_resolve(body: dict = JSON_BODY):
 
 # ---- Il proprio account ------------------------------------------------------------
 
-def user_cloud_token(uid):
-    con = db(raw=True)
-    try:
-        r = con.execute("SELECT token FROM users WHERE id=?", (uid,)).fetchone()
-    finally:
-        con.close()
-    if not r or not r["token"]:
-        raise HTTPException(401, "Rientra con la password del tuo account (serve Internet)")
-    return r["token"]
-
-
 # Sicurezza dell'accesso (Impostazioni → Account) anche da qui: la verifica in due
 # passaggi sta nel servizio account; il server la chiede con il gettone dell'account
 # di chi e' entrato. «Conferma che sei tu» con la password: la verifica si calcola qui
@@ -710,7 +701,7 @@ async def auth_security(path: str, request: Request):
         raise HTTPException(400, "Qui non sei entrato con un account")
     if not SEC_PATHS.match(path):
         raise HTTPException(404, "Non trovato")
-    token = user_cloud_token(u["id"])
+    token = password_token(u["id"])
     body = None if request.method in ("GET", "DELETE") else await read_json(request)
     if path == "reauth" and body and body.get("password"):
         body = {"verifier": await asyncio.to_thread(accounts.verifier, u["name"], str(body["password"]))}
@@ -730,7 +721,7 @@ async def auth_google_unlink():
     u = CURRENT.get()
     if u is None or not u["linked"]:
         raise HTTPException(400, "Qui non sei entrato con un account")
-    await cloud("DELETE", "/google", None, user_cloud_token(u["id"]))
+    await cloud("DELETE", "/google", None, password_token(u["id"]))
     con = db(raw=True)
     try:
         con.execute("UPDATE users SET google=NULL WHERE id=?", (u["id"],))
@@ -747,7 +738,7 @@ async def auth_email(request: Request):
     if u is None or not u["linked"]:
         raise HTTPException(400, "Qui non sei entrato con un account")
     body = await read_json(request)
-    res = await cloud("PUT", "/email", {"email": str(body.get("email") or "").strip()}, user_cloud_token(u["id"]))
+    res = await cloud("PUT", "/email", {"email": str(body.get("email") or "").strip()}, password_token(u["id"]))
     email = (res.get("user") or {}).get("email") or ""
     con = db(raw=True)
     try:

@@ -19,16 +19,16 @@ class SempreRaggiungibile(unittest.TestCase):
         self.cfg.start()
         self.addCleanup(self.cfg.stop)
 
-    def linked(self, ids):
-        return mock.patch.object(app, "linked_ids", return_value=ids)
+    def linked(self, cred={"secret": "s_1234abcd_0", "owner": 7}):
+        return mock.patch.multiple(app, auth_on=lambda: True, server_cred=lambda: cred)
 
     def test_funnel_solo_quando_serve(self):
-        with self.linked([1]), mock.patch.dict(app.public, {"on": True, "until": 0.0}):
+        with self.linked(), mock.patch.dict(app.public, {"on": True, "until": 0.0}):
             self.assertTrue(app.public_allowed())
             self.assertFalse(app.public_wanted())        # nessuno l'ha chiesto
             app.public_need(60)
             self.assertTrue(app.public_wanted())
-        with self.linked([]), mock.patch.dict(app.public, {"until": time.time() + 60}):
+        with self.linked(None), mock.patch.dict(app.public, {"until": time.time() + 60}):
             self.assertFalse(app.public_wanted())        # senza account mai
 
     def test_resta_acceso_solo_per_chi_e_entrato(self):
@@ -177,7 +177,7 @@ class SempreRaggiungibile(unittest.TestCase):
         def cli(*args, **k):
             return mock.Mock(stdout=out[args[0]], returncode=0)
         with mock.patch.dict(app.public, {"on": False, "until": time.time() + 60, "open": False, "look": False}), \
-                self.linked([1]), mock.patch.object(app, "tailnet_cli", cli), \
+                self.linked(), mock.patch.object(app, "tailnet_cli", cli), \
                 mock.patch.object(app, "tailnet_on", return_value=True):
             app.wake_tick.clear()
             app.public_sync()
@@ -199,7 +199,7 @@ class SempreRaggiungibile(unittest.TestCase):
             return mock.Mock(stdout=out.get(args[0], ""), returncode=0)
         for appena_partito in (True, False):
             with mock.patch.dict(app.public, {"on": False, "until": 0.0, "at": 0.0 if appena_partito else 1.0}), \
-                    self.linked([1]), mock.patch.object(app, "tailnet_cli", cli), \
+                    self.linked(), mock.patch.object(app, "tailnet_cli", cli), \
                     mock.patch.object(app, "tailnet_on", return_value=True):
                 fatte.clear()
                 app.public_sync()
@@ -231,7 +231,7 @@ class SempreRaggiungibile(unittest.TestCase):
         return None
 
     def test_si_spegne_solo_dall_ambiente(self):
-        with self.linked([1]), mock.patch.dict(os.environ, {"BUNKERPLEX_PUBLIC": "0"}), \
+        with self.linked(), mock.patch.dict(os.environ, {"BUNKERPLEX_PUBLIC": "0"}), \
                 mock.patch.dict(app.public, {"until": time.time() + 60}):
             self.assertFalse(app.public_wanted())
 

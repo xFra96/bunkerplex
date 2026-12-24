@@ -317,6 +317,40 @@ test('il server si toglie dall\'account con la sua credenziale', async () => {
   assert.equal((await t.call('GET', '/servers', undefined, await t.login('anna', 'pwa'))).body.servers.length, 0);
 });
 
+test('con la sua credenziale il server entra nella rete e si cede, ma solo lui', async () => {
+  const t = await twoFriends();
+  t.known(t.anna, 'aaaaaaaa');
+  const me = await t.login('anna', 'server');
+  const cred = (await t.call('POST', `/servers/${SID}/claim`, {}, me)).body.credential;
+  await t.call('POST', '/servers/aaaaaaaa/claim', {}, me);
+  t.env.TS_OAUTH_ID = 'x';
+  t.env.TS_OAUTH_SECRET = 'y';
+  const realFetch = globalThis.fetch, asked = [];
+  globalThis.fetch = async (u, o) => {
+    asked.push((o && o.method || 'GET') + ' ' + String(u).split('/api/v2')[1]);
+    return new Response(JSON.stringify({ access_token: 't', key: 'tskey-1',
+      devices: [{ id: 'n1', hostname: 'bunkerplex-' + SID }] }));
+  };
+  try {
+    const ask = (host) => t.call('POST', '/tailscale/key', { host, kind: 'pc', label: 'PC' }, cred);
+    const mine = await ask('bunkerplex-' + SID);
+    assert.deepEqual([mine.status, mine.body.key], [200, 'tskey-1']);
+    for (const host of ['bunkerplex-aaaaaaaa', 'telefono-di-anna']) assert.equal((await ask(host)).status, 403, host);
+    assert.deepEqual((await t.call('GET', '/tailscale/devices', undefined, cred)).body.devices.map((d) => d.label), ['PC']);
+    assert.equal((await t.call('DELETE', '/tailscale/devices/n1', undefined, cred)).status, 200);
+    assert.ok(asked.includes('DELETE /device/n1'));
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  assert.equal((await t.call('POST', '/servers/aaaaaaaa/release', {}, cred)).body.detail, 'Un server cede solo se stesso');
+  assert.notEqual((await t.call('POST', `/servers/${SID}/release`, {}, cred)).status, 403);
+  // Le cose dell'account no: password, email, dispositivi, amministrazione
+  for (const [method, path] of [['POST', '/password'], ['PUT', '/email'], ['GET', '/devices'], ['GET', '/admin/users'],
+    ['GET', '/notices/prefs']]) {
+    assert.equal((await t.call(method, path, method === 'GET' ? undefined : {}, cred)).status, 403, path);
+  }
+});
+
 test('fase 0: Tailscale senza nome rifiutato, GET /friends con piu amici', async () => {
   const t = await twoFriends();
   const carla = t.addUser('carla');
