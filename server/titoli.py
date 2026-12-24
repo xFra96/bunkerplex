@@ -254,7 +254,7 @@ def show_detail(show_id: int):
         d["cast"] = people_json(s["people"])
         d["trailer"] = s["trailer"] or ""
         eps = [item_json(r, s) for r in con.execute(
-            "SELECT * FROM items WHERE show_id=? ORDER BY season, episode, path", (show_id,))]
+            "SELECT * FROM items WHERE show_id=? ORDER BY season, episode, piece, path", (show_id,))]
         seasons = {}
         for e in eps:
             seasons.setdefault(e["season"], []).append(e)
