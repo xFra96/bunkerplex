@@ -56,8 +56,8 @@ def main():
         for r in ask('d1QueriesAdaptiveGroups(limit:12,orderBy:[sum_%s_DESC],filter:{databaseId:%s,datetimeHour_geq:SINCE,datetimeHour_leq:UNTIL})'
                      '{sum{rowsRead rowsWritten} dimensions{query}}' % (order, json.dumps(DB))):
             print(f"  lette {r['sum']['rowsRead'] / READ:6.2%}  scritte {r['sum']['rowsWritten'] / WRITTEN:6.2%}  {' '.join(r['dimensions']['query'].split())[:120]}")
-    size = cloudflare(f"accounts/{CONF['account_id']}/d1/database/{DB}")["result"]["file_size"]
-    print(f"Database pieno al {size / SIZE:.1%}")
+    db = cloudflare(f"accounts/{CONF['account_id']}/d1/database/{DB}")["result"]
+    print(f"Database pieno al {db['file_size'] / SIZE:.1%}, in {db.get('running_in_region')}")
 
 
 if __name__ == "__main__":
