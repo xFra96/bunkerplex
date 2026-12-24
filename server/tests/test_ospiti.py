@@ -112,6 +112,18 @@ class Cartelle(unittest.TestCase):
             with mock.patch.object(app, "folder_state", side_effect=AssertionError("non serve guardare i dischi")):
                 self.assertEqual([x["folders"] for x in app.libraries_list()], [[]])
 
+    def test_l_ospite_non_sa_niente_del_pc(self):
+        app.init_db()
+        privato = ("message", "devices_full", "tmdb_hint", "subs_user")
+        with mock.patch.dict(app.state, {"message": "Leggo E:\\Film..."}), mock.patch.dict(app.tailnet, {"limit": 4}), \
+                mock.patch.object(app, "tmdb_key", return_value="chiave-1234"), mock.patch.object(app, "os_conf", return_value={"user": "mario", "key": "k"}), \
+                mock.patch.object(app, "server_owner", return_value=1):
+            for user, vede in ((PROPRIETARIO, True), (OSPITE, False), (IN_CASA, False)):
+                tok = app.CURRENT.set(dict(user, libs=[]))
+                self.addCleanup(app.CURRENT.reset, tok)
+                stato = app.info()
+                self.assertEqual([bool(stato[k]) for k in privato], [vede] * len(privato), user)
+
 
 class IndirizzoPubblico(unittest.TestCase):
     def test_apre_l_app_con_questo_server_scelto(self):
