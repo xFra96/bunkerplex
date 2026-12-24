@@ -325,9 +325,67 @@ test('il server si toglie dall\'account con la sua credenziale', async () => {
   await t.call('POST', '/server/heartbeat', { name: 'PC' }, cred);
   assert.equal((await t.call('GET', '/server/me', undefined, cred)).body.owner.username, 'anna');
   assert.equal((await t.call('DELETE', '/server', undefined, cred)).status, 200);
-  assert.equal((await t.call('GET', '/server/me', undefined, cred)).status, 401);
+  assert.equal((await t.call('GET', '/server/me', undefined, cred)).status, 410);
   assert.equal((await t.call('GET', '/servers', undefined, await t.login('anna', 'pwa'))).body.servers.length, 0);
 });
+
+// Tutte le strade per uscire da un account: scollegato dal suo PC, tolto dall'elenco, ceduto, account eliminato
+for (const way of ['scollegato', 'tolto', 'ceduto', 'eliminato']) {
+  test(`un server ${way} non lascia niente a chi lo adotta dopo, e il PC torna all'adozione`, async () => {
+    const t = await twoFriends(), raw = t.env.DB.raw;
+    const anna = await t.login('anna', 'pwa'), bob = await t.login('bob', 'pwa');
+    const cred = (await t.call('POST', `/servers/${SID}/claim`, {}, await t.login('anna', 'server'))).body.credential;
+    certEnv(t);
+    Object.assign(t.env, { BREVO_API_KEY: 'x', TS_OAUTH_ID: 'x', TS_OAUTH_SECRET: 'y' });
+    raw.prepare("UPDATE users SET email = 'anna@example.com' WHERE id = ?").run(t.anna);
+    raw.prepare('UPDATE users SET admin = 1 WHERE id = ?').run(t.bob);
+    const net = fakeNet(), mails = [];
+    let devices = [{ nodeId: 'n1', hostname: 'bunkerplex-' + SID }, { nodeId: 'n2', hostname: 'bunkerplex-' + SID + '-1' },
+      { nodeId: 'n3', hostname: 'bunkerplex-99999999' }];
+    await withNet({ fetch: async (u, o = {}) => {
+      const url = String(u);
+      if (url.includes('brevo')) { mails.push(JSON.parse(o.body)); return new Response('{}'); }
+      if (!url.includes('tailscale')) return net.fetch(u, o);
+      if (o.method === 'DELETE') devices = devices.filter((d) => !url.endsWith('/' + d.nodeId));
+      return new Response(JSON.stringify({ access_token: 't', key: 'tskey-1', devices }));
+    } }, async () => {
+      // Tutto quello che il servizio puo' sapere di un server
+      await t.call('POST', '/server/heartbeat', { name: 'PC', lan: 'http://192.168.1.5:32500', disks: [{ name: 'G:', free: 1e9, total: 1e12 }] }, cred);
+      await t.call('POST', '/server/catalog', { own: ['m1'], shared: ['m1'] }, cred);
+      await t.call('POST', '/server/activity', { user: t.bob, now: [{ title: 'Alien', kind: 'movie', position: 1, duration: 9 }] }, cred);
+      await t.call('POST', '/server/cert/start', { csr: 'M'.repeat(300) }, cred);
+      await t.call('POST', '/tailscale/key', { host: 'bunkerplex-' + SID, kind: 'pc', label: 'PC' }, cred);
+      await t.call('PUT', `/servers/${SID}/look`, { icon: 'film' }, anna);
+      await t.call('POST', `/servers/${SID}/release`, {}, anna);
+      const link = /t=([0-9a-f]{64})/.exec(mails[0].textContent)[1];
+      const tables = raw.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name)
+        .filter((n) => raw.prepare(`PRAGMA table_info(${n})`).all().some((c) => c.name === 'sid'));
+      const left = () => tables.filter((n) => raw.prepare(`SELECT COUNT(*) n FROM ${n} WHERE sid = ?`).get(SID).n)
+        .concat(raw.prepare('SELECT COUNT(*) n FROM ts_devices').get().n ? ['ts_devices'] : []);
+      assert.deepEqual(left().sort(), ['activity', 'catalogs', 'cert_orders', 'server_creds', 'server_dns', 'server_health',
+        'server_look', 'server_releases', 'servers', 'ts_devices']);
+      if (way === 'scollegato') await t.call('DELETE', '/server', undefined, cred);
+      if (way === 'eliminato') assert.equal((await t.call('DELETE', `/admin/users/${t.anna}?confirm=anna`, undefined, bob)).status, 200);
+      if (way === 'ceduto') {
+        await worker.fetch(new Request('https://acc.test/cedi-server', { method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 't=' + link }), t.env);
+      }
+      if (way === 'tolto') {
+        // Acceso si cede, con la conferma dall'email; di un altro non si tocca niente
+        assert.match((await t.call('POST', `/servers/${SID}/forget`, {}, anna)).body.detail, /è acceso.*Cedi il server/);
+        assert.equal((await t.call('POST', `/servers/${SID}/forget`, {}, bob)).status, 200);
+        assert.equal(left().length, 10);
+        raw.prepare('UPDATE server_creds SET last_seen = 1').run();
+        assert.equal((await t.call('POST', `/servers/${SID}/forget`, {}, anna)).status, 200);
+      }
+      assert.deepEqual(left(), ['server_released']);
+      assert.deepEqual([devices.map((d) => d.nodeId), net.dns.size], [['n3'], 0]);
+      assert.equal((await t.call('POST', '/server/heartbeat', { name: 'PC' }, cred)).status, 410);
+      // Il link dell'email non vale piu': il server potrebbe essere gia' di un altro
+      assert.equal((await worker.fetch(new Request('https://acc.test/cedi-server?t=' + link), t.env)).status, 410);
+    });
+  });
+}
 
 test('con la sua credenziale il server entra nella rete e si cede, ma solo lui', async () => {
   const t = await twoFriends();
@@ -2172,6 +2230,12 @@ test('salute: avvisi «non risponde», «di nuovo acceso» e disco quasi pieno',
   assert.equal(n.length, 4);
   assert.equal(n[0].title, 'Fra Server è di nuovo acceso');
   assert.ok(db.prepare('SELECT up_since FROM server_health WHERE sid = ?').get(SID).up_since > ago(60));
+  // Reinstallato mentre era spento: la prima presenza non e' un ritorno
+  db.prepare('UPDATE server_creds SET last_seen = 0 WHERE sid = ?').run(SID);
+  db.prepare('UPDATE server_health SET down_sent = ? WHERE sid = ?').run(ago(600), SID);
+  await hb(100);
+  assert.equal((await notes()).length, 4);
+  assert.equal(db.prepare('SELECT down_sent FROM server_health WHERE sid = ?').get(SID).down_sent, 0);
   // Chi le spegne non le riceve
   await t.call('PUT', '/notices/prefs', { health: false }, anna);
   db.prepare('UPDATE server_creds SET last_seen = ? WHERE sid = ?').run(ago(30 * 60), SID);
