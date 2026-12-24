@@ -135,6 +135,18 @@ class Giro(unittest.TestCase):
         con.close()
         self.assertTrue(app.session_user(di_nuovo))
 
+    def test_ingresso_fermo_da_tre_mesi_si_toglie(self):
+        con = app.db(raw=True)
+        fermo, usato = [app.open_session(con, g, "TV") for g in self.guests]
+        giorni = 86400
+        con.execute("UPDATE user_sessions SET created=1, last_seen=? WHERE token=?", (app.time.time() - 91 * giorni, app.token_hash(fermo)))
+        con.execute("UPDATE user_sessions SET created=1, last_seen=? WHERE token=?", (app.time.time() - 80 * giorni, app.token_hash(usato)))
+        con.commit()
+        nuovo = app.open_session(con, self.uid, "PC")
+        con.commit()
+        con.close()
+        self.assertEqual([bool(app.session_user(t)) for t in (fermo, usato, nuovo)], [False, True, True])
+
     def test_proprietario_disattivato_esce_e_poi_rientra(self):
         con = app.db(raw=True)
         dentro = app.open_session(con, self.uid, "PC")

@@ -4536,7 +4536,7 @@ async function noticeDeviceCall(request, env, url, m, method) {
       .bind(ep, dev.token_hash).run();
     await env.DB.prepare('UPDATE notice_devices SET endpoint = ?, p256dh = ?, auth = ? WHERE token_hash = ?')
       .bind(ep, keys.p256dh, keys.auth, dev.token_hash).run();
-    return json({ ok: true });
+    return json({ ok: true, user: dev.user_id });       // di chi e': la pagina vede se e' entrato un altro account
   }
   if (m[2] === '/push' && method === 'DELETE') {
     await env.DB.prepare('UPDATE notice_devices SET endpoint = NULL, p256dh = NULL, auth = NULL WHERE token_hash = ?')

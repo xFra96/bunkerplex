@@ -685,6 +685,18 @@ test("notifiche: l'app Android con FCM riceve subito, ad alta priorita'", async 
   assert.equal(net.st.sent.length, 3);
 });
 
+test('notifiche: lo stesso browser con due account, gli avvisi sono di chi e\' entrato per ultimo', async () => {
+  const t = await twoFriends();
+  const anna = await noticeDev(t, 'anna', 'web'), bob = await noticeDev(t, 'bob', 'web');
+  const sub = { endpoint: 'https://push.example/abc12345', keys: { p256dh: 'A'.repeat(87), auth: 'B'.repeat(22) } };
+  const id = async (tok) => (await t.call('GET', '/me', undefined, tok)).body.user.id;
+  const on = async (d) => (await t.call('GET', '/notices/devices', undefined, d.acc)).body.devices[0].push;
+  // Il servizio dice di chi e' il dispositivo: la pagina si accorge che e' di un altro
+  assert.equal((await t.call('POST', `/avvisi/${anna.dev}/push`, sub)).body.user, await id(anna.acc));
+  assert.equal((await t.call('POST', `/avvisi/${bob.dev}/push`, sub)).body.user, await id(bob.acc));
+  assert.deepEqual([await on(anna), await on(bob)], [false, true]);
+});
+
 test('notifiche: gli aggiornamenti del server solo nella campanella, niente notifica sui telefoni', async () => {
   const t = await twoFriends();
   const net = fakeFcm();
