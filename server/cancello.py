@@ -11,12 +11,15 @@ from accounts import CURRENT
 from base import DATA_PROBLEM
 from utenti import auth_on, media_sign, session_by_id, session_token, session_user, watch_only
 from indirizzi import SECURE_PORT
-from pubblico import public, PUBLIC_IDLE, public_need, PUBLIC_PORT, tailnet_proc
+from pubblico import from_internet, public, PUBLIC_IDLE, public_need, PUBLIC_PORT, tailnet_proc
 from servizio import access_claims, owner_user
 from accesso import home_client
 
 # /api/cast/media/: il video che apre una TV con «Guarda su» (vale solo col biglietto, vedi cast.py)
 OPEN_PATHS = ("/api/auth/", "/api/info", "/api/cast/media/", "/api/hls/", "/api/abr/")
+# Da Internet, di /api/auth/, chi non e' entrato usa solo il gettone della PWA centrale: nome e password,
+# «Chi guarda?», il codice della TV e Google servono in casa
+OPEN_OUTSIDE = ("/api/auth/access", "/api/auth/state", "/api/auth/logout")
 
 KEY_PATH = re.compile(r"/k/([0-9a-f]{24}\.\d{10}\.[0-9a-f]{32})(/api/.*)")
 
@@ -94,7 +97,7 @@ class AuthGate:
             scope = dict(scope, path=keyed.group(2), raw_path=keyed.group(2).encode())
             path = scope["path"]
         # La porta interna dell'indirizzo pubblico (Funnel) arriva anche lei da 127.0.0.1
-        from_funnel = (scope.get("server") or ("", 0))[1] == PUBLIC_PORT
+        from_funnel = from_internet(scope)
         if tailnet_proc["p"] and not from_funnel and (scope.get("client") or ("",))[0] in ("127.0.0.1", "::1"):
             # Dentro il contenitore nessuno apre la 32500 da 127.0.0.1: chi arriva cosi'
             # viene dalla rete Tailscale, che serve solo all'indirizzo pubblico (Funnel)
@@ -115,6 +118,9 @@ class AuthGate:
             user["lan"] = home_client(Request(scope))      # in casa niente tetto alla qualita' (vedi guest_cap_height)
         ctx = CURRENT.set(user)
         try:
+            if from_funnel and user is None and path.startswith("/api/auth/") and path not in OPEN_OUTSIDE:
+                await self._reply(send, 403, "Da fuori casa si entra dall'app BunkerPlex")
+                return
             if path.startswith("/api/") and not path.startswith(OPEN_PATHS):
                 if user is None:
                     await self._reply(send, 401, "Scegli chi guarda per continuare")

@@ -22,7 +22,7 @@ from utenti import (
     is_manager, link_local, manager_only, mark_cloud, media_key, open_session, owner_only_error, owner_row, pc_name,
     profile_locked, put_user_setting, server_cred, SESSION_COOKIE, session_id, sync_soon, user_cache, user_setting,
     with_session)
-from pubblico import PUBLIC_PORT
+from pubblico import from_internet
 from servizio import access_claims, claim_info, drop_server_cred, ensure_cred_owner
 from sincronia import pull_settings, sync_libraries
 from profili import learn_profile, profile_ticket_ok, profiles_of, select_profile
@@ -185,10 +185,13 @@ def pending_changes(con, uid):
 
 
 @app.get("/api/auth/state")
-def auth_state():
+def auth_state(request: Request):
     """Chi sta guardando, gli account entrati su questo PC (profiles, per «Chi guarda?»)
     e com'e' messo il collegamento con il servizio account."""
     u = CURRENT.get()
+    if u is None and from_internet(request.scope):
+        # A uno sconosciuto da Internet non si dice di chi e' il PC, ne' chi ci guarda
+        return {"on": True, "cloud": True, "user": None, "profiles": [], "central": accounts.cloud_url()}
     cloud_on = auth_on()
     if cloud_on and cloud_link["online"] is None:
         cloud_ping()
@@ -552,7 +555,7 @@ def internet_reachable():
 def home_client(request):
     """Chi chiede e' nella rete di casa (indirizzo privato) o su questo PC? Mai dalla
     porta dell'indirizzo pubblico (Funnel), che arriva anche lei da 127.0.0.1."""
-    if (request.scope.get("server") or ("", 0))[1] == PUBLIC_PORT:
+    if from_internet(request.scope):
         return False
     try:
         a = ipaddress.ip_address(request.client.host if request.client else "")
