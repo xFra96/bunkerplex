@@ -13,7 +13,7 @@ from pathlib import Path
 
 import accounts
 import updater
-from base import _year, config, config_lock, db, IMG, save_config, SUBS_DIR
+from base import _year, config, config_lock, DAY, db, IMG, save_config, SUBS_DIR
 from utenti import server_cred, tmdb_key
 from dischi import broken, display_path, drive_roots, get_libraries, has_content, moved_folder
 from video import has_holes, probe, READER
@@ -37,13 +37,14 @@ subs_rejected = {}                 # video -> file_id scartati perche' non comba
 
 def copying(path, mtime):
     """Sta ancora arrivando? Entra in catalogo, e si annuncia, quando c'e' tutto."""
-    age = time.time() - mtime
+    age = abs(time.time() - mtime)        # abs: un orologio sbagliato puo' dare una data nel futuro
     return age < FRESH_FILE_SEC or age < COPY_MAX_SEC and has_holes(path)
 
 
 def read_broken():
     """Riprova i file rovinati, quelli senza un video intero: di solito una copia o uno scaricamento rimasti
-    a meta', pieni di zeri. Si rileggono solo quando cambiano, cosi' appena sono completi tornano buoni."""
+    a meta', pieni di zeri. Si rileggono quando cambiano, cosi' appena sono completi tornano buoni, e una
+    volta al giorno: se a sbagliare era stato il disco, e non il file, il titolo non resta segnato."""
     con = db(raw=True)
     try:
         rows = con.execute("SELECT id, path FROM items WHERE vcodec=''").fetchall()
@@ -55,7 +56,7 @@ def read_broken():
             except OSError:
                 broken.pop(r["id"], None)      # disco scollegato: del file non si sa niente
                 continue
-            now = (st.st_size, st.st_mtime)
+            now = (st.st_size, st.st_mtime, time.time() // DAY)
             if broken.get(r["id"]) == now:
                 continue
             info = probe(r["path"])
@@ -275,7 +276,7 @@ def scan():
         now = time.time()
         remember_titles()   # prima di togliere i file spariti: restano «gia' visti»
         drop_orphans(con)   # prima di dare un numero ai titoli nuovi
-        seen = set()
+        seen, unread = set(), set()      # i video trovati, e le cartelle che questa volta non si sono lette
         known = {r["path"]: r["library_id"] for r in con.execute("SELECT path, library_id FROM items")}
         libs = get_libraries()
         roots = [(Path(p), lib["id"]) for lib in libs for p in lib["folders"]]
@@ -291,10 +292,11 @@ def scan():
             lib_before[lib_id] = lib_before.get(lib_id, 0) + 1
 
         for root, lib_id in roots:
-            if not root.is_dir():
+            if not has_content(root):     # disco scollegato
+                unread.add(str(root))
                 continue
             state["message"] = f"Leggo {display_path(root)}..."
-            for p in walk_videos(root, every_root - {str(root)}):
+            for p in walk_videos(root, every_root - {str(root)}, unread):
                 sp = str(p)
                 seen.add(sp)
                 if sp in known:
@@ -304,7 +306,10 @@ def scan():
                                     (lib_id, sp))
                         known[sp] = lib_id
                     continue
-                st = p.stat()
+                try:
+                    st = p.stat()
+                except OSError:       # sparito adesso, o un collegamento che non porta a niente: gli altri entrano
+                    continue
                 if copying(sp, st.st_mtime):
                     continue          # lo prende il prossimo giro (vedi watch_loop)
                 added = min(st.st_mtime, now)
@@ -344,21 +349,19 @@ def scan():
                     state["message"] = f"Leggo {display_path(root)}... {found} nuovi video"
             con.commit()
 
-        # Toglie dalla libreria i file spariti. Se pero' la loro cartella non e'
-        # raggiungibile (disco esterno scollegato) restano, per non perdere la libreria.
+        # Toglie dalla libreria i file spariti. Quelli delle cartelle che non si sono lette
+        # restano: un disco scollegato, o che si e' perso un momento a meta' del giro.
         # Se intanto le cartelle sono cambiate (aggiunte, tolte, percorso aggiornato)
         # questo giro non toglie niente: l'elenco letto all'inizio non vale piu',
         # e subito dopo parte un nuovo controllo.
         changed = get_libraries() != libs
-        online = [(str(r), has_content(r)) for r, _ in roots]
-        for r in con.execute("SELECT id, path, kind FROM items").fetchall():
-            if r["path"] in seen or changed:
+        unread.update(str(r) for r, _ in roots if not has_content(r))
+        for r in con.execute("SELECT id, path FROM items").fetchall():
+            if r["path"] in seen or changed or any(r["path"].startswith(f + "/") for f in unread):
                 continue
-            owners = [ok for root, ok in online if r["path"].startswith(root + "/")]
-            if not owners or any(owners):
-                con.execute("DELETE FROM items WHERE id=?", (r["id"],))
-                gone_names.add(os.path.basename(r["path"]).lower())
-                (IMG / f"thumb_{r['id']}.jpg").unlink(missing_ok=True)
+            con.execute("DELETE FROM items WHERE id=?", (r["id"],))
+            gone_names.add(os.path.basename(r["path"]).lower())
+            (IMG / f"thumb_{r['id']}.jpg").unlink(missing_ok=True)
         con.execute("DELETE FROM shows WHERE id NOT IN "
                     "(SELECT DISTINCT show_id FROM items WHERE show_id IS NOT NULL)")
         con.execute("DELETE FROM aliases WHERE show_id NOT IN (SELECT id FROM shows)")

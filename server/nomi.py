@@ -261,10 +261,12 @@ EXTRA_FILE = re.compile(
     r"|[-_. ](?:trailer|sample|featurette)$|\bsample\b", re.I)
 
 
-def walk_videos(root, exclude=()):
+def walk_videos(root, exclude=(), unread=None):
     """Tutti i video sotto 'root'. 'exclude': sottocartelle che appartengono a
-    un'altra cartella della libreria (es. le Serie dentro la cartella Video)."""
-    for base, dirs, files in os.walk(root, followlinks=True):
+    un'altra cartella della libreria (es. le Serie dentro la cartella Video).
+    In 'unread' finiscono le cartelle che il disco non ha fatto leggere: non sono vuote, non si sa."""
+    lost = set() if unread is None else unread
+    for base, dirs, files in os.walk(root, followlinks=True, onerror=lambda ex: lost.add(ex.filename)):
         dirs[:] = sorted(d for d in dirs if not d.startswith((".", "@", "$"))
                          and d.lower() not in EXTRA_DIRS
                          and os.path.join(base, d) not in exclude)
@@ -289,7 +291,7 @@ def local_art(video=None, folder=None):
     for base, stem in names:
         for ext in ART_EXT:
             f = base / (stem + ext)
-            if f.is_file():
+            if os.path.isfile(f):
                 return f
     return None
 

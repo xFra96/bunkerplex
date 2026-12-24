@@ -25,7 +25,12 @@ class FileRovinati(unittest.TestCase):
         self.addCleanup(app.broken.clear)
         self.con = app.db()
         self.addCleanup(self.con.close)
-        self.addCleanup(lambda: (self.con.execute("DELETE FROM items WHERE path LIKE ?", (self.dir + "/%",)), self.con.commit()))
+
+        def svuota():                     # anche prima di cominciare: un'altra prova puo' aver lasciato dei titoli
+            self.con.execute("DELETE FROM items")
+            self.con.commit()
+        svuota()
+        self.addCleanup(svuota)
 
     def titolo(self, nome):
         """Un film appena trovato nella raccolta, letto come fa scan()."""
@@ -77,6 +82,20 @@ class FileRovinati(unittest.TestCase):
         app.read_broken()
         self.assertNotIn(n, app.broken)
         self.assertFalse(app.missing_file(self.riga(n))["broken"])
+
+    def test_se_ha_sbagliato_il_disco_si_riprova(self):
+        """Il file e' buono, ma quando si e' letto il disco dava errore: non resta segnato rovinato per sempre."""
+        crea(os.path.join(self.dir, "b.mkv"), "-c:v", "libx264")
+        n = self.titolo("b.mkv")
+        app.save_probe(self.con, n, app.UNREADABLE)
+        with mock.patch.object(app, "probe", return_value=dict(app.UNREADABLE)):
+            app.read_broken()
+        app.read_broken()
+        self.assertTrue(app.missing_file(self.riga(n))["broken"])          # lo stesso giorno non si insiste
+        with mock.patch("scansione.time.time", return_value=time.time() + 86400):
+            app.read_broken()
+        self.assertIsNone(app.missing_file(self.riga(n)))
+        self.assertEqual(self.riga(n)["vcodec"], "h264")
 
     def intero(self, nome):
         """Un film buono; per la prova un buco e' piccolo, perche' il film pesa poco."""
