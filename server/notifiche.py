@@ -198,8 +198,8 @@ def flush_new_titles(force=False):
     """Gli avvisi dei titoli nuovi raccolti in notice_wait: partono quando da NOTICE_QUIET
     non arriva altro (o NOTICE_WAIT_MAX dopo il primo), un avviso per i film e uno per
     serie con tutti gli episodi arrivati intanto. I file tolti nel frattempo non contano;
-    quelli rovinati aspettano: si annunciano quando arriva la copia buona."""
-    good = "item_id NOT IN (SELECT id FROM items WHERE vcodec='')"
+    quelli rovinati, o ancora da leggere, aspettano: si annunciano quando la copia e' buona."""
+    good = "item_id NOT IN (SELECT id FROM items WHERE COALESCE(vcodec, '')='')"
     con = db(raw=True)
     try:
         span = con.execute(f"SELECT MIN(t) a, MAX(t) b FROM notice_wait WHERE {good}").fetchone()
