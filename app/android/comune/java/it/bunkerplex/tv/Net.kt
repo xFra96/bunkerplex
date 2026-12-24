@@ -101,7 +101,8 @@ object Net {
             val end = times.lastOrNull() ?: return 0
             val half = times.first { it.second >= end.second / 2 }
             val sec = (end.first - half.first) / 1e9
-            return if (sec > 0.01) ((end.second - half.second) * 8 / 1000 / sec).toInt() else 0
+            // (in 2,5 secondi e' arrivato poco: la linea si sa com'e', lentissima)
+            return if (sec > 0.01) ((end.second - half.second) * 8 / 1000 / sec).toInt() else (end.second * 8 / 2500).toInt().coerceAtLeast(100)
         } catch (_: Exception) {
             return 0
         } finally {
