@@ -157,7 +157,7 @@ class Profili(unittest.TestCase):
     def test_stato_senza_nessuno_entrato(self):
         tok = app.CURRENT.set(None)
         try:
-            self.assertIsNone(app.auth_state()["user"])
+            self.assertIsNone(app.auth_state(mock.Mock(scope={}))["user"])
         finally:
             app.CURRENT.reset(tok)
 
