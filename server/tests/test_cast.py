@@ -147,6 +147,66 @@ class Telecomando(unittest.TestCase):
         cast.control(tv.id, "volume", -5)
         self.assertEqual([c["cmd"] for c in tv.queue], ["load", "sub", "volume"])
 
+    def test_un_comando_si_vede_subito(self):
+        tv = cast.AppTv("abc", "Salotto")
+        tv.seen = time.time()
+        cast._devices[tv.id] = tv
+        va = {"id": "abc", "name": "Salotto", "source": "player", "state": "playing", "item": 1, "position": 60,
+              "duration": 5400, "wait": 0}
+        asyncio.run(cast.app_poll(va))
+        cast.attach(self.user, tv.id)
+        stato = lambda: tuple(tv.status()[:2])
+        cast.control(tv.id, "pause")
+        self.assertEqual(stato(), ("paused", 60))
+        cast.control(tv.id, "seek", 900)
+        self.assertEqual(stato(), ("paused", 900))
+        cast.control(tv.id, "play")
+        self.assertEqual(stato(), ("playing", 900))
+        # Poi conta quello che dice la TV
+        asyncio.run(cast.app_poll({**va, "position": 901}))
+        self.assertEqual(stato(), ("playing", 901))
+        # Un video che si sta ancora aprendo non diventa «in onda» perche' si e' toccato Play
+        asyncio.run(cast.app_poll({**va, "state": "loading"}))
+        cast.control(tv.id, "play")
+        self.assertEqual(stato()[0], "loading")
+
+    def test_il_player_chiuso_non_porta_via_il_titolo(self):
+        tv = cast.AppTv("abc", "Salotto")
+        cast._devices[tv.id] = tv
+        chiama = lambda **k: cast.app_poll({"id": "abc", "name": "Salotto", "source": "player", "state": "playing", "item": 1, **k})
+
+        async def giro():
+            aspetta = asyncio.create_task(chiama())              # il player aspetta i comandi...
+            await asyncio.sleep(0.05)
+            await chiama(state="stopped", wait=0)                # ...si chiude dalla TV...
+            tv.load("", {"item": 7}, 0)                          # ...e dal telefono parte un altro titolo
+            return await aspetta, await chiama(source="web", state="idle")
+        chiuso, pagine = asyncio.run(giro())
+        self.assertEqual(chiuso, [])
+        self.assertEqual([(c["cmd"], c["item"]) for c in pagine], [("load", 7)])
+
+    def test_i_comandi_vecchi_non_toccano_il_video_dopo(self):
+        tv = cast.AppTv("abc", "Salotto")
+        cast._devices[tv.id] = tv
+        chiama = lambda source, **k: asyncio.run(cast.app_poll({"id": "abc", "name": "Salotto", "source": source, "wait": 0, **k}))
+        prendi = lambda source, **k: asyncio.run(cast.app_poll({"id": "abc", "name": "Salotto", "source": source, **k}, wait=0))
+        # «Interrompi» arrivato a video gia' finito
+        chiama("player", state="stopped")
+        tv.stop()
+        self.assertEqual(prendi("web", state="idle"), [])
+        self.assertEqual(prendi("player", state="playing", item=2), [])
+        # Un titolo che la TV non ha preso, poi annullato
+        chiama("player", state="stopped")
+        cast.start(self.user, tv.id, 1, at=0)
+        cast.control(tv.id, "stop")
+        self.assertEqual(prendi("web", state="idle"), [])
+        # Quelli dati mentre il player si sta aprendo invece valgono
+        cast.start(self.user, tv.id, 1, at=0)
+        self.assertEqual([c["cmd"] for c in prendi("web", state="idle")], ["load"])
+        cast.control(tv.id, "seek", 90)
+        self.assertEqual(prendi("web", state="idle"), [])
+        self.assertEqual([c["cmd"] for c in prendi("player", state="loading", item=1)], ["seek"])
+
 
 class SempreApp(unittest.TestCase):
     """La TV con l'app: una voce sola, si usa l'app (aperta da qui se chiusa), ci si aggancia."""

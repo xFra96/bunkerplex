@@ -33,5 +33,5 @@ document.addEventListener('click', function (e) {
 
 Object.assign(actions, {
   redraw: function () { render(); },
-  goback: function () { history.back(); }
+  goback: function () { goBack(); }
 });

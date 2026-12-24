@@ -399,8 +399,7 @@ async function cOpenNow(s) {
     if (!(await cEnter(s, base, sess))) throw new Error('Il server non ha accettato l\'accesso');
   }
   if (APP && tvApp.rememberServer && s.role === 'owner') tvApp.rememberServer(base);     // senza Internet l'app lo ritrova
-  castState.here = null;   // le TV di questo server: lo richiede subito (vedi castAvail)
-  setTimeout(castAvail, 0);
+  castMoved();
   if (auth.user && !auth.user.must_change) await afterLogin([]);
   // Notifiche e stato del server appena aperto: subito, non al prossimo giro
   act.info = null; act.upd = null;

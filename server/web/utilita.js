@@ -87,6 +87,17 @@ function calm() {
   return modal.hidden && !player && !press && !(a && a.tagName === 'INPUT');
 }
 
+// Indietro, ma mai fuori da BunkerPlex: dalle prime pagine (Home, accesso, elenco dei server) non si va da
+// nessuna parte, e premuto due volte in fretta aspetta che la pagina sia cambiata
+function firstPage(h) { return /^(#\/(home|login)?)?$/.test(h); }
+var backing = 0;
+function goBack() {
+  if (firstPage(location.hash) || Date.now() - backing < 500) return;
+  backing = Date.now();
+  history.back();
+}
+window.addEventListener('popstate', function () { backing = 0; });
+
 function keepCopy(path, text) {
   kept.order = kept.order.filter(function (p) { return p !== path; }).concat(path);
   if (kept.order.length > 100) delete kept.map[kept.order.shift()];        // la meno usata

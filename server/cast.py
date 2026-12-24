@@ -368,6 +368,7 @@ class AppTv:
         self.seen = 0.0
         self.player_seen = 0.0
         self.handed = 0.0            # quando le pagine hanno preso un titolo da aprire nel player
+        self.calls = {}              # l'ultima chiamata del player e quella delle pagine (vedi app_poll)
 
     @property
     def online(self):
@@ -378,27 +379,32 @@ class AppTv:
     def label(self):
         return "App BunkerPlex"
 
-    def _push(self, cmd):
+    def _push(self, cmd, **now):
+        """now: che cosa cambia nello stato. Vale da subito, finche' la TV non dice la sua:
+        se no il telecomando per un paio di secondi mostrerebbe ancora quello di prima."""
         if not self.online:
             raise CastError(f"«{self.name}» non risponde: apri BunkerPlex sulla TV")
         if cmd["cmd"] != "load":
             self.queue = [c for c in self.queue if c["cmd"] != cmd["cmd"] or cmd["cmd"] == "seek"]
         self.queue.append(cmd)
+        if self.state.get("state") in ("playing", "paused"):
+            self.state = {**self.state, **now}
 
     def load(self, url, media, start):
         self.queue = []
         self._push({"cmd": "load", "item": media["item"], "at": start if start > 5 else 0})
 
     def pause(self):
-        self._push({"cmd": "pause"})
+        self._push({"cmd": "pause"}, state="paused")
 
     def play(self):
-        self._push({"cmd": "play"})
+        self._push({"cmd": "play"}, state="playing")
 
     def seek(self, pos):
-        self._push({"cmd": "seek", "to": pos})
+        self._push({"cmd": "seek", "to": pos}, position=pos)
 
     def stop(self):
+        self.queue = []              # il titolo che la TV non ha preso non deve partire la prossima volta che la si accende
         self._push({"cmd": "stop"})
 
     def volume(self, delta):
@@ -406,10 +412,10 @@ class AppTv:
         return None
 
     def audio(self, i):
-        self._push({"cmd": "audio", "i": int(i)})
+        self._push({"cmd": "audio", "i": int(i)}, audio=int(i))
 
     def sub(self, i):
-        self._push({"cmd": "sub", "i": int(i)})
+        self._push({"cmd": "sub", "i": int(i)}, sub=int(i))
 
     def tracks(self):
         """Lingue e sottotitoli come li vede il player della TV."""
@@ -441,8 +447,12 @@ async def app_poll(body, wait=2.0, ip=""):
             d = AppTv(cid, name)
             _devices[d.id] = d
         d.name = name
+        # Vale l'ultima chiamata: quella di prima finisce a mani vuote, se no un player gia' chiuso
+        # si porterebbe via il titolo mandato subito dopo
+        player = body.get("source") == "player"
+        call = d.calls[player] = object()
         gone = body.get("state") == "gone"
-        if (gone and body.get("source") != "player" and time.time() - d.player_seen > 6
+        if (gone and not player and time.time() - d.player_seen > 6
                 and time.time() - d.handed > 15):     # non mentre il player si sta aprendo
             # Le pagine dell'app vanno in secondo piano (tasto Home, app chiusa): la TV
             # non ascolta piu', per aprirla di nuovo serve adb (vedi _wake_app)
@@ -456,7 +466,6 @@ async def app_poll(body, wait=2.0, ip=""):
             if ip not in _app_ips:
                 _app_ips.add(ip)
                 _remember()
-        player = body.get("source") == "player"
         if player:
             # Il player che si chiude lo dice: da li' i comandi tornano alle pagine
             d.player_seen = 0.0 if body.get("state") == "stopped" else time.time()
@@ -476,9 +485,14 @@ async def app_poll(body, wait=2.0, ip=""):
     end = time.time() + wait
     while True:
         with _lock:
+            if d.calls[player] is not call:
+                return []
             # Col player aperto i comandi sono tutti suoi (anche «apri questo titolo»);
             # senza, le pagine prendono «apri questo titolo» e aprono il player
             player_open = time.time() - d.player_seen <= 6
+            if not player and not player_open and time.time() - d.handed > 15:
+                # Il resto valeva per un video che e' finito: lo prenderebbe il prossimo, che si chiuderebbe da solo
+                d.queue = [c for c in d.queue if c["cmd"] == "load"]
             take = [c for c in d.queue if player or (not player_open and c["cmd"] == "load")]
             if take:
                 d.queue = [c for c in d.queue if c not in take]
@@ -1005,7 +1019,8 @@ def control(device_id, action, to=None):
         _save(s)
     elif action == "play":
         s.device.play()
-        s.state = "playing"
+        if s.state == "paused":      # (se si sta ancora aprendo lo dira' la TV)
+            s.state = "playing"
     elif action == "seek":
         target = max(0.0, min(float(to or 0), (s.duration or 1e9) - 5))
         if s.media["seekable"]:
