@@ -57,7 +57,7 @@ function serverState(i, u, ops, notes) {
     ops.push({ key: 'scan', title: 'Lettura dei titoli', text: scanLabel(i.message), pct: scanProgress(i.message), href: '#/settings/catalog' });
   }
   var srv = auth && auth.pc ? ' · ' + auth.pc : '';
-  // Del server solo due avvisi: «aggiornamento disponibile» e «aggiornato» (sotto)
+  // Degli aggiornamenti solo due avvisi: «disponibile» e «aggiornato»
   if (i.update && !(u && u.phase)) {
     notes.push({ key: 'upd', title: 'Server BunkerPlex: aggiornamento disponibile', href: '#/settings/updates',
       text: 'Server' + srv + (i.update_auto ? ': si installa da solo appena nessuno guarda'
@@ -77,8 +77,8 @@ function serverState(i, u, ops, notes) {
       text: (i.broken.length === 1 ? 'Non si può guardare' : 'Non si possono guardare') + ': serve una copia nuova' });
   }
   if (i.devices_full) {
-    notes.push({ key: 'devfull', href: '#/settings/pcs', title: 'Troppi dispositivi nell\'account',
-      text: 'Questo PC non raggiunge gli altri server e i tuoi PC: togli un dispositivo in Impostazioni → Rete e indirizzi' });
+    notes.push({ key: 'devfull', href: '#/settings/pcs', title: 'Posti finiti per l\'indirizzo pubblico',
+      text: PLACES_FULL + ' Scegli quale lascia il posto in Impostazioni → Rete e indirizzi' });
   }
   libs.forEach(function (l) {
     (l.folders || []).forEach(function (f) {
@@ -603,7 +603,6 @@ function pollActivity() {
   api('/info').then(function (i) {
     var wasScanning = act.info && act.info.scanning;
     serverInfo(i);
-    if (i.devices_full && !act.devAsked && modal.hidden) { act.devAsked = true; openDevicesPopup(); }
     if (wasScanning && !i.scanning) libsLoadedAt = 0;      // finita la lettura: raccolte e menu da rileggere
     announceUpdate(i.updated);
     var want = !i.login && (i.update || (act.upd && act.upd.phase)) && Date.now() - act.lastUpd > 15000;

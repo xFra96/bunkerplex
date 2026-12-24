@@ -5126,21 +5126,18 @@ async function route(request, env) {
     // Amministrazione: i numeri di tutta BunkerPlex, i server pubblicati e i dispositivi nella rete
     if (path === '/admin/overview' && method === 'GET') {
       const one = (sql) => env.DB.prepare(sql).first('n');
-      const [users, admins, disabled, temp, sessions, active, servers, devices] = await Promise.all([
+      const [users, admins, disabled, temp, sessions, active, servers] = await Promise.all([
         one('SELECT COUNT(*) n FROM users'), one('SELECT COUNT(*) n FROM users WHERE admin = 1'),
         one('SELECT COUNT(*) n FROM users WHERE disabled = 1'), one('SELECT COUNT(*) n FROM users WHERE must_change = 1'),
         one('SELECT COUNT(*) n FROM sessions'), env.DB.prepare('SELECT COUNT(DISTINCT user_id) n FROM sessions WHERE last_seen > ?').bind(now() - 7 * 86400).first('n'),
-        one('SELECT COUNT(*) n FROM servers'), one('SELECT COUNT(*) n FROM ts_devices')
+        one('SELECT COUNT(*) n FROM servers')
       ]);
       const srv = (await env.DB.prepare(
         'SELECT s.user_id, u.username, s.sid, s.name, s.url, s.lan, s.friends, s.t FROM servers s JOIN users u ON u.id = s.user_id ' +
         'ORDER BY s.t DESC LIMIT 200').all()).results;
-      const dev = (await env.DB.prepare(
-        'SELECT d.host, d.label, d.kind, d.t, d.user_id, u.username FROM ts_devices d LEFT JOIN users u ON u.id = d.user_id ' +
-        'ORDER BY d.t DESC LIMIT 200').all()).results;
       return json({
-        counts: { users, admins, base: users - admins, disabled, temp, sessions, active, servers, devices },
-        servers: srv.map((r) => ({ ...r, friends: !!r.friends })), devices: dev,
+        counts: { users, admins, base: users - admins, disabled, temp, sessions, active, servers },
+        servers: srv.map((r) => ({ ...r, friends: !!r.friends })),
         services: { google: googleOn(env), tailscale: !!(env.TS_OAUTH_ID && env.TS_OAUTH_SECRET) }
       });
     }
@@ -5284,14 +5281,13 @@ async function adminUserDetail(env, u, mine) {
   const one = async (sql, ...args) => await env.DB.prepare(sql).bind(...args).first();
   const parse = (t) => { try { return JSON.parse(t); } catch (e) { return null; } };
 
-  const [log, sessions, profiles, owned, published, devices, pushDevs, castTvs, samsung, activity, totals, recent,
+  const [log, sessions, profiles, owned, published, pushDevs, castTvs, samsung, activity, totals, recent,
     stateN, pstateN, lists, reqOut, reqIn, notices, backups, prof, totp] = await Promise.all([
     rows('SELECT id, t, ev, detail, ip, place FROM user_log WHERE user_id = ? ORDER BY id DESC LIMIT 300', id),
     rows('SELECT rowid AS id, * FROM sessions WHERE user_id = ? ORDER BY last_seen DESC', id),
     rows('SELECT id, name, main, created FROM profiles WHERE user_id = ? ORDER BY main DESC, id', id),
     rows('SELECT * FROM server_creds WHERE owner_id = ? ORDER BY last_seen DESC', id),
     rows('SELECT sid, name, url, lan, friends, t FROM servers WHERE user_id = ? ORDER BY t DESC', id),
-    rows('SELECT host, label, kind, t FROM ts_devices WHERE user_id = ? ORDER BY t DESC', id),
     rows('SELECT label, kind, created, last_seen FROM notice_devices WHERE user_id = ? ORDER BY last_seen DESC', id),
     rows('SELECT name, t FROM cast_tvs WHERE user_id = ? ORDER BY t DESC', id),
     rows('SELECT model, name, t FROM samsung_tvs WHERE user_id = ? ORDER BY t DESC', id),
@@ -5337,9 +5333,7 @@ async function adminUserDetail(env, u, mine) {
         disk_low: h.disk_low || '' };
     }),
     published: published.filter((p) => !owned.some((c) => c.sid === p.sid)).map((p) => ({ ...p, friends: !!p.friends })),
-    devices: {
-      network: devices, push: pushDevs, cast: castTvs, samsung
-    },
+    devices: { push: pushDevs, cast: castTvs, samsung },
     watching: activity.map((a) => ({ server: a.name || a.sid, t: a.t, items: parse(a.data) || [] })).filter((a) => a.items.length),
     watch: {
       secs: totals ? Math.round(totals.secs) : 0, movies: totals ? totals.movies : 0, episodes: totals ? totals.episodes : 0,
@@ -5355,9 +5349,6 @@ async function adminUserDetail(env, u, mine) {
   };
 }
 
-// Elimina un account e tutto quello che e' suo. I suoi server si scollegano come quando si
-// cedono: tornano alla pagina di adozione e chi e' davanti al PC li puo' adottare (i video
-// restano dove sono). I dispositivi nella rete Tailscale di BunkerPlex escono.
 // Account e profili nuovi prendono un numero mai usato, nemmeno da chi e' stato tolto: sui
 // server quel numero e' ancora legato a quello che aveva visto. (SQLite da solo ridarebbe
 // il piu' alto appena tolto: qui resta segnato in kv, last_users e last_profiles.)
@@ -5366,6 +5357,9 @@ const newId = (table) => `(SELECT MAX(COALESCE((SELECT MAX(id) FROM ${table}), 0
 const retireId = (env, table, id) => env.DB.prepare('INSERT INTO kv(k, v) VALUES(?, ?) ON CONFLICT(k) DO UPDATE ' +
   'SET v = MAX(CAST(v AS INTEGER), CAST(excluded.v AS INTEGER))').bind('last_' + table, String(id));
 
+// Elimina un account e tutto quello che e' suo. I suoi server si scollegano come quando si
+// cedono: tornano alla pagina di adozione e chi e' davanti al PC li puo' adottare (i video
+// restano dove sono). I suoi PC escono dalla rete Tailscale di BunkerPlex.
 async function deleteUserEverywhere(env, u) {
   const id = u.id;
   const sids = (await env.DB.prepare('SELECT sid FROM server_creds WHERE owner_id = ?').bind(id).all()).results.map((r) => r.sid);

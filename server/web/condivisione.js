@@ -1,47 +1,5 @@
 // ---------------------------------------------------------------- Il server aperto: chi lo vede e chi entra
-// Impostazioni → «Condivisione e accesso», e i posti dell'account nella rete di BunkerPlex.
-
-// I dispositivi dell'account nella rete di BunkerPlex: PC e app fuori casa, al massimo 4.
-// Togliere libera subito il posto; se questo PC aspetta un posto, si sceglie chi esce.
-function devicesLabel(d) {
-  var kind = d.kind === 'pc' ? 'PC' : 'App';
-  var st = d.online ? dot(true) + ' collegato' : dot(false) + ' spento';
-  return { kind: kind, st: st };
-}
-
-function devicesPanel(dv) {
-  if (!dv || !dv.devices) return '';
-  var rows = dv.devices.map(function (d) {
-    var l = devicesLabel(d);
-    var btn = d.this ? '' : dv.waiting
-      ? '<button class="btn f" data-act="devreplace" data-arg="' + esc(d.id) + '" data-key="dev-' + esc(d.id) + '">Togli e fai entrare questo PC</button>'
-      : '<button class="btn danger f" data-act="devdel" data-arg="' + esc(d.id) + '" data-key="dev-' + esc(d.id) + '">Togli</button>';
-    return '<div class="folder"><div class="where"><b>' + esc(d.label) + (d.this ? ' · questo PC' : '') + '</b><small>' + l.kind + ' · ' + l.st + '</small></div>' + btn + '</div>';
-  }).join('');
-  return '<div class="panel"><h2>I tuoi dispositivi<small> · ' + dv.devices.length + ' di ' + (dv.limit || 4) + '</small></h2>' +
-    (dv.waiting ? '<p>' + dot(false) + ' Questo PC non è entrato nella rete di BunkerPlex: l\'account ha già ' + (dv.limit || 4) +
-      ' dispositivi. Scegli quale togliere.</p>' : '') +
-    (rows ? '<div class="lib">' + rows + '</div>' : '<p>Nessun dispositivo nella rete, per ora.</p>') +
-    '<p class="kvnote">I PC e le app (telefono, tablet, TV fuori casa) con cui raggiungi gli altri server e i tuoi PC. Ogni account ne ha al massimo ' +
-    (dv.limit || 4) + ': togline uno per far posto a un altro. Le app si tolgono da sole poco dopo che le chiudi.</p></div>';
-}
-
-// Popup quando questo PC non entra nella rete perche' l'account ha gia' 4 dispositivi
-function openDevicesPopup() {
-  api('/devices').then(function (dv) {
-    var opts = (dv.devices || []).filter(function (d) { return !d.this; }).map(function (d) {
-      var l = devicesLabel(d);
-      return { value: d.id, label: d.label + ' · ' + l.kind + (d.online ? ' · collegato' : ' · spento') };
-    });
-    opts.push({ value: '', label: 'Non ora' });
-    openPicker('Hai già ' + (dv.limit || 4) + ' dispositivi nella rete di BunkerPlex: quale togli per far entrare questo PC?', opts, '', function (id) {
-      if (!id) return;
-      toast('Tolgo il dispositivo e faccio entrare questo PC…');
-      post('/devices/replace', { id: id }).then(function () { toast('Fatto: questo PC è nella rete di BunkerPlex'); render(); },
-        function (e) { toast(e.message); });
-    });
-  }, function () { /* servizio account non raggiungibile: resta la notifica */ });
-}
+// Impostazioni → «Condivisione e accesso», e il posto per l'indirizzo pubblico («Rete e indirizzi»).
 
 // La condivisione di questo server: un interruttore, il nome e l'aspetto con cui si vede.
 // Condividere vuol dire farlo vedere a tutti gli account (Francesco 15/12/2026).
@@ -88,6 +46,18 @@ function serverAccessPanel(u) {
     'Solo quando questo server non raggiunge Internet, solo dalla rete di casa: si guarda e basta, le impostazioni non si cambiano') + '</div>';
 }
 
+// L'indirizzo pubblico occupa un posto nella rete Tailscale di BunkerPlex, e ogni account ne ha
+// quattro. Se sono finiti questo server non si apre da fuori casa: si sceglie chi lascia il posto
+var PLACES_FULL = 'Da fuori casa questo server non si apre: il tuo account ha già il massimo di PC con l\'indirizzo pubblico.';
+function placesPanel(dv) {
+  if (!dv) return '';
+  return '<div class="panel"><h2>Posti finiti</h2><p>' + dot(false) + ' ' + PLACES_FULL + ' Scegli quale lascia il posto.</p><div class="lib">' +
+    dv.devices.map(function (d) {
+      return '<div class="folder"><div class="where"><b>' + esc(d.label) + '</b><small>' + dot(d.online) + (d.online ? ' collegato' : ' spento') + '</small></div>' +
+        '<button class="btn f" data-act="devreplace" data-arg="' + esc(d.id) + '" data-key="dev-' + esc(d.id) + '">Togli e fai posto a questo PC</button></div>';
+    }).join('') + '</div></div>';
+}
+
 Object.assign(actions, {
   srvuserdel: function (id) {
     confirmBox('Togliere questo ospite da questo server? Potrà rientrare.', 'Sì, togli', function () {
@@ -113,14 +83,9 @@ Object.assign(actions, {
       render();
     }, function (e) { toast(e.message); });
   },
-  devdel: function (id) {
-    confirmBox('Togli questo dispositivo dalla rete di BunkerPlex? Per rientrare dovrà avere un posto libero.', 'Togli', function () {
-      send('DELETE', '/devices/' + id).then(function () { toast('Dispositivo tolto'); render(); }, function (e) { toast(e.message); });
-    });
-  },
   devreplace: function (id) {
-    toast('Tolgo il dispositivo e faccio entrare questo PC…');
-    post('/devices/replace', { id: id }).then(function () { toast('Fatto: questo PC è nella rete di BunkerPlex'); render(); },
+    toast('Faccio posto a questo PC…');
+    post('/devices/replace', { id: id }).then(function () { toast('Fatto: ora si apre anche da fuori casa'); render(); },
       function (e) { toast(e.message); });
   }
 });

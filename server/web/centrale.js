@@ -5,7 +5,6 @@
 // con certificato valido), poi su questo PC (localhost). Il server da' una sessione
 // in cambio del gettone d'accesso (/api/auth/access, intestazione X-BP-Session);
 // video e immagini portano una chiave nel percorso (/k/<chiave>/api/...).
-// I server degli amici si aprono dal proprio server, come prima (src = f<n>).
 var CENTRAL = !!document.querySelector('meta[name="bp-central"]');
 // profiles: i profili dell'account (GET /profiles, null = non ancora letti o servizio
 // irraggiungibile); pid: il profilo scelto in «Chi guarda?» su questo dispositivo
@@ -433,8 +432,8 @@ function cKept() {
 }
 
 // L'elenco dei server: prima quello in casa (stessa rete), poi gli accesi, i tuoi
-// prima di quelli degli amici, in fondo gli spenti. Con l'elenco arrivano anche gli
-// amici e le richieste (per aggiungerli da qui). down: il servizio e' fermo, e' quello di prima
+// prima di quelli degli altri, in fondo gli spenti. Con l'elenco arrivano anche gli altri
+// utenti. down: il servizio e' fermo, e' quello di prima
 async function cServers(force) {
   if (!C.list || force) {
     var r = await cloud('GET', '/servers').then(function (r) {
@@ -715,11 +714,10 @@ async function cServersPage() {
     '<div class="srvfoot"><button class="authlink f" data-act="logout" data-key="clogout">Esci da ' + esc(C.user ? C.user.username : '') + '</button></div>', 'xwide'), mount: srvMount };
 }
 
-// Mentre si guarda l'elenco dei server: ogni 30 secondi si richiede al servizio, cosi'
-// un amico che accetta (o un server che si accende) compare da solo. Non mentre si scrive.
+// Mentre si guarda l'elenco dei server: ogni 30 secondi si richiede al servizio, cosi' un
+// server che si accende compare da solo. Non mentre si scrive.
 function cServersSig(list) {
-  return JSON.stringify([(list || []).map(function (s) { return [s.sid, s.online, s.role, s.owner && s.owner.id]; }),
-    (C.friends || []).map(function (f) { return [f.id, f.status]; })]);
+  return JSON.stringify((list || []).map(function (s) { return [s.sid, s.online, s.role, s.owner && s.owner.id]; }));
 }
 // Solo sull'elenco: da un'altra pagina (sicurezza, app...) ci si ferma, l'elenco riparte da se'
 function cChoosing() { return CENTRAL && C.token && !C.base && ['', '#', '#/', '#/home'].indexOf(location.hash) >= 0; }

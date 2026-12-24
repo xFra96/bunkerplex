@@ -53,7 +53,7 @@ def info():
             # Numero di versione del programma (es. 2026.11.23.2) e commit installato
             "release": updater.release(), "commit": updater.current_commit()[:7],
             "cloud": accounts.cloud_url(), "sid": pc_id(),
-            # Questo PC non entra nella rete di BunkerPlex: l'account ha gia' 4 dispositivi
+            # Niente indirizzo pubblico: l'account non ha piu' posti nella rete di BunkerPlex
             "devices_full": not guest and tailnet["limit"] is not None,
             "movies": con.execute("SELECT COUNT(*) FROM items WHERE kind='movie'").fetchone()[0],
             "shows": con.execute("SELECT COUNT(*) FROM shows").fetchone()[0],
