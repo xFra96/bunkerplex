@@ -297,6 +297,7 @@ def scan():
                 continue
             state["message"] = f"Leggo {display_path(root)}..."
             for p in walk_videos(root, every_root - {str(root)}, unread):
+                con.breathe()     # i titoli compaiono nell'app man mano, e chi guarda non aspetta la fine del giro
                 sp = str(p)
                 seen.add(sp)
                 if sp in known:
@@ -344,8 +345,7 @@ def scan():
                         (sp, show_ids[key], season, number, ep_title, st.st_size, added, lib_id)).lastrowid)
                 known[sp] = lib_id
                 found += 1
-                if found % 25 == 0:   # i titoli compaiono nell'app man mano, non tutti alla fine
-                    con.commit()
+                if found % 25 == 0:
                     state["message"] = f"Leggo {display_path(root)}... {found} nuovi video"
             con.commit()
 
@@ -354,12 +354,14 @@ def scan():
         # Se intanto le cartelle sono cambiate (aggiunte, tolte, percorso aggiornato)
         # questo giro non toglie niente: l'elenco letto all'inizio non vale piu',
         # e subito dopo parte un nuovo controllo.
-        changed = get_libraries() != libs
         unread.update(str(r) for r, _ in roots if not has_content(r))
-        for r in con.execute("SELECT id, path FROM items").fetchall():
+        rows = con.execute("SELECT id, path FROM items").fetchall()
+        changed = get_libraries() != libs
+        for r in rows:
             if r["path"] in seen or changed or any(r["path"].startswith(f + "/") for f in unread):
                 continue
-            con.execute("DELETE FROM items WHERE id=?", (r["id"],))
+            # (se il percorso e' cambiato proprio adesso, il titolo c'e' ancora: vedi auto_relocate)
+            con.execute("DELETE FROM items WHERE id=? AND path=?", (r["id"], r["path"]))
             gone_names.add(os.path.basename(r["path"]).lower())
             (IMG / f"thumb_{r['id']}.jpg").unlink(missing_ok=True)
         con.execute("DELETE FROM shows WHERE id NOT IN "
@@ -493,6 +495,7 @@ def reclassify_catalog():
         # ('S01 - 02' letto 1x01 dalla vecchia versione) vanno riletti
         slots = collections.Counter((r["show_id"], r["season"], r["episode"]) for r in rows if r["kind"] == "episode")
         for it in rows:
+            con.breathe()
             p, root = Path(it["path"]), library_root(it["path"])
             if root is None or not p.is_file():
                 missing = missing or root is not None
@@ -545,34 +548,38 @@ def auto_relocate():
     libreria non c'e' piu' ma la stessa cartella (stesso percorso, e dentro almeno
     uno dei video gia' in catalogo) sta su un altro disco, il percorso viene
     aggiornato da solo. Schede, visti e punti di ripresa restano."""
-    get_libraries()
-    with config_lock:
-        con = db()
-        try:
-            changed = False
+    con = db()
+    try:
+        # Prima si guardano i dischi, poi si prende config_lock: un disco che dorme ci mette secondi, e
+        # intanto aspetterebbe ogni richiesta
+        moved = {}
+        for old in [p for lib in get_libraries() for p in lib["folders"]]:
+            new = None if has_content(Path(old)) else moved_folder(old)
+            if not new:
+                continue
+            sample = [r["path"] for r in con.execute(
+                "SELECT path FROM items WHERE substr(path, 1, ?) = ? LIMIT 8", (len(old) + 1, old + "/"))]
+            if not sample or any(os.path.isfile(new + p[len(old):]) for p in sample):
+                moved[old] = new
+        if not moved:
+            return
+        with config_lock:
+            taken = {p for lib in config["libraries"] for p in lib["folders"]}
             for lib in config["libraries"]:
-                for n, old in enumerate(list(lib["folders"])):
-                    if has_content(Path(old)):
-                        continue
-                    new = moved_folder(old)
-                    if not new or any(new in other["folders"] for other in config["libraries"]):
-                        continue
-                    sample = [r["path"] for r in con.execute(
-                        "SELECT path FROM items WHERE substr(path, 1, ?) = ? LIMIT 8",
-                        (len(old) + 1, old + "/"))]
-                    if sample and not any(os.path.isfile(new + p[len(old):]) for p in sample):
+                for n, old in enumerate(lib["folders"]):
+                    new = moved.get(old)
+                    if not new or new in taken:
                         continue
                     con.execute("UPDATE OR REPLACE items SET path = ? || substr(path, ?) "
                                 "WHERE substr(path, 1, ?) = ?",
                                 (new, len(old) + 1, len(old) + 1, old + "/"))
                     lib["folders"][n] = new
-                    changed = True
+                    taken.add(new)
                     print(f"Percorso aggiornato: {display_path(old)} -> {display_path(new)}", flush=True)
-            if changed:
-                con.commit()
-                save_config()
-        finally:
-            con.close()
+            con.commit()
+            save_config()
+    finally:
+        con.close()
 
 
 def drives_loop():

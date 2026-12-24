@@ -190,6 +190,7 @@ def sigle_episode(con, r, season, nice):
         con.execute("UPDATE items SET recap_s=?, recap_e=?, recap_v=? WHERE id=?",
                     (0.0 if found["recap"][0] <= 2 else found["recap"][0],
                      max(found["recap"][0], found["recap"][1] - 1.0), RECAP_V, r["id"]))
+        con.commit()              # cercare il resto dura minuti: il catalogo resta libero per chi guarda
     dur = r["duration"] or 0
     if dur >= sigle.MIN_EPISODE and (intro is None or credits is None):
         tail = sigle.windows(dur)[1]

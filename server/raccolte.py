@@ -121,13 +121,16 @@ def _clean_name(raw):
     return name
 
 
-def _add_folders(lib, raw_paths):
+def _paths(raw):
+    """Le cartelle chieste. Si guardano sul disco prima di prendere config_lock: uno che dorme ci mette
+    secondi, e intanto aspetterebbe ogni richiesta."""
+    return [folder_from_input(p) for p in ([raw] if isinstance(raw, str) else raw or [])]
+
+
+def _add_folders(lib, paths):
     """Aggiunge cartelle a una raccolta; restituisce quelle davvero aggiunte."""
     added = []
-    if isinstance(raw_paths, str):
-        raw_paths = [raw_paths]
-    for raw in raw_paths:
-        path = folder_from_input(raw)
+    for path in paths:
         for other in config["libraries"]:
             if path in other["folders"]:
                 if other is lib:
@@ -210,7 +213,7 @@ def library_items(lib_id: int):
 
 @app.post("/api/libraries")
 def libraries_create(body: dict = JSON_BODY):
-    name = _clean_name(body.get("name"))
+    name, paths = _clean_name(body.get("name")), _paths(body.get("folders"))
     get_libraries()
     u = CURRENT.get()
     with config_lock:
@@ -221,7 +224,7 @@ def libraries_create(body: dict = JSON_BODY):
             u["libs"].append(lib["id"])
         config["libraries"].append(lib)
         try:
-            _add_folders(lib, body.get("folders") or [])
+            _add_folders(lib, paths)
         except HTTPException:
             config["libraries"].remove(lib)
             raise
@@ -261,13 +264,13 @@ def libraries_delete(lib_id: int):
 
 @app.post("/api/libraries/{lib_id}/folders")
 def libraries_add_folders(lib_id: int, body: dict = JSON_BODY):
-    raw = body.get("paths") or ([body["path"]] if body.get("path") else [])
-    if not raw:
+    paths = _paths(body.get("paths") or body.get("path"))
+    if not paths:
         raise HTTPException(400, "Nessuna cartella indicata")
     get_libraries()
     with config_lock:
         lib = _library(lib_id)
-        added = _add_folders(lib, raw)
+        added = _add_folders(lib, paths)
         if body.get("replace"):   # e' la cartella che sugli altri PC sta altrove: qui sta in questo posto
             lib["missing"] = [m for m in lib.get("missing") or [] if m.get("display") != body["replace"]]
         save_config()
@@ -331,15 +334,14 @@ def libraries_remove_missing(lib_id: int, body: dict = JSON_BODY):
 def libraries_relocate_folder(lib_id: int, body: dict = JSON_BODY):
     """La cartella e' la stessa ma ha cambiato percorso (disco con un'altra
     lettera): si aggiorna il percorso senza perdere schede, visti e punti di ripresa."""
-    old = body.get("path")
+    old, new = body.get("path"), folder_from_input(body.get("to"))
+    if not has_content(Path(new)):
+        raise HTTPException(400, f"La cartella {display_path(new)} è vuota o non raggiungibile")
     get_libraries()
     with config_lock:
         lib = _library(lib_id)
         if old not in lib["folders"]:
             raise HTTPException(404, "Cartella non trovata")
-        new = folder_from_input(body.get("to"))
-        if not has_content(Path(new)):
-            raise HTTPException(400, f"La cartella {display_path(new)} è vuota o non raggiungibile")
         for other in config["libraries"]:
             if new in other["folders"]:
                 raise HTTPException(409, f"{display_path(new)} è già nella raccolta «{other['name']}»")

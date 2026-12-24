@@ -168,7 +168,7 @@ class Catalog:
     pronte e da qui non si usa piu'."""
 
     def __init__(self, con, views):
-        self.con, self.views = con, views
+        self.con, self.views, self.since = con, views, 0.0
         self.executemany, self.executescript, self.commit = con.executemany, con.executescript, con.commit
 
     def execute(self, sql, args=()):
@@ -179,6 +179,17 @@ class Catalog:
             return cur
         with rows_turn:
             return Rows(cur.fetchall())
+
+    def breathe(self):
+        """A ogni passo di un lavoro lungo che legge i dischi: quello che si e' scritto da un po' si conferma.
+        Fino a li' nessun altro puo' scrivere: chi segna un film visto aspetterebbe la fine del lavoro."""
+        if not self.con.in_transaction:
+            self.since = 0.0
+        elif not self.since:
+            self.since = time.monotonic()
+        elif time.monotonic() - self.since > .2:
+            self.con.commit()
+            self.since = 0.0
 
     def close(self):
         con, self.con = self.con, None

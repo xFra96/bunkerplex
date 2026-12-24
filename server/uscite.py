@@ -40,15 +40,29 @@ def _rel_when(d, today):
     return f"il {d.day}/{d.month}"
 
 
-def _rel_mark(con, k):
-    """True se la chiave e' nuova (e da ora e' segnata)."""
-    cur = con.execute("INSERT OR IGNORE INTO release_alerts(k, t) VALUES(?, ?)", (k, time.time()))
-    return cur.rowcount == 1
+def _rel_known(con, k):
+    return bool(con.execute("SELECT 1 FROM release_alerts WHERE k=?", (k,)).fetchone())
+
+
+def _rel_new(con, new, k):
+    """True se l'uscita non si era mai vista: va in `new`, le uscite da segnare."""
+    if k in new or _rel_known(con, k):
+        return False
+    new[k] = time.time()
+    return True
+
+
+# Le due ricerche chiedono a TMDB un titolo per volta, e scrivono tutto insieme alla fine: con una scrittura
+# aperta a ogni attesa, chi segna un film visto aspetterebbe la fine del giro.
+def _rel_save(con, sql, rows, new):
+    con.executemany(sql, rows)
+    con.executemany("INSERT OR IGNORE INTO release_alerts(k, t) VALUES(?, ?)", new.items())
+    con.commit()
 
 
 def releases_shows(con, owners, today, notify):
     """Episodi usciti da poco, per serie ancora in corso. Risposta: [(uid, nome, titolo, testo, pagina)]."""
-    out = []
+    out, seen, new = [], [], {}
     rows = con.execute(
         "SELECT s.id, s.title, s.tmdb_id, s.library_id FROM shows s WHERE s.tmdb_id IS NOT NULL "
         "AND (s.status IS NULL OR s.status NOT IN (?, ?)) "
@@ -61,8 +75,7 @@ def releases_shows(con, owners, today, notify):
             m = tmdb(f"/tv/{s['tmdb_id']}")
         except urllib.error.HTTPError:
             continue
-        con.execute("UPDATE shows SET status=?, next_air=?, last_air=? WHERE id=?",
-                    (m.get("status") or None, (m.get("next_episode_to_air") or {}).get("air_date") or None,
+        seen.append((m.get("status") or None, (m.get("next_episode_to_air") or {}).get("air_date") or None,
                      m.get("last_air_date") or None, s["id"]))
         last = m.get("last_episode_to_air") or {}
         d = _rel_date(last.get("air_date"))
@@ -71,8 +84,7 @@ def releases_shows(con, owners, today, notify):
         season = last.get("season_number")
         if season is None:
             continue
-        if con.execute("SELECT 1 FROM release_alerts WHERE k=?",
-                       (f"tv:{s['tmdb_id']}:{season}:{last.get('episode_number')}",)).fetchone():
+        if _rel_known(con, f"tv:{s['tmdb_id']}:{season}:{last.get('episode_number')}"):
             continue                 # gia' visto a un giro di prima
         try:
             eps = tmdb(f"/tv/{s['tmdb_id']}/season/{season}").get("episodes") or []
@@ -86,7 +98,7 @@ def releases_shows(con, owners, today, notify):
             n = e.get("episode_number")
             if not ed or n is None or not 0 <= (today - ed).days <= RELEASES_WINDOW:
                 continue
-            if not _rel_mark(con, f"tv:{s['tmdb_id']}:{season}:{n}") or n in have:
+            if not _rel_new(con, new, f"tv:{s['tmdb_id']}:{season}:{n}") or n in have:
                 continue
             fresh.append((n, e.get("name") or "", ed))
         if not fresh or not notify:
@@ -106,12 +118,13 @@ def releases_shows(con, owners, today, notify):
             title = f"{name}: {len(fresh)} nuovi episodi usciti"
             text = f"Stagione {season}, episodi {fresh[0][0]}–{fresh[-1][0]}"
         out.append((uid, name, title, text, f"#/show/{s['id']}?season={season}"))
+    _rel_save(con, "UPDATE shows SET status=?, next_air=?, last_air=? WHERE id=?", seen, new)
     return out
 
 
 def releases_sagas(con, owners, today, notify):
     """Film delle saghe usciti da poco o appena annunciati, che sul server non ci sono."""
-    out = []
+    out, seen, new = [], [], {}
     rows = con.execute(
         "SELECT c.id, c.name, c.parts, c.updated, MIN(i.library_id) lib FROM collections c "
         "JOIN items i ON i.collection_id = c.id AND i.kind = 'movie' GROUP BY c.id").fetchall()
@@ -131,8 +144,7 @@ def releases_sagas(con, owners, today, notify):
                         for p in full.get("parts", [])), key=lambda p: (p["date"] or "9999", p["title"]))
         if not parts:
             continue
-        con.execute("UPDATE collections SET parts=?, updated=? WHERE id=?",
-                    (json.dumps(parts, ensure_ascii=False), time.time(), c["id"]))
+        seen.append((json.dumps(parts, ensure_ascii=False), time.time(), c["id"]))
         have = {r["tmdb_id"] for r in con.execute(
             "SELECT tmdb_id FROM items WHERE kind='movie' AND tmdb_id IS NOT NULL AND collection_id=?", (c["id"],))}
         saga = saga_name(full.get("name") or c["name"] or "")
@@ -141,13 +153,14 @@ def releases_sagas(con, owners, today, notify):
                 continue
             d = _rel_date(p["date"])
             if d and 0 <= (today - d).days <= RELEASES_WINDOW:
-                if _rel_mark(con, f"movie:{p['id']}:out") and notify:
+                if _rel_new(con, new, f"movie:{p['id']}:out") and notify:
                     out.append((uid, p["title"], f"Nuovo film della saga «{saga}»",
                                 f"«{p['title']}» è uscito {_rel_when(d, today)}", f"#/saga/{c['id']}"))
             elif old and p["id"] not in old and (not d or d > today):
-                if _rel_mark(con, f"movie:{p['id']}:new") and notify:
+                if _rel_new(con, new, f"movie:{p['id']}:new") and notify:
                     out.append((uid, p["title"], f"Nuovo film annunciato nella saga «{saga}»",
                                 f"«{p['title']}»" + (f", esce {_rel_when(d, today)}" if d else ""), f"#/saga/{c['id']}"))
+    _rel_save(con, "UPDATE collections SET parts=?, updated=? WHERE id=?", seen, new)
     return out
 
 
@@ -159,9 +172,7 @@ def releases_check(notify=True):
     today = datetime.date.today()
     con = db(raw=True)
     try:
-        found = releases_shows(con, owners, today, notify)
-        con.commit()
-        found += releases_sagas(con, owners, today, notify)
+        found = releases_shows(con, owners, today, notify) + releases_sagas(con, owners, today, notify)
         con.execute("DELETE FROM release_alerts WHERE t < ?", (time.time() - 400 * DAY,))
         con.commit()
     finally:

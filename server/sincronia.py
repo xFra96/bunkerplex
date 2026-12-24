@@ -57,21 +57,18 @@ def lib_changed():
         push_libraries(u["id"])
 
 
-def resolve_folder(entry, taken):
-    """Dove sta su questo PC una cartella dell'account (None se qui non c'e')."""
+def folder_places(entry):
+    """Dove puo' stare su questo PC una cartella dell'account, dal posto piu' probabile."""
     path = entry.get("path") or ""
-    if path and path not in taken and has_content(Path(path)):
-        return path
+    places = [path] if path and has_content(Path(path)) else []
     try:
         found = folder_from_input(entry.get("display") or "")
-        if found not in taken and has_content(Path(found)):
-            return found
+        if has_content(Path(found)):
+            places.append(found)
     except HTTPException:
         pass
     moved = moved_folder(path) if path else None
-    if moved and moved not in taken:
-        return moved
-    return None
+    return places + ([moved] if moved else [])
 
 
 def reconcile_libraries(uid):
@@ -82,6 +79,18 @@ def reconcile_libraries(uid):
     if not isinstance(cloud, list):
         return False
     changed = False
+    # Le cartelle che mancano si cercano sui dischi adesso: un disco che dorme ci mette secondi, e con
+    # config_lock in mano aspetterebbe ogni richiesta
+    with config_lock:
+        mine = {lib.get("sync_id"): list(lib["folders"]) for lib in config.get("libraries") or []
+                if lib.get("owner") == uid}
+    places = {}
+    for c in cloud:
+        known = mine.get(str(c.get("id") or ""), [])
+        known += [display_path(p) for p in known]
+        for f in c.get("folders") or []:
+            if isinstance(f, dict) and f.get("path") not in known and f.get("display") not in known:
+                places[f.get("path"), f.get("display")] = folder_places(f)
     with config_lock:
         libs = config.setdefault("libraries", [])
         by_sync = {l["sync_id"]: l for l in libs if l.get("owner") == uid and l.get("sync_id")}
@@ -124,7 +133,8 @@ def reconcile_libraries(uid):
                 here = next((p for p in lib["folders"]
                              if p == f.get("path") or display_path(p) == f.get("display")), None)
                 if here is None:
-                    here = resolve_folder(f, taken | set(folders))
+                    here = next((p for p in places.get((f.get("path"), f.get("display")), ())
+                                 if p not in taken and p not in folders), None)
                 if here and here not in folders:
                     folders.append(here)
                 elif not here:
@@ -165,10 +175,6 @@ def sync_profiles(uid, token, via_cred=False):
     extra = [p for p in cloud if not p.get("main")]
     con = db(raw=True)
     try:
-        if main:
-            con.execute("UPDATE users SET p_name=?, p_avatar=?, p_color=?, p_pin=? WHERE id=?",
-                        (str(main.get("name") or "")[:24] or None, str(main.get("avatar") or ""),
-                         str(main.get("color") or ""), int(bool(main.get("pin"))), uid))
         rows = con.execute("SELECT * FROM profiles WHERE user_id=? ORDER BY created, id", (uid,)).fetchall()
         linked = {r["cloud_pid"] for r in rows if r["cloud_pid"]}
         for r in rows:
@@ -190,7 +196,12 @@ def sync_profiles(uid, token, via_cred=False):
                 con.execute("UPDATE profiles SET cloud_pid=?, state_rev=0 WHERE id=?", (match["id"], r["id"]))
                 con.execute("UPDATE user_items SET dirty=1 WHERE user_id=?", (-r["id"],))
                 con.execute("UPDATE user_shows SET dirty=1 WHERE user_id=?", (-r["id"],))
+                con.commit()              # per il prossimo si aspetta di nuovo il servizio
                 linked.add(match["id"])
+        if main:
+            con.execute("UPDATE users SET p_name=?, p_avatar=?, p_color=?, p_pin=? WHERE id=?",
+                        (str(main.get("name") or "")[:24] or None, str(main.get("avatar") or ""),
+                         str(main.get("color") or ""), int(bool(main.get("pin"))), uid))
         for p in extra:
             vals = (str(p.get("name") or "Profilo")[:24], str(p.get("avatar") or ""), str(p.get("color") or ""),
                     int(bool(p.get("pin"))))
@@ -293,8 +304,6 @@ def push_state(uid, token, profile=None, guest=None):
     uid: di chi sono in user_items (-id locale per un profilo), profile: id nel servizio."""
     con = db(raw=True)
     try:
-        con.execute("UPDATE user_items SET dirty=0 WHERE user_id=? AND dirty=1 "
-                    "AND item_id NOT IN (SELECT id FROM items)", (uid,))
         rows, done_items, done_shows = [], [], []
         for r in con.execute(
                 "SELECT u.item_id, u.position, u.watched, u.last_played, u.fav, u.t, i.kind, i.tmdb_id, "
