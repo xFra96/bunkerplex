@@ -296,6 +296,7 @@ function watchersPanel(u) {
 }
 
 function watcherChanged(r) {
+  forgetPlaces();
   dropCached();
   libsLoadedAt = 0;
   return loadAuth().then(function () { markMe(); return r; });

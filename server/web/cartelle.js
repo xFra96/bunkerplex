@@ -2,7 +2,7 @@
 
 function libsChanged(message) {
   if (message) toast(message);
-  scanWatch = true;
+  pollActivity();
   return loadLibs(true);
 }
 
@@ -187,7 +187,7 @@ Object.assign(actions, {
     return addFolder(input.value.trim()).then(function () { goBack(); });
   },
   scan: function () {
-    return post('/scan').then(function () { toast('Controllo le cartelle…'); scanWatch = true; setTimeout(pollActivity, 400); });
+    return post('/scan').then(function () { toast('Controllo le cartelle…'); pollActivity(); });
   },
   dropmissing: function (arg) {
     var parts = arg.split(':'), lib = libById(parts[0]);

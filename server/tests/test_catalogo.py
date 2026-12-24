@@ -387,5 +387,51 @@ class LocandinePrima(unittest.TestCase):
         self.assertEqual(tuple(self.con.execute("SELECT title, vcodec FROM items").fetchone()), ("Film", "h264"))
 
 
+class SegnoDellePagine(unittest.TestCase):
+    """«shelf» in /api/info: la pagina aperta si rilegge quando cambia."""
+
+    def setUp(self):
+        app.init_db()
+        self.con = app.db(raw=True)
+        self.addCleanup(self.con.close)
+        for t in ("items", "shows", "user_items", "user_shows"):
+            self.con.execute(f"DELETE FROM {t}")
+        self.con.executemany("INSERT INTO items(id, kind, path, title, library_id, duration) VALUES(?, 'movie', ?, ?, 1, 6000)",
+                             [(n, f"/a/{n}.mkv", f"Film {n}") for n in (1, 2, 3)])
+        self.con.commit()
+
+    def segno(self, uid=7):
+        tok = app.CURRENT.set({"id": uid, "libs": [1]})
+        try:
+            return app.info()["shelf"]
+        finally:
+            app.CURRENT.reset(tok)
+
+    def cambia(self, cosa, *args):
+        """Prima e dopo «cosa», fatta da un altro dispositivo dello stesso account."""
+        prima, tok = self.segno(), app.CURRENT.set({"id": 7, "libs": [1]})
+        try:
+            cosa(*args)
+        finally:
+            app.CURRENT.reset(tok)
+        return self.segno() != prima
+
+    def test_quando_cambia(self):
+        with mock.patch.object(app, "sync_soon"):
+            self.assertFalse(self.cambia(lambda: None))
+            self.assertTrue(self.cambia(app.save_progress, 1, 30, 6000), "iniziato")
+            self.assertFalse(self.cambia(app.save_progress, 1, 40, 6000), "dieci secondi dopo")
+            self.assertTrue(self.cambia(app.save_progress, 1, 400, 6000), "un altro pezzo di film")
+            self.assertTrue(self.cambia(app.save_progress, 2, 30, 6000), "un altro film")
+            self.assertTrue(self.cambia(app.save_progress, 1, 410, 6000), "l'ultimo guardato e' di nuovo il primo")
+            self.assertTrue(self.cambia(app.save_progress, 1, 5990, 6000), "finito")
+            altri = self.segno(uid=8)
+            self.assertTrue(self.cambia(app.set_watched, 3, {"watched": True}), "segnato visto")
+            self.assertEqual(self.segno(uid=8), altri)         # quello che guardo io non riguarda gli altri
+        self.con.execute("INSERT INTO items(id, kind, path, title, library_id) VALUES(4, 'movie', '/a/4.mkv', 'Film 4', 1)")
+        self.con.commit()
+        self.assertNotEqual(self.segno(uid=8), altri)          # un film nuovo si'
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -108,7 +108,7 @@ function refreshMenu(libId) {
 function forceRefresh(body) {
   return post('/refresh', body).then(function () {
     toast('Riscarico le schede: ci vuole qualche minuto');
-    scanWatch = true;
+    pollActivity();
   });
 }
 

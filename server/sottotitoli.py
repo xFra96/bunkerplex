@@ -101,12 +101,16 @@ def esub_make(r, tracks, at=None):
         data, source = mkv.only_subs(r["path"], [t["n"] for t in tracks], zero + start, zero + end), ["-i", "pipe:0"]
     except mkv.NoIndex:          # si legge il film
         data, source = None, ["-ss", str(start), "-i", r["path"]]
+    if data == b"":              # in quei minuti non parla nessuno (i «forzati» sono poche battute in tutto il film)
+        return {t["n"]: "WEBVTT\n" for t in tracks}
     with tempfile.TemporaryDirectory() as d:
         cmd = ["nice", "-n", "15", "ffmpeg", "-v", "error", "-nostdin", "-copyts", "-itsoffset", str(-zero)] + source
         for t in tracks:
             cmd += ["-map", f"0:s:{t['n']}"] + ([] if at is None else ["-to", str(end)])
             cmd += ["-c:s", "webvtt", f"{d}/{t['n']}.vtt"] if t["kind"] == "text" else ["-c:s", "copy", f"{d}/{t['n']}.sup"]
-        subprocess.run(cmd, input=data, capture_output=True, timeout=4 * 3600)
+        job = subprocess.run(cmd, input=data, capture_output=True, timeout=4 * 3600)
+        if len(os.listdir(d)) < len(tracks):
+            raise OSError("ffmpeg: " + job.stderr.decode("utf-8", "replace").strip()[-300:])
         return {t["n"]: Path(d, f"{t['n']}.vtt").read_text(encoding="utf-8", errors="replace") if t["kind"] == "text"
                 else pgs.sup_to_vtt(Path(d, f"{t['n']}.sup").read_bytes(), pgs.lang_for(t["lang"], pgs.tess_langs()))
                 for t in tracks}

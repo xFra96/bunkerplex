@@ -249,7 +249,7 @@ async function cAgain() {
   castMoved();
   if (base === was) return;
   renderActivity();
-  if (player) player.moved(); else if (calm()) render();
+  if (player) player.moved(); else redraw();
 }
 
 // Una richiesta al server aperto, dovunque risponda: se non risponde piu' li' lo si ritrova e la
