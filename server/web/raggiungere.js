@@ -124,8 +124,8 @@ async function cWake(s, over) {
   if (!pub) throw new Error('nessun indirizzo');
   while (!over()) {
     var w = await cloud('POST', '/servers/' + s.sid + '/wake?wait=7').catch(function (e) {
-      if (e.status && e.status < 500) throw e;         // non e' piu' tra quelli che si possono aprire
-      return pause(2000);
+      if (!e.down) throw e;                            // non e' piu' tra quelli che si possono aprire
+      return e.status ? { on: null } : pause(2000);    // il servizio e' fermo (l'indirizzo puo' essere acceso), o manca Internet
     });
     if (!w || w.on === false) continue;
     if (w.fresh) await pause(4000);     // il nome appena acceso fa il giro di Internet
