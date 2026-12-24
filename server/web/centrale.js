@@ -46,7 +46,17 @@ function cLoad() {
     C.error = w.why || '';                  // perche' si e' dovuti uscire (cForget)
   } catch (e) { /* niente */ }
 }
-if (CENTRAL) { cLoad(); cShareToken(); }
+if (CENTRAL) {
+  cLoad();
+  cShareToken();
+  // Le schede aperte nello stesso browser stanno tutte nello stesso account: se in una si esce o si
+  // entra con un altro, le altre ripartono
+  window.addEventListener('storage', function (e) {
+    if (e.key !== 'bpCentral' || ((parsed(e.newValue) || {}).token || '') === C.token) return;
+    cClean(sessionStorage);
+    location.reload();
+  });
+}
 
 // Sessione su un server, per non crearne una nuova a ogni apertura. E' dell'account che l'ha aperta:
 // chi entra dopo di lui su questo dispositivo ne apre una sua
@@ -81,7 +91,7 @@ function cloudText(method, path, body) {
       // Senza un motivo (detail) non ha risposto il servizio, ma chi gli sta davanti: e' fermo
       var j = parsed(text) || {}, err = j.detail ? new Error(j.detail) : cDown();
       // (un PIN sbagliato e' 401 ma non vuol dire che l'accesso e' scaduto)
-      if (r.status === 401 && C.token && !/^\/(login|resolve|lookup|activate|magic|google|reset|profiles\/\d+\/open)/.test(path)) cForget(j.detail);
+      if (r.status === 401 && j.detail && C.token && !/^\/(login|resolve|lookup|activate|magic|google|reset|profiles\/\d+\/open)/.test(path)) cForget(j.detail);
       if (r.status >= 500) err.down = true;
       err.data = j;
       err.status = r.status;
@@ -148,10 +158,16 @@ function cDrop() {
   railSignature = '';
 }
 
-// Via anche dall'account, su questo dispositivo: qui non resta niente di suo e la pagina riparte da
-// zero, cosi' chi entra dopo non si trova al posto di un altro. why: il motivo, per la pagina
-// d'accesso; bye: quello che deve partire prima. Chi lo aspetta (await) non va oltre
-var C_MINE = /^(bpCentral|bpServers|bpSess:|bpTicket:|bpParty|bp_cast_target|fpLangs|fpSeen)/;
+// Quello che sul dispositivo e' dell'account: chi entra dopo non deve trovarlo
+function cClean(box) {
+  Object.keys(box).forEach(function (k) {
+    if (/^(bpCentral|bpServers|bpSess:|bpTicket:|bpParty|bp_cast_target|fpLangs|fpSeen)/.test(k)) box.removeItem(k);
+  });
+}
+
+// Via anche dall'account, su questo dispositivo: non resta niente di suo e la pagina riparte da zero.
+// why: il motivo, per la pagina d'accesso; bye: quello che deve partire prima. Chi lo aspetta
+// (await) non va oltre
 function cForget(why, bye) {
   if (!cForget.going) {
     castOff();
@@ -159,9 +175,8 @@ function cForget(why, bye) {
       .map(function (x) { return Promise.resolve(x).catch(function () { /* niente */ }); });
     cForget.going = Promise.race([Promise.all(bye), pause(1500)]).then(function () {
       try {
-        [localStorage, sessionStorage].forEach(function (box) {
-          Object.keys(box).forEach(function (k) { if (C_MINE.test(k)) box.removeItem(k); });
-        });
+        cClean(localStorage);
+        cClean(sessionStorage);
         if (why) sessionStorage.setItem('bpCentralOpen', JSON.stringify({ why: why }));
       } catch (e) { /* niente */ }
       location.reload();
