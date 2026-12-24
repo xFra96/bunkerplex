@@ -259,6 +259,8 @@ EXTRA_DIRS = {"extra", "extras", "featurette", "featurettes", "bonus", "bonus fe
 EXTRA_FILE = re.compile(
     r"^(?:extras?|trailer|sample|featurette|bonus)\s*[-_.:]\s*\S"
     r"|[-_. ](?:trailer|sample|featurette)$|\bsample\b", re.I)
+# Nascosti: «._Film.mkv» e «.Trashes» dei Mac. «...continuavano a chiamarlo Trinità» e «.45» invece sono titoli
+HIDDEN = re.compile(r"\.[^.\d]")
 
 
 def walk_videos(root, exclude=(), unread=None):
@@ -267,12 +269,12 @@ def walk_videos(root, exclude=(), unread=None):
     In 'unread' finiscono le cartelle che il disco non ha fatto leggere: non sono vuote, non si sa."""
     lost = set() if unread is None else unread
     for base, dirs, files in os.walk(root, followlinks=True, onerror=lambda ex: lost.add(ex.filename)):
-        dirs[:] = sorted(d for d in dirs if not d.startswith((".", "@", "$"))
+        dirs[:] = sorted(d for d in dirs if not d.startswith(("@", "$")) and not HIDDEN.match(d)
                          and d.lower() not in EXTRA_DIRS
                          and os.path.join(base, d) not in exclude)
         for f in sorted(files):
             p = Path(base) / f
-            if p.suffix.lower() in VIDEO_EXT and not f.startswith("."):
+            if p.suffix.lower() in VIDEO_EXT and not HIDDEN.match(f):
                 if EXTRA_FILE.search(p.stem):
                     continue
                 yield p
