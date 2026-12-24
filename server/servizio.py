@@ -568,29 +568,12 @@ async def set_pc_name(request: Request):
     return {"ok": True, "pc": pc_name()}
 
 
-# I dispositivi dell'account nella rete di BunkerPlex (al massimo 4: lo decide
-# il servizio account). Da qui si vedono e si tolgono; se questo PC non entra perche'
-# sono gia' 4, l'interfaccia chiede quale togliere e il PC entra al suo posto.
+# L'indirizzo pubblico occupa un posto nella rete Tailscale di BunkerPlex: quanti ne ha un account
+# lo decide il servizio. Se sono finiti (devices_full in /api/info), si sceglie chi lo lascia.
 @app.get("/api/devices")
 async def devices_list():
     _, token = profile_token()
-    res = await cloud("GET", "/tailscale/devices", None, token)
-    me = "bunkerplex-" + pc_id()
-    for d in res.get("devices") or []:
-        d["this"] = d.get("host") == me
-    res["waiting"] = tailnet["limit"] is not None      # questo PC aspetta un posto
-    return res
-
-
-@app.delete("/api/devices/{dev_id}")
-async def devices_remove(dev_id: str):
-    if not re.fullmatch(r"[A-Za-z0-9]{1,40}", dev_id):
-        raise HTTPException(400, "Richiesta non valida")
-    _, token = profile_token()
-    res = await cloud("DELETE", f"/tailscale/devices/{dev_id}", None, token)
-    if tailnet["limit"] is not None:     # si e' liberato un posto: questo PC riprova subito
-        tailnet_wake.set()
-    return res
+    return await cloud("GET", "/tailscale/devices", None, token)
 
 
 @app.post("/api/devices/replace")

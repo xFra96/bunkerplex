@@ -411,7 +411,7 @@ function settingsRows(i, u, sh) {
       state: off || !libs.length ? 'warn' : '' },
     catalog: { value: i.scanning ? 'Lettura…' : (i.tmdb ? 'Attive' : 'Non attive'), state: i.scanning || i.tmdb ? '' : 'warn' },
     sharing: { value: !sh ? '' : sh.sharing ? 'Attiva' : 'Spenta' },
-    pcs: { value: i.devices_full ? 'Troppi dispositivi' : '', state: 'warn' },
+    pcs: { value: i.devices_full ? 'Non si apre da fuori' : '', state: 'warn' },
     updates: { value: !(u && u.enabled) ? '' : u.error ? 'Da controllare' : u.phase ? 'In corso' : u.available ? 'Disponibile' : 'Aggiornato',
       state: u && (u.error || u.available || u.phase) ? 'warn' : '' },
     device: { tag: reachTag(hereReach()) },
@@ -666,14 +666,13 @@ async function settingsArea(area) {
       serverSharePanel(res[3]) + serverUsersPanel(await api('/server/users').catch(function () { return null; })) + serverAccessPanel(auth.user));
   }
 
-  // Come si arriva a questo server. I posti nella rete servono solo al server per l'indirizzo
-  // pubblico: si vedono se sono finiti.
+  // Come si arriva a questo server (e chi lascia il posto, se quelli per l'indirizzo pubblico sono finiti)
   if (area === 'pcs') {
-    var got = await Promise.all([auth.cloud ? api('/devices').catch(function () { return null; }) : null,
+    var got = await Promise.all([i.devices_full && api('/devices').catch(function () { return null; }),
       api('/network').catch(function () { return null; }), publicPanel()]);
     return settingsShell('pcs', 'Rete e indirizzi',
       'Come si raggiunge questo server, in casa e fuori.',
-      (got[0] && got[0].waiting ? devicesPanel(got[0]) : '') + lanPanel(got[1]) + got[2]);
+      placesPanel(got[0]) + lanPanel(got[1]) + got[2]);
   }
 
   // Aggiornamenti del server aperto (BunkerPlex sul PC). L'app Android di questo

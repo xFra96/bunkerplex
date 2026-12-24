@@ -4,7 +4,7 @@
 // sia aperto. Quelle di un server stanno nel suo gruppo delle impostazioni (condivisione.js).
 // Ogni scheda: nome, e cosa si chiede
 var ADMIN_TABS = [['home', 'Riepilogo', '/admin/overview'], ['users', 'Utenti', '/admin/users'], ['stats', 'Statistiche', '/admin/stats?days='],
-  ['access', 'Accessi', '/admin/sessions'], ['net', 'Server e rete', '/admin/overview']];
+  ['access', 'Accessi', '/admin/sessions'], ['net', 'Server', '/admin/overview']];
 
 function when(sec) {
   return sec ? new Date(sec * 1000).toLocaleDateString('it-IT', { day: 'numeric', month: 'short', year: 'numeric' }) : '—';
@@ -82,12 +82,11 @@ async function adminArea() {
         akpi('people', n.users, 'Account', n.admins + (n.admins === 1 ? ' amministratore' : ' amministratori') + ' · ' + n.base + ' base') +
         akpi('active', n.active, 'Attivi', 'negli ultimi 7 giorni') +
         akpi('pcs', n.servers, 'Server', 'pubblicati') +
-        akpi('device', n.devices, 'Dispositivi', 'nella rete') +
+        akpi('device', n.sessions, 'Accessi aperti', 'app, TV, browser e server') +
       '</div>' + todoHtml +
       '<div class="panel asec"><h2>Servizi</h2><dl class="kv">' +
         '<dt>Entra con Google</dt><dd>' + astate(d.services.google, 'Attivo', 'Non configurato') + '</dd>' +
         '<dt>Rete Tailscale di BunkerPlex</dt><dd>' + astate(d.services.tailscale, 'Attiva', 'Non configurata') + '</dd>' +
-        '<dt>Accessi aperti</dt><dd class="num">' + n.sessions + '</dd>' +
       '</dl></div>' +
       '<div class="actions"><button class="btn primary f" data-act="admintab" data-arg="users" data-key="adm-invite">Invita una persona</button></div>';
   }
@@ -142,12 +141,7 @@ async function adminArea() {
         '<small>' + [x.url, x.lan && 'in casa ' + x.lan, 'aggiornato ' + ago(x.t)].filter(Boolean).map(esc).join(' · ') + '</small></div>' +
         '<div class="pacts"><button class="btn danger f" data-act="admsrv" data-arg="' + x.user_id + ':' + esc(x.sid) + '" data-key="asrv-' + esc(x.sid) + '-' + x.user_id + '">Togli dalla rubrica</button></div></div>';
     }).join('');
-    var devRows = d.devices.map(function (x) {
-      return '<div class="acct"><div class="ptext"><b>' + esc(x.label || x.host) + '</b><span class="pill">' + esc(x.username || '—') + '</span>' +
-        '<span class="pill">' + (x.kind === 'app' ? 'App' : 'PC') + '</span><small>' + esc(x.host) + ' · entrato ' + ago(x.t) + '</small></div></div>';
-    }).join('');
-    body = asection('Server pubblicati', 'I server che si fanno trovare da tutti gli altri account o dagli altri PC dello stesso account.', srvRows, 'Nessuno.') +
-      asection('Dispositivi nella rete', 'PC e app entrati nella rete Tailscale di BunkerPlex (al massimo 4 per account).', devRows, 'Nessuno.');
+    body = asection('Server pubblicati', 'I server che si fanno trovare da tutti gli altri account o dagli altri PC dello stesso account.', srvRows, 'Nessuno.');
   }
 
   return settingsShell('admin', 'Amministrazione', 'Gestisci tutta BunkerPlex. Sei <b>amministratore</b>.', tabs + body);
@@ -256,8 +250,7 @@ async function adminUserPage(id) {
   }).join('');
 
   var dv = d.devices;
-  var devs = dv.network.map(function (x) { return uline(x.label || x.host, [['Rete BunkerPlex'], [x.kind === 'pc' ? 'PC' : 'App']], x.host + ' · entrato ' + ago(x.t)); }).join('') +
-    dv.push.map(function (x) { return uline(x.label || 'Dispositivo', [['Notifiche'], [deviceLabel(x.kind)]], 'Dal ' + when(x.created) + (x.last_seen ? ' · visto ' + ago(x.last_seen) : '')); }).join('') +
+  var devs = dv.push.map(function (x) { return uline(x.label || 'Dispositivo', [['Notifiche'], [deviceLabel(x.kind)]], 'Dal ' + when(x.created) + (x.last_seen ? ' · visto ' + ago(x.last_seen) : '')); }).join('') +
     dv.cast.map(function (x) { return uline(x.name, [['TV per Trasmetti']], 'Vista ' + ago(x.t)); }).join('') +
     dv.samsung.map(function (x) { return uline(x.name || x.model || 'Samsung', [['TV Samsung']], (x.model || '') + ' · ' + ago(x.t)); }).join('');
 
@@ -322,7 +315,7 @@ async function adminUserPage(id) {
     (nowW ? asection('Sta guardando adesso', '', nowW) : '') +
     log +
     asection('Accessi aperti', 'App, TV, browser e server in cui è entrato. Chiudendone uno, lì si deve rientrare.', sess, 'Nessun accesso aperto.') +
-    asection('Dispositivi', 'Nella rete di BunkerPlex, con le notifiche, TV per Trasmetti.', devs, 'Nessuno.') +
+    asection('Dispositivi', 'Con le notifiche, e le TV per Trasmetti.', devs, 'Nessuno.') +
     asection('Server', 'I server che ha adottato (e quelli solo nella sua rubrica).', srvs, 'Nessun server: guarda quelli degli altri.') +
     asection('Visioni recenti', 'Ora per ora, dalle statistiche (le ultime 150 righe).', seen, 'Nessuna visione registrata.') +
     libHtml +
