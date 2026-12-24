@@ -112,7 +112,8 @@ function castAvail() {
     });
     castOffer(live);
     any = any || tvs.length > 0;
-    if (any === castState.avail && wasServer === castServer()) return;
+    if (wasServer !== castServer()) castPoll();
+    else if (any === castState.avail) return;
     castState.avail = any;
     renderCastButton();
     renderCastBar();
@@ -129,7 +130,7 @@ function acctTvs(tvs, news) {
     var mine = acctTv('acct:' + tv.id);
     return mine && mine.guess > tv.at && Date.now() - mine.guess < 6000 ? mine : tv;
   });
-  if (castState.target && castState.target.acct) castPoll(); else if (news) castAvail();
+  if (castState.target) castPoll(); else if (news) castAvail();
 }
 function acctTv(dev) { return (castState.tvs || []).filter(function (x) { return 'acct:' + x.id === dev; })[0]; }
 // Un comando appena dato si vede subito, senza aspettare che la TV lo confermi
@@ -333,6 +334,7 @@ function castDevicePicker(id, at, done, r) {
 
 // Manda un titolo alla TV collegata e apre il telecomando
 async function castSend(id, at, done) {
+  castWay();
   var t = castState.target;
   if (!t) return;
   if (castSend.id === +id && Date.now() - castSend.at < 2500) return;     // un tocco doppio manda un video solo
@@ -365,13 +367,39 @@ async function castSend(id, at, done) {
   if (location.hash !== '#/cast') location.hash = '#/cast';
 }
 
+// La stessa TV ha due strade: il server di casa (app-…) e l'account (acct:…). Se il server non risponde
+// piu' in casa (il telefono e' uscito o e' passato al 4G, il server si e' fermato) si va avanti con
+// l'account. Quando il server di casa rivede la TV, castAvail torna a lui
+function castWay() {
+  var t = castState.target, s = castState.session;
+  var tv = t && !t.acct && !t.phone && castAcct() && !(castServer() && cSure) && acctTv(t.id.replace(/^app-/, 'acct:'));
+  if (!tv) return;
+  setCastTarget({ id: 'acct:' + tv.id, name: t.name, kind: 'acct' }, t.auto);
+  if (!s) return;
+  castState.acctHint = s;
+  if (tv.item !== s.item) castState.acctWait = Date.now();        // il servizio non sa ancora di questo video: vale quello che diceva il server
+  castState.session = Object.assign({}, s, { device: castState.target.id, kind: 'acct', sid: C.sid });
+}
+// Il server aperto risponde, qui o da un'altra parte (vedi cAgain)
+function castMoved() {
+  if (castMoved.base !== C.base) castState.here = null;           // le TV di questo server: lo si richiede
+  castMoved.base = C.base;
+  castPoll();
+  castAvail();
+}
+
 function castPoll() {
   clearTimeout(castState.timer);
+  castWay();
   var t = castState.target, turn = ++castState.turn;
-  if (!t || !canCast()) return;
+  if (!t) return;
+  if (!castOn()) {                       // da qui non la si comanda (fuori casa): la barra torna quando si torna
+    castState.session = null;
+    castPaint();
+    return;
+  }
   if (t.acct) { acctPoll(); return; }
-  if (castViaPhone()) { pcPoll(); return; }
-  if (!castServer()) return;       // server di un altro o fuori casa: le sue TV non si vedono
+  if (t.phone) { pcPoll(); return; }
   // La TV e' ferma: se intanto ci si mette a guardare qualcosa (dal suo telecomando o da un altro
   // telefono) ti agganci da solo
   var check = !castState.session && document.visibilityState === 'visible'
@@ -589,7 +617,9 @@ function castDevices(refresh) {
 
 function castCtl(body) {
   if (isAcct(body.device)) return acctCtl(body);
-  return castViaPhone() ? pcControl(body) : post('/cast/control', body);
+  if (castViaPhone()) return pcControl(body);
+  // Un comando non aspetta che il server si ritrovi: arriverebbe alla TV quando non lo si vuole piu'
+  return Promise.race([cReady(), pause(4000).then(function () { throw noAnswer(); })]).then(function () { return post('/cast/control', body); });
 }
 
 // ---- Trasmetti con l'account: comandi e stato passano dal servizio account
@@ -822,6 +852,7 @@ function renderCastBar() {
 function castSkipIcon(kind, n) { return '<span class="sk">' + PIC[kind] + '<b>' + n + '</b></span>'; }
 
 function castControl(what, to) {
+  castWay();
   var s = castState.session;
   if (!s) return;
   if (what !== 'stop' && what !== 'pause') castAudioStart();
@@ -840,32 +871,27 @@ function castControl(what, to) {
   if (what === 'next') toast('Episodio successivo…');
   renderCastBar();
   renderCastRemote();
-  if (isAcct(body.device)) {
+  var acct = isAcct(body.device);
+  if (acct) {
     var now = { state: s.state, position: s.position };
     if (body.action === 'volume' && s.volume !== null) now.volume = Math.max(0, Math.min(100, s.volume + body.to));
     if (body.action === 'audio' || body.action === 'sub') now[body.action] = body.to;
     acctGuess(body.device, now);
-    acctCtl(body).then(castPoll, function (e) { toast(e.message); live.seen = ''; live(); });
-    return;
   }
-  if (castViaPhone()) {
-    pcControl(body).then(function (r) {
-      if (body.action === 'volume' && r && typeof r.volume === 'number') {
-        if (castState.phone) castState.phone.volume = r.volume;
-        toast('Volume ' + r.volume + '%');
-      }
-      castPoll();
-    }, function (e) { toast(e.message); castPoll(); });
-    return;
-  }
-  post('/cast/control', body).then(function (r) {
+  castCtl(body).then(function (r) {
     if (r && castState.session && castState.session.device === r.device) {
       castState.session = r;
       renderCastRemote();
     }
-    if (body.action === 'volume' && r && typeof r.volume === 'number') toast('Volume ' + r.volume + '%');
+    if (body.action === 'volume' && r && typeof r.volume === 'number') {
+      if (castState.phone) castState.phone.volume = r.volume;
+      toast('Volume ' + r.volume + '%');
+    }
     castPoll();
-  }, function (e) { toast(e.message); castPoll(); });
+  }, function (e) {
+    toast(e.message);
+    if (acct) { live.seen = ''; live(); } else castPoll();
+  });
 }
 
 // Con che lingua e sottotitoli parte un titolo sulla TV: vedi startTracks (se il server non risponde, decide lui)

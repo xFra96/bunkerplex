@@ -209,6 +209,7 @@ var cHead = 0;               // quanto aspettare la rete di casa prima di provar
 // Finche' non lo si sa (body.lost) aspettano anche le immagini non ancora caricate: chiederle a un
 // indirizzo spento lo farebbe ricordare «inesistente» (vedi cWake)
 function cKnown(yes) {
+  if (cSure && !yes) setTimeout(function () { if (!cSure) castPoll(); }, 700);      // il telecomando intanto passa dall'account (castWay)
   cSure = yes;
   document.body.classList.toggle('lost', !yes);
 }
@@ -242,8 +243,9 @@ async function cAgain() {
   var base = await cTell(C.name, cFind(C.server, hereReach() === 'net' ? 0 : cHead)).catch(function () { throw noAnswer(); });
   if (C.base !== was) return;          // intanto se n'e' scelto un altro
   cKnown(true);
-  if (base === was) return;
   C.base = base;
+  castMoved();
+  if (base === was) return;
   renderActivity();
   if (player) player.moved(); else if (calm()) render();
 }
@@ -287,6 +289,7 @@ function cBack() {
   if (!CENTRAL || !C.token) return;
   cFound = {};
   cLost(TVLOGIN ? 3000 : 400);         // una TV non esce di casa: la rete ci mette un po' a tornare
+  live();
   cRefresh().then(cPrepare).catch(function () {});
 }
 var hiddenAt = 0;
