@@ -620,7 +620,7 @@ html.tv .pbtn kbd { display: none; }
 .ptrack .rail i { position: absolute; top: 0; bottom: 0; left: 0; }
 .ptrack .buf { background: var(--p-buf); }
 .ptrack .fill { background: var(--p-fill); }
-.ptrack .rail .cut { width: .22rem; margin-left: -.11rem; background: #06100b; }
+.ptrack .rail .cut { width: .16rem; margin-left: -.08rem; background: #06100b; }
 .ptrack .knob { position: absolute; top: 50%; width: 1.15rem; height: 1.15rem; margin: -.575rem 0 0 -.575rem; border-radius: 50%; background: var(--ink); box-shadow: 0 0 0 .22rem var(--accent); transform: scale(.55); transition: transform .15s; pointer-events: none; }
 .ptrack:hover .rail, .ptrack.hover .rail, .player.drag .rail { transform: scaleY(1.65); }
 .ptrack:hover .knob, .ptrack.hover .knob, .player.drag .knob, .seek:focus-visible ~ .knob { transform: none; }
@@ -631,7 +631,7 @@ html.tv .pbtn kbd { display: none; }
   font-size: .88rem; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; text-align: center;
   opacity: 0; transition: opacity .1s; pointer-events: none;
 }
-.ptip small { display: block; font-size: .72rem; font-weight: 600; color: #35503f; }
+.ptip small { display: block; max-width: 12.2rem; font-size: .72rem; font-weight: 600; color: #35503f; white-space: normal; }
 /* L'anteprima: com'e' il video in quel punto */
 .ptip img { display: block; width: 13rem; max-width: 40vw; min-height: 4rem; margin: .05rem -.4rem .3rem; border-radius: .5rem; background: #06100b; transition: opacity .12s; }
 .ptip img[hidden] { display: none; }

@@ -1,4 +1,4 @@
-"""Cosa c'e' dentro un file video: tracce, lingue, HDR, fotogrammi al secondo (ffprobe)."""
+"""Cosa c'e' dentro un file video: tracce, lingue, HDR, fotogrammi al secondo, capitoli (ffprobe)."""
 import json
 import os
 import subprocess
@@ -37,7 +37,7 @@ def frame_rate(stream):
 
 # Cosa guarda probe(): quando impara a guardare una cosa in piu' il numero sale, e i file gia' in
 # catalogo si rileggono da soli, un po' per volta (vedi reread)
-READER = 1
+READER = 2
 UNREADABLE = {"duration": 0, "vcodec": "", "acodec": "", "pix": "", "width": 0, "height": 0, "fps": 0,
               "hdr": "", "alangs": "", "slangs": "", "tracks": '{"audio":[],"subs":[]}', "reader": READER}
 
@@ -61,6 +61,18 @@ def has_holes(path):
     return False
 
 
+def chapter_list(data):
+    """I capitoli del file: [inizio, fine, nome]."""
+    out = []
+    for c in data.get("chapters") or []:
+        try:
+            start, end = round(float(c["start_time"]), 2), round(float(c["end_time"]), 2)
+        except (KeyError, ValueError):
+            continue
+        out.append([start, end, str((c.get("tags") or {}).get("title") or "").strip()])
+    return out
+
+
 def probe(path):
     """I dati di un video (FILE_COLS): UNREADABLE se il file non e' un video intero, None se il disco
     non risponde. Allora del file non si sa niente: resta quello che se ne sapeva, e si riprova."""
@@ -71,7 +83,8 @@ def probe(path):
             ["ffprobe", "-v", "error", "-show_entries",
              "format=duration:stream=codec_type,codec_name,codec_tag_string,pix_fmt,width,height,avg_frame_rate,"
              "r_frame_rate,color_transfer,channels,channel_layout:stream_tags=language,title:"
-             "stream_disposition=forced,attached_pic:stream_side_data=side_data_type",
+             "stream_disposition=forced,attached_pic:stream_side_data=side_data_type:"
+             "chapter=start_time,end_time:chapter_tags=title",
              "-of", "json", path], capture_output=True, text=True, timeout=60)
         data = json.loads(out.stdout or "{}")
     except Exception:
@@ -118,7 +131,8 @@ def probe(path):
     except OSError:
         pass
     info.update(acodec=audio[0]["codec"] if audio else "", hdr=",".join(hdr), alangs=",".join(alangs),
-                slangs=",".join(slangs), tracks=json.dumps({"audio": audio, "subs": subs}, separators=(",", ":")))
+                slangs=",".join(slangs),
+                tracks=json.dumps({"audio": audio, "subs": subs, "chapters": chapter_list(data)}, separators=(",", ":")))
     return info if info["vcodec"] else dict(UNREADABLE)      # senza immagini anche la durata non vuol dire niente
 
 

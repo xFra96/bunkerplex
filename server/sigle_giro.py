@@ -7,7 +7,7 @@ from pathlib import Path
 import sigle
 import updater
 from base import DATA, db
-from catalogo import next_episode
+from catalogo import file_tracks, next_episode
 
 # Un thread guarda episodio per episodio dove sono la sigla iniziale e quella
 # finale (vedi sigle.py): prima quello appena avviato, poi le stagioni che si
@@ -147,7 +147,7 @@ def sigle_recap(con, r, stop=None):
         # Capitolo «Riassunto» / «Prologo»: esatto. Mai nel primo episodio (non c'e' niente
         # da riassumere: li' il prologo e' una scena vera)
         if picked:
-            found = sigle.from_chapters(r["path"])["recap"]
+            found = sigle.from_chapters(file_tracks(r, "chapters"))["recap"]
             if found and found[0] <= 2:        # (il capitolo parte a 0,2 s: il bottone da subito)
                 found = (0.0, found[1])
             # Il titolo dell'episodio parte proprio alla fine del capitolo: un secondo prima,
@@ -183,7 +183,7 @@ def sigle_episode(con, r, season, nice):
     stagione (righe del catalogo), in ordine. False se il file non si raggiunge."""
     if not Path(r["path"]).is_file():
         return False
-    found = sigle.from_chapters(r["path"])
+    found = sigle.from_chapters(file_tracks(r, "chapters"))
     intro, credits = found["intro"], found["credits"]
     # Capitolo «Recap»: esatto, niente da cercare nell'audio (ma non nel primo episodio)
     if found["recap"] and ((r["season"] or 0) > 1 or (r["episode"] or 0) > 1):
@@ -232,7 +232,7 @@ def sigle_movie(con, r, stop=None):
     if not Path(r["path"]).is_file():
         return False
     dur = float(r["duration"] or 0)
-    credits = sigle.from_chapters(r["path"])["credits"]
+    credits = sigle.from_chapters(file_tracks(r, "chapters"))["credits"]
     if credits is None and dur >= 20 * 60:
         credits = sigle.credits_by_image(r["path"], dur, True, stop)
         if credits is None and stop and stop():

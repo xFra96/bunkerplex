@@ -18,7 +18,7 @@ from utenti import cloud_id_of, is_owner, server_cred, sync_soon
 from dischi import missing_file
 from video import is_hdr, LANGS
 from schede import saga_name
-from catalogo import file_info, get_item, get_show, next_episode, quality, set_state, subtitle_files
+from catalogo import file_info, file_tracks, get_item, get_show, next_episode, quality, set_state, subtitle_files
 from sigle_giro import marks_info, marks_missing, sigle_now, sigle_recap_now
 from streaming import audio_tracks, first_audio, guest_cap_height, guest_over_cap, item_problem, video_problem
 from hls import abr_ok
@@ -30,6 +30,14 @@ from sottotitoli_rete import SUBDL_BASE_ID, subs_auto, subs_available, subs_down
 BROWSER_VIDEO = {"h264", "vp8", "vp9", "av1"}
 BROWSER_AUDIO = {"", "aac", "mp3", "opus", "vorbis", "flac"}
 BROWSER_EXT = {".mp4", ".m4v", ".webm", ".mkv", ".mov"}
+# Un capitolo si chiama quasi sempre con un numero (Chapter 01, Capitolo 3, 00:12:33.367): non e' un nome
+CHAPTER_NUMBER = re.compile(r"(chapter|capitolo|cap[ií]tulo|chapitre|kapitel)?[\W\d_]*", re.I)
+
+
+def chapters(r):
+    """I capitoli per il player: [inizio, nome], senza nome se e' solo un numero. Uno solo e' tutto il video."""
+    marks = [[start, "" if CHAPTER_NUMBER.fullmatch(name) else name] for start, _, name in file_tracks(r, "chapters")]
+    return marks if len(marks) > 1 else []
 
 
 def play_info(con, r):
@@ -106,6 +114,7 @@ def play_info(con, r):
             "saga": saga,
             # Sigle: «Salta intro» e il prossimo episodio appena partono i titoli di coda
             **marks_info(r),
+            "chapters": chapters(r),
             # Il player della TV non ha i cookie della pagina: entra con questo gettone
             "session": (CURRENT.get() or {}).get("session") or ""}
 

@@ -2306,7 +2306,22 @@ class PlayerActivity : AppCompatActivity() {
         }
     }
 
-    /** Salto immediato (senza aspettare altri tasti): «Salta intro». */
+    /** I capitoli del file (li manda il server): dove comincia ognuno, in millisecondi, e come si chiama. */
+    private fun chapters() = (data.optJSONArray("chapters") ?: JSONArray()).let { a ->
+        (0 until a.length()).map { i ->
+            val c = a.getJSONArray(i)
+            (c.getDouble(0) * 1000).toLong() to c.getString(1).ifEmpty { "Capitolo ${i + 1}" }
+        }
+    }
+
+    private fun showChapters() {
+        val list = chapters()
+        pick("Capitoli", list.map { (ms, name) -> "$name  ·  ${format(ms)}" }, list.indexOfLast { it.first <= realPosition() }) {
+            jumpTo(list[it].first)
+        }
+    }
+
+    /** Salto immediato (senza aspettare altri tasti): «Salta intro», un capitolo. */
     private fun jumpTo(ms: Long) {
         seekAbs(ms, null)
         handler.removeCallbacks(applySeek)
@@ -3076,6 +3091,7 @@ class PlayerActivity : AppCompatActivity() {
         hideControls()
         val items = mutableListOf<Pair<String, () -> Unit>>()
         if (data.optInt("show_id") > 0) items.add("Episodi" to { showEpisodes() })
+        if (chapters().isNotEmpty()) items.add("Capitoli" to { showChapters() })
 
         // Qualita': sempre automatica; fuori casa si puo' forzare per questa visione
         val online = data.optBoolean("abr_on") && data.optString("abr").isNotEmpty() && data.optString("friend").isBlank()
