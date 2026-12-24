@@ -1,5 +1,5 @@
 Object.assign(actions, {
-  csrvoff: function (idx) { cOffSheet(idx); },
+  csrvoff: function (ref) { cOffSheet(ref); },
   cforget: function (sid) {
     var s = (C.list || []).filter(function (x) { return x.sid === sid && x.role === 'owner'; })[0];
     confirmBox('Togliere «' + (s ? s.name || 'PC' : 'il server') + '» dall\'elenco dei tuoi server? Se lo riaccendi andrà ricollegato con il codice.',
@@ -300,8 +300,8 @@ Object.assign(actions, {
   // Un consiglio che sta su un altro server (tuo o di un amico): lo si apre e si va alla scheda
   recopen: async function (arg) {
     var p = String(arg).split(':');
-    var list = await cServers(false).catch(function () { return C.list || []; });
-    var s = list.filter(function (x) { return x.sid === p[0] && String(x.owner.id) === p[1]; })[0];
+    await cServers(false).catch(function () {});
+    var s = cByRef(p[0] + ':' + p[1]);
     if (!s) { toast('Questo server non è più tra quelli che puoi aprire'); return; }
     if (s.online === false) { toast((s.name || 'Il server') + ' ora è spento'); return; }
     if (cOpenBusy()) return;
@@ -316,9 +316,8 @@ Object.assign(actions, {
     render();
   },
   cpick: async function (arg) {
-    var s = (C.list || [])[Number(arg)];
-    if (!s) return;
-    if (cOpenBusy()) return;
+    var s = cByRef(arg);
+    if (!s || cOpenBusy()) return;
     try { await cOpen(s); location.replace('#/home'); } catch (e) { /* l'errore si legge sopra l'elenco dei server */ }
     render();
   },

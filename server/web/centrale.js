@@ -434,6 +434,10 @@ async function cServers(force) {
   return C.list;
 }
 
+// Un server dell'elenco, com'e' scritto sui pulsanti: l'elenco si riordina da solo, il posto non basta
+function cRef(s) { return s.sid + ':' + s.owner.id; }
+function cByRef(ref) { return (C.list || []).filter(function (s) { return cRef(s) === ref; })[0]; }
+
 function cSort(list) {
   function rank(s) {
     if (s.local) return 0;
@@ -628,7 +632,7 @@ async function cServersPage() {
       : (off ? 'Spento' : REACH[reach] ? REACH[reach].card : s.online ? 'Acceso, da fuori casa non ancora' : 'Il tuo server') +
         (s.version ? ' · ' + esc(srvVersion(s.version)) : '');
     var edit = !friend && cache.cEdit;
-    var card = srvCard({ act: edit ? 'clook' : !friend && off ? 'csrvoff' : 'cpick', arg: edit ? s.sid : i, key: 'csrv-' + s.sid + '-' + (friend ? s.owner.id : 0),
+    var card = srvCard({ act: edit ? 'clook' : !friend && off ? 'csrvoff' : 'cpick', arg: edit ? s.sid : cRef(s), key: 'csrv-' + s.sid + '-' + (friend ? s.owner.id : 0),
       name: s.name || 'PC', sub: sub, icon: friend ? FRIEND_ICON : SRV_ICON, off: off && !edit, on: C.sid === s.sid,
       first: i === 0, reach: reach, find: friend ? s.owner.username : '', look: s.look, edit: edit });
     if (friend) theirs.push(card);

@@ -313,11 +313,7 @@ function loadFriendsWatching() {
 function cFriendsSheet() { return !!(CENTRAL && C.token); }
 
 function cFriendServers(f) {
-  var out = [];
-  (C.list || []).forEach(function (s, idx) {
-    if (s.role === 'friend' && s.owner && s.owner.id === f.id) out.push({ s: s, idx: idx });
-  });
-  return out;
+  return (C.list || []).filter(function (s) { return s.role === 'friend' && s.owner.id === f.id; });
 }
 
 // La finestrella dell'icona Utenti (con l'account): in cima chi è online adesso, con foto,
@@ -331,11 +327,11 @@ function cFriendsNowRows() {
   var on = list.filter(isOn).sort(function (a, b) { return ((b.now || []).length ? 1 : 0) - ((a.now || []).length ? 1 : 0); });
   var off = list.filter(function (f) { return !isOn(f); });
   var chips = function (f) {
-    return cFriendServers(f).map(function (x) {
-      var up = x.s.online !== false, here = C.sid === x.s.sid;
-      return up ? '<button class="frchip f' + (here ? ' here' : '') + '" data-act="cpick" data-arg="' + x.idx + '" data-key="cfn-' + esc(x.s.sid) + '">' +
-          '<i class="odot" aria-hidden="true"></i>' + esc(x.s.name || f.username) + (here ? ' · aperto' : '') + '</button>'
-        : '<span class="frchip off"><i class="odot off" aria-hidden="true"></i>' + esc(x.s.name || f.username) + ' · spento</span>';
+    return cFriendServers(f).map(function (s) {
+      var up = s.online !== false, here = C.sid === s.sid;
+      return up ? '<button class="frchip f' + (here ? ' here' : '') + '" data-act="cpick" data-arg="' + esc(cRef(s)) + '" data-key="cfn-' + esc(s.sid) + '">' +
+          '<i class="odot" aria-hidden="true"></i>' + esc(s.name || f.username) + (here ? ' · aperto' : '') + '</button>'
+        : '<span class="frchip off"><i class="odot off" aria-hidden="true"></i>' + esc(s.name || f.username) + ' · spento</span>';
     }).join('');
   };
   var person = function (f) {
@@ -356,7 +352,7 @@ function cFriendsNowRows() {
       (c ? '<div class="frchips">' + c + '</div>' : '') + '</div>';
   };
   var others = off.map(function (f) {
-    var up = cFriendServers(f).filter(function (x) { return x.s.online !== false; });
+    var up = cFriendServers(f).filter(function (s) { return s.online !== false; });
     return '<a class="frmini f" href="#/utente/' + f.id + '" data-key="cfo-' + f.id + '">' + face(f.username, '', f.avatar) +
       '<span class="acttxt"><b>' + esc(f.username) + '</b><small>' + (up.length ? 'server acceso' : 'offline') + '</small></span></a>';
   }).join('');
