@@ -154,6 +154,7 @@ function cForget() {
   cDrop();
   C.token = ''; C.user = null; C.sid = C.last = ''; C.list = null; C.friends = []; C.profiles = null; C.pid = null;
   cache.pinAsk = null; cache.pEdit = null;
+  act.news = null;
   try { localStorage.removeItem('bpServers'); } catch (e) { /* niente */ }
   cSave();
 }

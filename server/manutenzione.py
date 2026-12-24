@@ -17,7 +17,7 @@ from base import (
 from utenti import auto_update, is_manager, is_owner, pc_id, pc_name, server_cred, server_owner, tmdb_key, watch_only
 from dischi import broken, display_path, get_libraries
 from schede import catalog_status
-from notifiche import notice_link, notices_cloud, queue_notice, recent_notices, refresh_notices_soon
+from notifiche import notice_link, notices_cloud, queue_notice, recent_notices
 from scansione import state
 from doppioni import duplicates_count
 from sottotitoli_rete import os_conf, os_own_conf, subdl_key, subs_available
@@ -44,8 +44,6 @@ def info():
                 "apk": APK_PATH.is_file(), "apk_version": apk_code, "apk_version_name": apk_name,
                 "cloud": accounts.cloud_url(), "sid": pc_id()}
     me = CURRENT.get()
-    if me.get("linked"):
-        refresh_notices_soon(me.get("id"))     # letti/non letti come sugli altri dispositivi
     con = db()
     owner_view, manager, guest = is_owner(me), is_manager(me), watch_only(me)
     try:

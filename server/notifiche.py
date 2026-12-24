@@ -3,7 +3,6 @@ import asyncio
 import json
 import os
 import re
-import threading
 import time
 
 from fastapi import HTTPException, Request
@@ -25,7 +24,7 @@ NOTICE_MAX_AGE = 2 * DAY
 NOTICE_SCAN_MAX = 5              # avvisi al massimo per ogni lettura delle raccolte
 NOTICE_QUIET = 20 * 60           # titoli nuovi: si avvisa dopo 20 minuti senza altri arrivi...
 NOTICE_WAIT_MAX = 4 * 3600       # ...o al massimo 4 ore dopo il primo (copie lunghe tutta la notte)
-notices_cloud = {}               # account -> {"at": quando, "notices": ultimi avvisi}
+notices_cloud = {}               # account -> {"notices": ultimi avvisi, "seen": segnalazioni gia' aperte}
 
 
 def queue_notice(uid, body):
@@ -296,36 +295,7 @@ def sync_notices(uid, token, read=True):
 def notices_entry(res):
     """Gli avvisi dell'account e le segnalazioni gia' viste, come li manda il servizio account."""
     seen = [k for k in res.get("seen") or [] if isinstance(k, str)]
-    return {"at": time.time(), "notices": res.get("notices") or [], "seen": seen}
-
-
-notices_refreshing = set()
-
-
-def refresh_notices_soon(uid):
-    """La campanella resta uguale su ogni dispositivo: se gli avvisi qui hanno piu' di 30 secondi,
-    si rileggono dal servizio account (in sottofondo, la risposta non aspetta)."""
-    info = notices_cloud.get(uid)
-    if uid is None or uid in notices_refreshing or (info and time.time() - info["at"] < 30):
-        return
-    con = db(raw=True)
-    try:
-        r = con.execute("SELECT token FROM users WHERE id=?", (uid,)).fetchone()
-    finally:
-        con.close()
-    if not r or not r["token"]:
-        return
-    notices_refreshing.add(uid)
-
-    def run(token=r["token"]):
-        try:
-            notices_cloud[uid] = notices_entry(accounts.call("GET", "/notices", token=token))
-        except Exception:
-            if uid in notices_cloud:
-                notices_cloud[uid]["at"] = time.time()
-        finally:
-            notices_refreshing.discard(uid)
-    threading.Thread(target=run, daemon=True).start()
+    return {"notices": res.get("notices") or [], "seen": seen}
 
 
 def recent_notices(uid):

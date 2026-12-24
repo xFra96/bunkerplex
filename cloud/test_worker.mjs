@@ -139,8 +139,17 @@ test('alla presenza il servizio dice cosa e\' cambiato: il server rilegge solo q
   await t.call('PUT', '/settings', { data: { langs: { v: 1, t: 5 } } }, anna);
   old = now; now = await news();
   assert.notEqual(now.account, old.account);
+  // ... anche da un dispositivo con l'orologio indietro
+  await t.call('PUT', '/settings', { data: { altra: { v: 1, t: 3 } } }, anna);
+  old = now; now = await news();
+  assert.notEqual(now.account, old.account);
   await t.call('POST', '/notices', { kind: 'titles', title: 'Nuovo' }, anna);
-  assert.notEqual((await news()).account, now.account);
+  old = now; now = await news();
+  assert.notEqual(now.account, old.account);
+  await t.call('POST', '/notices/read', { all: true }, anna);
+  old = now; now = await news();
+  assert.notEqual(now.account, old.account);
+  assert.deepEqual(await news(), now);
 });
 
 test('GET /servers dice quale server e in casa (stessa rete) e porta amici e richieste', async () => {
@@ -1648,6 +1657,18 @@ test('le pagine aperte fanno una domanda sola: chi e\' online, gli inviti e le T
   assert.equal(room.body.sent, 1);
   assert.deepEqual((await next).invites.map((i) => [i.code, i.from.name, i.title]), [[room.body.code, 'anna', 'Pilot']]);
   assert.deepEqual((await t.call('GET', '/live?wait=0&seen=', undefined, anna)).body.online, [t.bob]);
+  // Un avviso nuovo, uno letto o una segnalazione aperta su un altro dispositivo: cambia il loro segno, e chi
+  // ne segna letti di gia' letti non sveglia nessuno
+  r = await live('', 0);
+  for (const b of [{ title: 'Nuovo film' }, { all: true }, { seen: ['upd'] }]) {
+    next = live(r.seen);
+    await t.call('POST', b.title ? '/notices' : '/notices/read', b, bob);
+    after = await next;
+    assert.notEqual(after.notices, r.notices);
+    r = after;
+  }
+  await t.call('POST', '/notices/read', { all: true }, bob);
+  assert.equal((await live(r.seen, 0)).seen, r.seen);
   // Spenta: dopo CAST_ONLINE secondi non c'e' piu', e la risposta cambia
   r = await live('', 0);
   back(60);
