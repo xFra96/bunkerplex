@@ -208,7 +208,7 @@ def item_json(r, show=None):
                            "episode", "show_id", "added_at", "director", "rating",
                            "library_id")}
     d["watched"] = bool(d["watched"])
-    d["fav"] = bool(r["fav"])
+    d["fav"] = (r["fav"] or 0) > 0
     d["genres"] = jlist(r["genres"])
     d["actors"] = jlist(r["actors"])
     d["quality"] = quality(r)
@@ -250,7 +250,7 @@ def show_json(con, r):
     d["imdb"] = r.get("imdb_id") or None
     d["imdb_rating"] = r.get("imdb_rating") or None
     d["frc"] = frc_json(r)
-    d["fav"] = bool(r["fav"])
+    d["fav"] = (r["fav"] or 0) > 0
     d["genres"] = jlist(r["genres"])
     d["actors"] = jlist(r["actors"])
     d["poster"] = img_url(r["poster"])
@@ -315,7 +315,7 @@ def collection_json(con, r):
 # ---- Cosa ne ha fatto chi guarda ---------------------------------------------------
 
 def set_state(con, item_ids, **fields):
-    """Visto, punto di ripresa, lista: dell'account che fa la richiesta (e poi mandati al servizio
+    """Visto e punto di ripresa: dell'account che fa la richiesta (e poi mandati al servizio
     account, col giro di sync_loop), oppure del catalogo se gli account sono spenti."""
     if not item_ids:
         return

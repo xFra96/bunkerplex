@@ -276,6 +276,16 @@ def parse_state_key(k):
     return "e", int(m.group(3)), int(m.group(4)), int(m.group(5))
 
 
+def union(table, *watched):
+    """Un titolo dice due cose, ognuna con la sua ora: quello che si e' guardato (le colonne watched: t) e «Da vedere»
+    (fav: l'ora in cui e' entrato, negativa se ne e' uscito). Si uniscono una per una e vince l'ultima (uguale nel
+    servizio, vedi stateUpsert)."""
+    late, wish = f"excluded.t > {table}.t", f"ABS(excluded.fav) > ABS({table}.fav)"
+    take = [f"{c}=CASE WHEN {late} THEN excluded.{c} ELSE {table}.{c} END" for c in (*watched, "t")]
+    return (f"DO UPDATE SET {', '.join(take)}, fav=CASE WHEN {wish} THEN excluded.fav ELSE {table}.fav END "
+            f"WHERE {late} OR {wish}")
+
+
 def remember_cloud(con, uid, rows):
     """Quello che si e' mandato (o ricevuto) resta come copia del servizio."""
     out = []
@@ -285,9 +295,7 @@ def remember_cloud(con, uid, rows):
             out.append((uid, r["k"], *parsed, r.get("pos", 0), 1 if r.get("w") else 0,
                         r.get("fav", 0), r.get("lp", 0), r["t"]))
     con.executemany("INSERT INTO cloud_state(user_id, k, kind, a, b, c, pos, w, fav, lp, t) "
-                    "VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id, k) DO UPDATE SET pos=excluded.pos, "
-                    "w=excluded.w, fav=excluded.fav, lp=excluded.lp, t=excluded.t WHERE excluded.t > cloud_state.t",
-                    out)
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id, k) " + union("cloud_state", "pos", "w", "lp"), out)
 
 
 def state_path(profile, guest=None):
@@ -315,23 +323,23 @@ def push_state(uid, token, profile=None, guest=None):
             # (i pezzi di una puntata divisa no: nell'account avrebbero lo stesso nome)
             elif r["show_tmdb"] and r["season"] is not None and r["episode"] is not None and not r["piece"]:
                 key = f"e{r['show_tmdb']}:{r['season']}:{r['episode']}"
-            done_items.append((uid, r["item_id"], r["t"]))
+            done_items.append((uid, r["item_id"], r["t"], r["fav"]))
             if key:
                 rows.append({"k": key, "pos": r["position"] or 0, "w": 1 if r["watched"] else 0,
                              "fav": r["fav"] or 0 if r["kind"] == "movie" else 0,
-                             "lp": r["last_played"] or 0, "t": r["t"] or time.time()})
-        for r in con.execute("SELECT u.show_id, u.fav, u.t, s.tmdb_id FROM user_shows u JOIN shows s "
+                             "lp": r["last_played"] or 0, "t": r["t"] or 0})
+        for r in con.execute("SELECT u.show_id, u.fav, s.tmdb_id FROM user_shows u JOIN shows s "
                              "ON s.id=u.show_id WHERE u.user_id=? AND u.dirty=1", (uid,)).fetchall():
-            done_shows.append((uid, r["show_id"], r["t"]))
+            done_shows.append((uid, r["show_id"], r["fav"]))
             if r["tmdb_id"]:
-                rows.append({"k": f"s{r['tmdb_id']}", "pos": 0, "w": 0, "fav": r["fav"] or 0, "lp": 0,
-                             "t": r["t"] or time.time()})
+                rows.append({"k": f"s{r['tmdb_id']}", "fav": r["fav"] or 0, "t": abs(r["fav"] or 0)})
         for part in chunks(rows):
             accounts.call("POST", state_path(profile, guest), {"rows": part}, token)
             remember_cloud(con, uid, part)
             con.commit()
-        con.executemany("UPDATE user_items SET dirty=0 WHERE user_id=? AND item_id=? AND t=?", done_items)
-        con.executemany("UPDATE user_shows SET dirty=0 WHERE user_id=? AND show_id=? AND t=?", done_shows)
+        # (cambiato di nuovo mentre partiva: resta da mandare)
+        con.executemany("UPDATE user_items SET dirty=0 WHERE user_id=? AND item_id=? AND t IS ? AND fav IS ?", done_items)
+        con.executemany("UPDATE user_shows SET dirty=0 WHERE user_id=? AND show_id=? AND fav IS ?", done_shows)
         con.commit()
     finally:
         con.close()
@@ -368,7 +376,7 @@ def pull_state(uid, token, profile=None, guest=None, there=None):
 
 def apply_cloud_state(uid):
     """I visti arrivati dagli altri PC valgono per i titoli che ci sono anche qui
-    (stesso film o stesso episodio secondo TMDB). Vince la modifica piu' recente."""
+    (stesso film o stesso episodio secondo TMDB)."""
     # Qui puo' esserci una versione piu' corta dello stesso film: un punto oltre la sua fine non vale
     pos = "CASE WHEN i.duration > 0 AND c.pos > i.duration * .93 THEN 0 ELSE c.pos END"
     con = db(raw=True)
@@ -377,23 +385,19 @@ def apply_cloud_state(uid):
             "INSERT INTO user_items(user_id, item_id, position, watched, last_played, fav, t, dirty) "
             f"SELECT ?, i.id, {pos}, c.w, c.lp, c.fav, c.t, 0 FROM cloud_state c JOIN items i "
             "ON i.tmdb_id=c.a AND i.kind='movie' WHERE c.user_id=? AND c.kind='m' "
-            "ON CONFLICT(user_id, item_id) DO UPDATE SET position=excluded.position, watched=excluded.watched, "
-            "last_played=excluded.last_played, fav=excluded.fav, t=excluded.t, dirty=0 "
-            "WHERE excluded.t > user_items.t", (uid, uid))
+            "ON CONFLICT(user_id, item_id) " + union("user_items", "position", "watched", "last_played"), (uid, uid))
         con.execute(
             "INSERT INTO user_items(user_id, item_id, position, watched, last_played, fav, t, dirty) "
             f"SELECT ?, i.id, {pos}, c.w, c.lp, 0, c.t, 0 FROM cloud_state c JOIN shows s ON s.tmdb_id=c.a "
             "JOIN items i ON i.show_id=s.id AND i.season=c.b AND i.episode=c.c AND i.piece=0 "
             "WHERE c.user_id=? AND c.kind='e' "
-            "ON CONFLICT(user_id, item_id) DO UPDATE SET position=excluded.position, watched=excluded.watched, "
-            "last_played=excluded.last_played, t=excluded.t, dirty=0 WHERE excluded.t > user_items.t",
-            (uid, uid))
+            "ON CONFLICT(user_id, item_id) " + union("user_items", "position", "watched", "last_played"), (uid, uid))
         con.execute(
-            "INSERT INTO user_shows(user_id, show_id, fav, t, dirty) "
-            "SELECT ?, s.id, c.fav, c.t, 0 FROM cloud_state c JOIN shows s ON s.tmdb_id=c.a "
+            "INSERT INTO user_shows(user_id, show_id, fav) "
+            "SELECT ?, s.id, c.fav FROM cloud_state c JOIN shows s ON s.tmdb_id=c.a "
             "WHERE c.user_id=? AND c.kind='s' "
-            "ON CONFLICT(user_id, show_id) DO UPDATE SET fav=excluded.fav, t=excluded.t, dirty=0 "
-            "WHERE excluded.t > user_shows.t", (uid, uid))
+            "ON CONFLICT(user_id, show_id) DO UPDATE SET fav=excluded.fav WHERE ABS(excluded.fav) > ABS(user_shows.fav)",
+            (uid, uid))
         con.commit()
     finally:
         con.close()

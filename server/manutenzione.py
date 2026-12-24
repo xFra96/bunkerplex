@@ -48,12 +48,13 @@ def info():
     owner_view, manager, guest = is_owner(me), is_manager(me), watch_only(me)
     try:
         key = tmdb_key()
-        # (con MAX l'id e' quello della riga trovata: l'ultimo titolo guardato)
+        # (con MAX l'id e' quello della riga trovata: l'ultimo titolo guardato. Le somme, e non quanti sono, si accorgono
+        # anche di un titolo messo e uno tolto tra una richiesta e l'altra)
         n = con.execute(
             "SELECT SUM(kind='movie') AS movies, SUM(kind='episode') AS episodes, "
-            "SUM(kind='movie' AND tmdb_id IS NULL) AS unmatched, SUM(meta_done), SUM(watched), SUM(position>20), "
-            "CAST(SUM(position) / 300 AS INT), SUM(fav>0), id, MAX(last_played) FROM items").fetchone()
-        shows = con.execute("SELECT COUNT(*) AS n, SUM(meta_done), SUM(fav>0) FROM shows").fetchone()
+            "SUM(kind='movie' AND tmdb_id IS NULL) AS unmatched, SUM(meta_done), SUM(watched*id), SUM(position>20), "
+            "CAST(SUM(position) / 300 AS INT), CAST(SUM(ABS(fav)) AS INT), id, MAX(last_played) FROM items").fetchone()
+        shows = con.execute("SELECT COUNT(*) AS n, SUM(meta_done), CAST(SUM(ABS(fav)) AS INT) FROM shows").fetchone()
         return {
             "app": "bunkerplex", "name": SERVER_NAME, "version": VERSION, "api": API_LEVEL,
             # Numero di versione del programma (es. 2026.11.23.2) e commit installato

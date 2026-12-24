@@ -585,7 +585,8 @@ function shelfNow(i) {
   act.shelfAt = Date.now();
   if (!known) return;                // il server si e' appena aperto
   loadLibs(true).catch(function () {});
-  if (/^#\/(home|lib\/|sagas?\b|show\/|item\/|mylist|settings\/libraries)/.test(currentHash)) redraw();
+  ageCached();
+  if (/^#\/(home|lib\/|sagas?\b|show\/|item\/|mylist|lista\/|settings\/libraries)/.test(currentHash)) redraw();
 }
 
 // Si chiede al server ogni 3 secondi mentre lavora (o il riquadro e' aperto), ogni 20 se no
@@ -603,7 +604,12 @@ function pollActivity() {
     return want ? api('/update').then(function (u) { act.upd = u; act.lastUpd = Date.now(); }, function () {}) : null;
   }).then(renderActivity, function () { /* server spento un attimo: si riprova */ });
 }
-document.addEventListener('visibilitychange', function () { if (!document.hidden) pollActivity(); });
+document.addEventListener('visibilitychange', function () {
+  if (document.hidden) return;
+  // Le liste sono dell'account: se le ha cambiate un altro dispositivo il server non lo sa
+  if (/^#\/(mylist|lista\/)/.test(currentHash)) redraw();
+  pollActivity();
+});
 
 Object.assign(actions, {
   activity: function () { openActivity(); },

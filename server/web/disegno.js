@@ -254,9 +254,12 @@ window.fpRefresh = function () { libsLoadedAt = 0; dropCached(); render(); };
 // e, se e' cambiato qualcosa (account collegato, password da ridare...), la pagina
 setInterval(function () {
   if (!auth || player || document.hidden) return;
-  var sig = function () { var u = auth.user; return JSON.stringify([auth.offline, !!u, u && u.linked, u && u.online, u && u.must_change]); };
+  var sig = function () {
+    var u = auth.user;
+    return JSON.stringify([auth.offline, !!u, u && u.linked, u && u.online, u && u.must_change, CENTRAL && cNeedWho(), profCur()]);
+  };
   var before = sig();
-  loadAuth().then(function () {
+  loadAuth().then(cSyncProfile).then(function () {
     markOffline();
     markMe();
     if (sig() !== before) redraw();

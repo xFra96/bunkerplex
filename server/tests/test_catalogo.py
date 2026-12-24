@@ -417,6 +417,9 @@ class SegnoDellePagine(unittest.TestCase):
         return self.segno() != prima
 
     def test_quando_cambia(self):
+        def scelto(n, si):
+            app.set_fav({"kind": "movie", "id": n, "fav": si})
+
         with mock.patch.object(app, "sync_soon"):
             self.assertFalse(self.cambia(lambda: None))
             self.assertTrue(self.cambia(app.save_progress, 1, 30, 6000), "iniziato")
@@ -428,6 +431,8 @@ class SegnoDellePagine(unittest.TestCase):
             altri = self.segno(uid=8)
             self.assertTrue(self.cambia(app.set_watched, 3, {"watched": True}), "segnato visto")
             self.assertEqual(self.segno(uid=8), altri)         # quello che guardo io non riguarda gli altri
+            self.assertTrue(self.cambia(scelto, 1, True), "in «Da vedere»")
+            self.assertTrue(self.cambia(lambda: (scelto(1, False), scelto(2, True))), "uno tolto e uno messo insieme")
         self.con.execute("INSERT INTO items(id, kind, path, title, library_id) VALUES(4, 'movie', '/a/4.mkv', 'Film 4', 1)")
         self.con.commit()
         self.assertNotEqual(self.segno(uid=8), altri)          # un film nuovo si'

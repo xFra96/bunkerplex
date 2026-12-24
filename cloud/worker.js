@@ -1694,7 +1694,7 @@ const PROFILE_COLORS = ['', '#e50914', '#f5a623', '#2ecc71', '#1abc9c', '#3498db
 function profileJson(user, r) {
   const main = !r || !!r.main;
   return { id: main ? 0 : r.id, name: (r && r.name) || user.username, avatar: (r && r.avatar) || '',
-    color: (r && r.color) || '', pin: !!(r && r.pin_hash), main };
+    color: (r && r.color) || '', pin: !!(r && r.pin_hash), pin_at: (r && r.pin_at) || 0, main };
 }
 
 async function profileRows(env, user) {
@@ -1743,6 +1743,7 @@ async function profileFields(b, user, id) {
     const pin = String(b.pin == null ? '' : b.pin);
     if (pin && !/^\d{4}$/.test(pin)) fail(400, 'Il PIN è di 4 cifre');
     out.pin_hash = pin ? await pinHash(user.id, id, pin) : null;
+    if (pin) out.pin_at = now();         // i dispositivi gia' dentro lo richiedono (vedi cTicketGet)
   }
   return out;
 }
@@ -1772,7 +1773,7 @@ async function profileRoutes(request, env, url, path, method, user) {
     // Il PIN dipende dall'id del profilo: si scrive dopo
     if (b.pin) {
       const pf = await profileFields({ pin: b.pin }, user, id);
-      await env.DB.prepare('UPDATE profiles SET pin_hash = ? WHERE id = ?').bind(pf.pin_hash, id).run();
+      await env.DB.prepare('UPDATE profiles SET pin_hash = ?, pin_at = ? WHERE id = ?').bind(pf.pin_hash, pf.pin_at, id).run();
     }
     const profiles = await profilesOf(env, user);
     return json({ ok: true, profile: profiles.find((p) => p.id === id), profiles });
@@ -1786,8 +1787,8 @@ async function profileRoutes(request, env, url, path, method, user) {
     if (row && row.pin_hash && f.pin_hash !== undefined) needReauth(user);
     if (f.name) await profileNameFree(env, user, f.name, id);
     if (id === 0 && !row) {
-      await env.DB.prepare('INSERT INTO profiles(user_id, main, name, avatar, color, pin_hash, created) VALUES(?,1,?,?,?,?,?)')
-        .bind(user.id, f.name || null, f.avatar || '', f.color || '', f.pin_hash || null, now()).run();
+      await env.DB.prepare('INSERT INTO profiles(user_id, main, name, avatar, color, pin_hash, pin_at, created) VALUES(?,1,?,?,?,?,?,?)')
+        .bind(user.id, f.name || null, f.avatar || '', f.color || '', f.pin_hash || null, f.pin_at || 0, now()).run();
     } else if (Object.keys(f).length) {
       const cols = Object.keys(f);
       await env.DB.prepare('UPDATE profiles SET ' + cols.map((c) => c + ' = ?').join(', ') + ' WHERE id = ?')
@@ -1858,28 +1859,26 @@ async function stateRead(env, userId, pid, since) {
   return { rows: rows.results, more: rows.results.length === 2000 };
 }
 
+// Un titolo dice due cose, ognuna con la sua ora: quello che si e' guardato (pos, w, lp: t) e «Da vedere» (fav:
+// l'ora in cui e' entrato, negativa se ne e' uscito). Si uniscono una per una e vince l'ultima (uguale nel server,
+// vedi union in sincronia.py): «Da vedere» premuto appena finito di guardare non deve cancellare il punto di
+// ripresa, che dal server arriva fino a tre minuti dopo
+function stateUpsert(env, userId, pid, r, rev) {
+  const table = pid ? 'pstate' : 'state', key = pid ? 'user_id, pid, k' : 'user_id, k', top = now() + 60;
+  const late = `excluded.t > ${table}.t`, wish = `ABS(excluded.fav) > ABS(${table}.fav)`;
+  const take = (c, when) => `${c} = CASE WHEN ${when} THEN excluded.${c} ELSE ${table}.${c} END`;
+  return env.DB.prepare(`INSERT INTO ${table}(${key}, pos, w, lp, t, fav, rev) VALUES(${pid ? '?,' : ''}?,?,?,?,?,?,?,?) ` +
+    `ON CONFLICT(${key}) DO UPDATE SET ${['pos', 'w', 'lp', 't'].map((c) => take(c, late)).join(', ')}, ${take('fav', wish)}, ` +
+    `rev = excluded.rev WHERE ${late} OR ${wish}`)
+    .bind(...(pid ? [userId, pid] : [userId]), r.k, Number(r.pos) || 0, r.w ? 1 : 0, Number(r.lp) || 0, Math.min(r.t, top),
+      Math.max(-top, Math.min(Number(r.fav) || 0, top)), rev);
+}
+
 async function stateWrite(env, userId, pid, list) {
-  const rows = Array.isArray(list) ? list.slice(0, MAX_ROWS) : [];
   const rev = Date.now();
-  const stmts = [];
-  for (const r of rows) {
-    if (!r || !/^(m\d+|s\d+|e\d+:\d+:\d+)$/.test(String(r.k)) || typeof r.t !== 'number') continue;
-    if (pid) {
-      stmts.push(env.DB.prepare(
-        'INSERT INTO pstate(user_id, pid, k, pos, w, fav, lp, t, rev) VALUES(?,?,?,?,?,?,?,?,?) ' +
-        'ON CONFLICT(user_id, pid, k) DO UPDATE SET pos = excluded.pos, w = excluded.w, fav = excluded.fav, ' +
-        'lp = excluded.lp, t = excluded.t, rev = excluded.rev WHERE excluded.t > pstate.t'
-      ).bind(userId, pid, r.k, Number(r.pos) || 0, r.w ? 1 : 0, Number(r.fav) || 0, Number(r.lp) || 0,
-        Math.min(r.t, now() + 60), rev));
-      continue;
-    }
-    stmts.push(env.DB.prepare(
-      'INSERT INTO state(user_id, k, pos, w, fav, lp, t, rev) VALUES(?,?,?,?,?,?,?,?) ' +
-      'ON CONFLICT(user_id, k) DO UPDATE SET pos = excluded.pos, w = excluded.w, fav = excluded.fav, ' +
-      'lp = excluded.lp, t = excluded.t, rev = excluded.rev WHERE excluded.t > state.t'
-    ).bind(userId, r.k, Number(r.pos) || 0, r.w ? 1 : 0, Number(r.fav) || 0, Number(r.lp) || 0,
-      Math.min(r.t, now() + 60), rev));
-  }
+  const stmts = (Array.isArray(list) ? list.slice(0, MAX_ROWS) : [])
+    .filter((r) => r && /^(m\d+|s\d+|e\d+:\d+:\d+)$/.test(String(r.k)) && typeof r.t === 'number')
+    .map((r) => stateUpsert(env, userId, pid, r, rev));
   if (stmts.length) await env.DB.batch(stmts);
   return { ok: true, saved: stmts.length, rev };
 }
@@ -1957,6 +1956,12 @@ async function listRow(env, user, pid, id) {
   return r;
 }
 
+// Le liste di un profilo, e quella (di un altro id) che si chiama gia' cosi'
+async function listNames(env, user, pid, name, id) {
+  const { results } = await env.DB.prepare('SELECT id, name FROM lists WHERE user_id = ? AND pid = ?').bind(user.id, pid).all();
+  return { n: results.length, twin: results.find((l) => l.id !== id && l.name.toLowerCase() === name.toLowerCase()) };
+}
+
 async function watchKeys(env, user, pid) {
   const rows = pid
     ? await env.DB.prepare("SELECT k, fav FROM pstate WHERE user_id = ? AND pid = ? AND fav > 0 AND (k LIKE 'm%' OR k LIKE 's%') " +
@@ -1964,20 +1969,6 @@ async function watchKeys(env, user, pid) {
     : await env.DB.prepare("SELECT k, fav FROM state WHERE user_id = ? AND fav > 0 AND (k LIKE 'm%' OR k LIKE 's%') " +
       'ORDER BY fav DESC LIMIT ' + MAX_LIST_ITEMS).bind(user.id).all();
   return rows.results.map((r) => [r.k, r.fav]);
-}
-
-// Solo fav: visto, ripresa e il resto restano come sono
-async function setWatch(env, user, pid, k, on) {
-  const fav = on ? now() : 0, rev = Date.now();
-  if (pid) {
-    await env.DB.prepare('INSERT INTO pstate(user_id, pid, k, pos, w, fav, lp, t, rev) VALUES(?,?,?,0,0,?,0,?,?) ' +
-      'ON CONFLICT(user_id, pid, k) DO UPDATE SET fav = excluded.fav, t = excluded.t, rev = excluded.rev')
-      .bind(user.id, pid, k, fav, now(), rev).run();
-  } else {
-    await env.DB.prepare('INSERT INTO state(user_id, k, pos, w, fav, lp, t, rev) VALUES(?,?,0,0,?,0,?,?) ' +
-      'ON CONFLICT(user_id, k) DO UPDATE SET fav = excluded.fav, t = excluded.t, rev = excluded.rev')
-      .bind(user.id, k, fav, now(), rev).run();
-  }
 }
 
 async function listRoutes(request, env, url, path, method, user) {
@@ -2000,7 +1991,9 @@ async function listRoutes(request, env, url, path, method, user) {
   }
   if (path === '/me/lists' && method === 'POST') {
     const name = listName((await body(request)).name);
-    const n = await env.DB.prepare('SELECT COUNT(*) n FROM lists WHERE user_id = ? AND pid = ?').bind(user.id, pid).first('n');
+    // Gia' fatta (la risposta di prima si e' persa e si e' premuto di nuovo): e' quella
+    const { n, twin } = await listNames(env, user, pid, name);
+    if (twin) return json({ ok: true, id: twin.id, name: twin.name });
     if (n >= MAX_LISTS) fail(400, 'Hai già ' + MAX_LISTS + ' liste: togline una prima di crearne un\'altra');
     const r = await env.DB.prepare('INSERT INTO lists(user_id, pid, name, created, updated) VALUES(?,?,?,?,?)')
       .bind(user.id, pid, name, now(), now()).run();
@@ -2015,6 +2008,7 @@ async function listRoutes(request, env, url, path, method, user) {
     if (watch) fail(400, '«Da vedere» non si rinomina e non si toglie');
     if (method === 'PUT') {
       const name = listName((await body(request)).name);
+      if ((await listNames(env, user, pid, name, row.id)).twin) fail(409, 'Hai già una lista con questo nome');
       await env.DB.prepare('UPDATE lists SET name = ?, updated = ? WHERE id = ?').bind(name, now(), row.id).run();
       return json({ ok: true });
     }
@@ -2032,7 +2026,7 @@ async function listRoutes(request, env, url, path, method, user) {
   if (!LIST_KEY.test(k)) fail(400, 'Titolo non valido');
   if (b.on) await titlesFor(env, [k], { [k]: { title: b.title, year: b.year } });
   if (watch) {
-    await setWatch(env, user, pid, k, !!b.on);
+    await stateUpsert(env, user.id, pid, { k, fav: b.on ? now() : -now(), t: 0 }, Date.now()).run();
     return json({ ok: true });
   }
   if (b.on) {

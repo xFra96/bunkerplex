@@ -907,6 +907,16 @@ test('profili: principale + aggiunti, PIN, biglietto firmato, visti separati per
   await t.call('POST', `/state?profile=${leo.id}`, { rows: [{ k: 'm20', pos: 30, t: 5 }] }, anna);
   assert.deepEqual((await t.call('GET', '/state', undefined, anna)).body.rows.map((x) => x.k), ['m10']);
   assert.deepEqual((await t.call('GET', `/state?profile=${leo.id}`, undefined, anna)).body.rows.map((x) => x.k), ['m20']);
+  // Da quando c'e' il PIN: cambia solo mettendone uno nuovo (chi era gia' dentro lo riscrive), e lo dice anche chi apre
+  const since = async () => (await t.call('GET', '/profiles', undefined, anna)).body.profiles.map((p) => p.pin_at);
+  const [mio, suo] = await since();
+  assert.ok(mio > 0); assert.equal(suo, 0); assert.equal(open.body.profile.pin_at, mio); assert.equal(free.body.profile.pin_at, 0);
+  await t.call('PUT', '/profiles/0', { name: 'Anna' }, anna);
+  await t.call('PUT', '/profiles/' + leo.id, { pin: '4321' }, anna);
+  const [uguale, messo] = await since();
+  assert.equal(uguale, mio); assert.ok(messo > 0);
+  await t.call('PUT', '/profiles/' + leo.id, { pin: '' }, anna);
+  assert.deepEqual(await since(), [mio, messo]);
   // 5 PIN sbagliati: bloccato
   for (let i = 0; i < 5; i++) await t.call('POST', '/profiles/0/open', { pin: '9999' }, anna);
   assert.equal((await t.call('POST', '/profiles/0/open', { pin: '1234' }, anna)).status, 429);
@@ -2186,6 +2196,59 @@ test('liste: «Da vedere» nei visti e liste personali, per account e profilo', 
   // Togliere il profilo toglie le sue liste
   await t.call('DELETE', `/profiles/${leo.id}`, undefined, anna);
   assert.equal(t.env.DB.raw.prepare('SELECT COUNT(*) n FROM lists').get().n, 0);
+});
+
+test('liste: creata due volte (la risposta si era persa) e\' una sola, e due non hanno lo stesso nome', async () => {
+  const t = setup();
+  t.addUser('anna');
+  const anna = await t.login('anna', 'pwa');
+  const add = async (name) => (await t.call('POST', '/me/lists', { name }, anna)).body.id;
+  const a = await add('Natale'), b = await add('Serata film');
+  assert.equal(await add(' natale '), a);
+  assert.equal((await t.call('GET', '/me/lists', undefined, anna)).body.lists.length, 3);
+  assert.equal((await t.call('PUT', `/me/lists/${b}`, { name: 'NATALE' }, anna)).status, 409);
+  assert.equal((await t.call('PUT', `/me/lists/${a}`, { name: 'NATALE' }, anna)).status, 200);
+  // Lo stesso nome in un altro profilo si puo'
+  const leo = (await t.call('POST', '/profiles', { name: 'Leo' }, anna)).body.profile;
+  assert.notEqual((await t.call('POST', `/me/lists?profile=${leo.id}`, { name: 'Natale' }, anna)).body.id, a);
+});
+
+test('«Da vedere» e quello che si guarda hanno ognuno la sua ora: nessuno dei due cancella l\'altro', async () => {
+  const t = setup();
+  t.addUser('anna');
+  const anna = await t.login('anna', 'pwa');
+  const leo = (await t.call('POST', '/profiles', { name: 'Leo' }, anna)).body.profile;
+  const ora = Date.now() / 1000;
+  for (const q of ['', '?profile=' + leo.id]) {
+    const wish = (k, on) => t.call('POST', '/me/lists/watch/items' + q, { k, on, title: 'Dune' }, anna);
+    const push = (...rows) => t.call('POST', '/state' + q, { rows }, anna);
+    const row = async (k) => (await t.call('GET', '/state' + q, undefined, anna)).body.rows.find((r) => r.k === k);
+    const listed = async () => (await t.call('GET', '/me/lists' + q, undefined, anna)).body.lists[0].items.map((i) => i.k).sort();
+    // Guardato fino a 1800 un minuto fa: il server lo manda dopo che si e' premuto «Da vedere»
+    await push({ k: 'm10', pos: 5, w: 0, fav: 0, lp: 1, t: ora - 900 });
+    await wish('m10', true);
+    await push({ k: 'm10', pos: 1800, w: 0, fav: 0, lp: ora - 60, t: ora - 60 });
+    assert.deepEqual([(await row('m10')).pos, await listed()], [1800, ['m10']]);
+    // Segnato visto e tolto da «Da vedere» subito dopo: restano tutti e due
+    await wish('m10', false);
+    await push({ k: 'm10', pos: 0, w: 1, fav: ora - 500, lp: ora - 60, t: ora - 5 });
+    assert.deepEqual([(await row('m10')).w, await listed()], [1, []]);
+    // Un film mai guardato: il punto arrivato dopo vale, anche se e' di prima
+    await wish('m11', true);
+    await push({ k: 'm11', pos: 700, w: 0, fav: 0, lp: ora - 60, t: ora - 60 });
+    assert.deepEqual([(await row('m11')).pos, await listed()], [700, ['m11']]);
+    // Un server che non lo sa ancora non lo rimette e non lo toglie; uno che ha scelto dopo si'
+    await push({ k: 's20', fav: ora - 100, t: ora - 100 });
+    await push({ k: 's20', fav: -(ora - 50), t: ora - 50 });
+    await push({ k: 's20', fav: ora - 100, t: ora - 100 });
+    assert.deepEqual(await listed(), ['m11']);
+    await push({ k: 's20', fav: ora - 10, t: ora - 10 });
+    assert.deepEqual(await listed(), ['m11', 's20']);
+    // Un orologio avanti di un giorno non blocca le scelte dei giorni dopo
+    await push({ k: 'm12', pos: 9, fav: ora + 86400, t: ora + 86400 });
+    const r = await row('m12');
+    assert.ok(r.t < ora + 100 && r.fav < ora + 100);
+  }
 });
 
 test('salute: avvisi «non risponde», «di nuovo acceso» e disco quasi pieno', async () => {
