@@ -338,6 +338,20 @@ class DiscoInDifficolta(unittest.TestCase):
         self.assertEqual(set(self.titoli()), {*self.prima, "B (2004).mkv"})
 
 
+class NomiColPunto(unittest.TestCase):
+    def test_un_titolo_puo_cominciare_coi_puntini(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("...continuavano a chiamarlo Trinità (1971).mkv", ".45 (2006).mkv", "$9.99 (2008).mkv",
+                         "...e tutti risero (1981)/film.mkv", "._Uno (2001).mkv", ".Trashes/Due (2001).mkv",
+                         "$RECYCLE.BIN/Tre (2001).mkv", "@eaDir/Quattro (2001).mkv"):
+                f = Path(tmp, name)
+                f.parent.mkdir(exist_ok=True)
+                f.touch()
+            self.assertEqual({str(p.relative_to(tmp)) for p in app.walk_videos(Path(tmp))}, {
+                "...continuavano a chiamarlo Trinità (1971).mkv", ".45 (2006).mkv", "$9.99 (2008).mkv",
+                "...e tutti risero (1981)/film.mkv"})
+
+
 class LocandinePrima(unittest.TestCase):
     """Un disco nuovo pieno di film: le locandine arrivano subito, non dopo aver letto tutti i file."""
 
