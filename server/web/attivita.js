@@ -31,9 +31,8 @@ function syncSeen(i) {
   }
 }
 
-function activityState() {
-  var i = act.info, u = act.upd, ops = [], notes = [];
-  if (!i || i.login) return { ops: ops, notes: notes };
+// Quello che riguarda il server: a un ospite non si dice, ci pensa chi lo gestisce
+function serverState(i, u, ops, notes) {
   if (i.scanning) {
     ops.push({ key: 'scan', title: 'Lettura dei titoli', text: scanLabel(i.message), pct: scanProgress(i.message), href: '#/settings/catalog' });
   }
@@ -74,6 +73,12 @@ function activityState() {
   });
   if (!i.scanning && i.message) notes.push({ key: 'scanmsg:' + i.message, title: 'Lettura dei titoli', text: i.message, href: '#/settings/catalog' });
   if (!i.tmdb && libs.length) notes.push({ key: 'tmdb', title: 'Locandine e schede non attive', text: 'Arrivano da sole appena il server è collegato a Internet', href: '#/settings/catalog' });
+}
+
+function activityState() {
+  var i = act.info, ops = [], notes = [];
+  if (!i || i.login) return { ops: ops, notes: notes };
+  if (!guestHere()) serverState(i, act.upd, ops, notes);
   var s = syncState();
   if (s && s.state === 'warn') notes.push({ key: 'sync:' + s.text, title: 'Account', text: s.text, href: '#/settings/account' });
   if (tzOld()) {
