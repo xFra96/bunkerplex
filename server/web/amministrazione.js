@@ -231,7 +231,7 @@ function ustamp(sec) {
 }
 function uhours(secs) {
   var h = secs / 3600;
-  return h >= 10 ? Math.round(h) + ' h' : h >= 1 ? h.toFixed(1).replace('.', ',') + ' h' : Math.round(secs / 60) + ' min';
+  return h >= 10 ? Math.round(h) + ' h' : h >= 1 ? fmtDec(h) + ' h' : Math.round(secs / 60) + ' min';
 }
 function uline(title, pills, small, act) {
   return '<div class="acct"><div class="ptext"><b>' + esc(title) + '</b>' + (pills || []).map(function (p) {

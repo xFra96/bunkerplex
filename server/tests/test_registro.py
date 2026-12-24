@@ -1,6 +1,7 @@
 """Registro dei problemi di riproduzione e 4K per i dispositivi che non lo leggono.
 Avvio (da server/): python -m unittest tests.test_registro"""
 import asyncio
+import json
 import os
 import subprocess
 import tempfile
@@ -34,6 +35,20 @@ class Registro(unittest.TestCase):
                 registro.add(d, "e", n=n, x="x" * 40)
             self.assertEqual(registro.rows(d)[0]["n"], 199)
         self.assertLess((d / "registro-video.jsonl").stat().st_size, 3000)
+
+    def test_tempi_di_avvio_per_dispositivo(self):
+        d = Path(tempfile.mkdtemp())
+        for secs, net in ((1.0, None), (3.2, None), (1.4, None), (2.5, True)):
+            registro.add(d, "video partito", info=True, device="TV", net=net, seconds=secs)
+        registro.add(d, "video partito", info=True, device="PC", seconds=0.5)
+        registro.add(d, "errore del player", device="PC")
+        old = {"t": 1, "ev": "video partito", "device": "PC", "seconds": 90}
+        with (d / "registro-video.jsonl").open("a") as f:
+            f.write(json.dumps(old) + "\n")
+        self.assertEqual(registro.starts(d)[0], {"device": "TV", "net": False, "count": 3, "seconds": 1.4, "worst": 3.2})
+        self.assertEqual({(x["device"], x["net"], x["count"]) for x in registro.starts(d)},
+                         {("TV", False, 3), ("TV", True, 1), ("PC", False, 1)})
+        self.assertEqual(len(registro.rows(d, problems=True)), 2)      # l'avvio non e' un problema
 
     def test_conversione_fallita_con_errore_di_ffmpeg(self):
         with tempfile.NamedTemporaryFile(suffix=".mkv") as f:

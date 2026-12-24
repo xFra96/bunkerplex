@@ -120,11 +120,17 @@ async function backupPanel() {
       '(<b>http://localhost:32500</b>) o di un computer nella stessa rete.</p>' : '') + '</div>';
 }
 
-// Registro dei problemi di riproduzione (solo il proprietario): chi, con che dispositivo,
-// cosa si e' provato e l'errore vero. Lo scrivono i player e il server (registro.py).
+// Il registro della riproduzione (solo il proprietario): quanto ci mettono i video a partire, e i
+// problemi con chi guardava, che dispositivo, cosa si e' provato e l'errore vero. Lo scrivono i
+// player e il server (registro.py).
 async function playlogPanel() {
   var d = await api('/playlog').catch(function () { return null; });
   if (!d || !d.rows) return '';
+  var start = function (x) {
+    return '<div class="lib"><div class="head"><div class="name"><b>' + esc(x.device) + ' · ' + (x.net ? 'da Internet' : 'in casa') + '</b>' +
+      '<small>' + fmtDec(x.seconds) + ' s' + (x.count > 1 ? ' di solito, ' + fmtDec(x.worst) + ' s la volta peggiore · ' + x.count + ' avvii' : ' · un avvio') +
+      '</small></div></div></div>';
+  };
   var row = function (x) {
     var sub = [ago(x.t), x.user, x.device, x.screen ? 'schermo ' + x.screen : '', x.video,
       x.mode || (x.height ? x.height + 'p' : ''), x.at ? 'al minuto ' + Math.floor(x.at / 60) : '', x.seconds ? x.seconds + ' s di attesa' : ''];
@@ -133,7 +139,9 @@ async function playlogPanel() {
       '<small>' + esc(x.ev) + ' · ' + esc(sub.filter(Boolean).join(' · ')) + '</small>' +
       '<small>' + esc(why.filter(Boolean).join(' · ')) + '</small></div></div></div>';
   };
-  return '<div class="panel"><h2>Problemi di riproduzione</h2>' +
+  return (d.starts && d.starts.length ? '<div class="panel"><h2>Avvio dei video</h2>' +
+      '<p>Quanto passa dal tocco su Play alla prima immagine, negli ultimi 30 giorni.</p>' + d.starts.map(start).join('') + '</div>' : '') +
+    '<div class="panel"><h2>Problemi di riproduzione</h2>' +
     (d.rows.length ? '<p>I video che non sono partiti, si sono fermati o ci hanno messo troppo, con il dispositivo e l\'errore.</p>' + d.rows.slice(0, 20).map(row).join('')
       : '<p>' + dot(true) + ' Nessun problema registrato.</p>') + '</div>';
 }

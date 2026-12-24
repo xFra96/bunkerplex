@@ -252,27 +252,44 @@ def marks(item_id: int):
 
 # ---- Video che non partono ---------------------------------------------------------
 
-@app.post("/api/playlog/{item_id}")
-async def playlog_add(item_id: int, request: Request):
-    """Il player (web, TV Samsung, app Android) racconta un problema: che lettore usava,
-    in che modo arrivava il video e l'errore del dispositivo."""
-    body = await read_json(request)
+def player_told(body, request):
+    """Quello che il player (web, TV Samsung, app Android) racconta di se': che dispositivo e' e in che
+    modo gli arriva il video, con l'errore se c'e'."""
     text = {k: str(body.get(k) or "")[:n] for k, n in
             (("mode", 60), ("error", 400), ("next", 60), ("device", 120), ("app", 40), ("screen", 40))}
-    device = text.pop("device") or request.headers.get("user-agent", "")[:200]
+    text["device"] = text["device"] or request.headers.get("user-agent", "")[:200]
+    return text
+
+
+@app.post("/api/playlog/{item_id}")
+async def playlog_add(item_id: int, request: Request):
+    """Il player ha avuto un problema."""
+    body = await read_json(request)
     await asyncio.to_thread(functools.partial(
         item_problem, "video non riprodotto" if body.get("fatal") else "errore del player", item_id,
-        device=device, at=int(body["at"]) if isinstance(body.get("at"), (int, float)) else None, **text))
+        at=int(body["at"]) if isinstance(body.get("at"), (int, float)) else None, **player_told(body, request)))
+    return {"ok": True}
+
+
+@app.post("/api/playlog/{item_id}/start")
+async def playlog_start(item_id: int, request: Request):
+    """Il video e' partito: quanti secondi sono passati dal tocco su Play alla prima immagine."""
+    body = await read_json(request)
+    seconds = body.get("seconds")
+    if isinstance(seconds, (int, float)) and 0 < seconds < 300:
+        await asyncio.to_thread(functools.partial(
+            item_problem, "video partito", item_id, info=True, seconds=round(seconds, 1),
+            net=bool(body.get("net")) or None, **player_told(body, request)))
     return {"ok": True}
 
 
 @app.get("/api/playlog")
 def playlog_list(tutto: int = 0):
-    """Il registro dei problemi di riproduzione: solo per il proprietario del server.
-    Con 'tutto' anche le righe di servizio (video aperti, conversioni avviate)."""
+    """Il registro dei problemi di riproduzione e i tempi di avvio: solo per il proprietario del server.
+    Con 'tutto' anche le righe di servizio (video aperti, conversioni avviate, video partiti)."""
     if not is_owner(CURRENT.get()):
         raise HTTPException(403, "Solo il proprietario di questo server può vedere il registro")
-    return {"rows": registro.rows(DATA, problems=not tutto)}
+    return {"rows": registro.rows(DATA, problems=not tutto), "starts": registro.starts(DATA)}
 
 
 # ---- Il punto a cui si e' arrivati -------------------------------------------------

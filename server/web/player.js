@@ -210,6 +210,7 @@ function startPlayer(p) {
   v.addEventListener('seeked', function () { st.indexed = true; if (v.paused) st.waiting = false; busy(); });
   v.addEventListener('playing', function () {
     st.opening = st.waiting = false;
+    started();
     setNote('');
     pipPass(v);
     if (st.still) { v.pause(); st.still = false; v.muted = !!prefs.muted; return; }      // c'e' l'immagine: resta in pausa
