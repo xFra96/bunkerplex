@@ -23,7 +23,9 @@ import android.provider.Settings
 import android.speech.RecognizerIntent
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -34,6 +36,7 @@ import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.RequiresApi
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -108,6 +111,7 @@ class MainActivity : AppCompatActivity() {
         if (a != Intent.ACTION_SEARCH && a != "com.google.android.gms.actions.SEARCH_ACTION") return
         val q = intent.getStringExtra(SearchManager.QUERY)?.trim()
         if (q.isNullOrEmpty()) return
+        intent.removeExtra(SearchManager.QUERY)      // rifatta la pagina non si cerca di nuovo
         voicePending = q
         js("window.bpVoiceIntent&&bpVoiceIntent()")
     }
@@ -123,6 +127,10 @@ class MainActivity : AppCompatActivity() {
         noticePending = link
         js("window.bpNoticeIntent&&bpNoticeIntent()")
     }
+
+    /** La pagina e' caduta: al ritorno se ne apre una nuova. */
+    private var pageGone = false
+    private var pageSince = 0L
 
     private var clearHistoryOnLoad = false
     private var cameFromPlayer = false
@@ -190,6 +198,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         web = WebView(this)
+        pageSince = SystemClock.elapsedRealtime()
         web.setBackgroundColor(Color.parseColor("#06100b"))
         web.isFocusable = true
         web.isFocusableInTouchMode = true
@@ -260,6 +269,21 @@ class MainActivity : AppCompatActivity() {
             override fun onReceivedError(view: WebView, errorCode: Int, description: String?, failingUrl: String?) {
                 loadError = description ?: ""
                 if (onAppSettings) appSettingsOffline() else if (!onSetup) lost()
+            }
+
+            // La pagina gira in un processo suo, e puo' cadere (memoria finita, errore del suo motore). Senza questo
+            // Android chiude tutta l'app, video compreso. Se davanti c'e' lei se ne apre subito una nuova, se no al ritorno
+            @RequiresApi(26)
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                val inFront = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+                if (inFront && SystemClock.elapsedRealtime() - pageSince < 30_000) return false     // cadrebbe ancora: si chiude
+                pageGone = true
+                (view.parent as? ViewGroup)?.removeView(view)
+                view.destroy()                      // da qui js() e le altre chiamate non fanno niente
+                PlayerActivity.onLost = null        // il video va avanti, ma nessuno gli ritrova il server
+                CastService.hide(this@MainActivity)
+                if (inFront) recreate()
+                return true
             }
 
             // Il servizio account risponde ma con un errore suo (es. 502): come se non rispondesse
@@ -340,6 +364,7 @@ class MainActivity : AppCompatActivity() {
      *  propone subito, anche dopo un «Più tardi» (all'avvio lo propone gia' da sola). */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (pageGone) { setIntent(intent); return }      // la prende la pagina nuova (onResume)
         takeSearch(intent)
         takeNotice(intent)
         if (intent.getBooleanExtra(AppUpdates.EXTRA, false)) js("window.fpOfferUpdate&&fpOfferUpdate()")
@@ -584,7 +609,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
-        bio.onStart(cameFromPlayer)
+        if (!pageGone) bio.onStart(cameFromPlayer)
     }
 
     override fun onStop() {
@@ -594,6 +619,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (pageGone) { recreate(); return }
         web.onResume()
         AppUpdates.cancel(this)      // aperta l'app, l'aggiornamento lo propone la pagina
         if (waitingPermission) {
@@ -642,6 +668,8 @@ class MainActivity : AppCompatActivity() {
         Notices.changed = null
         PlayerActivity.onLost = null
         PlayerActivity.onLang = null
+        PlayerActivity.castFrom = null
+        PlayerActivity.partyEnded = false
         CastService.onAction = null
         CastService.hide(this)
         lanPool.shutdownNow()
