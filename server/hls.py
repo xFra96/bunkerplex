@@ -18,11 +18,11 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 
 import registro
 from accounts import CURRENT
-from base import app, in_thread
+from base import app, db, in_thread
 from video import TO_SDR
-from catalogo import get_video
+from catalogo import file_info, get_video, next_episode
 from streaming import (
-    audio_tracks, guest_cap_height, HEIGHTS_OK, item_problem, needs_sdr, pc_height, SLOW_PC, SLOW_START,
+    audio_tracks, first_audio, guest_cap_height, HEIGHTS_OK, item_problem, needs_sdr, pc_height, SLOW_PC, SLOW_START,
     stereo_args, stream_limits, transcode, video_problem, X264)
 
 
@@ -225,6 +225,7 @@ ABR_AHEAD = 60                   # pezzi pronti oltre l'ultimo chiesto: poi la c
 QUIET = 20                       # secondi senza richieste (in pausa, o se n'e' andato): allora bastano ABR_WAIT pezzi
 ABR_WAIT = 6                     # pezzi: piu' avanti di cosi' non si aspetta la conversione, si riparte da li'
 ABR_IDLE = 300                   # secondi senza richieste: conversione ferma e pezzi cancellati
+ABR_NEXT = 30                    # secondi dalla fine: si prepara la puntata dopo (o prima, se ci sono i titoli di coda)
 ABR_TOKEN = 6 * 3600             # ...ma al Play dopo una lunga pausa riparte da li': il gettone vale ancora
 ABR_VARIANT = re.compile(r"^a(\d{1,2})-v(\d{3,4})-(\d{3,4})$")      # audio, altezza, kbit/s
 ABR_FILE = re.compile(r"^(index\.m3u8|s(\d{5})\.ts)$")
@@ -276,9 +277,9 @@ def abr_first(rungs, bw):
     return next((x for x in rungs if x[1] * 1.3 <= bw), rungs[-1])
 
 
-def abr_master(r, audio, cap=0, bw=0, at=0):
+def abr_master(r, audio, cap=0, bw=0, at=0, first=None):
     rungs = abr_rungs(r, cap)
-    first = abr_first(rungs, bw)     # in cima: da li' partono i lettori
+    first = first or abr_first(rungs, bw)     # in cima: da li' partono i lettori
     lines = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-INDEPENDENT-SEGMENTS"]
     if at > 0:                       # si riprende da meta': senza, il lettore chiedeva prima l'inizio
         lines.append(f"#EXT-X-START:TIME-OFFSET={at:.1f},PRECISE=YES")
@@ -404,6 +405,7 @@ async def abr_run(tok, r, k, audio, h, kb):
                     abr_stop(x)
         if run is None:
             run = await abr_start(key, r, k, old)
+        run["who"].pop("next", None)           # era quella preparata da abr_next: adesso ha chi la guarda
         run["who"][me] = (k, time.monotonic())
         return run
 
@@ -424,6 +426,45 @@ async def abr_start(key, r, k, old):
     return run
 
 
+def next_video(r):
+    con = db()
+    try:
+        after = next_episode(con, r)
+    finally:
+        con.close()
+    return after and file_info(after)
+
+
+def abr_weight(run):
+    """Quanto pesa davvero questa qualita', kbit/s: lo dicono i pezzi fatti."""
+    sizes = [f.stat().st_size for f in run["dir"].glob("s*.ts")]
+    return sum(sizes) * 8 / 1000 / ABR_SEG / max(1, len(sizes))
+
+
+async def abr_next(r, run):
+    """Mentre una puntata finisce si preparano i primi pezzi di quella dopo, nella stessa lingua e alla stessa
+    qualita': quando parte ci sono gia'. Se non la apre nessuno si chiude come le altre."""
+    after = await in_thread(next_video, r)
+    _, audio, h, kb = run["key"]
+    if not abr_ok(after) or (h, kb) not in abr_rungs(after):
+        return
+    now, then = audio_tracks(r), audio_tracks(after)
+    if [t["lang"] for t in now[audio:audio + 1]] != [t["lang"] for t in then[audio:audio + 1]]:
+        audio = first_audio(then)
+    key, weight = (after["id"], audio, h, kb), await in_thread(abr_weight, run)
+    async with abr_lock:
+        if all(x["key"] != key for x in abr_runs):
+            ready = await abr_start(key, after, 0, None)
+            ready["who"]["next"] = (0, time.monotonic() - QUIET)
+            ready["weight"] = weight
+
+
+def abr_ready(r, audio, rungs, bw):
+    """La qualita' della puntata preparata, se la linea (bw; 0: non si sa) la regge: e' quella che andava un attimo fa."""
+    return next((x["key"][2:] for x in abr_runs if x["key"][:2] == (r["id"], audio) and x["key"][2:] in rungs
+                 and "weight" in x and (not bw or x["weight"] * 1.15 <= bw)), None)
+
+
 @app.get("/api/abr/{item_id}/{tok}/master.m3u8")
 async def abr_master_get(item_id: int, tok: str, audio: int = 0, bw: int = 0, at: float = 0, top: int = 0):
     """bw: la linea misurata dall'app (kbit/s); at: da che secondo si guarda. Se l'app li dice, la
@@ -440,9 +481,11 @@ async def abr_master_get(item_id: int, tok: str, audio: int = 0, bw: int = 0, at
     audio, cap = max(0, audio), min((h for h in (guest_cap_height(u), top) if h > 0), default=0)
     abr_tokens[tok] = {"item": item_id, "row": r, "user": u, "seen": time.monotonic()}
     await in_thread(functools.partial(video_problem, "qualità automatica avviata", r, u, info=True, line=bw))
+    rungs = abr_rungs(r, cap)
+    first = abr_ready(r, audio, rungs, bw) or abr_first(rungs, bw)
     if bw and 0 <= at < r["duration"]:
-        await abr_run(tok, r, int(at // ABR_SEG), audio, *abr_first(abr_rungs(r, cap), bw))
-    return Response(abr_master(r, audio, cap, bw, at), media_type="application/vnd.apple.mpegurl",
+        await abr_run(tok, r, int(at // ABR_SEG), audio, *first)
+    return Response(abr_master(r, audio, cap, bw, at, first), media_type="application/vnd.apple.mpegurl",
                     headers={"Cache-Control": "no-store"})
 
 
@@ -463,6 +506,8 @@ async def abr_get(item_id: int, tok: str, variant: str, name: str):
                         headers={"Cache-Control": "no-store"})
     k = int(fm.group(2))
     run = await abr_run(tok, r, k, audio, h, kb)
+    if "next" not in t and k * ABR_SEG >= (r["credits_s"] or r["duration"] - ABR_NEXT):
+        t["next"] = asyncio.create_task(abr_next(r, run))
     path = run["dir"] / name
     if run["paused"]:
         try:
