@@ -138,6 +138,43 @@ class SoloNovita(unittest.TestCase):
         self.assertEqual(app.already_seen(con, [new, other]), {1})
         con.close()
 
+    def test_riavvio_a_meta(self):
+        """Il server si spegne prima di aver preparato gli avvisi: li prepara la lettura dopo."""
+        self.video("Film Vecchio (2001).mkv")
+        self.scan()
+        self.video("Film Nuovo (2020).mkv")
+        with mock.patch.object(app, "ask_tmdb", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.scan()
+        self.assertEqual(self.sent, [])
+        self.scan()
+        self.assertIn("Film Nuovo", self.text())
+        self.assertNotIn("Film Vecchio", self.text())
+        self.sent.clear()
+        self.scan()                                 # e una volta sola
+        self.assertEqual(self.sent, [])
+
+    def test_riavvio_mentre_nasce_la_raccolta(self):
+        """Meta' dei titoli di una raccolta nuova era gia' entrata: l'altra meta' non e' una novita'."""
+        self.video("Film A (2001).mkv")
+        with mock.patch.object(app, "ask_tmdb", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.scan()
+        self.video("Film B (2002).mkv")
+        self.scan()
+        self.assertEqual(self.sent, [])
+
+    def test_spostato_con_un_riavvio_in_mezzo(self):
+        """Un episodio senza numero cambia cartella: lo riconosce il nome del file, anche se il server si spegne."""
+        self.video("Film Vecchio (2001).mkv")
+        p = self.video("Lost/Dietro le quinte.mkv")
+        self.scan()
+        self.sent.clear()
+        p.unlink()
+        self.video("Lost/Extra/Dietro le quinte.mkv")
+        with mock.patch.object(app, "ask_tmdb", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.scan()
+        self.scan()
+        self.assertEqual(self.sent, [])
+
 
 if __name__ == "__main__":
     unittest.main()

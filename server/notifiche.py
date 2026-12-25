@@ -109,8 +109,9 @@ def new_titles_notices(rows):
 
 
 _SEEN_SQL = (
-    "SELECT i.kind, i.path, i.season, i.episode, i.tmdb_id, s.tmdb_id AS show_tmdb, s.folder AS show_key "
-    "FROM items i LEFT JOIN shows s ON s.id = i.show_id")
+    "SELECT i.id, i.kind, i.path, i.season, i.episode, i.library_id, i.tmdb_id, "
+    "s.tmdb_id AS show_tmdb, s.folder AS show_key "
+    "FROM items i LEFT JOIN shows s ON s.id = i.show_id WHERE i.fresh=")
 
 
 def title_keys(r):
@@ -131,11 +132,11 @@ def title_keys(r):
 
 def remember_titles():
     """Segna come gia' visti tutti i titoli ora in catalogo (anche quelli che poi
-    spariranno), cosi' se tornano non si annunciano di nuovo."""
+    spariranno), cosi' se tornano non si annunciano di nuovo. Non quelli ancora da annunciare."""
     t = time.time()
     con = db(raw=True)
     try:
-        rows = con.execute(_SEEN_SQL).fetchall()
+        rows = con.execute(_SEEN_SQL + "0").fetchall()
         con.executemany("INSERT OR IGNORE INTO seen_titles(k, t) VALUES(?,?)",
                         [(k, t) for r in rows for k in title_keys(r)])
         con.commit()
@@ -154,41 +155,25 @@ def already_seen(con, rows):
     return {i for i, ks in keys.items() if any(k in known for k in ks)}
 
 
-def announce_new(ids, lib_before, gone_names):
-    """Fine della lettura delle raccolte: avvisa il padrone di ogni raccolta (e i suoi
-    amici, se condivide) dei titoli nuovi. Niente avvisi per una raccolta appena
-    creata (sarebbero tutti i suoi titoli), per i file solo spostati di cartella, ne'
-    per i titoli che il catalogo aveva gia' avuto (riletti dopo un disco sostituito o
-    una nuova scansione): solo cose davvero nuove."""
-    con = db(raw=True)
-    try:
-        rows = []
-        for part in chunks(ids, 400):
-            rows += con.execute(
-                "SELECT i.id, i.kind, i.path, i.title, i.year, i.season, i.episode, i.library_id, i.tmdb_id, "
-                "i.show_id, s.title AS show, s.tmdb_id AS show_tmdb, s.folder AS show_key "
-                "FROM items i LEFT JOIN shows s ON s.id = i.show_id "
-                f"WHERE i.id IN ({','.join('?' * len(part))})", part).fetchall()
-        old = already_seen(con, rows)
-        rows = [r for r in rows if r["id"] not in old]
-    finally:
-        con.close()
+def announce_new():
+    """Avvisa il padrone di ogni raccolta (e i suoi amici, se condivide) dei titoli appena
+    entrati (fresh). Niente avvisi per una raccolta appena creata (sarebbero tutti i suoi
+    titoli), per i file solo spostati di cartella, ne' per i titoli che il catalogo aveva gia'
+    avuto (riletti dopo un disco sostituito o una nuova scansione): solo cose davvero nuove."""
     with config_lock:
         owners = {lib["id"]: lib.get("owner") for lib in config.get("libraries") or []}
-    wait, t = [], time.time()
-    for r in rows:
-        if not lib_before.get(r["library_id"]) or os.path.basename(r["path"]).lower() in gone_names:
-            continue
-        uid = owners.get(r["library_id"])
-        if uid is not None:
-            wait.append((r["id"], uid, t))
-    if not wait:
-        return
-    # Non si avvisa subito: i file di una stagione arrivano uno o due alla volta (download,
-    # copia) e ogni lettura ne trova pochi. Si aspetta che smettano (flush_new_titles)
+    t = time.time()
     con = db(raw=True)
     try:
-        con.executemany("INSERT OR IGNORE INTO notice_wait(item_id, user_id, t) VALUES(?,?,?)", wait)
+        rows = con.execute(_SEEN_SQL + "1").fetchall()
+        old = already_seen(con, rows)
+        had = {r[0] for r in con.execute("SELECT DISTINCT library_id FROM items WHERE fresh=0")}
+        # Non si avvisa subito: i file di una stagione arrivano uno o due alla volta (download,
+        # copia) e ogni lettura ne trova pochi. Si aspetta che smettano (flush_new_titles)
+        con.executemany("INSERT OR IGNORE INTO notice_wait(item_id, user_id, t) VALUES(?,?,?)",
+                        [(r["id"], owners[r["library_id"]], t) for r in rows if r["id"] not in old
+                         and r["library_id"] in had and owners.get(r["library_id"]) is not None])
+        con.execute("UPDATE items SET fresh=0 WHERE fresh=1")
         con.commit()
     finally:
         con.close()
