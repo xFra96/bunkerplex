@@ -22,6 +22,7 @@
   // Scheda dei titoli di coda: «Guarda i titoli» o «Episodio successivo», che parte
   // da solo dopo 10 s di video. Film e fine aspettano la scelta
   function showCard() {
+    readyNext();
     st.card = true;
     st.cardLeft = 10;
     card.hidden = false;

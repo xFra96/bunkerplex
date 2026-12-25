@@ -75,9 +75,33 @@
     return m + ' min' + (r ? ' ' + r + ' s' : '');
   }
 
+  // La puntata dopo sta per partire: intanto si chiede com'e' e, dove il video lo legge hls.js, se ne scarica l'inizio
+  function readyNext() {
+    if (st.next || !autoNext()) return;
+    var x = st.next = { id: p.next, play: api('/play/' + p.next) };
+    Promise.all([x.play, st.hls && !st.pick && hlsJs()]).then(function (r) {
+      var n = r[0], H = r[1];
+      if (!H || !n.abr || st.next !== x) return;
+      x.audio = startTracks(n).audio;
+      x.onPc = newName();
+      x.hls = openHls(H, abrUrl(n.abr, '/' + x.onPc + '-1', x.audio, 0.1), 0.1);
+      x.hls.on(H.Events.ERROR, function (e, d) { if (d.fatal && st.next === x) dropNext(); });
+    }).catch(function () {});
+  }
+  function dropNext() {
+    var x = st.next;
+    st.next = null;
+    if (x && x.hls) { x.hls.destroy(); pcStop(x.onPc); }
+  }
+  // Al video n (la risposta di /play), con quello che se ne e' gia' scaricato
+  function goInto(n) {
+    if (st.next && st.next.id === n.id) { n.ready = st.next; st.next = null; }
+    cache.pendingPlay = n;
+    location.replace('#/play/' + n.id);
+  }
   function openNext(id, resume) {
-    var now = Date.now();
-    return api('/play/' + id).then(function (n) {
+    var now = Date.now(), ask = function () { return api('/play/' + id); };
+    return (st.next && st.next.id === id ? st.next.play.catch(ask) : ask()).then(function (n) {
       if (player !== st) return;             // intanto si e' usciti dal video
       n.pressed = now;
       if (!resume) n.start = 0;
@@ -86,7 +110,7 @@
         party.item = n.id; partySave();
         partyAct({ act: 'item', item: n.id, title: n.title, subtitle: n.subtitle || '', pos: n.start });
       }
-      cache.pendingPlay = n; location.replace('#/play/' + n.id);
+      goInto(n);
     });
   }
   function goTo(id, resume) {
