@@ -13,7 +13,7 @@ from catalogo import file_tracks, next_episode
 # finale (vedi sigle.py): prima quello appena avviato, poi le stagioni che si
 # stanno guardando, poi tutte le altre, ma solo quando nessuno sta guardando
 # (legge dal disco dei video e impegna un po' il processore).
-MARKS_V = 2                           # aumentarlo fa cercare di nuovo a tutti (la sigla che gia' si sa resta)
+MARKS_V = 3                           # aumentarlo fa cercare di nuovo a tutti (la sigla che gia' si sa resta)
 MOVIE_MARKS_V = 2                     # lo stesso per i titoli di coda dei film
 RECAP_V = 4                           # lo stesso per il riassunto (4: sottotitoli a immagini, piu' attesa dopo la formula)
 RECAP_BACK = 3                        # episodi precedenti in cui cercare gli spezzoni del riassunto
@@ -224,6 +224,7 @@ def sigle_episode(con, r, nice):
     intro, credits = found["intro"], found["credits"]
     near_intro, near_credits = [], []          # le stesse sigle, dove stanno nei vicini
     near = neighbours(con, r) if long and (intro is None or credits is None) else []
+    stop = sigle_stop if nice else None
 
     def others(part):
         new = 0
@@ -244,24 +245,27 @@ def sigle_episode(con, r, nice):
             got = sigle.find_intro(sigle_points(r, "h", nice), others("h"))
             if got:
                 intro, near_intro = got[0][1:], got[1:]
-    if long and credits is None:
+
+    def music():
+        """Quando parte la sigla finale, la stessa degli altri episodi."""
         got = sigle.find_credits(sigle_points(r, "t", nice), others("t"))
-        if got:
-            credits, near_credits = tail_start(r) + got[0][1], got[1:]
-    # L'audio non basta (episodio da solo, sigla finale diversa): titoli dall'immagine
+        near_credits.extend(got[1:])
+        return tail_start(r) + got[0][1] if got else None
     if long and credits is None:
-        credits = sigle.credits_by_image(r["path"], dur, True, sigle_stop if nice else None, short=True)
-        if credits is None and nice and sigle_stop():
+        credits = sigle.episode_credits(r["path"], dur, music, stop)
+        if credits is None and stop and stop():
             raise Later
     con.execute("UPDATE items SET intro_s=?, intro_e=?, credits_s=?, marks_v=? WHERE id=?",
                 (*(intro or (None, None)), at_the_end(credits, dur), MARKS_V, r["id"]))
     # Un vicino che non ce l'aveva (il primo episodio di una serie che esce una puntata per volta)
     con.executemany("UPDATE items SET intro_s=?, intro_e=? WHERE id=? AND intro_e IS NULL",
                     [(s, e, o["id"]) for o, s, e in near_intro])
-    con.executemany("UPDATE items SET credits_s=? WHERE id=? AND credits_s IS NULL",
-                    [(at_the_end(tail_start(o) + s, o["duration"]), o["id"]) for o, s, e in near_credits
-                     if sigle.closing(s, e, sigle.windows(o["duration"])[1][1])])
     con.commit()
+    for o, s, e in near_credits:
+        if o["credits_s"] is None and not marks_missing(o) and sigle.closing(s, e, sigle.windows(o["duration"])[1][1]):
+            late = sigle.episode_credits(o["path"], o["duration"], lambda at=tail_start(o) + s: at)
+            con.execute("UPDATE items SET credits_s=? WHERE id=?", (at_the_end(late, o["duration"]), o["id"]))
+            con.commit()
     return True
 
 
@@ -275,7 +279,7 @@ def sigle_movie(con, r, stop=None):
     dur = float(r["duration"] or 0)
     credits = sigle.from_chapters(file_tracks(r, "chapters"))["credits"]
     if credits is None and dur >= 20 * 60:
-        credits = sigle.credits_by_image(r["path"], dur, True, stop)
+        credits = sigle.movie_credits(r["path"], dur, stop)
         if credits is None and stop and stop():
             return False
     con.execute("UPDATE items SET credits_s=?, marks_v=? WHERE id=?",

@@ -109,7 +109,7 @@ class Stagione(unittest.TestCase):
             p = mock.patch.object(app, name, new)
             p.start()
             self.addCleanup(p.stop)
-        p = mock.patch.object(app.sigle, "credits_by_image", return_value=None)
+        p = mock.patch.object(app.sigle, "look_back", return_value=(0, "n" * 1200))      # titoli mai su fondo nero
         self.image = p.start()
         self.addCleanup(p.stop)
 
@@ -138,12 +138,22 @@ class Stagione(unittest.TestCase):
             self.assertAlmostEqual(got[n]["intro_e"], 50 * n + 40, delta=1)
             self.assertAlmostEqual(got[n]["credits_s"], 2400 - 420 + 350, delta=1)
 
+    def test_scena_dopo_i_titoli(self):
+        """Una puntata che dopo i titoli ha ancora una scena resta senza, anche se la musica e' quella delle altre."""
+        seen = {n: "n" * 1200 for n in (1, 2, 3)}
+        seen[2] = "n" * 1150 + "c" * 20 + "n" * 30
+        self.image.side_effect = lambda path, *a, **k: (0, seen[int(Path(path).stem)])
+        self.add(1)
+        self.add(2)
+        self.assertEqual([r["credits_s"] and round(r["credits_s"]) for r in self.look().values()], [2330, None])
+        self.add(3)
+        self.assertEqual([r["credits_s"] and round(r["credits_s"]) for r in self.look().values()], [2330, None, 2330])
+
     def test_giro_nuovo(self):
         """Rifacendo il giro la sigla che si sa resta; dove partono i titoli di coda si cerca da capo."""
         self.add(1, intro_s=3, intro_e=33, credits_s=1500, marks_v=1)
         self.add(2, marks_v=1)
-        self.audio[1, "t"] = self.audio[2, "t"] = []
-        self.image.return_value = 2222
+        self.image.return_value = 0, "n" * 1111 + "c" * 89
         got = self.look()
         self.assertEqual((got[1]["intro_s"], got[1]["intro_e"], got[1]["credits_s"]), (3, 33, 2222))
         self.assertAlmostEqual(got[2]["intro_s"], 100, delta=1)
@@ -182,9 +192,8 @@ class Stagione(unittest.TestCase):
         with mock.patch.object(app, "sigle_stop", side_effect=[False, True]):
             app.sigle_season(self.con, 1, 1)
         self.assertEqual([tuple(r) for r in self.con.execute("SELECT marks_v, intro_e FROM items")], [(0, None)] * 2)
-        self.audio[1, "t"] = []                      # ...o mentre si guardano le immagini
-        self.con.execute("DELETE FROM items WHERE id=2")
-        with mock.patch.object(app, "sigle_stop", side_effect=[False, True]):
+        self.con.execute("DELETE FROM items WHERE id=2")       # ...o mentre si guardano le immagini
+        with mock.patch.object(app, "sigle_stop", side_effect=[False, True, True]):
             app.sigle_season(self.con, 1, 1)
         self.image.assert_called_once()
         self.assertEqual(self.con.execute("SELECT marks_v FROM items").fetchone()[0], 0)
