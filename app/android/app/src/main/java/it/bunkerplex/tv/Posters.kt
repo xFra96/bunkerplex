@@ -10,6 +10,8 @@ import java.io.FileInputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
@@ -33,6 +35,9 @@ object Posters {
     private const val MAX_BYTES = 300L * 1024 * 1024
     private val trimming = AtomicBoolean(false)
 
+    /** Le immagini che la pagina ha lasciato prima che arrivassero (vedi leave). */
+    private val left = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+
     @Volatile
     private var dir: File? = null
 
@@ -40,22 +45,34 @@ object Posters {
         dir = File(context.cacheDir, "posters").apply { mkdirs() }
     }
 
+    /** Cambiata pagina, o aperto un video: le immagini non ancora arrivate si smettono di scaricare, con poco campo
+     *  toglierebbero linea. (Il WebView non lo dice: una richiesta annullata va avanti fino in fondo) */
+    fun leave(urls: List<String>) {
+        left.clear()
+        urls.mapNotNullTo(left) { nameOf(Uri.parse(it)) }
+    }
+
+    /** Il nome della copia salvata di un'immagine, o null se non e' di quelle che si salvano. */
+    private fun nameOf(url: Uri): String? {
+        val m = NAME.matchEntire(url.path ?: return null) ?: return null
+        val size = url.getQueryParameter("size")?.toIntOrNull() ?: 0
+        if (url.query != null && url.query != "size=$size") return null
+        return if (size > 0) "s${size}_${m.groupValues[1]}" else m.groupValues[1]
+    }
+
     /** La risposta dalla copia salvata, o null per lasciar fare al WebView. */
     fun serve(url: Uri): WebResourceResponse? {
         val d = dir ?: return null
-        val path = url.path ?: return null
-        if (url.query == null && THUMB.matches(path)) return direct(url.toString())
-        val m = NAME.matchEntire(path) ?: return null
-        val size = url.getQueryParameter("size")?.toIntOrNull() ?: 0
-        if (url.query != null && url.query != "size=$size") return null
-        val file = File(d, if (size > 0) "s${size}_${m.groupValues[1]}" else m.groupValues[1])
+        if (url.query == null && THUMB.matches(url.path.orEmpty())) return direct(url.toString())
+        val name = nameOf(url) ?: return null
+        val file = File(d, name)
         if (file.isFile && file.length() > 0) {
             file.setLastModified(System.currentTimeMillis())   // usata adesso: esce per ultima
         } else {
-            if (!fetch(url.toString(), file)) return null
+            if (left.remove(name) || !fetch(url.toString(), file)) return null
             trimSoon(d)
         }
-        val mime = when (m.groupValues[2].lowercase()) {
+        val mime = when (name.substringAfterLast('.').lowercase()) {
             "png" -> "image/png"
             "webp" -> "image/webp"
             else -> "image/jpeg"
@@ -117,7 +134,17 @@ object Posters {
         val tmp = File(target.parentFile, target.name + "." + Thread.currentThread().id + ".part")
         val c = open(url) ?: return false
         return try {
-            c.inputStream.use { input -> tmp.outputStream().use { input.copyTo(it, 64 * 1024) } }
+            c.inputStream.use { input ->
+                tmp.outputStream().use { out ->
+                    val b = ByteArray(16 * 1024)
+                    while (true) {
+                        val n = input.read(b)
+                        if (n < 0) break
+                        if (left.remove(target.name)) return false
+                        out.write(b, 0, n)
+                    }
+                }
+            }
             tmp.length() > 0 && isImage(tmp) && tmp.renameTo(target)
         } catch (e: Exception) {
             false
