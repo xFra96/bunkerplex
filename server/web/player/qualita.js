@@ -52,6 +52,12 @@
     return p.abr + pcName(id) + '/master.m3u8?audio=' + st.audio +
       (st.bw ? '&bw=' + Math.round(st.bw * 1000) : '') + (at ? '&at=' + at : '') + (st.pick ? '&top=' + st.pick : '');
   }
+  // La piu' alta che ci sta con margine nella linea: la regola del server all'apertura (abr_first)
+  function fitting(h) {
+    var i = h.levels.length - 1;
+    while (i > 0 && h.levels[i].bitrate * 1.3 > h.bandwidthEstimate) i--;
+    return i;
+  }
   function dropHls() {
     if (!st.hls) return;
     try { st.hls.destroy(); } catch (e) { /* niente */ }
