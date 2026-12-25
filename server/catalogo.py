@@ -26,6 +26,11 @@ FILE_COLS = ("size", "duration", "vcodec", "acodec", "pix", "width", "height", "
 
 
 def save_probe(con, item_id, info):
+    # Un altro file al posto di quello di prima, o una copia rimasta a meta' che adesso e' intera: le sigle
+    # non sono piu' li', si cercano da capo
+    con.execute("UPDATE main.items SET marks_v=0, recap_v=0, intro_s=NULL, intro_e=NULL, credits_s=NULL, "
+                "recap_s=NULL, recap_e=NULL WHERE id=? AND (size<>? OR ABS(COALESCE(duration, 0)-?)>1)",
+                (item_id, info.get("size"), info.get("duration")))
     cols = [c for c in FILE_COLS if c in info]
     con.execute("UPDATE main.items SET " + ", ".join(f"{c}=?" for c in cols) + " WHERE id=?",
                 [info[c] for c in cols] + [item_id])

@@ -13,8 +13,8 @@ from catalogo import file_tracks, next_episode
 # finale (vedi sigle.py): prima quello appena avviato, poi le stagioni che si
 # stanno guardando, poi tutte le altre, ma solo quando nessuno sta guardando
 # (legge dal disco dei video e impegna un po' il processore).
-MARKS_V = 1                           # aumentarlo fa rifare il riconoscimento a tutti
-MOVIE_MARKS_V = 1                     # lo stesso per i titoli di coda dei film
+MARKS_V = 2                           # aumentarlo fa cercare di nuovo a tutti (la sigla che gia' si sa resta)
+MOVIE_MARKS_V = 2                     # lo stesso per i titoli di coda dei film
 RECAP_V = 4                           # lo stesso per il riassunto (4: sottotitoli a immagini, piu' attesa dopo la formula)
 RECAP_BACK = 3                        # episodi precedenti in cui cercare gli spezzoni del riassunto
 SIGLE_DIR = DATA / "sigle"            # impronte dell'audio, per confrontare gli episodi aggiunti dopo
@@ -23,6 +23,10 @@ sigle_urgent = []                     # episodi appena avviati: hanno la precede
 sigle_lock = threading.Lock()
 sigle_skip = {}                       # (serie, stagione) con file non raggiungibili -> quando riprovare
 sigle_recap_soon = set()              # episodi avviati (e i loro successivi) a cui cercare subito il riassunto
+
+
+class Later(Exception):
+    """Qualcuno ha iniziato a guardare, o c'e' un episodio urgente: questo si rifa' dopo."""
 
 
 def marks_missing(r):
@@ -178,13 +182,37 @@ def sigle_recap(con, r, stop=None):
     return True
 
 
-def sigle_episode(con, r, season, nice):
-    """Trova e salva le sigle dell'episodio r. 'season' = gli episodi della stessa
-    stagione (righe del catalogo), in ordine. False se il file non si raggiunge."""
+def neighbours(con, r):
+    """Con chi confrontare un episodio, i piu' vicini prima: quelli della sua stagione (stessa sigla quasi di sicuro),
+    poi quelli delle altre. Mai un altro file dello stesso episodio: sarebbe tutto "in comune"."""
+    rows = con.execute("SELECT * FROM items WHERE show_id=? AND kind='episode' ORDER BY season, episode, id",
+                       (r["show_id"],)).fetchall()
+    at = [x["id"] for x in rows].index(r["id"])
+    near = sorted((x["season"] != r["season"], abs(k - at), k) for k, x in enumerate(rows))
+    return [rows[k] for _, _, k in near if (rows[k]["season"], rows[k]["episode"]) != (r["season"], r["episode"])
+            and (rows[k]["duration"] or 0) >= sigle.MIN_EPISODE]
+
+
+def tail_start(r):
+    return sigle.windows(r["duration"])[1][0]
+
+
+def at_the_end(credits, duration):
+    """Una sigla finale che parte a meta', o proprio sull'ultimo secondo, non e' una sigla finale."""
+    return credits if credits is not None and duration * 0.6 <= credits <= duration - 5 else None
+
+
+def only_recap(r):
+    """I capitoli del file dicono dov'e' il riassunto, e nessuna sigla."""
+    found = sigle.from_chapters(file_tracks(r, "chapters"))
+    return bool(found["recap"] and not found["intro"])
+
+
+def sigle_episode(con, r, nice):
+    """Trova e salva le sigle dell'episodio r. False se il file non si raggiunge."""
     if not Path(r["path"]).is_file():
         return False
     found = sigle.from_chapters(file_tracks(r, "chapters"))
-    intro, credits = found["intro"], found["credits"]
     # Capitolo «Recap»: esatto, niente da cercare nell'audio (ma non nel primo episodio)
     if found["recap"] and ((r["season"] or 0) > 1 or (r["episode"] or 0) > 1):
         con.execute("UPDATE items SET recap_s=?, recap_e=?, recap_v=? WHERE id=?",
@@ -192,35 +220,47 @@ def sigle_episode(con, r, season, nice):
                      max(found["recap"][0], found["recap"][1] - 1.0), RECAP_V, r["id"]))
         con.commit()              # cercare il resto dura minuti: il catalogo resta libero per chi guarda
     dur = r["duration"] or 0
-    if dur >= sigle.MIN_EPISODE and (intro is None or credits is None):
-        tail = sigle.windows(dur)[1]
-        # Con chi confrontarlo: i vicini (stessa sigla quasi di sicuro), mai un altro
-        # file dello stesso episodio (sarebbe tutto "in comune")
-        at = next((k for k, x in enumerate(season) if x["id"] == r["id"]), 0)
-        others = [season[k] for k in (at + 1, at - 1, at + 2, at - 2, at + 3)
-                  if 0 <= k < len(season) and season[k]["episode"] != r["episode"]
-                  and (season[k]["duration"] or 0) >= sigle.MIN_EPISODE
-                  and Path(season[k]["path"]).is_file()][:3]
-        mine = {}
-        for o in others:
-            if intro is None:
-                a = mine.setdefault("h", sigle_points(r, "h", nice))
-                intro = sigle.find_intro(a, sigle_points(o, "h", nice))
-            if credits is None:
-                a = mine.setdefault("t", sigle_points(r, "t", nice))
-                c = sigle.find_credits(a, sigle_points(o, "t", nice), tail[0])
-                # Un tratto in comune fin dall'inizio della finestra: due copie dello stesso video
-                credits = c if c is not None and c > tail[0] + 2 else None
-            if intro is not None and credits is not None:
-                break
+    long = dur >= sigle.MIN_EPISODE
+    intro, credits = found["intro"], found["credits"]
+    near_intro, near_credits = [], []          # le stesse sigle, dove stanno nei vicini
+    near = neighbours(con, r) if long and (intro is None or credits is None) else []
+
+    def others(part):
+        new = 0
+        for o in near[:30]:
+            if nice and sigle_stop():
+                raise Later
+            # Con la fretta: chi e' gia' stato ascoltato, e tre altri
+            heard = (SIGLE_DIR / f"{sigle_key(o, part)}.fp.gz").is_file()
+            new += not heard
+            if nice or heard or new <= 3:
+                yield o, sigle_points(o, part, nice)
+    # I capitoli di quasi tutta la serie dicono dove finisce il riassunto e nessuna sigla (Dragon Ball Z): quello che
+    # si sente uguale in ogni episodio e' il cartello col titolo, e si vuole vedere
+    if long and intro is None and sum(map(only_recap, [r, *near])) <= len(near) / 2:
+        if r["intro_e"]:                       # quella che si sa gia' resta
+            intro = r["intro_s"], r["intro_e"]
+        else:
+            got = sigle.find_intro(sigle_points(r, "h", nice), others("h"))
+            if got:
+                intro, near_intro = got[0][1:], got[1:]
+    if long and credits is None:
+        got = sigle.find_credits(sigle_points(r, "t", nice), others("t"))
+        if got:
+            credits, near_credits = tail_start(r) + got[0][1], got[1:]
     # L'audio non basta (episodio da solo, sigla finale diversa): titoli dall'immagine
-    if credits is None and dur >= sigle.MIN_EPISODE:
-        credits = sigle.credits_by_image(r["path"], dur, True, window=sigle.windows(dur)[1][1])
-    # Una sigla finale che parte a meta' episodio non e' una sigla finale
-    if credits is not None and (credits < dur * 0.6 or credits > dur - 5):
-        credits = None
+    if long and credits is None:
+        credits = sigle.credits_by_image(r["path"], dur, True, sigle_stop if nice else None, short=True)
+        if credits is None and nice and sigle_stop():
+            raise Later
     con.execute("UPDATE items SET intro_s=?, intro_e=?, credits_s=?, marks_v=? WHERE id=?",
-                (intro[0] if intro else None, intro[1] if intro else None, credits, MARKS_V, r["id"]))
+                (*(intro or (None, None)), at_the_end(credits, dur), MARKS_V, r["id"]))
+    # Un vicino che non ce l'aveva (il primo episodio di una serie che esce una puntata per volta)
+    con.executemany("UPDATE items SET intro_s=?, intro_e=? WHERE id=? AND intro_e IS NULL",
+                    [(s, e, o["id"]) for o, s, e in near_intro])
+    con.executemany("UPDATE items SET credits_s=? WHERE id=? AND credits_s IS NULL",
+                    [(at_the_end(tail_start(o) + s, o["duration"]), o["id"]) for o, s, e in near_credits
+                     if sigle.closing(s, e, sigle.windows(o["duration"])[1][1])])
     con.commit()
     return True
 
@@ -238,9 +278,8 @@ def sigle_movie(con, r, stop=None):
         credits = sigle.credits_by_image(r["path"], dur, True, stop)
         if credits is None and stop and stop():
             return False
-    if credits is not None and (credits < dur * 0.6 or credits > dur - 5):
-        credits = None
-    con.execute("UPDATE items SET credits_s=?, marks_v=? WHERE id=?", (credits, MOVIE_MARKS_V, r["id"]))
+    con.execute("UPDATE items SET credits_s=?, marks_v=? WHERE id=?",
+                (at_the_end(credits, dur), MOVIE_MARKS_V, r["id"]))
     con.commit()
     return True
 
@@ -289,12 +328,17 @@ def sigle_season(con, show_id, season_no, only=None, nice=True):
                          "ORDER BY episode, id", (show_id, season_no)).fetchall()
     todo = [x for x in season if (x["id"] in only if only else marks_missing(x))]
     missing = False
-    for r in todo:
-        if only is None and (sigle_urgent or updater.busy()):
+    for x in todo:
+        if only is None and sigle_stop():
             return
+        r = con.execute("SELECT * FROM items WHERE id=?", (x["id"],)).fetchone()    # (un vicino puo' avergli dato la sigla)
+        if not r:
+            continue
         try:
-            if not sigle_episode(con, r, season, nice):
+            if not sigle_episode(con, r, nice):
                 missing = True
+        except Later:
+            return
         except OSError as ex:
             # Disco staccato o file non leggibile: non e' "fatto", si riprova piu' tardi
             print("Sigle rimandate (file non raggiungibile):", r["path"], repr(ex), flush=True)
