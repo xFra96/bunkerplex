@@ -329,13 +329,15 @@ function paintStage(key) {
   if (!img) { next.classList.remove('on'); prev.classList.remove('on'); return; }
   next.onload = function () {
     if (key !== stageKey) return;
+    next.onload = null;
     ambFrom(key, x, img);
     next.classList.add('on');
     prev.classList.remove('on');
     stageFlip = !stageFlip;
   };
   next.onerror = function () { if (key === stageKey) { next.classList.remove('on'); prev.classList.remove('on'); } };
-  next.src = img;
+  // Avanti e indietro tra due schede: in quel riquadro la foto c'e' gia', e Safari fino al 2024 non lo ridiceva
+  if (next.getAttribute('src') === img && next.complete && next.naturalWidth) next.onload(); else next.src = img;
 }
 
 function emptyLibrary(hasLibraries) {
