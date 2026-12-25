@@ -141,20 +141,23 @@ def saga_next(con, r):
 
 
 @app.get("/api/play/{item_id}")
-def play(item_id: int, request: Request = None):
+def play(item_id: int, request: Request = None, ready: int = 0):
+    """ready: non si guarda ancora, l'app prepara il video della pagina che si sta leggendo."""
     con = db()
     try:
         r = file_info(get_item(con, item_id))
         gone = missing_file(r)
         if gone:   # disco scollegato: si dice quale e dove dovrebbe stare il file
             return JSONResponse({"detail": gone["message"], "missing": gone}, status_code=404)
-        if marks_missing(r):
-            sigle_now(r)
-        elif r["kind"] == "episode":
-            sigle_recap_now(con, r)
+        if not ready:
+            if marks_missing(r):
+                sigle_now(r)
+            elif r["kind"] == "episode":
+                sigle_recap_now(con, r)
         out = guest_cap(play_info(con, r), r)
-        video_problem("video aperto", r, info=True, quality=out["quality"],
-                      device=request.headers.get("user-agent", "")[:200] if request else None)
+        if not ready:
+            video_problem("video aperto", r, info=True, quality=out["quality"],
+                          device=request.headers.get("user-agent", "")[:200] if request else None)
         # I sottotitoli dentro il file: quelli mai accesi il PC li prepara quando il player li chiede
         out["esubs_all"] = esub_info(r)
         # Le app fino alla 3.38: solo quelli pronti, e quanti ne mancano

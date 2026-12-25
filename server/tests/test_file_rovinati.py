@@ -189,7 +189,11 @@ class FileRovinati(unittest.TestCase):
         n = self.titolo("cambiato.mkv")
         self.con.execute("UPDATE items SET size=? WHERE id=?", (os.path.getsize(path), n))
         self.con.commit()
-        self.assertEqual(app.play(n)["vcodec"], "h264")
+        with mock.patch.object(app, "video_problem") as riga, mock.patch.object(app, "sigle_now") as cerca:
+            self.assertEqual(app.play(n, ready=1)["vcodec"], "h264")      # la pagina del titolo si prepara: non e' un Play
+            self.assertEqual((riga.call_count, cerca.call_count), (0, 0))
+            self.assertEqual(app.play(n)["vcodec"], "h264")
+            self.assertEqual((riga.call_count, cerca.call_count), (1, 1))
         with open(path, "ab") as f:
             f.write(os.urandom(4096))
         self.buca(path, .4, .6)
