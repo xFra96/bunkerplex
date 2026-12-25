@@ -415,7 +415,7 @@ async function cOpenNow(s) {
   // Notifiche e stato del server appena aperto: subito, non al prossimo giro
   act.info = null; act.upd = null;
   pollActivity();
-  warmPlayer();
+  warmPlayer(2000);
 }
 
 // Il gettone del servizio per entrare in un server. Per quello di un amico il servizio
