@@ -27,7 +27,7 @@ class Prossima(val d: JSONObject, val abr: Boolean, val audio: Int, val name: St
     /** Da dare al lettore, dall'inizio (null: non si e' aperta). */
     fun take(): MediaSource? = source.takeIf { !failed }
 
-    /** Non serve piu'. Il lettore non deve essere gia' chiuso. */
+    /** Non serve piu', o il lettore l'ha gia' guardata: senza, resterebbe aperta. Il lettore non deve essere gia' chiuso. */
     fun drop() = source.releasePreloadMediaSource()
 
     override fun onSourcePrepared(source: PreloadMediaSource) = true

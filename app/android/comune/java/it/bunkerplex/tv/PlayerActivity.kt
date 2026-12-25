@@ -149,6 +149,7 @@ class PlayerActivity : AppCompatActivity() {
     private lateinit var sources: MediaSource.Factory
     private lateinit var memory: Allocator
     private var ahead: Prossima? = null        // la puntata dopo, gia' aperta (vedi readyNext)
+    private var taken: Prossima? = null        // quella che si guarda, se l'aveva aperta lui
     // Riquadro della qualita' (sempre automatica): ultimo testo mostrato e quando e' partito il video
     private var qualityShown = ""
     private var qualityRes = ""
@@ -1078,6 +1079,8 @@ class PlayerActivity : AppCompatActivity() {
         handler.removeCallbacks(applySeek)
         pendingSeek = -1
         dropNext()
+        taken?.drop()
+        taken = null
         old.removeListener(listener)
         playerView.player = null
         old.release()
@@ -1539,6 +1542,8 @@ class PlayerActivity : AppCompatActivity() {
             early?.drop()
             p.setMediaItem(mediaItem(d, uri, useAbr, transcoding, start), if (transcoding) 0L else start)
         }
+        taken?.drop()
+        taken = early.takeIf { opened != null }
         p.prepare()
         p.playWhenReady = true
     }
