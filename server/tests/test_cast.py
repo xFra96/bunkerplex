@@ -400,6 +400,16 @@ class UnChromecast(unittest.TestCase):
         self.dice("IDLE", url="http://qui/2")
         self.assertEqual(self.tv.status()[0], "loading")
 
+    def test_la_tv_lo_chiama_a_modo_suo(self):
+        """Vale il nome che la TV da' al video nella risposta (se risponde)."""
+        self.tv.load("http://qui/2", media({"id": 1}, 2, "chromecast"), 0)
+        self.dice("PLAYING", at=5.0, url="video-2")
+        self.assertEqual(self.tv.status()[0], "closed")
+        risposta = self.lettore.play_media.call_args[1]["callback_function"]
+        risposta(False, None)
+        risposta(True, {"status": [{"mediaSessionId": 1, "media": {"contentId": "video-2"}}]})
+        self.assertEqual(self.tv.status()[:2], ("playing", 5.0))
+
 
 if __name__ == "__main__":
     unittest.main()

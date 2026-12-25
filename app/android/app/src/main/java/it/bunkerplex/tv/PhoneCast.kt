@@ -51,7 +51,6 @@ object PhoneCast {
         var rc = ""                  // DLNA: RenderingControl (volume)
         var seen = 0L
         var cc: CastV2? = null
-        var url = ""                 // il video che gli si e' mandato
         fun json(): JSONObject = JSONObject().put("id", id).put("name", name).put("kind", kind)
             .put("online", System.currentTimeMillis() - seen < 15 * 60_000L)
             .put("busy", false).put("label", if (kind == "chromecast") "Chromecast" else "TV · DLNA")
@@ -196,7 +195,6 @@ object PhoneCast {
         val start = b.optDouble("start", 0.0)
         val seekable = b.optBoolean("seekable", true)
         if (d.kind == "chromecast") {
-            d.url = url
             linkTo(d).load(url, b.optString("mime", "video/mp4"), seekable, b.optString("title"), b.optString("subtitle"),
                 b.optString("poster"), sub, if (seekable && start > 5) start else 0.0)
             return
@@ -234,7 +232,7 @@ object PhoneCast {
         val old = d.cc
         if (old == null || old.alive) return old
         val cc = open(d)
-        try { cc.join(d.url) } catch (e: Exception) { cc.close(); throw e }
+        try { cc.join(old) } catch (e: Exception) { cc.close(); throw e }
         d.cc = cc
         cc
     }
@@ -373,7 +371,7 @@ object PhoneCast {
         @Volatile private var dur = 0.0
         @Volatile private var level = 0.5
         @Volatile private var idleSeenPlaying = false
-        @Volatile private var mine = ""          // l'indirizzo del nostro video
+        @Volatile private var mine = emptySet<String>()      // come la TV chiama il nostro video: di regola col suo indirizzo
         /** Il video e' arrivato in fondo (falso: l'hanno chiuso, o c'e' quello di qualcun altro). */
         @Volatile var done = false
             private set
@@ -423,8 +421,8 @@ object PhoneCast {
         }
 
         /** Si riaggancia al video che sta andando; se intanto il lettore e' stato chiuso, e' finito. */
-        fun join(url: String) {
-            mine = url
+        fun join(old: CastV2) {
+            mine = old.mine
             val st = receiver()
             if (!st.has("status")) throw Exception("Il Chromecast non risponde")
             transport = appTransport(st)
@@ -447,9 +445,10 @@ object PhoneCast {
                     .put("trackContentId", sub).put("trackContentType", "text/vtt").put("name", "Sottotitoli").put("language", "it")))
                 m.put("activeTrackIds", JSONArray().put(1))
             }
-            mine = url; done = false
+            mine = setOf(url); done = false
             state = "loading"; pos = start; posAt = System.currentTimeMillis(); idleSeenPlaying = false
             val r = ask(transport, NS_MEDIA, m, 30)
+            mine = mine + contentId(r.optJSONArray("status")?.optJSONObject(0))
             if (r.optString("type") == "LOAD_FAILED" || r.optString("type") == "LOAD_CANCELLED")
                 throw Exception("Il Chromecast non riesce ad aprire il video")
         }
@@ -552,6 +551,8 @@ object PhoneCast {
             close()
         }
 
+        private fun contentId(s: JSONObject?) = s?.optJSONObject("media")?.optString("contentId").orEmpty()
+
         private fun gone() { state = "stopped"; transport = ""; session = 0 }
 
         private fun onMedia(j: JSONObject) {
@@ -559,9 +560,9 @@ object PhoneCast {
             if (arr.length() == 0) { if (idleSeenPlaying) state = "stopped"; return }
             val s = arr.getJSONObject(0)
             val id = s.optInt("mediaSessionId", session)
-            val url = s.optJSONObject("media")?.optString("contentId").orEmpty()
+            val url = contentId(s)
             // Quello di qualcun altro (o ancora quello di prima, mentre il nostro si apre)
-            if (if (url.isNotEmpty()) url != mine else session != 0 && id != session) { if (idleSeenPlaying) state = "stopped"; return }
+            if (if (url.isNotEmpty()) url !in mine else session != 0 && id != session) { if (idleSeenPlaying) state = "stopped"; return }
             session = id
             s.optJSONObject("media")?.optDouble("duration", 0.0)?.takeIf { it > 0 }?.let { dur = it }
             if (s.has("currentTime")) { pos = s.optDouble("currentTime", pos); posAt = System.currentTimeMillis() }

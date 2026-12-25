@@ -251,7 +251,7 @@ class Chromecast:
         self.ip, self.name, self.model, self.udn = ip, name, model, udn
         self.id = f"cast-{ip}"
         self._cc = None
-        self._url = ""               # il video che gli si e' mandato
+        self._mine = set()           # come la TV chiama il nostro video: di regola col suo indirizzo
 
     def label(self):
         return "Chromecast"
@@ -283,7 +283,7 @@ class Chromecast:
 
     def load(self, url, media, start):
         mc = self._media()
-        self._url = url
+        mine = self._mine = {url}
         sub = {}
         if media.get("sub_url"):
             # Una traccia di testo sola (quella scelta), accesa subito
@@ -293,7 +293,9 @@ class Chromecast:
                       current_time=start if media["seekable"] and start > 5 else None,
                       stream_type="BUFFERED" if media["seekable"] else "LIVE",
                       metadata={"metadataType": 0, "title": media["title"],
-                                "subtitle": media.get("subtitle") or ""}, **sub)
+                                "subtitle": media.get("subtitle") or ""},
+                      callback_function=lambda _, r: mine.update(
+                          (s.get("media") or {}).get("contentId") for s in (r or {}).get("status") or []), **sub)
         mc.block_until_active(timeout=20)
 
     def pause(self):
@@ -323,7 +325,7 @@ class Chromecast:
         if self._cc is None:
             return "stopped", 0.0, 0.0
         s = self._media().status
-        if s.content_id and s.content_id != self._url:
+        if s.content_id and s.content_id not in self._mine:
             return "closed", 0.0, 0.0    # il video di qualcun altro (o ancora quello di prima, mentre il nostro si apre)
         state = {"PLAYING": "playing", "PAUSED": "paused", "BUFFERING": "loading"}.get(s.player_state, "closed")
         if s.player_state == "IDLE":     # appena caricato e non ancora partito, arrivato in fondo, o chiuso
