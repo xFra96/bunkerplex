@@ -80,22 +80,17 @@
     if (st.next || !autoNext()) return;
     var x = st.next = { id: p.next, play: api('/play/' + p.next) };
     Promise.all([x.play, st.hls && !st.pick && hlsJs()]).then(function (r) {
-      var n = r[0], H = r[1];
-      if (!H || !n.abr || st.next !== x) return;
-      x.audio = startTracks(n).audio;
-      x.onPc = newName();
-      x.hls = openHls(H, abrUrl(n.abr, '/' + x.onPc + '-1', x.audio, 0.1), 0.1);
-      x.hls.on(H.Events.ERROR, function (e, d) { if (d.fatal && st.next === x) dropNext(); });
+      if (r[1] && r[0].abr && st.next === x) x.video = readyVideo(r[0], 0, r[1]);
     }).catch(function () {});
   }
   function dropNext() {
     var x = st.next;
     st.next = null;
-    if (x && x.hls) { x.hls.destroy(); pcStop(x.onPc); }
+    if (x) dropReady(x.video);
   }
   // Al video n (la risposta di /play), con quello che se ne e' gia' scaricato
   function goInto(n) {
-    if (st.next && st.next.id === n.id) { n.ready = st.next; st.next = null; }
+    if (st.next && st.next.id === n.id) { n.ready = takeReady(st.next.video); st.next = null; }
     cache.pendingPlay = n;
     location.replace('#/play/' + n.id);
   }

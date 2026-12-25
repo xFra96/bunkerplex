@@ -38,6 +38,7 @@ PARTS = (
     "condivisione",
     "riproduzione",     # prima del player: quale file, che cosa legge il dispositivo
     "avplay",           # il lettore delle TV Samsung
+    "anticipo",         # un video pronto prima del Play
     "player",
     "finestre",         # le finestre di scelta
     "aggiornamenti",    # dell'app e del server

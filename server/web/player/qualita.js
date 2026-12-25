@@ -7,11 +7,8 @@
     return !!p.abr && hereReach() === 'net' && !st.abrOff &&
       (v.isAvplay || nativeHls() || hlsJsOk());
   }
-  // Online l'originale, se questo dispositivo ne sa leggere il video: il file com'e', o con il
-  // video copiato dal PC in un contenitore che il browser legge (quasi nessun lavoro, e parte prima)
-  function canOrig() { return !!p.orig_ok && p.kbps > 0 && !v.isAvplay && (!!p.browser_direct || copied()); }
-  // Convertendo, il PC puo' lasciare il video com'e' e cambiare solo contenitore e audio
-  function copied() { return st.vcopy || p.vcodec === 'h264' && p.bits === 8 && p.quality !== '4K'; }
+  function canOrig() { return !v.isAvplay && origOk(p, st.vcopy); }
+  function copied() { return copyOk(p, st.vcopy); }
   // Il video passa dal PC: contenitore, lingua o misura diversi da quelli del file (la lingua il lettore
   // delle TV Samsung la cambia da se')
   function viaPc() { return !p.browser_direct || st.audio > 0 && !v.isAvplay || st.height > 0 || !!st.forced; }
@@ -37,20 +34,12 @@
     showQuality();
     load(st.at);
   }
-  // Le conversioni a pezzi hanno un nome, che cambia a ogni modo di leggere il video. Uscendo, o passando
-  // a un altro modo, si dice al PC che non servono piu': se no va avanti per nessuno
-  function newName() { return Math.random().toString(36).slice(2, 10) + Date.now().toString(36); }
   function pcName(id) {
     st.onPc = st.onPc || newName();
     return '/' + st.onPc + '-' + id;
   }
-  function pcStop(name) { if (name) post('/hls/' + name + '/stop', {}).catch(function () {}); }
   function freePc() { pcStop(st.onPc); st.onPc = ''; }
-  // Il server parte a convertire gia' da qui, se sa la linea e il punto
-  function abrUrl(abr, name, audio, at) {
-    return abr + name + '/master.m3u8?audio=' + audio +
-      (bwNow() ? '&bw=' + Math.round(bwNow() * 1000) : '') + (at ? '&at=' + at : '') + (st.pick ? '&top=' + st.pick : '');
-  }
+  function abrList(id, at) { return abrUrl(p, pcName(id), st.audio, at, bwNow()) + (st.pick ? '&top=' + st.pick : ''); }
   // ---- Che qualita' chiedere, un pezzo dopo l'altro (dove il video lo legge hls.js)
   // La sceglie BunkerPlex. hls.js crede i pezzi gia' pronti: il tempo che il PC ci mette a convertire lo prende per
   // una linea lenta, e cambia. Ma ogni cambio e' una conversione da capo, e cosi' via.
@@ -196,7 +185,7 @@
   function fitLine(bw) {
     st.bw = bw;
     st.load = { bits: bw * 3e5, ms: bw ? 300 : 0, net: bw ? 300 : 0, own: 0, sec: 0, pc: 0, made: 0 };
-    st.orig = st.pick === 'orig' || !st.pick && abrOk() && canOrig() && !st.origOff && bw * 1000 >= p.kbps * 1.5 + 2000;
+    st.orig = st.pick === 'orig' || !st.pick && abrOk() && canOrig() && !st.origOff && origFits(p, bw);
     st.abr = !st.orig && abrOk();
     st.height = st.orig || st.abr ? 0 : +st.pick || pickRung(bw);
     st.transcoding = !st.abr && viaPc();
@@ -227,7 +216,7 @@
       st.ostalls = st.ostalls.filter(function (x) { return t - x < 60000; }).concat([t]);
       if (st.ostalls.length >= 2) {
         if (st.pick === 'orig') toast('L\'originale si ferma troppo: torno alla qualità automatica');
-        line.bw = arrived();
+        lineIs(arrived());
         leaveOrig(line.bw, pos());
       }
       return;

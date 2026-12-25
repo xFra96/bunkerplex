@@ -132,7 +132,7 @@ async function playlogPanel() {
       '</small></div></div></div>';
   };
   var row = function (x) {
-    var sub = [ago(x.t), x.user, x.device, x.screen ? 'schermo ' + x.screen : '', x.video,
+    var sub = [ago(x.t), x.user, x.device, x.app ? 'app ' + x.app : '', x.screen ? 'schermo ' + x.screen : '', x.video,
       x.mode || (x.height ? x.height + 'p' : ''), x.at ? 'al minuto ' + Math.floor(x.at / 60) : '', x.seconds ? x.seconds + ' s di attesa' : ''];
     var why = [x.error, x.ffmpeg, x.code ? 'codice ' + x.code : '', x.next ? 'poi: ' + x.next : ''];
     return '<div class="lib"><div class="head"><div class="name"><b>' + esc(x.title) + '</b>' +
