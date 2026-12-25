@@ -1250,7 +1250,7 @@ async function requestClose(env, r, by, sid, serverName) {
   const meta = await titlesFor(env, [r.k]);
   const title = '«' + ((meta[r.k] && meta[r.k].title) || 'Il titolo') + '»';
   const who = await env.DB.prepare('SELECT username FROM users WHERE id = ?').bind(by).first('username') || 'Un utente';
-  await notifySafe(env, r.from_id, 'friends', title + ' è arrivato',
+  if (by !== r.from_id) await notifySafe(env, r.from_id, 'friends', title + ' è arrivato',
     who + ' ha inserito il titolo richiesto' + (serverName ? ' su ' + serverName : '') + '. Tocca per aprirlo.', by,
     (sid && titleLink(sid, r.k)) || '#/richieste');
   const others = (await env.DB.prepare('SELECT user_id FROM request_takers WHERE rid = ? AND user_id <> ?').bind(r.id, by).all()).results;
@@ -1258,14 +1258,14 @@ async function requestClose(env, r, by, sid, serverName) {
     who + ' l\'ha già inserito' + (serverName ? ' su ' + serverName : '') + '. Grazie lo stesso!', by, '#/richieste');
 }
 
-// Dal catalogo appena ricevuto: le richieste aperte (di altri) che ora ci sono
+// Dal catalogo appena ricevuto: le richieste aperte che ora ci sono (anche se l'ha aggiunto da se' chi lo chiedeva)
 async function requestsFromCatalog(env, srv, shared) {
   if (!shared.length) return;
   try {
     const s = await env.DB.prepare('SELECT user_id, friends, name FROM servers WHERE sid = ? ORDER BY user_id LIMIT 1').bind(srv.sid).first();
     if (!s || !s.friends) return;
     const owner = (await serverOwner(env, srv.sid)) || s.user_id;
-    const open = (await env.DB.prepare("SELECT * FROM requests WHERE state = 'open' AND from_id <> ?").bind(owner).all()).results;
+    const open = (await env.DB.prepare("SELECT * FROM requests WHERE state = 'open'").all()).results;
     if (!open.length) return;
     const has = new Set(shared);
     for (const r of open) {
