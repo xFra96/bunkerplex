@@ -291,6 +291,7 @@ function cBack() {
   if (!CENTRAL || !C.token) return;
   cFound = {};
   cLost(TVLOGIN ? 3000 : 400);         // una TV non esce di casa: la rete ci mette un po' a tornare
+  cReady().then(function () { warmPlayer(0); }, function () {});
   live();
   cRefresh().then(cPrepare).catch(function () {});
 }
@@ -299,12 +300,13 @@ document.addEventListener('visibilitychange', function () {
   if (document.hidden) hiddenAt = Date.now();
   else if (Date.now() - hiddenAt > 60000) cBack();
 });
-window.addEventListener('online', cBack);
+function netChanged() { line.at = 0; cBack(); }         // e con la rete la velocita' della linea
+window.addEventListener('online', netChanged);
 if (navigator.connection && navigator.connection.addEventListener) {
   var netType = navigator.connection.type;          // (cambia anche per la sola velocita': conta il tipo)
   navigator.connection.addEventListener('change', function () {
     if (navigator.connection.type === netType) return;
     netType = navigator.connection.type;
-    cBack();
+    netChanged();
   });
 }

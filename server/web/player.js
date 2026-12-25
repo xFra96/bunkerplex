@@ -1,6 +1,6 @@
 // ---- Velocita' della linea fino al server aperto ------------------------------------
-// Si misura in sottofondo appena aperto un server da fuori casa e vale mezz'ora, o finche' il
-// dispositivo non cambia rete: quando si preme Play si sa gia' se ci passa il file originale.
+// Si misura in sottofondo appena aperto un server da fuori casa (e quando si torna nell'app) e vale mezz'ora,
+// o finche' il dispositivo non cambia rete: quando si preme Play si sa gia' se ci passa il file originale.
 // Poi la dice il video che arriva: la puntata dopo parte senza misurarla di nuovo
 var line = { base: null, at: 0, bw: 0, run: null };
 function lineIs(bw, base) { line.base = base || C.base; line.at = Date.now(); line.bw = bw; }
@@ -17,7 +17,6 @@ function lineSpeed(again) {
   }
   return line.run;
 }
-window.addEventListener('online', function () { line.at = 0; });
 
 // Mbit/s (0 se non riesce). Conta la seconda meta' di quello che arriva: all'inizio ogni
 // collegamento va piano e poi accelera. Bastano 1,5 MB in un secondo, al massimo 2,5 secondi.
@@ -50,16 +49,16 @@ function measureBw() {
   });
 }
 
-// Aperto un server da fuori casa: la linea e il lettore delle qualita' adattive sono gia' pronti
-// quando si preme Play. Dopo un attimo, per non rallentare la Home.
-function warmPlayer() {
+// Da fuori casa la linea e il lettore delle qualita' adattive sono gia' pronti quando si preme Play. Aperto
+// un server si aspetta un attimo, per non rallentare la Home; tornando nell'app la pagina c'e' gia'.
+function warmPlayer(wait) {
   var base = C.base;
   if (hereReach() !== 'net' || (navigator.connection && navigator.connection.saveData)) return;
   setTimeout(function () {
     if (C.base !== base || player) return;
     lineSpeed();
     if (hlsJsOk() && !nativeHls()) hlsJs().catch(function () {});
-  }, 2000);
+  }, wait);
 }
 
 // Da un episodio al prossimo restano lo schermo intero, la velocita' scelta e lo spegnimento
