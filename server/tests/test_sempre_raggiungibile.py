@@ -1,8 +1,11 @@
 """Il server e' raggiungibile dal proprietario (in casa e fuori) e, se condivide,
 dagli altri utenti: un solo interruttore. Il Funnel si accende solo quando serve. Avvio (da server/): python -m unittest tests.test_sempre_raggiungibile"""
 import asyncio
+import json
 import os
+import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -75,9 +78,9 @@ class SempreRaggiungibile(unittest.TestCase):
     def test_acceso_lo_conferma_senza_aspettare(self):
         self.assertEqual(self.chiedi(True, {"wake": False})[0][0][0], "/server/wake?on=1&open=1&wait=0")
 
-    def guarda(self, entra, risposta=False, **stato):
+    def guarda(self, entra, risposta=False, nome=True, **stato):
         """Come sopra, guardando prima se da Internet si entra."""
-        with mock.patch.object(app.ingresso, "wait_open", return_value=entra) as guarda:
+        with mock.patch.object(app.ingresso, "wait_open", return_value=(entra, nome)) as guarda:
             chieste, fra, _ = self.chiedi(True, {"wake": risposta}, **{"look": True, "open": None} | stato)
         guarda.assert_called_once_with("pc.rete.ts.net", 4 if stato.get("open") else 12)
         return chieste[0][0].split("?")[1], fra
@@ -114,6 +117,9 @@ class SempreRaggiungibile(unittest.TestCase):
             self.assertFalse(app.tailnet["stuck"])           # da questa rete non si vede piu': non si sa
             self.assertEqual(self.guarda(False, True, since=time.time()), ("on=0&open=0&wait=0", 0))
             self.assertFalse(app.tailnet["stuck"])           # appena acceso: forse e' solo lento
+            self.assertEqual(self.guarda(False, True, nome=False), ("on=0&open=0&wait=0", 0))
+            self.assertFalse(app.tailnet["stuck"])           # il nome non e' ancora nel DNS: riavviare non serve
+            self.assertTrue(self.da_guardare)
             self.assertEqual(self.guarda(False, True, open=True), ("on=0&open=0&wait=0", app.WAKE_EVERY))
             self.assertTrue(app.tailnet["stuck"])
             app.tailnet.update(stuck=False, again=time.time() - 60)
@@ -123,8 +129,9 @@ class SempreRaggiungibile(unittest.TestCase):
 
     def test_tailscale_riparte_con_la_versione_che_andava(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(app, "TS_DIR", app.Path(d)), \
-                mock.patch.dict(app.tailnet, {"stuck": True}), mock.patch.dict(app.public, {"on": True}), \
-                mock.patch.object(app, "tailnet_cli", side_effect=[mock.Mock(), OSError("non risponde")]) as cli:
+                mock.patch.dict(app.tailnet, {"stuck": True}), \
+                mock.patch.dict(app.public, {"on": True, "url": "https://pc.rete.ts.net"}), \
+                mock.patch.object(app, "tailnet_cli", side_effect=[mock.Mock(returncode=0), OSError("non risponde")]) as cli:
             def versione(cartella, numero):
                 (app.TS_DIR / cartella).mkdir()
                 (app.TS_DIR / cartella / "tailscaled").write_text(numero)
@@ -132,7 +139,7 @@ class SempreRaggiungibile(unittest.TestCase):
             versione("bin", "nuova")
             versione("bin.prima", "di prima")
             app.tailnet_again()
-            self.assertEqual(cli.call_args.args, ("serve", "reset"))         # anche il Funnel da capo
+            self.assertEqual(cli.call_args.args, ("serve", "set-raw"))       # anche il Funnel da capo
             self.assertEqual((app.TS_DIR / "bin" / "tailscaled").read_text(), "di prima")
             self.assertGreater((app.TS_DIR / "bin" / "tailscaled").stat().st_mtime, time.time() - 60)    # non si rinnova subito
             self.assertFalse(app.tailnet["stuck"] or app.public["on"])
@@ -141,6 +148,32 @@ class SempreRaggiungibile(unittest.TestCase):
             versione("bin.prima", "vecchia")
             self.guarda(True)                                # con questa si entra: quella vecchia non serve piu'
             self.assertFalse((app.TS_DIR / "bin.prima").exists())
+
+    @unittest.skipUnless(sys.platform == "linux", "solo Linux tiene occupato un programma acceso")
+    def test_tailscale_riparte_anche_se_quello_di_prima_e_ancora_li(self):
+        """Su Windows (WSL) un programma resta occupato ancora un attimo dopo che e' finito: scriverci
+        sopra non riusciva, e da fuori casa non si entrava per due minuti."""
+        with tempfile.TemporaryDirectory() as d:
+            bindir, run = app.Path(d, "bin"), app.Path(d, "run")
+            bindir.mkdir()
+            for n in ("tailscale", "tailscaled"):
+                shutil.copy2(shutil.which("sleep"), bindir / n)
+            with mock.patch.multiple(app, TS_DIR=app.Path(d), TS_RUN=run, TS_SOCK=run / "s.sock",
+                                     tailnet_binaries=lambda: bindir), mock.patch.dict(app.tailnet_proc, {"p": None}):
+                with mock.patch.object(app.subprocess, "Popen", return_value=mock.Mock(poll=lambda: 0)):
+                    app.tailnet_start()
+                acceso = subprocess.Popen([str(run / "tailscale"), "30"])
+                try:
+                    with self.assertRaises(OSError):
+                        open(run / "tailscale", "wb")
+                    (bindir / "tailscale").write_bytes(b"nuova")
+                    with mock.patch.object(app.subprocess, "Popen", return_value=mock.Mock(poll=lambda: 0)):
+                        app.tailnet_start()
+                finally:
+                    acceso.kill()
+                    acceso.wait()
+                self.assertEqual((run / "tailscale").read_bytes(), b"nuova")
+                self.assertTrue(os.access(run / "tailscale", os.X_OK))
 
     def giri(self, *risposte, **stato):
         """I giri di tailnet_loop se Tailscale risponde cosi': quanto si aspetta dopo ognuno, e quante volte riparte."""
@@ -169,6 +202,8 @@ class SempreRaggiungibile(unittest.TestCase):
         self.assertEqual(self.giri(muto, muto, va), ([0, 60, 60], 2))              # se non basta, con calma
         self.assertEqual(self.giri(muto, va, seen=time.time()), ([60, 60], 0))     # da Internet arriva qualcuno: va
         self.assertEqual(self.giri(app.TailnetError("niente Internet"), va), ([60, 60], 0))
+        with mock.patch.object(app, "public_wanted", return_value=True):           # da fuori qualcuno aspetta
+            self.assertEqual(self.giri(OSError(26, "occupato"), va), ([app.WAKE_EVERY, 60], 0))
         self.assertEqual(self.giri(("Starting", ""), ("Starting", ""), va)[0], [20, 20, 60])
 
     def test_acceso_di_nuovo_si_riguarda(self):
@@ -189,6 +224,29 @@ class SempreRaggiungibile(unittest.TestCase):
             app.public_sync()
             self.assertEqual(app.public["url"], "https://pc.rete.ts.net")
             self.assertEqual(app.config["public_url"], "https://pc.rete.ts.net")
+
+    def test_spento_il_nome_resta_nel_dns(self):
+        """Da Internet non si entra, ma il nome resta: ripubblicarlo richiede minuti."""
+        def spegne(allow, esito=0):
+            fatte = []
+
+            def cli(*args, **k):
+                if args[0] == "serve":
+                    fatte.append((args[1], k.get("text")))
+                out = {"funnel": json.dumps({"AllowFunnel": allow} if allow else {}), "status": '{"Self": {"DNSName": "pc.rete.ts.net."}}'}
+                return mock.Mock(stdout=out.get(args[0], ""), returncode=esito if args[:2] == ("serve", "set-raw") else 0)
+            with mock.patch.dict(app.public, {"on": False, "until": 0.0, "at": 1.0, "url": ""}), self.linked(), \
+                    mock.patch.object(app, "tailnet_cli", cli), mock.patch.object(app, "tailnet_on", return_value=True):
+                app.public_sync()
+                self.assertFalse(app.public["on"])
+                self.assertEqual(app.public["url"], "https://pc.rete.ts.net")
+            return fatte
+        pronto = [("set-raw", '{"AllowFunnel": {"pc.rete.ts.net:443": false}}')]
+        self.assertEqual(spegne({"pc.rete.ts.net:443": True}), pronto)
+        self.assertEqual(spegne({}), pronto)                                 # mai acceso: il nome si prepara
+        self.assertEqual(spegne({"altro.rete.ts.net:443": False}), pronto)   # questo PC ha cambiato nome
+        self.assertEqual(spegne({"pc.rete.ts.net:443": False}), [])          # gia' pronto
+        self.assertEqual(spegne({"pc.rete.ts.net:443": True}, 1), pronto + [("reset", None)])     # se non si puo', spento e basta
 
     def test_un_riavvio_non_taglia_chi_guarda_da_fuori(self):
         fatte = []

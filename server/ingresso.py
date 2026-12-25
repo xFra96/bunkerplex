@@ -94,16 +94,18 @@ class NotYet(Exception):
 
 
 def wait_open(name, seconds=12):
-    """Aspetta che da Internet si entri con quel nome. Falso: entro `seconds` non si entra.
-    None: da questa rete non lo si puo' vedere (allora chi apre aspetta un po' da solo)."""
-    start = time.monotonic()
+    """Aspetta che da Internet si entri con quel nome: prima che compaia nel DNS, poi che la porta
+    risponda, `seconds` per ognuna. Dice se si entra (None: da questa rete non lo si puo' vedere,
+    allora chi apre aspetta un po' da solo) e se il nome c'e': se manca e' solo presto, se c'e' e
+    non si entra e' fermo Tailscale."""
+    start, named = time.monotonic(), None
 
-    def soon(check):
+    def soon(check, since):
         while True:
             found = check()
             if found:
                 return found
-            if time.monotonic() - start > seconds:
+            if time.monotonic() - since > seconds:
                 raise NotYet
             time.sleep(EVERY)
 
@@ -111,17 +113,18 @@ def wait_open(name, seconds=12):
         # Da tutti i server della zona: chi apre puo' capitare su uno qualsiasi
         ips = set()
         for server in zone_servers(name):
-            ips.update(soon(lambda: ask(server, name, A)))
+            ips.update(soon(lambda: ask(server, name, A), start))
         if not ips:
             raise LookupError("nessun server DNS")
-        named = time.monotonic() - start
-        soon(lambda: lets_in(ips, name))
+        named = time.monotonic()
+        soon(lambda: lets_in(ips, name), named)
     except NotYet:
-        print(f"Indirizzo pubblico: acceso, ma dopo {time.monotonic() - start:.0f} s da Internet non si entra", flush=True)
-        return False
+        print(f"Indirizzo pubblico: acceso, ma dopo {time.monotonic() - start:.0f} s",
+              "da Internet non si entra" if named else "il suo nome non e' ancora nel DNS", flush=True)
+        return False, bool(named)
     except (OSError, ValueError, LookupError, struct.error) as ex:
         print("Indirizzo pubblico: acceso, ma da qui non si vede se da Internet si entra:", repr(ex), flush=True)
-        return None
-    print(f"Indirizzo pubblico: nome nel DNS dopo {named:.1f} s, da Internet si entra dopo "
+        return None, bool(named)
+    print(f"Indirizzo pubblico: nome nel DNS dopo {named - start:.1f} s, da Internet si entra dopo "
           f"{time.monotonic() - start:.1f} s", flush=True)
-    return True
+    return True, True
