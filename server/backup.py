@@ -8,6 +8,8 @@ schede e impostazioni (il database e config.json), mai i video.
   con lo stesso account.
 - Il ripristino si prepara in data/ripristino e si applica alla riaccensione, prima
   di aprire il catalogo (apply_pending).
+- Impostazioni o catalogo rovinati (la corrente che va via mentre il PC scrive) tornano da
+  soli com'erano nell'ultimo backup (mend).
 
 Locandine, sigle riconosciute e Tailscale non entrano: si rifanno da soli.
 """
@@ -38,6 +40,33 @@ KEEP_CONFIG = ("server_cred", "pc_id", "machine_id", "media_secret", "accounts_a
                "tmdb_shared", "backup_key", "backup")
 
 
+def save_file(path, blob):
+    """Scrive tutto il file o niente: prima a parte, e davvero sul disco, poi lo scambio. Senza fsync, se
+    in quel momento va via la corrente, Windows puo' lasciare un file della misura giusta ma pieno di zeri."""
+    new = path.with_name(path.name + ".nuovo")
+    with new.open("wb") as f:
+        f.write(blob)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(new, path)
+
+
+def sound(path):
+    """Impostazioni o catalogo si leggono ancora? (Un disco che adesso non risponde non vuol dire rovinati.)"""
+    try:
+        if path.suffix == ".json":
+            return isinstance(json.loads(path.read_bytes()), dict)
+        con = sqlite3.connect(str(path), timeout=30)
+        try:
+            return con.execute("PRAGMA quick_check(1)").fetchone()[0] == "ok" and path.stat().st_size > 0
+        finally:
+            con.close()
+    except (OSError, sqlite3.OperationalError):
+        return True
+    except (ValueError, sqlite3.DatabaseError):
+        return False
+
+
 def folder(data):
     return Path(data) / "backup"
 
@@ -64,6 +93,8 @@ def make(data, label=""):
         finally:
             dst.close()
             src.close()
+        if not sound(snap):          # non deve prendere il posto delle copie buone
+            raise ValueError("il catalogo è rovinato")
         with zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
             z.writestr("backup.json", json.dumps({"format": FORMAT, "created": time.time()}))
             z.write(snap, DB_NAME)
@@ -117,6 +148,8 @@ def check(blob):
         with zipfile.ZipFile(io.BytesIO(blob)) as z:
             names = z.namelist()
             meta = json.loads(z.read("backup.json"))
+            if "config.json" in names:
+                json.loads(z.read("config.json"))
             if DB_NAME not in names or int(meta.get("format", 0)) > FORMAT:
                 raise ValueError("backup non riconosciuto")
             for n in names:
@@ -126,10 +159,10 @@ def check(blob):
             tmp = Path(os.environ.get("TMPDIR", "/tmp")) / f"bp-check-{os.getpid()}.db"
             try:
                 tmp.write_bytes(z.read(DB_NAME))
+                if not sound(tmp):
+                    raise ValueError("il catalogo nel backup è rovinato")
                 con = sqlite3.connect(str(tmp))
                 try:
-                    if con.execute("PRAGMA quick_check").fetchone()[0] != "ok":
-                        raise ValueError("il catalogo nel backup è rovinato")
                     con.execute("SELECT COUNT(*) FROM items").fetchone()
                 finally:
                     con.close()
@@ -138,6 +171,55 @@ def check(blob):
             return names
     except (zipfile.BadZipFile, KeyError, sqlite3.Error, json.JSONDecodeError) as ex:
         raise ValueError("backup non valido") from ex
+
+
+def mend(data):
+    """Alla riaccensione, prima di tutto: impostazioni o catalogo che non si leggono piu' tornano com'erano
+    nell'ultimo backup buono. Senza impostazioni il server ripartirebbe come nuovo, senza raccolte e fuori
+    dall'account; col catalogo rovinato non ripartirebbe. Quello che e' cambiato da allora lo rimettono
+    l'account (visti, punti di ripresa) e la lettura delle raccolte. Il file rovinato resta li' accanto."""
+    data = Path(data)
+    bad = [f for f in ("config.json", DB_NAME) if (data / f).is_file() and not sound(data / f)]
+    good, name = {}, ""
+    for r in listing(data) if bad else ():
+        try:
+            blob = (folder(data) / r["name"]).read_bytes()
+            check(blob)
+            with zipfile.ZipFile(io.BytesIO(blob)) as z:
+                good, name = {f: z.read(f) for f in bad}, r["name"]
+            break
+        except (OSError, ValueError, KeyError):
+            print("Backup saltato, non si legge:", r["name"], flush=True)
+    for f in bad:
+        aside = f + ".rovinato"
+        shutil.copyfile(data / f, data / aside)
+        for x in ("-wal", "-shm"):   # le scritture in sospeso sono di quello rovinato: col nuovo farebbero danni
+            if (data / (f + x)).exists():
+                os.replace(data / (f + x), data / (aside + x))
+        if f in good:
+            save_file(data / f, good[f])
+        else:
+            (data / f).unlink()
+        print(f"{f} era rovinato:", f"rimesso quello del backup {name}" if good else "nessun backup buono, si riparte da zero",
+              flush=True)
+    if DB_NAME in good:
+        close_sessions(data / DB_NAME)
+    if good:
+        cfg = read_config(data)
+        cfg["backup"] = dict(cfg.get("backup") or {}, restored=time.time())
+        save_file(data / "config.json", json.dumps(cfg, ensure_ascii=False, indent=1).encode("utf-8"))
+
+
+def close_sessions(db):
+    """Un catalogo di un backup ha gli ingressi di allora, anche quelli chiusi dopo: si rientra (l'app da sola)."""
+    con = sqlite3.connect(str(db))
+    try:
+        con.execute("DELETE FROM user_sessions")
+        con.commit()
+    except sqlite3.Error:
+        pass
+    finally:
+        con.close()
 
 
 def prepare(data, blob):
@@ -153,7 +235,7 @@ def prepare(data, blob):
 
 def read_config(folder):
     try:
-        return json.loads((folder / "config.json").read_text("utf-8"))
+        return json.loads((folder / "config.json").read_bytes())
     except Exception:
         return {}
 
@@ -190,15 +272,7 @@ def apply_pending(data):
                 cfg.pop(k, None)
         cfg["backup"] = dict(cfg.get("backup") or {}, restored=time.time())
         (new / "config.json").write_text(json.dumps(cfg, indent=1), "utf-8")
-        # Le sessioni di prima non valgono qui: si rientra
-        con = sqlite3.connect(str(new / DB_NAME))
-        try:
-            con.execute("DELETE FROM user_sessions")
-            con.commit()
-        except sqlite3.Error:
-            pass
-        finally:
-            con.close()
+        close_sessions(new / DB_NAME)
         # Poi si scambia
         for x in ("", "-wal", "-shm"):
             (data / (DB_NAME + x)).unlink(missing_ok=True)

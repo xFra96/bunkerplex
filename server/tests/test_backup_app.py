@@ -4,6 +4,7 @@ import base64
 import os
 import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
@@ -42,6 +43,33 @@ class BackupApp(unittest.TestCase):
             self.assertTrue(app.backup_run())
         self.assertIn("Internet", app.backup_info()["cloud_error"])
         self.assertTrue(backup.listing(app.DATA))
+
+    def test_senza_impostazioni_non_si_riparte_come_nuovi(self):
+        d = Path(tempfile.mkdtemp())
+        (d / ".bunkerplex").write_text("")
+        with mock.patch.object(app, "DATA", d), mock.patch.object(app, "IMG", d / "images"), \
+                mock.patch.object(app, "MARKER", d / ".bunkerplex"), \
+                mock.patch.object(app, "CONFIG_PATH", d / "config.json"), \
+                mock.patch.dict(os.environ, {"DATA_CHECK": "1"}):
+            self.assertEqual(app.data_problem(), "")             # un server nuovo non ne ha ancora
+            (d / "config.json").write_bytes(bytes(300))
+            self.assertIn("cartella del catalogo", app.data_problem())
+            (d / "config.json").write_text("{}")
+            self.assertEqual(app.data_problem(), "")
+
+    def test_catalogo_rovinato_si_riaccende_solo_se_nessuno_guarda(self):
+        class Basta(Exception):
+            pass
+        for rovinato, guarda, riaccende in ((True, False, 1), (True, True, 0), (False, False, 0)):
+            with mock.patch.object(app, "backup_info", return_value={}), \
+                    mock.patch.object(app, "backup_run", return_value=False), \
+                    mock.patch.object(app.updater, "busy", return_value=guarda), \
+                    mock.patch.object(backup, "sound", return_value=not rovinato), \
+                    mock.patch.object(app, "backup_restart") as r, \
+                    mock.patch.object(app.time, "sleep", side_effect=[None, Basta]):
+                with self.assertRaises(Basta):
+                    app.backup_loop()
+            self.assertEqual(r.call_count, riaccende)
 
     def test_solo_il_proprietario(self):
         req = mock.Mock()
