@@ -2776,6 +2776,10 @@ function signedOut() {
   throw new Reply(json({ detail: 'Accesso scaduto: rientra', expired: true }, 401));
 }
 
+function deviceName(request) {
+  try { return decodeURIComponent(request.headers.get('X-Device') || '').slice(0, 80) || null; } catch (e) { return null; }
+}
+
 async function auth(request, env) {
   const m = /^Bearer ([0-9a-f]{64})$/.exec(request.headers.get('Authorization') || '');
   if (!m) signedOut();
@@ -2790,7 +2794,9 @@ async function auth(request, env) {
     signedOut();
   }
   if (now() - u.last_seen > 3600) {
-    await env.DB.prepare('UPDATE sessions SET last_seen = ? WHERE token_hash = ?').bind(now(), th).run();
+    // Con l'ora anche il nome del dispositivo, se lo dice (l'app web): in «Dove sei entrato» lo si riconosce
+    await env.DB.prepare('UPDATE sessions SET last_seen = ?, device = COALESCE(?, device) WHERE token_hash = ?')
+      .bind(now(), deviceName(request), th).run();
   }
   return u;
 }

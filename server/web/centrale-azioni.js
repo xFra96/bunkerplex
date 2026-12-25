@@ -144,7 +144,7 @@ Object.assign(actions, {
     if (!L) return;
     if (!pass) { authErr('Scrivi la password'); return; }
     try {
-      cEntered(await cloud('POST', '/login', { username: L.username, verifier: await cVerifier(L.username, pass), device: devName(), kind: 'pwa',
+      cEntered(await cloud('POST', '/login', { username: L.username, verifier: await cVerifier(L.username, pass), device: devLabel(), kind: 'pwa',
         trust: trustFor(L.username) }));
       if (cache.c2fa) cache.c2fa.names = [L.username, L.email];
       cache.cLogin = null;
@@ -167,13 +167,13 @@ Object.assign(actions, {
     if (!p1) return;
     try {
       if (L.token) {
-        var body = { email: L.email, token: L.token, verifier: await cVerifier(name, p1), device: devName(), kind: 'pwa' };
+        var body = { email: L.email, token: L.token, verifier: await cVerifier(name, p1), device: devLabel(), kind: 'pwa' };
         if (L.needs_name) body.new_username = name;
         cEntered(await cloud('POST', '/activate', body));
       } else {
         var old = fieldValue('cold');
         if (!old) { authErr('Scrivi la password provvisoria dell\'email'); return; }
-        cEntered(await cloud('POST', '/login', { username: L.username, verifier: await cVerifier(L.username, old), device: devName(), kind: 'pwa' })
+        cEntered(await cloud('POST', '/login', { username: L.username, verifier: await cVerifier(L.username, old), device: devLabel(), kind: 'pwa' })
           .catch(function (e) { if (e.status === 401) e.message = 'La password provvisoria non è giusta'; throw e; }));
         var pb = { verifier: await cVerifier(L.username, old), new_verifier: await cVerifier(name, p1) };
         if (L.needs_name) pb.new_username = name;
@@ -204,6 +204,12 @@ Object.assign(actions, {
     cSave();
     toast(email ? 'Ora puoi entrare anche con ' + email : 'Email tolta');
     render();
+  },
+  cdevall: function () { cache.cdevAll = true; render(); },
+  cdevout: function (id) {
+    confirmBox('Farlo uscire? Lì si dovrà rientrare con il tuo account.', 'Sì, fallo uscire', function () {
+      return cloud('DELETE', '/devices/' + id).then(function () { toast('Uscito'); render(); });
+    });
   },
   cgunlink: function () {
     confirmBox('Scollegare Google dal tuo account? Per entrare servirà di nuovo la password.', 'Sì, scollega', function () {
@@ -258,7 +264,7 @@ Object.assign(actions, {
     if (!p1) return;
     try {
       var u = await cUsername(cache.cReset);
-      cEntered(await cloud('POST', '/reset/finish', { email: cache.cReset, code: code, verifier: await cVerifier(u, p1), device: devName(), kind: 'pwa' }));
+      cEntered(await cloud('POST', '/reset/finish', { email: cache.cReset, code: code, verifier: await cVerifier(u, p1), device: devLabel(), kind: 'pwa' }));
       cache.cReset = null;
       cache.cResetCode = '';
       cache.cLogin = null;
