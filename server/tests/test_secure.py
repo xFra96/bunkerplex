@@ -104,6 +104,15 @@ class Certificato(unittest.TestCase):
         self.prova()
         self.assertEqual(app.secure_cert_info()[1], ["*.1234abcd.altro.test"])
 
+    def test_chiave_rovinata_se_ne_chiede_un_altro(self):
+        self.prova()
+        kf = app.secure_files()[0]
+        kf.write_bytes(b"\0" * kf.stat().st_size)          # la corrente andata via mentre si scriveva
+        self.calls.clear()
+        self.prova()
+        self.assertEqual(self.calls, ["/server/cert/start", "/server/cert/poll"])
+        self.assertIsNotNone(app.secure["ctx"])
+
     def test_senza_dominio_o_credenziale_niente(self):
         app.secure["domain"] = ""
         self.prova()

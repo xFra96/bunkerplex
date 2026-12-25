@@ -77,9 +77,14 @@ def rename_old_catalog():
 
 
 rename_old_catalog()
-# Un ripristino da backup preparato prima di riaccendere: si applica qui, prima di
-# aprire il catalogo e leggere le impostazioni (vedi backup.py)
-RESTORED = backup.apply_pending(DATA) if (DATA / backup.DB_NAME).exists() or (DATA / "ripristino").is_dir() else False
+# Prima di aprire il catalogo e leggere le impostazioni: quello dei due che si e' rovinato torna com'era
+# nell'ultimo backup, e si applica il ripristino chiesto prima di riaccendere (vedi backup.py)
+try:
+    backup.mend(DATA)
+except OSError as ex:            # disco pieno o che adesso non risponde: si riprova alla prossima riaccensione
+    print("Non riesco a rimettere a posto il catalogo:", ex, flush=True)
+backup.apply_pending(DATA)
+CONFIG_PATH = DATA / "config.json"
 
 
 def data_problem():
@@ -91,14 +96,15 @@ def data_problem():
         test = DATA / ".scrittura"
         test.write_text("ok")
         test.unlink()
-    except OSError:
-        return ("Non riesco a scrivere nella cartella del catalogo. "
+        if CONFIG_PATH.exists():
+            json.loads(CONFIG_PATH.read_bytes())       # senza impostazioni ripartirebbe come un server nuovo
+    except (OSError, ValueError):
+        return ("Non riesco a leggere o scrivere nella cartella del catalogo. "
                 "Rilancia «Installa BunkerPlex» sul computer.")
     return ""
 
 
 DATA_PROBLEM = data_problem()
-CONFIG_PATH = DATA / "config.json"
 SUBS_DIR = DATA / "subs"            # sottotitoli scaricati da internet, uno per lingua e video
 APK_PATH = Path(os.environ.get("APK_PATH", "/apk/BunkerPlex.apk"))
 
@@ -112,23 +118,12 @@ MIME = {".mkv": "video/x-matroska", ".mp4": "video/mp4", ".m4v": "video/mp4",
 
 # ---- Impostazioni di questo PC (config.json) ---------------------------------------
 
-def load_config():
-    try:
-        return json.loads(CONFIG_PATH.read_text("utf-8"))
-    except Exception:
-        return {}
-
-
-config = load_config()
+config = json.loads(CONFIG_PATH.read_bytes()) if CONFIG_PATH.exists() and not DATA_PROBLEM else {}
 config_lock = threading.Lock()
 
 
 def save_config():
-    # Prima su un file a parte, poi lo scambio: se il disco viene staccato a
-    # meta' scrittura non resta un config.json troncato.
-    tmp = CONFIG_PATH.with_suffix(".tmp")
-    tmp.write_text(json.dumps(config, ensure_ascii=False, indent=1), "utf-8")
-    os.replace(tmp, CONFIG_PATH)
+    backup.save_file(CONFIG_PATH, json.dumps(config, ensure_ascii=False, indent=1).encode("utf-8"))
 
 
 # ---- Database ----------------------------------------------------------------------

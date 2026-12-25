@@ -81,12 +81,13 @@ def secure_name():
 
 
 def secure_cert_info():
-    """(scadenza, nomi) del certificato salvato, o None."""
+    """(scadenza, nomi) del certificato salvato, o None (non c'e', non si legge, o la chiave non e' la sua)."""
     kf, cf = secure_files()
     if firme.ec is None or not kf.exists() or not cf.exists():
         return None
     from cryptography import x509
     try:
+        ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(str(cf), str(kf))
         cert = x509.load_pem_x509_certificate(cf.read_bytes())
         names = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value.get_values_for_type(x509.DNSName)
         return cert.not_valid_after_utc.timestamp(), names

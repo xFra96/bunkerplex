@@ -305,7 +305,8 @@ def backup_loop():
         b = backup_info()
         now = time.time()
         if now - float(b.get("last") or 0) >= backup.EVERY:
-            backup_run()
+            if not backup_run() and not updater.busy() and not backup.sound(DATA / backup.DB_NAME):
+                backup_restart()      # riaccendendosi rimette il catalogo dell'ultimo backup buono (backup.mend)
         elif b.get("cloud_error") and server_cred() and now - float(b.get("cloud_tried") or 0) >= 3 * 3600:
             # La copia nell'account non era andata (es. senza Internet): si riprova con l'ultima
             rows = backup.listing(DATA)

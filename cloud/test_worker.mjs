@@ -2409,6 +2409,21 @@ test('richieste: quelle vecchie a un amico diventano globali, l\'amico le ha in 
   assert.equal(raw.prepare('SELECT COUNT(*) n FROM requests WHERE to_id <> 0').get().n, 0);
 });
 
+test('titoli già visti: il punto rimasto da prima si toglie, uno di adesso resta', () => {
+  const raw = fakeD1().raw;
+  for (const [table, cols, vals] of [['state', 'user_id', '1'], ['pstate', 'user_id, pid', '1, 2']]) {
+    const put = raw.prepare(`INSERT INTO ${table}(${cols}, k, pos, w, lp, t, rev) VALUES(${vals},?,900,?,?,5,7)`);
+    put.run('m1', 1, 1798100000);
+    put.run('m2', 0, 1798100000);
+    put.run('m3', 1, 1798200000);
+  }
+  raw.exec(readFileSync(join(here, 'migrations', '0010_punti_dei_visti.sql'), 'utf8'));
+  for (const table of ['state', 'pstate']) {
+    assert.deepEqual(raw.prepare(`SELECT k, pos, t, rev FROM ${table} ORDER BY k`).all().map((r) => Object.values(r)),
+      [['m1', 0, 5, 7], ['m2', 900, 5, 7], ['m3', 900, 5, 7]]);
+  }
+});
+
 test('social: tutti amici di tutti, attività, profilo con livello e titoli', async () => {
   const t = await twoFriends();
   const carla = t.addUser('carla');

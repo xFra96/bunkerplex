@@ -76,6 +76,82 @@ class Backup(unittest.TestCase):
         self.assertFalse(backup.apply_pending(self.data))
         self.assertEqual(titolo(self.data), "Seven")
 
+    # ---- La corrente va via mentre il PC scrive (mend)
+
+    def pieno(self, titolo):
+        """Un catalogo vero: tante pagine, non una."""
+        catalogo(self.data, titolo)
+        con = sqlite3.connect(str(self.data / "bunkerplex.db"))
+        con.executemany("INSERT INTO items(title) VALUES(?)", [("x" * 500,)] * 2000)
+        con.commit()
+        con.close()
+
+    def test_impostazioni_rovinate(self):
+        backup.make(self.data)
+        catalogo(self.data, "Alien")
+        for rovina in (b"", bytes(300), b'{"libraries": [1], "ser'):
+            (self.data / "config.json").write_bytes(rovina)
+            backup.mend(self.data)
+            cfg = json.loads((self.data / "config.json").read_text())
+            self.assertEqual((cfg["libraries"], cfg["server_cred"]["secret"]), ([1], "vecchio"))
+            self.assertTrue(cfg["backup"]["restored"])
+            self.assertEqual((self.data / "config.json.rovinato").read_bytes(), rovina)
+        self.assertEqual(titolo(self.data), "Alien")        # il catalogo, che va bene, non si tocca
+
+    def test_catalogo_rovinato(self):
+        db = self.data / "bunkerplex.db"
+        self.pieno("Seven")
+        backup.make(self.data)
+        self.pieno("Alien")
+        buono = db.read_bytes()
+        meta = len(buono) // 2
+        for rovina in (b"", bytes(len(buono)), bytes(4096) + buono[4096:], buono[:meta],
+                       buono[:meta] + bytes(4096 * 20) + buono[meta + 4096 * 20:]):
+            db.write_bytes(rovina)
+            (self.data / "bunkerplex.db-wal").write_bytes(b"scritture di quello rovinato")
+            backup.mend(self.data)
+            self.assertEqual(titolo(self.data), "Seven")
+            self.assertTrue(backup.sound(db))
+            con = sqlite3.connect(str(db))
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM user_sessions").fetchone()[0], 0)
+            con.close()
+            cfg = json.loads((self.data / "config.json").read_text())
+            self.assertEqual(cfg["server_cred"]["secret"], "vecchio")
+            self.assertTrue(cfg["backup"]["restored"])
+
+    def test_si_prende_l_ultimo_backup_buono(self):
+        buono = backup.make(self.data)
+        os.utime(buono, (1, 1))
+        (backup.folder(self.data) / "bunkerplex-29990101-000000.zip").write_bytes(buono.read_bytes()[:300])
+        (self.data / "config.json").write_bytes(bytes(300))
+        backup.mend(self.data)
+        self.assertEqual(json.loads((self.data / "config.json").read_text())["libraries"], [1])
+
+    def test_senza_backup_si_riparte_da_zero(self):
+        (self.data / "config.json").write_bytes(bytes(300))
+        backup.mend(self.data)
+        self.assertFalse((self.data / "config.json").exists())
+        self.assertTrue((self.data / "config.json.rovinato").exists())
+        self.assertEqual(titolo(self.data), "Seven")
+
+    def test_un_catalogo_rovinato_non_diventa_un_backup(self):
+        self.pieno("Seven")
+        db = self.data / "bunkerplex.db"
+        with db.open("r+b") as f:
+            f.seek(4096 * 40)
+            f.write(bytes(4096 * 20))
+        with self.assertRaises(ValueError):
+            backup.make(self.data)
+        self.assertEqual(backup.listing(self.data), [])
+
+    def test_un_disco_che_non_risponde_non_e_rovinato(self):
+        cfg = self.data / "config.json"
+        with mock.patch.object(Path, "read_bytes", side_effect=OSError(5, "Input/output error")):
+            self.assertTrue(backup.sound(cfg))
+        with mock.patch.object(backup.sqlite3, "connect", side_effect=sqlite3.OperationalError("disk I/O error")):
+            self.assertTrue(backup.sound(self.data / "bunkerplex.db"))
+        self.assertTrue(backup.sound(cfg))
+
     def test_cifratura(self):
         key = backup.new_key()
         blob = backup.make(self.data).read_bytes()
