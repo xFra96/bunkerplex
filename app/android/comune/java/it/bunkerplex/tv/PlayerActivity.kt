@@ -1210,12 +1210,12 @@ class PlayerActivity : AppCompatActivity() {
         floatWrap = LinearLayout(this)
         floatWrap.orientation = LinearLayout.VERTICAL
         floatWrap.gravity = Gravity.END
-        // Il titolo del prossimo episodio va a capo (al massimo due righe, la terza e' per una scena
-        // nei titoli) e non e' mai piu' largo di cosi': con titoli lunghi i bottoni restano interi sotto
+        // Il titolo del prossimo episodio va a capo (due righe, altre due per una scena nei titoli) e non e'
+        // mai piu' largo di cosi': con titoli lunghi i bottoni restano interi sotto
         nextInfo = label(18f, true)
         nextInfo.typeface = fontXBold
         nextInfo.setTextColor(inkC)
-        nextInfo.maxLines = 3
+        nextInfo.maxLines = 4
         nextInfo.maxWidth = dp(if (touch) 320 else 560)
         nextInfo.gravity = Gravity.END
         nextInfo.visibility = View.GONE
@@ -1713,8 +1713,9 @@ class PlayerActivity : AppCompatActivity() {
                 code == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
             val missing = code == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
                 code == PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND
-            // Decodificatore o uscita audio inciampati a meta' video (capita dopo salti e pause)
-            val hiccup = code in 4000..5999 && at - (if (transcoding) offsetMs else 0) > 3000
+            // Decodificatore, uscita audio o lettore inciampati a meta' video (capita dopo salti e pause)
+            val hiccup = (code in 4000..5999 || code == PlaybackException.ERROR_CODE_FAILED_RUNTIME_CHECK) &&
+                at - (if (transcoding) offsetMs else 0) > 3000
             when {
                 // Collegamento caduto (per esempio dopo una pausa lunga): non e' un problema
                 // di formato, si riprende dallo stesso punto senza passare alla conversione.
@@ -1727,16 +1728,13 @@ class PlayerActivity : AppCompatActivity() {
                         if (player != null && !isFinishing && data.optInt("id") == id) locate({ reopen(at, transcoding) })
                     }, 1200L * (recoveries - 1))
                 }
+                // Un lettore nuovo: quello di prima si tiene i decodificatori caduti, e a riaprire il video ricade
                 hiccup && !softRetried -> {
                     softRetried = true
                     recoveredAt = SystemClock.elapsedRealtime()
                     recoveries = recoveries.coerceAtLeast(1)
-                    if (code >= 5000 && !audioCompat) {
-                        audioCompat = true      // solo per questa visione
-                        rebuildPlayer()
-                    } else {
-                        reopen(at, transcoding)
-                    }
+                    if (code in 5000..5999) audioCompat = true      // solo per questa visione
+                    rebuildPlayer()
                 }
                 // L'elenco adattivo non va (server vecchio, formato): il percorso di sempre
                 abrMode -> {
@@ -3612,7 +3610,7 @@ class PlayerActivity : AppCompatActivity() {
             if (off) player?.stop()
             askPage(off)
         }
-        if (hiddenAt > 0 && idle() && !gone) locate({ reopen(realPosition(), transcoding) })       // caduto mentre non si vedeva
+        if (hiddenAt > 0 && idle() && !gone) locate({ rebuildPlayer() })       // caduto mentre non si vedeva
         visible = true
         LastEnd.watching(this, server, data.optInt("id"))
         handler.postDelayed(ticker, 10_000)
