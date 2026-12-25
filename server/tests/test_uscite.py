@@ -7,6 +7,7 @@ import os
 import tempfile
 import time
 import unittest
+import urllib.error
 from unittest import mock
 
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
@@ -117,6 +118,17 @@ class Uscite(unittest.TestCase):
         con.close()
         app.releases_check()
         self.assertNotIn("Serie: nuovo episodio uscito", [a["title"] for a in self.avvisi()])
+
+    def test_rete_che_cade_a_meta_giro(self):
+        def cade(path, **params):
+            if path.startswith("/collection/"):
+                raise urllib.error.URLError("rete caduta")
+            return finto_tmdb(path)
+        with mock.patch.object(app, "tmdb", side_effect=cade), self.assertRaises(urllib.error.URLError):
+            app.releases_check()
+        self.assertEqual(self.avvisi(), [])
+        app.releases_check()             # il giro dopo li dice tutti: nessuno era rimasto segnato come detto
+        self.assertEqual(len(self.avvisi()), 4)
 
     def test_raccolta_senza_padrone(self):
         app.config["libraries"] = [{"id": 1}]
