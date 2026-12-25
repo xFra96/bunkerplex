@@ -3737,6 +3737,8 @@ async function googleRoutes(request, env, url, path, method) {
   const gm = /^\/g\/([A-Za-z0-9-]{1,12})$/.exec(path);
   if (gm && method === 'POST') {
     const code = cleanCode(gm[1]);
+    // Il pulsante della pagina qui sopra. Chi arriva da un altro sito la vede prima: dice quale dispositivo entra
+    if (/^(cross|same)-site$/.test(request.headers.get('Sec-Fetch-Site') || '')) return goTo('/g/' + code);
     const f = await flowByCode(env, code);
     if (!f || f.user_id || f.error) return expired(404);
     return toGoogle(f, code);
