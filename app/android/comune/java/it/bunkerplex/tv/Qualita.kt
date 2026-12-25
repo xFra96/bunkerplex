@@ -3,6 +3,7 @@ package it.bunkerplex.tv
 import android.net.Uri
 import android.os.SystemClock
 import androidx.media3.common.C
+import androidx.media3.common.MediaItem
 import androidx.media3.common.Timeline
 import androidx.media3.common.TrackGroup
 import androidx.media3.datasource.DataSource
@@ -16,6 +17,7 @@ import androidx.media3.exoplayer.trackselection.BaseTrackSelection
 import androidx.media3.exoplayer.trackselection.ExoTrackSelection
 import androidx.media3.exoplayer.trackselection.TrackSelectionUtil
 import androidx.media3.exoplayer.upstream.BandwidthMeter
+import java.util.Collections
 
 /**
  * Che qualita' chiedere da fuori casa, un pezzo dopo l'altro: la regola dell'app web (server/web/player/qualita.js,
@@ -23,14 +25,16 @@ import androidx.media3.exoplayer.upstream.BandwidthMeter
  * massimo che puo' pesare, e non sa che un pezzo il PC lo deve prima convertire.
  */
 class Qualita : TransferListener, ExoTrackSelection.Factory {
-    /** I conti, coi nomi di st.load in qualita.js. Le qualita' vanno dalla piu' bassa alla piu' alta. */
-    class Conti {
+    /** I conti di un video, coi nomi di st.load in qualita.js. Le qualita' vanno dalla piu' bassa alla piu' alta.
+     *  known: la linea che si sapeva (kbit/s). */
+    class Conti(known: Double) {
         class Level(val height: Int, val bitrate: Int)
 
         var levels = emptyList<Level>()
-        private var bits = 0.0                // la linea: bits arrivati in ms millisecondi...
-        private var ms = 0.0
-        private var net = 0.0                 // ...o in net, se non si conta l'attesa del primo byte
+        var now = -1                          // la qualita' da chiedere, un numero di levels
+        private var bits = known * 300        // la linea: bits arrivati in ms millisecondi...
+        private var ms = if (known > 0) 300.0 else 0.0
+        private var net = ms                  // ...o in net, se non si conta l'attesa del primo byte
         private var last = 0L                 // l'ultimo pezzo, dal primo byte alla fine
         private var own = 0.0                 // la qualita' di adesso (level): bits per sec secondi di video...
         private var sec = 0.0
@@ -38,14 +42,6 @@ class Qualita : TransferListener, ExoTrackSelection.Factory {
         private var made = 0.0
         private var level = -1
         private var sn = -1L
-
-        /** Un video nuovo, con la linea che si sapeva (kbit/s). */
-        fun begin(line: Double) {
-            bits = line * 300
-            ms = if (line > 0) 300.0 else 0.0
-            net = ms
-            own = 0.0; sec = 0.0; pc = 0.0; made = 0.0
-        }
 
         /** In quanti millisecondi arriva un secondo di video a quella qualita'. */
         private fun takes(i: Int): Double {
@@ -67,8 +63,8 @@ class Qualita : TransferListener, ExoTrackSelection.Factory {
             return i
         }
 
-        /** E' arrivato un pezzo di qualita' 'at', e ne restano 'ahead' secondi di scorta: quale chiedere adesso (now: quella di prima). */
-        fun pieceIn(at: Int, n: Long, seconds: Double, size: Long, start: Long, first: Long, end: Long, now: Int, ahead: Double): Int {
+        /** E' arrivato un pezzo di qualita' 'at', e ne restano 'ahead' secondi di scorta. */
+        fun pieceIn(at: Int, n: Long, seconds: Double, size: Long, start: Long, first: Long, end: Long, ahead: Double) {
             val wait = maxOf(0L, first - start - 300).toDouble()
             val time = end - start - wait
             val old = Math.pow(0.5, time / 2000)
@@ -90,8 +86,11 @@ class Qualita : TransferListener, ExoTrackSelection.Factory {
             val down = i < now && late > 0 && ahead < 4 + late / 50
             val up = i > now && made > 3 && ahead > 6 &&
                 (levels[i].height > levels[now].height || own / sec > levels[now].bitrate * 0.8)
-            return if (down || up) i else now
+            if (down || up) now = i
         }
+
+        /** Un salto e' comunque una conversione da capo. (All'inizio no: si parte da quella che il server prepara gia') */
+        fun jumped() { if (level >= 0) now = best() }
 
         /** Quanto va la linea (kbit/s; known: prima dell'ultimo pezzo), anche per il prossimo video. */
         fun line(known: Double): Double {
@@ -100,19 +99,22 @@ class Qualita : TransferListener, ExoTrackSelection.Factory {
             return if (last > 500) { if (known > least && known < most) known else most } else maxOf(known, least)
         }
 
-        /** La linea e' crollata a meta' di un pezzo, e finirlo prende piu' della scorta: quale chiedere subito al suo posto
-         *  (now: nessuna). size: quanto ne e' arrivato nell'ultimo secondo (passed), left: quanto ne manca. */
-        fun pieceLate(size: Long, passed: Long, left: Long, now: Int, ahead: Double): Int {
-            if (ahead > 5 || left.toDouble() / size * passed < maxOf(3000.0, ahead * 1000)) return now
+        /** La linea e' crollata a meta' di un pezzo, e finirlo prende piu' della scorta: se ne chiede subito uno piu' leggero?
+         *  size: quanto ne e' arrivato nell'ultimo secondo (passed), left: quanto ne manca. */
+        fun pieceLate(size: Long, passed: Long, left: Long, ahead: Double): Boolean {
+            if (ahead > 5 || left.toDouble() / size * passed < maxOf(3000.0, ahead * 1000)) return false
             bits = size * 8.0
             ms = passed.toDouble()
             net = ms
-            return minOf(best(), now)
+            val i = best()
+            if (i >= now) return false
+            now = i
+            return true
         }
     }
 
-    /** Un pezzo di video per strada. Lo segue chi lo scarica, lo legge chi sceglie: sono due thread. */
-    private class Piece(val uri: Uri, val start: Long) {
+    /** Un pezzo di video. Lo segue chi lo scarica, lo legge chi sceglie: sono due thread. */
+    private class Piece(val start: Long) {
         @Volatile var first = 0L
         @Volatile var end = 0L
         @Volatile var size = 0L
@@ -121,91 +123,96 @@ class Qualita : TransferListener, ExoTrackSelection.Factory {
         var seenAt = 0L                       // ...e quando
     }
 
-    private val sums = Conti()
-    @Volatile private var piece: Piece? = null
+    /** Gli ultimi, di qualunque video. */
+    private val pieces = Collections.synchronizedMap(object : LinkedHashMap<Uri, Piece>(8, 0.75f, true) {
+        override fun removeEldestEntry(oldest: Map.Entry<Uri, Piece>) = size > 4
+    })
+    // Mentre la puntata dopo si apre in anticipo (Prossima) i video sono due, ognuno coi suoi conti
+    private val videos = LinkedHashMap<MediaItem, Conti>()
+    private var since = 0L                    // i pezzi cominciati prima non si contano (piu')
+    private var goes = false                  // il video va, o sta caricando: non e' in pausa
     private var server = ""
     private var line = 0
-    private var video: Any? = null            // il video a cui si riferisce quello che segue
-    private var seen: Piece? = null           // l'ultimo pezzo contato
-    private var at = 0                        // la qualita' scelta, un numero di sums.levels
 
     /** Il prossimo video: da che server arriva e la linea che si sa (kbit/s). Poi la misurano i pezzi, anche per chi viene dopo (Net.line). */
     fun next(server: String, kbps: Int) { this.server = server; line = kbps }
 
     override fun onTransferInitializing(source: DataSource, spec: DataSpec, isNetwork: Boolean) {
-        if (spec.uri.path?.endsWith(".ts") == true) piece = Piece(spec.uri, SystemClock.elapsedRealtime())
+        if (spec.uri.path?.endsWith(".ts") == true) pieces[spec.uri] = Piece(SystemClock.elapsedRealtime())
     }
 
     override fun onTransferStart(source: DataSource, spec: DataSpec, isNetwork: Boolean) {
-        val p = piece?.takeIf { it.uri == spec.uri } ?: return
+        val p = pieces[spec.uri] ?: return
         p.total = source.responseHeaders.entries.firstOrNull { it.key.equals("Content-Length", true) }?.value?.firstOrNull()?.toLongOrNull() ?: 0
         p.first = SystemClock.elapsedRealtime()
     }
 
     override fun onBytesTransferred(source: DataSource, spec: DataSpec, isNetwork: Boolean, bytes: Int) {
-        piece?.takeIf { it.uri == spec.uri }?.let { it.size += bytes }
+        pieces[spec.uri]?.let { it.size += bytes }
     }
 
     override fun onTransferEnd(source: DataSource, spec: DataSpec, isNetwork: Boolean) {
-        piece?.takeIf { it.uri == spec.uri }?.let { it.end = SystemClock.elapsedRealtime() }
+        pieces[spec.uri]?.let { it.end = SystemClock.elapsedRealtime() }
     }
 
     override fun createTrackSelections(
         definitions: Array<ExoTrackSelection.Definition?>, meter: BandwidthMeter, id: MediaPeriodId, timeline: Timeline
     ): Array<ExoTrackSelection?> =
-        TrackSelectionUtil.createTrackSelectionsForDefinitions(definitions) { Choice(it.group, it.tracks, it.type, id.periodUid) }
-
-    /** La scelta dentro al lettore. Lui ne chiede una nuova anche a meta' video (accesi i sottotitoli): si va avanti da dove si era. */
-    private inner class Choice(group: TrackGroup, tracks: IntArray, type: Int, uid: Any) : BaseTrackSelection(group, tracks, type) {
-        // Lui le mette in ordine di peso, i conti le vogliono prima per altezza: il suo numero di ognuna
-        private val index = (0 until length).sortedWith(compareBy({ getFormat(it).height }, { getFormat(it).bitrate }))
-
-        init {
-            sums.levels = index.map { Conti.Level(getFormat(it).height, getFormat(it).bitrate) }
-            if (uid != video) {
-                video = uid
-                seen = null
-                sums.begin(line.toDouble())
-                // Si parte dalla prima dell'elenco, che il server sta gia' convertendo
-                at = index.indexOf(indexOf(0)).let { if (it < 0) sums.best() else it }
-            }
+        TrackSelectionUtil.createTrackSelectionsForDefinitions(definitions) {
+            Choice(it.group, it.tracks, it.type, timeline.getWindow(0, Timeline.Window()).mediaItem)
         }
 
-        override fun getSelectedIndex() = index[at]
-        override fun getSelectionReason() = if (seen == null) C.SELECTION_REASON_INITIAL else C.SELECTION_REASON_ADAPTIVE
+    /** La scelta dentro al lettore. Lui ne chiede una nuova anche a meta' video (accesi i sottotitoli), o passando a quello
+     *  aperto in anticipo: si va avanti da dove si era. */
+    private inner class Choice(group: TrackGroup, tracks: IntArray, type: Int, video: MediaItem) : BaseTrackSelection(group, tracks, type) {
+        // Lui le mette in ordine di peso, i conti le vogliono prima per altezza: il suo numero di ognuna
+        private val index = (0 until length).sortedWith(compareBy({ getFormat(it).height }, { getFormat(it).bitrate }))
+        private val sums = videos.getOrPut(video) { Conti(line.toDouble()) }
+
+        init {
+            if (videos.size > 2) videos.remove(videos.keys.first())
+            since = SystemClock.elapsedRealtime()          // (quello aperto in anticipo ha diviso la linea con la fine dell'altro)
+            sums.levels = index.map { Conti.Level(getFormat(it).height, getFormat(it).bitrate) }
+            // Si parte dalla prima dell'elenco, che il server sta gia' convertendo
+            if (sums.now !in index.indices) sums.now = index.indexOf(indexOf(0)).let { if (it < 0) sums.best() else it }
+        }
+
+        override fun getSelectedIndex() = index[sums.now]
+        override fun getSelectionReason() = C.SELECTION_REASON_ADAPTIVE
         override fun getSelectionData(): Any? = null
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean) { goes = playWhenReady }
 
         override fun updateSelectedTrack(
             playbackPositionUs: Long, bufferedDurationUs: Long, availableDurationUs: Long,
             queue: List<MediaChunk>, iterators: Array<MediaChunkIterator>
         ) {
-            val p = piece
             val c = queue.lastOrNull()
-            if (c != null && c.isLoadCompleted && p != null && p !== seen && p.end > 0 && p.uri == c.dataSpec.uri) {
-                seen = p
-                val of = index.indexOfFirst { getFormat(it).id == c.trackFormat.id }        // (i formati qui sono copie)
-                at = sums.pieceIn(of, c.chunkIndex, c.durationUs / 1e6, p.size, p.start, p.first, p.end, at, bufferedDurationUs / 1e6)
+            val p = c?.takeIf { it.isLoadCompleted }?.let { pieces[it.dataSpec.uri] }
+            if (c == null) sums.jumped()
+            else if (p != null && p.end > 0 && p.start >= since) {
+                since = p.start + 1
+                // (i formati qui sono copie, e coi sottotitoli hanno un altro nome)
+                val of = index.indexOfFirst { getFormat(it).height == c.trackFormat.height && getFormat(it).bitrate == c.trackFormat.bitrate }
+                sums.pieceIn(of, c.chunkIndex, c.durationUs / 1e6, p.size, p.start, p.first, p.end, bufferedDurationUs / 1e6)
                 Net.setLine(server, sums.line(Net.line(server).toDouble()).toInt())
-            } else if (c == null && seen != null) at = sums.best()     // un salto e' comunque una conversione da capo
+            }
             // Una che ha dato errore si lascia stare per un po'
             val now = SystemClock.elapsedRealtime()
-            if (isTrackExcluded(index[at], now))
-                at = ((at downTo 0) + (at until length)).firstOrNull { !isTrackExcluded(index[it], now) } ?: at
+            if (isTrackExcluded(index[sums.now], now))
+                sums.now = ((sums.now downTo 0) + (sums.now until length)).firstOrNull { !isTrackExcluded(index[it], now) } ?: sums.now
         }
 
         override fun shouldCancelChunkLoad(playbackPositionUs: Long, loadingChunk: Chunk, queue: List<MediaChunk>): Boolean {
-            val p = piece ?: return false
+            val p = pieces[loadingChunk.dataSpec.uri] ?: return false
             val size = p.size
-            if (!playWhenReady || size == 0L || p.end > 0 || p.total == 0L || p.uri != loadingChunk.dataSpec.uri) return false
+            if (!goes || size == 0L || p.end > 0 || p.total == 0L) return false
             val now = SystemClock.elapsedRealtime()
             val passed = now - maxOf(p.first, p.seenAt)
             if (passed < 900) return false
-            val i = sums.pieceLate(size - p.seen, passed, p.total - size, at, (loadingChunk.startTimeUs - playbackPositionUs) / 1e6)
+            val more = size - p.seen
             p.seen = size
             p.seenAt = now
-            if (i == at) return false
-            at = i
-            return true
+            return sums.pieceLate(more, passed, p.total - size, (loadingChunk.startTimeUs - playbackPositionUs) / 1e6)
         }
     }
 }
