@@ -254,24 +254,6 @@ def scan():
         return
     state["scanning"] = True
     con = db()
-    new_ids, lib_before, gone_names = [], {}, set()
-    announced = False
-
-    def announce():
-        # Gli avvisi dei titoli nuovi partono appena film e serie hanno la scheda,
-        # senza aspettare i lavori lunghi su tutto il catalogo (titoli degli
-        # episodi, cast, IMDb) che vengono dopo
-        nonlocal announced
-        if announced:
-            return
-        announced = True
-        try:
-            if new_ids:
-                announce_new(new_ids, lib_before, gone_names)
-            remember_titles()
-        except Exception as ex:
-            print("Notifiche dei titoli nuovi non preparate:", repr(ex), flush=True)
-
     try:
         now = time.time()
         remember_titles()   # prima di togliere i file spariti: restano «gia' visti»
@@ -287,9 +269,6 @@ def scan():
             "SELECT key, show_id FROM aliases WHERE show_id IN (SELECT id FROM shows)")})
         sibling_cache = {}
         found = 0
-        # Per le notifiche: i titoli nuovi di questo giro, e quanti ne aveva gia' ogni raccolta
-        for lib_id in known.values():
-            lib_before[lib_id] = lib_before.get(lib_id, 0) + 1
 
         for root, lib_id in roots:
             if not has_content(root):     # disco scollegato
@@ -323,9 +302,8 @@ def scan():
                         if y2:
                             title, year = t2, y2
                     cur = con.execute(
-                        "INSERT INTO items(kind, path, title, year, size, added_at, library_id) "
-                        "VALUES('movie',?,?,?,?,?,?)", (sp, title, year, st.st_size, added, lib_id))
-                    new_ids.append(cur.lastrowid)
+                        "INSERT INTO items(kind, path, title, year, size, added_at, library_id, fresh) "
+                        "VALUES('movie',?,?,?,?,?,?,1)", (sp, title, year, st.st_size, added, lib_id))
                     art = local_art(video=p, folder=p.parent if p.parent != root else None)
                     if art:
                         con.execute("UPDATE items SET poster=? WHERE id=?",
@@ -339,10 +317,10 @@ def scan():
                             "INSERT INTO shows(folder, title, year, added_at, library_id) VALUES(?,?,?,?,?)",
                             (key, title, year, now, lib_id))
                         show_ids[key] = cur.lastrowid
-                    new_ids.append(con.execute(
-                        "INSERT INTO items(kind, path, show_id, season, episode, title, size, added_at, library_id) "
-                        "VALUES('episode',?,?,?,?,?,?,?,?)",
-                        (sp, show_ids[key], season, number, ep_title, st.st_size, added, lib_id)).lastrowid)
+                    con.execute(
+                        "INSERT INTO items(kind, path, show_id, season, episode, title, size, added_at, library_id, fresh) "
+                        "VALUES('episode',?,?,?,?,?,?,?,?,1)",
+                        (sp, show_ids[key], season, number, ep_title, st.st_size, added, lib_id))
                 known[sp] = lib_id
                 found += 1
                 if found % 25 == 0:
@@ -355,15 +333,19 @@ def scan():
         # questo giro non toglie niente: l'elenco letto all'inizio non vale piu',
         # e subito dopo parte un nuovo controllo.
         unread.update(str(r) for r, _ in roots if not has_content(r))
-        rows = con.execute("SELECT id, path FROM items").fetchall()
+        rows = con.execute("SELECT id, path, fresh FROM items").fetchall()
         changed = get_libraries() != libs
+        gone = set()
         for r in rows:
             if r["path"] in seen or changed or any(r["path"].startswith(f + "/") for f in unread):
                 continue
             # (se il percorso e' cambiato proprio adesso, il titolo c'e' ancora: vedi auto_relocate)
             con.execute("DELETE FROM items WHERE id=? AND path=?", (r["id"], r["path"]))
-            gone_names.add(os.path.basename(r["path"]).lower())
+            gone.add(os.path.basename(r["path"]).lower())
             (IMG / f"thumb_{r['id']}.jpg").unlink(missing_ok=True)
+        # Un file con lo stesso nome di uno sparito e' stato solo spostato: non e' una novita'
+        con.executemany("UPDATE items SET fresh=0 WHERE id=?",
+                        [(r["id"],) for r in rows if r["fresh"] and os.path.basename(r["path"]).lower() in gone])
         con.execute("DELETE FROM shows WHERE id NOT IN "
                     "(SELECT DISTINCT show_id FROM items WHERE show_id IS NOT NULL)")
         con.execute("DELETE FROM aliases WHERE show_id NOT IN (SELECT id FROM shows)")
@@ -371,7 +353,11 @@ def scan():
         con.commit()
 
         problem = ask_tmdb(fetch_cards)       # per prime le locandine, che si vedono
-        announce()
+        try:                                  # (gli avvisi partono qui, senza aspettare i lavori lunghi che seguono)
+            announce_new()
+            remember_titles()
+        except Exception as ex:
+            print("Notifiche dei titoli nuovi non preparate:", repr(ex), flush=True)
         read_files()                          # su un disco lento puo' volerci mezzo secondo a file
         state["message"] = problem or ask_tmdb(fetch_details)
     except Exception as ex:
@@ -379,7 +365,6 @@ def scan():
         print("Scan error:", repr(ex), flush=True)
     finally:
         con.close()
-        announce()
         state["last_scan"] = time.time()
         again = state.pop("again", False)
         state["scanning"] = again

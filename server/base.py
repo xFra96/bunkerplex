@@ -439,7 +439,10 @@ def init_db():
                           # Puntata divisa in piu' file (vedi mark_pieces): 1, 2...; 0 = tutta in uno
                           ("items", "piece INT DEFAULT 0"),
                           # Con quale READER e' stato letto il file (vedi reread)
-                          ("items", "reader INT DEFAULT 0")):
+                          ("items", "reader INT DEFAULT 0"),
+                          # 1 = appena entrato, ancora da annunciare (vedi announce_new). Scritto qui, un riavvio
+                          # a meta' della lettura non fa perdere gli avvisi
+                          ("items", "fresh INT DEFAULT 0")):
         if column.split()[0] not in {r[1] for r in con.execute(f"PRAGMA table_info({table})")}:
             con.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
     con.execute("CREATE INDEX IF NOT EXISTS items_collection ON items(collection_id)")
