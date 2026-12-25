@@ -74,6 +74,7 @@
           }
           abrFallback('hls.js ' + d.details + (d.response && d.response.code ? ' HTTP ' + d.response.code : ''));
         });
+        h.on(H.Events.FRAG_LOADING, function (e, d) { st.piece = d.frag; });
         h.on(H.Events.FRAG_LOADED, function () { st.hlsRetry = 0; if (player === st) showQuality(); });
         h.loadSource(abrUrl(id, at));
         h.attachMedia(v);
@@ -95,6 +96,10 @@
       });
       showQuality();
     } else if (st.abr) {
+      // Il pezzo del punto nuovo il PC lo deve ancora preparare. hls.js, se tarda un secondo, crede lenta la
+      // linea e passa a 360p: un'altra conversione da capo. La qualita' si sceglie qui, e resta quella finche'
+      // il pezzo non e' arrivato; poi sceglie di nuovo lui (vedi il giro di ogni secondo in player.js)
+      if (st.hls && !loadedTo(at)) { st.hls.loadLevel = fitting(st.hls); st.piece = null; }
       v.currentTime = at;
     } else if (st.transcoding) {
       st.offset = at;
