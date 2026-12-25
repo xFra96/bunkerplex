@@ -95,15 +95,17 @@ class Elenchi(unittest.TestCase):
 # le qualita' chieste, un pezzo dopo l'altro, e quante volte il video si e' fermato.
 # linea, kbit/s; peso, kbit/s del film a 1080p; primo e pezzo, i millisecondi che il PC ci mette per il primo pezzo
 # di una conversione e per ognuno degli altri, a 1080p. (linea e pezzo: anche un elenco, e poi resta l'ultimo)
+# nota, la linea che si sapeva e quella che resta per il prossimo video (Mbit/s)
 FINTO = """
 const testo = require('fs').readFileSync(process.argv[1], 'utf8'), c = JSON.parse(process.argv[2]);
-const h = { levels: c.qualita.slice().sort((a, b) => a.bitrate - b.bitrate) };
+const h = { levels: c.qualita.slice().sort((a, b) => a.height - b.height || a.bitrate - b.bitrate) };       // come hls.js
 h.loadLevel = h.levels.findIndex((x) => x.nome === c.qualita[0].nome);
 const di = (x, sn) => [].concat(x)[Math.min(sn, [].concat(x).length - 1)];
-let ora = 0, scorta = 0, fermo = 0, prima = -1, pronto = 0;
-const st = { hls: h, load: { bits: (c.misura || di(c.linea, 0)) * 300, ms: 300, own: 0, sec: 0, pc: 0, made: 0 } }, chiesti = [];
-const pieceIn = new Function('st', 'v', 'loadedTo', testo.slice(testo.indexOf('  function ahead()'), testo.indexOf('  function dropHls()')) +
-  '; return pieceIn;')(st, { currentTime: 0 }, () => scorta);
+let ora = 0, scorta = 0, fermo = 0, prima = -1, pronto = 0, nota = c.nota;
+const st = { hls: h, load: { bits: (c.misura || di(c.linea, 0)) * 300, ms: 300, net: 300, own: 0, sec: 0, pc: 0, made: 0 } }, chiesti = [];
+const pieceIn = new Function('st', 'v', 'loadedTo', 'lineNow', 'lineIs',
+  testo.slice(testo.indexOf('  function ahead()'), testo.indexOf('  function dropHls()')) + '; return pieceIn;')(
+  st, { currentTime: 0 }, () => scorta, () => nota, (bw) => { nota = bw; });
 for (let sn = 0; sn < 45; sn++) {
   const i = h.loadLevel, q = h.levels[i], bits = Math.min(q.bitrate, c.peso * Math.pow(q.height / 1080, 1.6) * 1000) * 2;
   pronto = i === prima ? pronto + di(c.pezzo, sn) * Math.pow(q.height / 1080, 0.7) : ora + c.primo;
@@ -115,25 +117,26 @@ for (let sn = 0; sn < 45; sn++) {
   prima = i;
   chiesti.push(q.nome);
 }
-console.log(JSON.stringify({ chiesti, fermo }));
+console.log(JSON.stringify({ chiesti, fermo, nota }));
 """
 
 
 @unittest.skipUnless(shutil.which("node"), "serve node")
 class SceltaDelLettore(unittest.TestCase):
-    def guarda(self, linea, misura=0, peso=1900, primo=1500, pezzo=300, fermi=0):
+    def guarda(self, linea, misura=0, peso=1900, primo=1500, pezzo=300, fermi=0, nota=0):
         """Le qualita' nell'ordine in cui sono arrivate, una volta per conversione."""
         with pc():
             righe = app.abr_master(titolo(h=2160), 0, bw=misura or (linea[0] if isinstance(linea, list) else linea)).splitlines()
         qualita = [{"nome": x.split("/")[0].split("-", 1)[1], "bitrate": int(righe[i].split("BANDWIDTH=")[1].split(",")[0]),
                     "height": int(righe[i].split("RESOLUTION=")[1].split(",")[0].split("x")[1])}
                    for i, x in enumerate(righe[1:]) if not x.startswith("#")]
-        caso = {"qualita": qualita, "linea": linea, "misura": misura, "peso": peso, "primo": primo, "pezzo": pezzo}
+        caso = {"qualita": qualita, "linea": linea, "misura": misura, "peso": peso, "primo": primo, "pezzo": pezzo, "nota": nota}
         r = subprocess.run(["node", "-e", FINTO, str(Path(app.__file__).parent / "web/player/qualita.js"), json.dumps(caso)],
                            capture_output=True, text=True, timeout=20)
         self.assertEqual(r.returncode, 0, r.stderr)
         r = json.loads(r.stdout)
         self.assertLessEqual(r["fermo"], fermi, r)
+        self.nota = r["nota"]
         return [x for i, x in enumerate(r["chiesti"]) if not i or x != r["chiesti"][i - 1]]
 
     def test_un_film_normale_a_1080p_con_4_mbit(self):
@@ -141,6 +144,15 @@ class SceltaDelLettore(unittest.TestCase):
 
     def test_misurata_male_la_linea_si_corregge_in_un_cambio(self):
         self.assertEqual(self.guarda(6000, misura=1100), ["v480-800", "v1080-2800"])
+
+    def test_la_linea_la_dice_il_video_anche_per_il_prossimo(self):
+        for nota in 1.1, 4, 0:                           # misurata male, bene, mai
+            self.guarda(4000, misura=1100, nota=nota)
+            self.assertAlmostEqual(self.nota, 4, delta=0.3)
+        self.guarda([8000] * 8 + [900], nota=8)
+        self.assertAlmostEqual(self.nota, 0.9, delta=0.1)
+        self.guarda(60000, nota=60)                      # i pezzi arrivano in un attimo: si sa solo che va veloce
+        self.assertEqual(self.nota, 60)
 
     def test_il_pc_che_parte_tardi_non_e_una_linea_lenta(self):
         self.assertEqual(self.guarda(8000, primo=1900, peso=3000), ["v1080-4500"])

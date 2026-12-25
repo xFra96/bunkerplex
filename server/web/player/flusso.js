@@ -285,5 +285,6 @@
 
   function report(ended) {
     if (st.done || (!ended && pos() < 5)) return;
+    if (st.orig && !v.paused && !st.ostalls.length && lineNow()) lineIs(lineNow());       // il file com'e' arriva senza pause: la linea e' ancora quella
     post('/progress/' + p.id, { position: pos(), duration: dur(), ended: !!ended }).catch(function () {});
   }

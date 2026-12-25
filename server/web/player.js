@@ -1,7 +1,9 @@
 // ---- Velocita' della linea fino al server aperto ------------------------------------
 // Si misura in sottofondo appena aperto un server da fuori casa e vale mezz'ora, o finche' il
 // dispositivo non cambia rete: quando si preme Play si sa gia' se ci passa il file originale.
+// Poi la dice il video che arriva: la puntata dopo parte senza misurarla di nuovo
 var line = { base: null, at: 0, bw: 0, run: null };
+function lineIs(bw, base) { line.base = base || C.base; line.at = Date.now(); line.bw = bw; }
 function lineNow() { return line.base === C.base && Date.now() - line.at < 30 * 60000 ? line.bw : 0; }     // Mbit/s (0: non si sa)
 function lineSpeed(again) {
   if (!again && lineNow()) return Promise.resolve(line.bw);
@@ -9,7 +11,7 @@ function lineSpeed(again) {
     var base = C.base;
     line.run = measureBw().then(function (bw) {
       line.run = null;
-      if (bw) { line.base = base; line.at = Date.now(); line.bw = bw; }
+      if (bw) lineIs(bw, base);
       return bw;
     });
   }
@@ -138,7 +140,7 @@ function startPlayer(p) {
   var st = {
     id: p.id, v: v, offset: 0, late: 0, transcoding: !p.browser_direct, loaded: false, dragging: false, sub: -1, done: false,
     audio: 0, audios: p.audios || [], rate: was.rate, at: p.start || 0, pending: null, loadId: 0,
-    height: 0, bw: 0, got: [], stalls: [], qcool: 0, lastLoad: 0, opening: true,
+    height: 0, bw: 0, got: [], stalls: [], ostalls: [], qcool: 0, lastLoad: 0, opening: true,
     lastT: -1, lastMove: Date.now(), recov: 0, recovAt: 0, fatal: false, endAt: null, sleepAt: was.sleepAt, sleepEnd: false,
     introOn: false, introOff: false, card: false, cardOff: false, cardLeft: 10
   };
