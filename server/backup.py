@@ -18,6 +18,7 @@ import json
 import os
 import shutil
 import sqlite3
+import threading
 import time
 import zipfile
 from datetime import datetime
@@ -40,15 +41,20 @@ KEEP_CONFIG = ("server_cred", "pc_id", "machine_id", "media_secret", "accounts_a
                "tmdb_shared", "backup_key", "backup")
 
 
+saving = threading.Lock()
+
+
 def save_file(path, blob):
     """Scrive tutto il file o niente: prima a parte, e davvero sul disco, poi lo scambio. Senza fsync, se
-    in quel momento va via la corrente, Windows puo' lasciare un file della misura giusta ma pieno di zeri."""
+    in quel momento va via la corrente, Windows puo' lasciare un file della misura giusta ma pieno di zeri.
+    Uno alla volta: in due sullo stesso file si sciuperebbero il pezzo a parte."""
     new = path.with_name(path.name + ".nuovo")
-    with new.open("wb") as f:
-        f.write(blob)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(new, path)
+    with saving:
+        with new.open("wb") as f:
+            f.write(blob)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(new, path)
 
 
 def sound(path):
