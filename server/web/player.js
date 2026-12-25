@@ -151,6 +151,13 @@ function startPlayer(p) {
   // Lingua e sottotitoli: si parte gia' con quelli giusti. Lo stesso titolo riaperto (vedi reopen) tiene i suoi
   var from = startTracks(p);
   st.audio = was.id === p.id ? was.audio : from.audio;
+  // La puntata prima ne ha gia' scaricato i primi 2 secondi (readyNext): valgono se si parte da li', nella stessa lingua
+  if (p.ready && p.ready.hls) {
+    st.hls = p.ready.hls;
+    st.onPc = p.ready.onPc;
+    st.way = 'abr';
+    st.kept = st.at < 2 && p.ready.audio === st.audio;
+  }
   st.sub = was.id === p.id ? p.subs.map(function (s) { return s.label; }).indexOf(was.sub) : from.sub;
   if (from.missing && p.subs_online) {
     setTimeout(function () {
@@ -268,6 +275,7 @@ function startPlayer(p) {
     if (st.card) hideCard();
     if (autoNext()) {
       // Conto alla rovescia: il prossimo episodio parte da solo, ma si puo' fermare
+      readyNext();
       var left = 10;
       var startNext = function () {
         clearInterval(st.countdown);
@@ -405,6 +413,7 @@ function startPlayer(p) {
   st.timer = setInterval(function () { if (!document.hidden || !v.paused) report(); }, 10000);
   st.report = report;
   st.freePc = freePc;
+  st.dropNext = dropNext;
   player = st;
   applyLook();
   setToggle(false);
@@ -525,10 +534,10 @@ function startPlayer(p) {
       waitT = setTimeout(function () { waitT = 0; st.hold = false; if (player === st && v.paused) v.play(); }, early * 1000);
     };
     v.addEventListener('playing', function () {
-      if (!aimAt || partyBusy) return;
+      if (!aimAt) return;
       if (aimed) lag = Math.min(15, (Date.now() - aimAt) / 1000);
       aimAt = 0;
-      wait(.2);
+      if (!partyBusy) wait(.2);      // (se no dove sono gli altri lo dice la prossima risposta)
     });
     // Un filo piu' svelto o piu' piano: le piccole differenze si recuperano senza perdere una battuta
     var pace = function (k) { if (v.playbackRate !== st.rate * k) v.playbackRate = st.rate * k; };
@@ -546,7 +555,8 @@ function startPlayer(p) {
         report(); st.done = true;
         api('/play/' + r.item).then(function (n) {
           if (player !== st) return;
-          n.start = r.pos; cache.pendingPlay = n; location.replace('#/play/' + n.id);
+          n.start = r.pos;
+          goInto(n);
         }).catch(function (e) { toast(e.message); });
         return;
       }
@@ -615,6 +625,7 @@ function stopPlayer() {
   mediaKeys();
   st.report();
   st.freePc();
+  st.dropNext();
   if (st.castStop) st.castStop();
   // Fuori dal player (non solo un altro episodio): si lascia la visione insieme
   if (st.party) setTimeout(function () {

@@ -39,17 +39,16 @@
   }
   // Le conversioni a pezzi hanno un nome, che cambia a ogni modo di leggere il video. Uscendo, o passando
   // a un altro modo, si dice al PC che non servono piu': se no va avanti per nessuno
+  function newName() { return Math.random().toString(36).slice(2, 10) + Date.now().toString(36); }
   function pcName(id) {
-    st.onPc = st.onPc || Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+    st.onPc = st.onPc || newName();
     return '/' + st.onPc + '-' + id;
   }
-  function freePc() {
-    if (st.onPc) post('/hls/' + st.onPc + '/stop', {}).catch(function () {});
-    st.onPc = '';
-  }
+  function pcStop(name) { if (name) post('/hls/' + name + '/stop', {}).catch(function () {}); }
+  function freePc() { pcStop(st.onPc); st.onPc = ''; }
   // Il server parte a convertire gia' da qui, se sa la linea e il punto
-  function abrUrl(id, at) {
-    return p.abr + pcName(id) + '/master.m3u8?audio=' + st.audio +
+  function abrUrl(abr, name, audio, at) {
+    return abr + name + '/master.m3u8?audio=' + audio +
       (bwNow() ? '&bw=' + Math.round(bwNow() * 1000) : '') + (at ? '&at=' + at : '') + (st.pick ? '&top=' + st.pick : '');
   }
   // ---- Che qualita' chiedere, un pezzo dopo l'altro (dove il video lo legge hls.js)

@@ -20,6 +20,15 @@
     if (pr && pr.catch) pr.catch(function () { /* intanto si e' rimesso in pausa, o si e' riaperto */ });
   }
 
+  // hls.js, sopra il lettore del browser. Il primo pezzo lo scarica anche prima di avere un <video> (vedi readyNext)
+  function openHls(H, url, at) {
+    var h = new H({ maxBufferLength: 30, maxMaxBufferLength: 90, startPosition: at > 1 ? at : -1, preserveManualLevelOnError: true, startFragPrefetch: true });
+    // Si parte dalla prima dell'elenco, che il server sta gia' convertendo; poi decide pieceIn (qualita.js)
+    h.on(H.Events.MANIFEST_PARSED, function () { h.loadLevel = h.firstLevel; });
+    h.loadSource(url);
+    return h;
+  }
+
   // Apre (o riapre) il video al secondo 'at'. Nel file originale basta spostarsi;
   // in conversione il flusso riparte da li'. Se era in pausa ci resta (tranne con 'go')
   function load(at, go) {
@@ -40,7 +49,8 @@
     if (st.still && st.opening) v.muted = true;
     st.got = [];
     if (st.opening) showTime();
-    if (!st.abr || !st.loaded) dropHls();
+    if (!st.abr || !st.loaded && !st.kept) dropHls();
+    st.kept = false;
     var way = st.abr ? 'abr' : st.transcoding ? 'pc' : 'file';
     if (way !== st.way) freePc();
     st.way = way;
@@ -53,9 +63,7 @@
       hlsJs().then(function (H) {
         if (player !== st || id !== st.loadId) return;
         if (!H.isSupported()) throw new Error('hls');
-        var h = st.hls = new H({ maxBufferLength: 30, maxMaxBufferLength: 90, startPosition: at > 1 ? at : -1, preserveManualLevelOnError: true });
-        // Si parte dalla prima dell'elenco, che il server sta gia' convertendo; poi decide pieceIn (qualita.js)
-        h.on(H.Events.MANIFEST_PARSED, function () { h.loadLevel = h.firstLevel; });
+        var h = st.hls = st.hls || openHls(H, abrUrl(p.abr, pcName(id), st.audio, at), at);
         h.on(H.Events.ERROR, function (e, d) {
           if (!d || !d.fatal || player !== st || st.hls !== h) return;
           if (d.type === H.ErrorTypes.NETWORK_ERROR && !(d.response && d.response.code)) { recover(); return; }      // nessuna risposta
@@ -80,7 +88,6 @@
           pieceIn(h, d.frag);
           showQuality();
         });
-        h.loadSource(abrUrl(id, at));
         h.attachMedia(v);
         tracks();
         v.defaultPlaybackRate = st.rate;
@@ -91,7 +98,7 @@
     }
     if (st.abr && !st.loaded) {
       st.offset = 0;
-      v.src = abrUrl(id, !v.isAvplay || v.startAt(at) ? at : 0);
+      v.src = abrUrl(p.abr, pcName(id), st.audio, !v.isAvplay || v.startAt(at) ? at : 0);
       tracks();
       setNote(LOADING);
       v.addEventListener('loadedmetadata', function once() {
