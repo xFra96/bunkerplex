@@ -77,6 +77,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -139,8 +140,8 @@ class PlayerActivity : AppCompatActivity() {
     private var abrOff = false         // non e' andata: per questa visione il percorso di sempre
     private var abrName = newName()
     private var abrHeight = 0
-    // Quanto va la linea: lo conta dal video che arriva, partendo dalla velocita' gia' misurata verso il server.
-    // Senza, il lettore ne immagina al massimo 4 Mbit/s: da fuori casa ogni video cominciava a 480p
+    private val quality = Qualita()
+    // Quanto va la linea secondo il lettore, partendo dalla velocita' gia' misurata verso il server
     private lateinit var meter: DefaultBandwidthMeter
     // Riquadro della qualita' (sempre automatica): ultimo testo mostrato e quando e' partito il video
     private var qualityShown = ""
@@ -155,7 +156,7 @@ class PlayerActivity : AppCompatActivity() {
     // Qualita' scelta a mano per questa visione: "" automatica, "orig" originale, "720" automatica fino a 720p
     private var qPick = ""
     private var qPickFor = -1
-    private var origStalls = mutableListOf<Long>()
+    private var origStalls = mutableListOf<Pair<Long, Long>>()      // (quando, a che punto del video)
     private var settledAt = 0L         // ultimo avvio, salto o pausa: le attese subito dopo sono normali
 
     // In conversione: true = il PC copia il video cosi' com'e' (la TV lo sa decodificare,
@@ -443,7 +444,10 @@ class PlayerActivity : AppCompatActivity() {
         override fun onAvailable(network: Network) {
             val changed = was != null && was != network
             was = network
-            if (changed) handler.post { if (visible) askPage(false) }
+            if (changed) handler.post {
+                Net.setLine(server, 0)          // di questa linea non si sa niente
+                if (visible) askPage(false)
+            }
         }
     }
     private val networks by lazy { getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager }
@@ -959,13 +963,13 @@ class PlayerActivity : AppCompatActivity() {
         if (castCloud.isNotEmpty()) Net.postAsync(castCloud, last, castAuth)
     }
 
-    /** La linea fino al server (kbit/s, 0 = non si sa): misurata qui, o dalla pagina appena l'ha aperto. */
-    private fun lineKbps(d: JSONObject) = Net.line(server).let { if (it > 0) it else d.optInt("line_kbps") }
-
-    // Da kbit/s della linea alla stima del lettore, e ritorno. Lui tiene libero il 30% della linea e conta anche
-    // l'audio, il PC fa un altro conto (abr_first, server/hls.py): cosi' scelgono la stessa qualita'
-    private fun toMeter(kbps: Int) = kbps * 1100L + 280_000
-    private fun fromMeter(bps: Long) = ((bps - 280_000) / 1100).coerceAtLeast(1)
+    /** La linea fino al server (kbit/s, 0 = non si sa). Quella misurata dalla pagina vale una volta sola: poi si misura qui. */
+    private fun lineKbps(d: JSONObject): Int {
+        val page = d.optInt("line_kbps")
+        d.remove("line_kbps")
+        if (page > 0 && Net.line(server) == 0) Net.setLine(server, page)
+        return Net.line(server)
+    }
 
     private fun buildPlayer(d: JSONObject) {
         // Prima i decodificatori della TV (video 4K/HDR in hardware, audio che conosce);
@@ -1016,7 +1020,7 @@ class PlayerActivity : AppCompatActivity() {
             .build()
         // La conversione su un PC lento puo' metterci un po' a mandare i primi dati. Un file cosi' com'e' no: se dopo
         // una pausa il collegamento e' morto lo si rifa' finche' c'e' scorta (20 secondi), senza che il video si fermi
-        val http = DefaultHttpDataSource.Factory().setConnectTimeoutMs(10_000)
+        val http = DefaultHttpDataSource.Factory().setConnectTimeoutMs(10_000).setTransferListener(quality)
         val wire = DataSource.Factory {
             http.setReadTimeoutMs(if (transcoding || abrMode) 30_000 else 10_000).createDataSource()
         }
@@ -1027,9 +1031,10 @@ class PlayerActivity : AppCompatActivity() {
             // Sottotitoli ASS degli anime: senza i disegni, che apparivano come "m 0 0 l..."
             .setSubtitleParserFactory(AssDrawingsFilter())
         val line = lineKbps(d)
-        meter = DefaultBandwidthMeter.Builder(this).apply { if (line > 0) setInitialBitrateEstimate(toMeter(line)) }.build()
+        meter = DefaultBandwidthMeter.Builder(this).apply { if (line > 0) setInitialBitrateEstimate(line * 1000L) }.build()
         val p = ExoPlayer.Builder(this, renderers)
             .setMediaSourceFactory(sources)
+            .setTrackSelector(DefaultTrackSelector(this, quality))
             .setLoadControl(load)
             .setBandwidthMeter(meter)
             .build()
@@ -1508,8 +1513,10 @@ class PlayerActivity : AppCompatActivity() {
         val uri: String
         if (useAbr) {
             offsetMs = 0
+            val line = lineKbps(d).let { if (it > 0) it else (meter.bitrateEstimate / 1000).toInt() }
+            quality.next(server, line)
             // Con la linea e il punto il PC comincia subito a preparare quello che il lettore sta per chiedere
-            uri = abs(d.optString("abr")) + "/$abrName-1/master.m3u8?audio=$serverAudio&bw=" + fromMeter(meter.bitrateEstimate) +
+            uri = abs(d.optString("abr")) + "/$abrName-1/master.m3u8?audio=$serverAudio&bw=$line" +
                 "&at=" + String.format(Locale.US, "%.1f", start / 1000.0) + (if (qPick == "720") "&top=720" else "")
         } else if (convert) {
             offsetMs = start
@@ -1622,12 +1629,16 @@ class PlayerActivity : AppCompatActivity() {
             if (state == Player.STATE_BUFFERING && origMode && p != null && p.playWhenReady &&
                 SystemClock.elapsedRealtime() - settledAt > 10000) {
                 val now = SystemClock.elapsedRealtime()
-                origStalls.removeAll { now - it > 60000 }
-                origStalls.add(now)
+                origStalls.removeAll { now - it.first > 60000 }
+                origStalls.add(now to realPosition())
                 if (origStalls.size >= 2) {
+                    // Tra le due pause si e' visto tutto quello che e' arrivato: la linea e' quella. Con prudenza, come
+                    // nell'app web: ripartire in basso e salire e' un attimo
+                    val (a, b) = origStalls
+                    val part = ((b.second - a.second).toDouble() / (b.first - a.first)).coerceIn(0.1, 1.0)
+                    Net.setLine(server, (data.optInt("kbps") * 0.6 * part).toInt())
                     origStalls.clear()
                     if (qPick == "orig") { qPick = ""; showOsd("L'originale si ferma troppo: torno alla qualità automatica", 4000) }
-                    Net.setLine(server, data.optInt("kbps"))      // la linea regge meno di questo file
                     origOff = true
                     origMode = false
                     reopen(realPosition(), false)
@@ -1816,6 +1827,7 @@ class PlayerActivity : AppCompatActivity() {
         if (player == null || finished) return
         val position = realPosition()
         if (!ended && position < 5000) return
+        if (origMode && origStalls.isEmpty() && player?.isPlaying == true) Net.keepLine(server)
         val body = JSONObject()
             .put("position", position / 1000.0)
             .put("duration", durationMs() / 1000.0)
@@ -3248,7 +3260,7 @@ class PlayerActivity : AppCompatActivity() {
         val hdr = f?.colorInfo?.colorTransfer.let { it == C.COLOR_TRANSFER_ST2084 || it == C.COLOR_TRANSFER_HLG }
         // In locale (flag "local" dalla pagina) la velocita' non si mostra
         val bps = if (!data.optBoolean("local") && qualityAt - openedAt > 5000 && (player?.totalBufferedDuration ?: 0L) > 0)
-            meter.bitrateEstimate else 0L
+            if (abrMode) Net.line(server) * 1000L else meter.bitrateEstimate else 0L
         val mb = bps / 1e6
         val bw = if (mb >= 1) String.format(Locale.ITALY, if (mb < 10) "%.1f" else "%.0f", mb) + " Mbit/s" else ""
         val key = "$res|$hdr|$bw"

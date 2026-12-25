@@ -3,6 +3,7 @@ su una griglia fissa (Francesco 09/12). Avvio (da server/): python -m unittest t
 import asyncio
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -91,6 +92,8 @@ class Elenchi(unittest.TestCase):
         self.assertTrue(pl.rstrip().endswith("#EXT-X-ENDLIST"))
 
 
+REGOLA = Path(app.__file__).parent / "web/player/qualita.js"
+ANDROID = Path(app.__file__).parent.parent / "app/android/comune/java/it/bunkerplex/tv/Qualita.kt"
 # La regola dell'app web (web/player/qualita.js, da ahead a pieceLate) con un video, una linea e un PC finti: scrive
 # le qualita' chieste, un pezzo dopo l'altro, e quante volte il video si e' fermato.
 # linea, kbit/s; peso, kbit/s del film a 1080p; primo e pezzo, i millisecondi che il PC ci mette per il primo pezzo
@@ -151,7 +154,7 @@ class SceltaDelLettore(unittest.TestCase):
                     "height": int(righe[i].split("RESOLUTION=")[1].split(",")[0].split("x")[1])}
                    for i, x in enumerate(righe[1:]) if not x.startswith("#")]
         caso = {"qualita": qualita, "linea": linea, "misura": misura, "peso": peso, "primo": primo, "pezzo": pezzo, "nota": nota}
-        r = subprocess.run(["node", "-e", FINTO, str(Path(app.__file__).parent / "web/player/qualita.js"), json.dumps(caso)],
+        r = subprocess.run(["node", "-e", FINTO, str(REGOLA), json.dumps(caso)],
                            capture_output=True, text=True, timeout=20)
         self.assertEqual(r.returncode, 0, r.stderr)
         r = json.loads(r.stdout)
@@ -175,7 +178,7 @@ class SceltaDelLettore(unittest.TestCase):
         self.assertEqual(self.nota, 60)
 
     def lascia(self, scorta, *arriva, peso=9000):
-        r = subprocess.run(["node", "-e", A_META, str(Path(app.__file__).parent / "web/player/qualita.js"),
+        r = subprocess.run(["node", "-e", A_META, str(REGOLA),
                             json.dumps({"scorta": scorta, "arriva": arriva, "peso": peso})], capture_output=True, text=True, timeout=20)
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout)
@@ -201,6 +204,23 @@ class SceltaDelLettore(unittest.TestCase):
         giro = self.guarda([8000] * 8 + [900])
         self.assertEqual((giro[0], giro[-1]), ("v1080-4500", "v480-800"))
         self.assertLess(len(giro), 5)
+
+
+@unittest.skipUnless(ANDROID.is_file(), "serve il codice dell'app")
+class StessaRegolaSuAndroid(unittest.TestCase):
+    """La regola e' scritta due volte, nel browser e nell'app: un numero cambiato in una va cambiato anche nell'altra."""
+
+    def numeri(self, path, *funzioni):
+        testo = path.read_text(encoding="utf-8")
+        corpi = (re.search(r"\n( *)[\w ]*\bfun(?:ction)? " + f + r"\(.*?\n\1\}", testo, re.S).group() for f in funzioni)
+        senza_note = re.sub(r"//.*", "", "\n".join(corpi))
+        return {float(x) for x in re.findall(r"(?<![\w.])\d+(?:\.\d+)?", senza_note)} - {0, 1, 8, 1000}
+
+    def test_stessi_numeri(self):
+        for web, android in {"takes": ["takes"], "best": ["best"], "pieceIn": ["pieceIn"], "lineIn": ["line"],
+                             "pieceLate": ["pieceLate", "shouldCancelChunkLoad"]}.items():
+            with self.subTest(web):
+                self.assertEqual(self.numeri(REGOLA, web), self.numeri(ANDROID, *android))
 
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "serve ffmpeg")
