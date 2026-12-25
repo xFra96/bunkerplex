@@ -67,30 +67,49 @@ class TitoliDiCoda(unittest.TestCase):
                           ("n" * 9 + "ccc" + "nnn" + "c" * 30, 9),         # un disegno tra i titoli
                           ("n" * 40 + "cc" + "bbb", None), ("", None)):
             self.assertEqual(sigle.credits_in(kinds), at, kinds)
+        # Finita una puntata parte la successiva: una scena vera dopo i titoli non va persa
+        for scene, at in ((19, 9), (20, None)):
+            kinds = "n" * 9 + "c" * 40 + "n" * scene
+            self.assertEqual((sigle.credits_in(kinds), sigle.credits_in(kinds, episode=True)), (9, at))
 
     def test_si_guarda_dal_fondo(self):
         """Un pezzo per volta, e ci si ferma al primo senza titoli."""
         film = "n" * 3100 + "c" * 400 + "n" * 100              # due ore: i titoli partono a 6200 s
         asked = []
 
-        def kinds(path, start, length, keys, nice):
+        def kinds(path, start, length, keys):
             asked.append((round(start), keys))
             return film[round(start / 2):round((start + length) / 2)]
         with mock.patch.object(sigle, "frame_kinds", kinds):
-            self.assertEqual(sigle.credits_by_image("x", 7200), 6200)
+            self.assertEqual(sigle.movie_credits("x", 7200), 6200)
             self.assertEqual(asked, [(t, True) for t in range(7110, 6029, -90)])
             asked.clear()
             film = "n" * 1470 + "c" * 20 + "n" * 10            # una puntata di 50 minuti, mezzo minuto di titoli
-            self.assertEqual(sigle.credits_by_image("x", 3000, short=True), 2940)
+            self.assertEqual(sigle.episode_credits("x", 3000, None), 2940)
             self.assertEqual(asked, [(2910, False), (2820, True)])
-            self.assertIsNone(sigle.credits_by_image("x", 7200, stop=lambda: True))
+            self.assertIsNone(sigle.movie_credits("x", 7200, stop=lambda: True))
             asked.clear()
             film = "n" * 3000 + "c" * 500                      # le immagini finiscono 200 s prima dell'audio
-            self.assertEqual(sigle.credits_by_image("x", 7200), 6000)
+            self.assertEqual(sigle.movie_credits("x", 7200), 6000)
             self.assertEqual([t for t, _ in asked[:3]], [7110, 7020, 6930])
         with mock.patch.object(sigle, "frame_kinds", return_value="") as letti:      # non si legge
-            self.assertIsNone(sigle.credits_by_image("x", 7200))
+            self.assertIsNone(sigle.movie_credits("x", 7200))
             self.assertEqual(letti.call_count, 3)
+
+    def test_puntata(self):
+        """Prima si guarda; la musica serve se i titoli non si vedono."""
+        def at(end, heard=None):
+            """Una puntata di 20 minuti che finisce cosi', con la sigla finale che parte a 'heard'."""
+            video = "n" * (600 - len(end)) + end
+            with mock.patch.object(sigle, "frame_kinds", lambda path, start, length, keys:
+                                   video[round(start / 2):round((start + length) / 2)]):
+                return sigle.episode_credits("x", 1200, lambda: heard)
+        self.assertEqual(at("c" * 20, 1100), 1160)
+        self.assertEqual(at("n" * 20, 1150), 1150)              # titoli sopra ad altre immagini
+        self.assertIsNone(at("n" * 20))
+        self.assertIsNone(at("c" * 15 + "n" * 45, 1080))        # titoli, e poi una scena di un minuto e mezzo
+        self.assertIsNone(at("c" * 15 + "n" * 45, 1050))        # ...con la musica che parte prima dei titoli
+        self.assertEqual(at("cc" + "n" * 45, 1080), 1080)       # due luci in una scena buia non sono titoli
 
     @unittest.skipUnless(shutil.which("ffmpeg"), "serve ffmpeg")
     def test_video_vero(self):
@@ -103,7 +122,7 @@ class TitoliDiCoda(unittest.TestCase):
                             "drawbox=x=300:w=84:c=black:t=fill",
                             "-filter_complex", "[0][1]concat=n=2:v=1", "-c:v", "libx264", "-preset", "ultrafast", "-g", "60",
                             str(path)], check=True, timeout=60)
-            self.assertAlmostEqual(sigle.credits_by_image(path, 360, short=True), 300, delta=2)
+            self.assertAlmostEqual(sigle.episode_credits(path, 360, None), 300, delta=2)
             self.assertEqual(sigle.frame_kinds(path, 280, 40), "n" * 10 + "c" * 10)
 
 

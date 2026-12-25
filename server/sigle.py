@@ -3,15 +3,15 @@ finale (i titoli di coda) e dove sta il riassunto («Nelle puntate precedenti»)
 Servono al player per «Salta intro», «Salta riassunto» e per proporre il
 prossimo episodio appena parte la sigla di chiusura.
 
-Due fonti, in quest'ordine:
+Tre fonti:
   1. i capitoli del file, quando hanno un nome chiaro ("Opening", "Intro",
      "Ending", "Credits"...): sono esatti;
-  2. l'audio: la sigla e' uguale in tutti gli episodi della stagione. Si prende
+  2. l'immagine, per i titoli di coda di film ed episodi: scritte chiare su
+     fondo nero fino alla fine;
+  3. l'audio, per la sigla iniziale (e per quella finale degli episodi in cui i
+     titoli non sono su fondo nero): e' uguale in tutta la stagione. Si prende
      l'"impronta" (chromaprint, dentro ffmpeg) dell'inizio e della fine di ogni
      episodio e si cerca il tratto che due episodi hanno in comune.
-
-Nei film (e negli episodi in cui l'audio non basta) i titoli di coda si
-riconoscono dall'immagine: scritte chiare su fondo nero fino alla fine.
 
 Il riassunto e' fatto di spezzoni degli episodi prima: si cerca all'inizio
 dell'episodio un gruppo di tratti brevi, ognuno uguale a un punto diverso
@@ -74,6 +74,15 @@ CREDITS_NAMES = re.compile(
     r"titoli\s+di\s+coda|sigla\s+(finale|di\s+chiusura)|closing(\s+credits)?|generique(\s+fin)?)\s*$", re.I)
 
 
+def gently(cmd):
+    """Il comando con la priorita' piu' bassa: legge dal disco solo quando nessun altro lo sta usando."""
+    if hasattr(os, "nice"):
+        cmd = ["nice", "-n", "15"] + cmd
+        if shutil.which("ionice"):
+            cmd = ["ionice", "-c", "3"] + cmd
+    return cmd
+
+
 # ---- Capitoli -----------------------------------------------------------------
 
 def from_chapters(chapters):
@@ -103,6 +112,7 @@ CRED_LEAST = 0.03                # almeno l'ultimo 3% del video: in un film dopo
 CRED_MAX, CRED_SHARE = 20 * 60, 0.2    # al massimo gli ultimi 20 minuti, e non oltre l'ultimo 20% del video
 CRED_RUN = 5                     # fotogrammi con delle scritte perche' siano titoli di coda (10 s)
 CRED_COVER = 0.6                 # da li' alla fine almeno il 60% e' titoli o nero
+CRED_SCENE = 20                  # quaranta secondi di altro dopo i titoli: c'e' ancora una scena da vedere
 CRED_LINES = re.compile(r"c[cb]*(?:n{1,4}[cb]+)*")     # un tratto di titoli: anche con qualcos'altro in mezzo, fino a 8 s
 
 
@@ -130,43 +140,44 @@ def frame_kind(px):
     return "c" if light.count(1) <= len(area) * 0.25 and strokes >= least and empty(0, 18) >= 0.97 else "n"
 
 
-def frame_kinds(path, start, length, keys=False, nice=True):
+def frame_kinds(path, start, length, keys=False):
     """Cosa si vede da 'start' in poi, una lettera ogni CRED_STEP secondi (vedi frame_kind). keys: solo dai
     fotogrammi chiave, piu' leggero e un po' meno preciso."""
     cmd = ["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-skip_frame", "nokey" if keys else "noref",
            "-noaccurate_seek", "-ss", f"{start:.2f}", "-t", f"{length:.2f}", "-i", str(path), "-map", "0:v:0",
            "-an", "-sn", "-dn", "-f", "rawvideo", "-vf",
            f"fps=1/{CRED_STEP}:start_time=0:round=up,scale={CRED_W}:{CRED_H}:flags=neighbor,format=gray", "-"]
-    if nice and hasattr(os, "nice"):
-        cmd = ["nice", "-n", "15"] + cmd
-        if shutil.which("ionice"):
-            cmd = ["ionice", "-c", "3"] + cmd
     try:
-        out = subprocess.run(cmd, capture_output=True, timeout=300).stdout
+        out = subprocess.run(gently(cmd), capture_output=True, timeout=300).stdout
     except (OSError, subprocess.SubprocessError):
         return ""
     size = CRED_W * CRED_H
     return "".join(frame_kind(out[i:i + size]) for i in range(0, len(out) - size + 1, size))
 
 
-def credits_in(kinds):
+def credit_runs(kinds):
+    return [m for m in CRED_LINES.finditer(kinds) if m[0].count("c") >= CRED_RUN]
+
+
+def credits_in(kinds, episode=False):
     """Da che fotogramma partono i titoli (o None): il tratto di titoli piu' lungo, se da li' alla fine c'e' quasi
-    solo quello (una scena dopo i titoli non si taglia)."""
-    runs = [m for m in CRED_LINES.finditer(kinds) if m[0].count("c") >= CRED_RUN
-            and kinds.count("n", m.start()) <= (len(kinds) - m.start()) * (1 - CRED_COVER)]
+    solo quello. episode: finita una puntata parte la successiva da sola, e una scena dopo i titoli andrebbe persa."""
+    runs = [m for m in credit_runs(kinds) if kinds.count("n", m.start()) <= (len(kinds) - m.start()) * (1 - CRED_COVER)
+            and not (episode and "n" * CRED_SCENE in kinds[m.end():])]
     return max(runs, key=lambda m: len(m[0]) - m[0].count("n")).start() if runs else None
 
 
-def credits_by_image(path, duration, nice=True, stop=None, short=False):
-    """Inizio dei titoli di coda guardando i fotogrammi (secondi) o None. short: i titoli possono durare anche solo
-    dieci secondi (una puntata), l'ultimo pezzo si guarda tutto e non solo nei fotogrammi chiave."""
+def look_back(path, duration, stop=None, short=False, upto=None):
+    """Cosa si vede in fondo al video: (da che secondo, le lettere di frame_kinds), o None se non si legge o ci si e'
+    fermati. short: i titoli possono durare anche solo dieci secondi (una puntata), l'ultimo pezzo si guarda tutto e non
+    solo nei fotogrammi chiave. upto: si arriva almeno fino a questo secondo."""
     kinds, at = "", duration
-    least, first = duration * (1 - CRED_LEAST), duration - min(CRED_MAX, duration * CRED_SHARE)
+    least, first = upto or duration * (1 - CRED_LEAST), duration - min(CRED_MAX, duration * CRED_SHARE)
     while at > first:
         if stop and stop():
             return None
         start = max(first, at - CRED_LOOK)
-        got = frame_kinds(path, start, at - start, bool(kinds) or not short, nice)
+        got = frame_kinds(path, start, at - start, bool(kinds) or not short)
         if not got and not kinds and start > least:
             at = start                       # in qualche film le immagini finiscono prima dell'audio
             continue
@@ -178,8 +189,30 @@ def credits_by_image(path, duration, nice=True, stop=None, short=False):
         kinds, at = got + kinds, start
         if "c" not in got and at <= least:
             break
+    return at, kinds
+
+
+def movie_credits(path, duration, stop=None):
+    """Inizio dei titoli di coda di un film (secondi) o None."""
+    at, kinds = look_back(path, duration, stop) or (0, "")
     i = credits_in(kinds)
     return None if i is None else at + i * CRED_STEP
+
+
+def episode_credits(path, duration, music, stop=None):
+    """Inizio dei titoli di coda di una puntata (secondi) o None. Prima si guarda: si vede il secondo esatto. Se sono
+    sopra ad altre immagini non si riconoscono, e vale quando parte la sigla finale: lo dice music()."""
+    at, kinds = look_back(path, duration, stop, short=True) or (0, "")
+    i = credits_in(kinds, episode=True)
+    if i is not None:
+        return at + i * CRED_STEP
+    heard = None if stop and stop() else music()
+    if heard is None:
+        return None
+    if heard < at:
+        at, kinds = look_back(path, duration, stop, short=True, upto=heard) or (0, "")
+    # I titoli si vedono, ma dopo c'e' ancora una scena: non si salta niente
+    return None if any(at + m.end() * CRED_STEP > heard for m in credit_runs(kinds)) else heard
 
 
 # ---- Impronte dell'audio ------------------------------------------------------
@@ -202,11 +235,8 @@ def fingerprint(path, start, length, nice=True, stop=None):
             cmd += ["-ss", f"{start:.2f}"]
         cmd += ["-t", f"{length:.2f}", "-i", str(path), "-map", "0:a:0", "-vn", "-sn", "-dn",
                 "-ac", "1", "-f", "chromaprint", "-fp_format", "raw", tmp]
-        if nice and hasattr(os, "nice"):
-            cmd = ["nice", "-n", "15"] + cmd
-            # Anche il disco: legge solo quando nessun altro lo sta usando
-            if shutil.which("ionice"):
-                cmd = ["ionice", "-c", "3"] + cmd
+        if nice:
+            cmd = gently(cmd)
         proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         waited = 0.0
         while True:
@@ -432,10 +462,8 @@ def read_image_subs(path, index, info, length=None, nice=True, stop=None):
            "-i", str(path), "-f", "lavfi", "-i", f"color=c=black:s={w}x{h}:r={IMG_FPS}:d={length:.1f}",
            "-filter_complex", f"[0:{index}]scale={w}:{h}[s];[1:v][s]overlay=eof_action=pass,format=gray[o]",
            "-map", "[o]", "-f", "rawvideo", "-pix_fmt", "gray", "-"]
-    if nice and hasattr(os, "nice"):
-        cmd = ["nice", "-n", "15"] + cmd
-        if shutil.which("ionice"):
-            cmd = ["ionice", "-c", "3"] + cmd
+    if nice:
+        cmd = gently(cmd)
     size = w * h
     ink = bytes(1 if v >= 128 else 0 for v in range(256))
     invert = bytes(255 - v for v in range(256))
@@ -501,10 +529,8 @@ def read_subs(path, index, length=None, nice=True, stop=None):
     if length:
         cmd += ["-t", f"{length:.1f}"]
     cmd += ["-i", str(path), "-map", f"0:{index}", "-f", "srt", "-"]
-    if nice and hasattr(os, "nice"):
-        cmd = ["nice", "-n", "15"] + cmd
-        if shutil.which("ionice"):
-            cmd = ["ionice", "-c", "3"] + cmd
+    if nice:
+        cmd = gently(cmd)
     try:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         waited, out = 0.0, b""

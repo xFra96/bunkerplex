@@ -151,16 +151,19 @@ class Schede(Libero):
         self.assertEqual(self.riga("SELECT status, last_air FROM shows WHERE id=1"), ("Returning Series", None))
 
     def test_sigle(self):
-        """Il capitolo «Recap» si salva subito, e cercare il resto nell'audio dura minuti."""
+        """Il capitolo «Recap» si salva subito, e cercare il resto nel video dura minuti."""
         self.metti("file_tracks", lambda r, kind: [(1, 40, "Recap")])
-        self.finto("sigle_points", lambda *a: [])
+
+        def attesa(*args, **kw):
+            self.guarda("look_back")
+            return 0, "n" * 1150 + "c" * 50
         with tempfile.TemporaryDirectory() as tmp:
             for n in (1, 2):
                 Path(tmp, f"{n}.mkv").touch()
                 self.con.execute("UPDATE items SET path=?, duration=2400 WHERE id=?", (f"{tmp}/{n}.mkv", 10 + n))
             self.con.commit()
             second = self.con.execute("SELECT * FROM items WHERE id=12").fetchone()
-            with mock.patch.object(app.sigle, "credits_by_image", return_value=2300):
+            with mock.patch.object(app.sigle, "look_back", attesa):
                 self.assertTrue(app.sigle_episode(self.con, second, False))
         self.assertEqual(self.riga("SELECT recap_s, recap_e, credits_s FROM items WHERE id=12"), (0, 39, 2300))
 
