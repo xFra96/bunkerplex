@@ -159,9 +159,9 @@ class Schede(Libero):
                 Path(tmp, f"{n}.mkv").touch()
                 self.con.execute("UPDATE items SET path=?, duration=2400 WHERE id=?", (f"{tmp}/{n}.mkv", 10 + n))
             self.con.commit()
-            season = self.con.execute("SELECT * FROM items WHERE kind='episode' ORDER BY episode").fetchall()
+            second = self.con.execute("SELECT * FROM items WHERE id=12").fetchone()
             with mock.patch.object(app.sigle, "credits_by_image", return_value=2300):
-                self.assertTrue(app.sigle_episode(self.con, season[1], season, False))
+                self.assertTrue(app.sigle_episode(self.con, second, False))
         self.assertEqual(self.riga("SELECT recap_s, recap_e, credits_s FROM items WHERE id=12"), (0, 39, 2300))
 
 
