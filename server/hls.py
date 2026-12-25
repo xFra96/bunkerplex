@@ -1,5 +1,6 @@
 """Il video a pezzi: per iPhone e iPad, e a qualita' adattiva per chi guarda da fuori casa."""
 import asyncio
+import collections
 import functools
 import itertools
 import math
@@ -226,13 +227,15 @@ QUIET = 20                       # secondi senza richieste (in pausa, o se n'e' 
 ABR_WAIT = 6                     # pezzi: piu' avanti di cosi' non si aspetta la conversione, si riparte da li'
 ABR_IDLE = 300                   # secondi senza richieste: conversione ferma e pezzi cancellati
 ABR_NEXT = 30                    # secondi dalla fine: si prepara la puntata dopo (o prima, se ci sono i titoli di coda)
+ABR_READY = 3                    # conversioni preparate che nessuno guarda ancora: di piu' non se ne tengono
 ABR_TOKEN = 6 * 3600             # ...ma al Play dopo una lunga pausa riparte da li': il gettone vale ancora
 ABR_VARIANT = re.compile(r"^a(\d{1,2})-v(\d{3,4})-(\d{3,4})$")      # audio, altezza, kbit/s
 ABR_FILE = re.compile(r"^(index\.m3u8|s(\d{5})\.ts)$")
 abr_tokens = {}                  # gettone del player -> {item, row, user, seen}
+abr_left = collections.deque(maxlen=100)      # i player appena usciti: una loro richiesta puo' arrivare dopo
 # Conversioni in corso. Chi guarda lo stesso titolo con la stessa qualita' piu' o meno nello stesso
 # punto usa la stessa: due che guardano insieme un 4K costano al PC quanto uno solo.
-abr_runs = []                    # {key: (item, audio, altezza, kbit/s), who: {player: (ultimo pezzo, quando)}, proc, dir, start, ...}
+abr_runs = []                    # {key: (item, audio, altezza, kbit/s), who: {player: (ultimo pezzo, quando)}, begun: si guarda, proc, dir, start, ...}
 abr_lock = asyncio.Lock()        # due pezzi chiesti insieme non fanno partire due conversioni
 abr_janitor = None
 
@@ -406,7 +409,11 @@ async def abr_run(tok, r, k, audio, h, kb):
         if run is None:
             run = await abr_start(key, r, k, old)
         run["who"].pop("next", None)           # era quella preparata da abr_next: adesso ha chi la guarda
-        run["who"][me] = (k, time.monotonic())
+        # Chi ha chiesto solo il primo pezzo forse non guarda ancora, prepara: come con chi tace, ABR_WAIT pezzi bastano
+        going = k > run["who"].get(me, (k,))[0]
+        run["who"][me] = (k, time.monotonic() - (0 if going else QUIET))
+        if going:
+            run["begun"] = True
         return run
 
 
@@ -421,8 +428,11 @@ async def abr_start(key, r, k, old):
     errors = registro.stderr_file()
     proc = await asyncio.create_subprocess_exec(*abr_cmd(r, d, k, *key[2:], key[1]), stdin=subprocess.DEVNULL,
                                                 stdout=subprocess.DEVNULL, stderr=errors)
-    run = {"key": key, "who": {}, "proc": proc, "errors": errors, "dir": d, "start": k, "paused": False}
+    run = {"key": key, "who": {}, "begun": bool(old and old["begun"]), "proc": proc, "errors": errors, "dir": d, "start": k, "paused": False}
     abr_runs.append(run)
+    # Un telefono che si spegne non dice che se ne va, e una conversione in pausa tiene centinaia di MB
+    for x in [x for x in abr_runs if not x["begun"]][:-ABR_READY]:
+        abr_stop(x)
     return run
 
 
@@ -466,10 +476,10 @@ def abr_ready(r, audio, rungs, bw):
 
 
 @app.get("/api/abr/{item_id}/{tok}/master.m3u8")
-async def abr_master_get(item_id: int, tok: str, audio: int = 0, bw: int = 0, at: float = 0, top: int = 0):
+async def abr_master_get(item_id: int, tok: str, audio: int = 0, bw: int = 0, at: float = 0, top: int = 0, ready: int = 0):
     """bw: la linea misurata dall'app (kbit/s); at: da che secondo si guarda. Se l'app li dice, la
     conversione parte gia' adesso, mentre il lettore finisce di chiedere gli elenchi. top: non piu'
-    di questa altezza, scelta da chi guarda."""
+    di questa altezza, scelta da chi guarda. ready: non si guarda ancora, l'app si prepara."""
     u = CURRENT.get()
     if u is None:
         raise HTTPException(401, "Scegli chi guarda per continuare")
@@ -479,8 +489,11 @@ async def abr_master_get(item_id: int, tok: str, audio: int = 0, bw: int = 0, at
     if not abr_ok(r):
         raise HTTPException(404, "Qualità automatica non disponibile per questo titolo")
     audio, cap = max(0, audio), min((h for h in (guest_cap_height(u), top) if h > 0), default=0)
+    if HLS_TOK.match(tok).group(1) in abr_left:
+        raise HTTPException(404, "Sessione finita")
     abr_tokens[tok] = {"item": item_id, "row": r, "user": u, "seen": time.monotonic()}
-    await in_thread(functools.partial(video_problem, "qualità automatica avviata", r, u, info=True, line=bw))
+    if not ready:
+        await in_thread(functools.partial(video_problem, "qualità automatica avviata", r, u, info=True, line=bw))
     rungs = abr_rungs(r, cap)
     first = abr_ready(r, audio, rungs, bw) or abr_first(rungs, bw)
     if bw and 0 <= at < r["duration"]:
@@ -540,6 +553,7 @@ async def hls_left(player: str):
     for key, s in list(hls_sessions.items()):
         if s["player"] == player:
             hls_stop(key)
+    abr_left.append(player)
     async with abr_lock:                 # (una che sta partendo proprio adesso)
         for tok in [x for x in abr_tokens if x.startswith(player + "-")]:
             del abr_tokens[tok]

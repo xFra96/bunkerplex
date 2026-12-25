@@ -236,6 +236,7 @@ class Conversione(unittest.TestCase):
     def setUp(self):
         app.abr_tokens.clear()
         app.abr_runs.clear()
+        app.abr_left.clear()
         app.abr_janitor = None
         self.r = dict(titolo(self.src), size=os.path.getsize(self.src), **app.probe(self.src))
         p = mock.patch.object(app, "get_item", lambda con, i: self.r)
@@ -394,6 +395,30 @@ class Conversione(unittest.TestCase):
                 mock.patch.object(app, "get_item", lambda con, i: dopo if i == 8 else self.r):
             asyncio.run(guarda())
 
+    def test_la_pagina_di_un_titolo_prepara_solo_l_inizio(self):
+        """L'app chiede l'elenco e il primo pezzo mentre si legge la pagina: il PC ne fa pochi altri, e nel registro
+        non c'e' niente. Dal secondo pezzo si guarda davvero."""
+        async def guarda():
+            tok = app.CURRENT.set(MIO)
+            try:
+                with mock.patch.object(app, "video_problem") as riga:
+                    await app.abr_master_get(7, "pagina123-1", 0, bw=30000, at=4.1, ready=1)
+                    riga.assert_not_called()
+                    await app.abr_master_get(7, "altro1234-1", 0)
+                    riga.assert_called_once()
+            finally:
+                app.CURRENT.reset(tok)
+            run, = app.abr_runs
+            app.abr_janitor.cancel()
+            run["proc"].kill()
+            run["proc"] = mock.Mock(returncode=None)
+            for pezzo, pausa in ((2, True), (2, True), (3, False), (4, False)):
+                with mock.patch.object(app, "abr_gives", lambda r, k: True), mock.patch.object(app, "abr_made", lambda r: 12):
+                    await app.abr_run("pagina123-1", self.r, pezzo, 0, 720, 4000)
+                    await app.abr_tidy(False)
+                self.assertEqual(run["paused"], pausa, pezzo)
+        asyncio.run(guarda())
+
     def test_la_puntata_dopo_nella_stessa_lingua(self):
         def tracce(*lingue):
             return json.dumps({"audio": [{"lang": x, "codec": "aac", "channels": 2, "title": ""} for x in lingue], "subs": []})
@@ -460,6 +485,33 @@ class Conversione(unittest.TestCase):
                     await chiede
             await app.hls_left("altro1234")
             self.assertEqual((app.abr_runs, await run["proc"].wait()), ([], -9))
+            tok = app.CURRENT.set(MIO)
+            try:
+                with self.assertRaises(app.HTTPException):       # nemmeno l'elenco, se arriva dopo l'uscita
+                    await app.abr_master_get(7, "altro1234-2", 0, bw=30000, at=4.1)
+            finally:
+                app.CURRENT.reset(tok)
+            self.assertEqual(app.abr_runs, [])
+            app.abr_janitor.cancel()
+        asyncio.run(guarda())
+
+    def test_quelle_preparate_e_mai_guardate_non_si_accumulano(self):
+        """Telefoni spenti sulla pagina di un titolo: nessuno dice che se ne va. Ne restano ABR_READY; chi guarda resta."""
+        async def guarda():
+            nomi = ["guarda123", "pagina001", "pagina002", "pagina003"]
+            tok = app.CURRENT.set(MIO)
+            try:
+                for n in nomi:
+                    await app.abr_master_get(7, n + "-1", 0)
+            finally:
+                app.CURRENT.reset(tok)
+            chiede = lambda n, k, h, kb: app.abr_run(n + "-1", self.r, k, 0, h, kb)
+            await chiede("guarda123", 0, 720, 4000)
+            await chiede("guarda123", 1, 720, 4000)
+            with mock.patch.object(app, "ABR_READY", 2):
+                for n, (h, kb) in zip(nomi[1:], ((720, 1500), (480, 800), (360, 500))):
+                    await chiede(n, 0, h, kb)
+            self.assertEqual([list(run["who"]) for run in app.abr_runs], [["guarda123"], ["pagina002"], ["pagina003"]])
             app.abr_janitor.cancel()
         asyncio.run(guarda())
 
