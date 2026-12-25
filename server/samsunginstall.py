@@ -532,7 +532,7 @@ def _status(host_header=""):
 
 
 def _ip(body):
-    ip = str((body or {}).get("ip") or "").strip()
+    ip = str(body.get("ip") or "").strip()
     try:
         ipaddress.IPv4Address(ip)
     except ValueError:
@@ -553,9 +553,9 @@ def samsung_scan(request: Request):
 
 
 @router.post("/install")
-async def samsung_install(request: Request):
+def samsung_install(request: Request, body: dict):
     host = request.headers.get("host", "")
-    ip = _ip(await request.json())
+    ip = _ip(body)
     _run("install", ip, _install, ip, host)
     return _status(host)
 
