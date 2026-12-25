@@ -472,7 +472,11 @@ class PlayerActivity : AppCompatActivity() {
             val e = loadErrorInfo.exception
             if (e is HttpDataSource.HttpDataSourceException && e !is HttpDataSource.InvalidResponseCodeException)
                 handler.post { if (visible) locate() }
-            return if (transcoding) C.TIME_UNSET else super.getRetryDelayMsFor(loadErrorInfo)
+            // Sottotitoli che il server non ha piu': riprovando, anche il video restava fermo ad aspettarli
+            val gone = e is HttpDataSource.InvalidResponseCodeException && e.responseCode < 500 &&
+                "subs/" in e.dataSpec.uri.path.orEmpty()
+            if (gone) handler.post { if (visible) showOsd("Questi sottotitoli non si leggono", 3000) }
+            return if (transcoding || gone) C.TIME_UNSET else super.getRetryDelayMsFor(loadErrorInfo)
         }
 
         override fun getMinimumLoadableRetryCount(dataType: Int): Int =
