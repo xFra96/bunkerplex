@@ -105,12 +105,14 @@ if (!FLEX_GAP && window.MutationObserver) {
 // Le immagini ancora per strada della pagina che si lascia fanno posto a quella nuova, o al video: con poco campo la
 // pagina, e il Play, aspettavano loro. Se poi si resta qui, riprendono
 function picsAside(leaving) {
-  var from = leaving ? 'src' : 'data-src', to = leaving ? 'data-src' : 'src';
+  var from = leaving ? 'src' : 'data-src', to = leaving ? 'data-src' : 'src', left = [];
   Array.prototype.forEach.call(view.querySelectorAll('img[' + from + ']'), function (i) {
     if (leaving && i.complete) return;
+    if (leaving) left.push(i.src);
     i.setAttribute(to, i.getAttribute(from));
     i.removeAttribute(from);
   });
+  if (left.length && tvApp && tvApp.picsLeft) tvApp.picsLeft(left.join('\n'));      // (nell'app Android le scarica lei)
 }
 
 var pageWaits = false;       // una pagina si sta preparando

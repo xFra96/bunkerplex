@@ -745,6 +745,10 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        /** Le immagini che la pagina ha lasciato prima che arrivassero, un indirizzo per riga: vedi Posters. */
+        @JavascriptInterface
+        fun picsLeft(urls: String) = Posters.leave(urls.lines())
+
         /** Apre un indirizzo nel browser del dispositivo (Google non accetta l'accesso
          *  dentro le finestre delle app). */
         @JavascriptInterface
