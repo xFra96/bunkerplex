@@ -41,11 +41,11 @@ const TRIES = 5;              // password, codici o PIN sbagliati ogni TRY_WINDO
 const TRY_WINDOW = 300;
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     try {
       // Da dove arriva la richiesta: serve al registro degli accessi di ogni account (userLog)
       const cf = request.cf || {};
-      env = { ...env, REQ: { ip: String(request.headers.get('CF-Connecting-IP') || '').slice(0, 64),
+      env = { ...env, CTX: ctx, REQ: { ip: String(request.headers.get('CF-Connecting-IP') || '').slice(0, 64),
         where: [cf.city, cf.country].filter(Boolean).join(', ').slice(0, 80) } };
       return await route(request, env);
     } catch (e) {
@@ -98,6 +98,10 @@ function fail(status, detail) {
 }
 
 const now = () => Date.now() / 1000;
+
+// Quello che chi ha premuto non deve aspettare (le notifiche sui telefoni degli altri, un'email d'avviso): la
+// risposta parte subito e questo finisce dopo. Dal cron, dove nessuno aspetta, si fa sul posto
+const later = (env, work) => (env.CTX ? env.CTX.waitUntil(work) : work);
 
 // «Uno di questi» in una domanda al database: la lista e' un parametro solo (JSON.stringify), quanto
 // lunga si vuole. Un ? per voce no: D1 ne accetta al massimo 100 per domanda.
@@ -3094,13 +3098,11 @@ async function accessNotice(env, u, origin, line) {
   if (!to) return;
   const wrong = 'Non sei stato tu? Cambia subito la password: da Impostazioni → Account, o con «Password dimenticata?» quando entri. ' +
     'Se non riesci a entrare, chiedi all\'amministratore.';
-  try {
-    await sendMail(env, to, 'Accesso al tuo account BunkerPlex',
-      'Ciao ' + u.username + ',\n\n' + line + '\n\n' + wrong + '\n' + origin + '/#/settings/account\n\n--\nBunkerPlex · Only for bunkers',
-      mailPage('Accesso al tuo account', '<p style="margin:0 0 16px">Ciao <b>' + esc(u.username) + '</b>,</p><p style="margin:0">' + esc(line) + '</p>' +
-        mailButton(origin + '/#/settings/account', 'Controlla l\'account') +
-        '<p style="margin:24px 0 0;color:#5b6660;font-size:14px">' + wrong + '</p>'));
-  } catch (e) { /* l'avviso e' in piu' */ }
+  await later(env, sendMail(env, to, 'Accesso al tuo account BunkerPlex',
+    'Ciao ' + u.username + ',\n\n' + line + '\n\n' + wrong + '\n' + origin + '/#/settings/account\n\n--\nBunkerPlex · Only for bunkers',
+    mailPage('Accesso al tuo account', '<p style="margin:0 0 16px">Ciao <b>' + esc(u.username) + '</b>,</p><p style="margin:0">' + esc(line) + '</p>' +
+      mailButton(origin + '/#/settings/account', 'Controlla l\'account') +
+      '<p style="margin:24px 0 0;color:#5b6660;font-size:14px">' + wrong + '</p>')).catch(() => null));     // l'avviso e' in piu'
 }
 
 async function totpRoutes(request, env, url, path, method) {
@@ -4304,14 +4306,19 @@ async function notify(env, uids, kind, title, text, from, link, ref = null) {
       `AS nth FROM notices WHERE user_id ${IN_LIST}) WHERE nth > ? OR t < ?)`).bind(to, NOTICE_KEEP, t - NOTICE_DAYS * 86400),
     env.DB.prepare('SELECT user_id, token_hash, endpoint, p256dh, auth, fcm FROM notice_devices ' +
       `WHERE (endpoint IS NOT NULL OR fcm IS NOT NULL) AND user_id ${IN_LIST}`).bind(to));
-  const ids = new Map(made.map((n) => [n.user_id, n.id])), fcm = !!fcmAccount(env);
-  // Gli aggiornamenti del server restano nella campanella: niente notifica sui telefoni.
-  // In parallelo: un telefono lento non fa aspettare gli altri. Gli errori non contano:
-  // il telefono vedra' comunque l'avviso nella lista (campanella, controllo dell'app).
-  await Promise.all(devs.filter((d) => kind !== 'update' && ids.has(d.user_id) && (d.endpoint || fcm)).map((d) => {
-    const id = ids.get(d.user_id);
-    return pushDevice(env, d, { id, title, body: text, kind, tag: 'bp-' + kind + '-' + id, t, link }).catch(() => 0);
-  }));
+  const ids = new Map(made.map((n) => [n.user_id, n.id])), fcm = fcmAccount(env);
+  // Gli aggiornamenti del server restano nella campanella: niente notifica sui telefoni
+  const phones = devs.filter((d) => kind !== 'update' && ids.has(d.user_id) && (d.endpoint || fcm));
+  await later(env, (async () => {
+    // Il gettone di Google si chiede una volta, non una per telefono
+    if (fcm && phones.some((d) => d.fcm)) await fcmAccessToken(env, fcm).catch(() => null);
+    // In parallelo: un telefono lento non fa aspettare gli altri. Gli errori non contano:
+    // il telefono vedra' comunque l'avviso nella lista (campanella, controllo dell'app).
+    await Promise.all(phones.map((d) => {
+      const id = ids.get(d.user_id);
+      return pushDevice(env, d, { id, title, body: text, kind, tag: 'bp-' + kind + '-' + id, t, link }).catch(() => 0);
+    }));
+  })());
   return ids.size;
 }
 
