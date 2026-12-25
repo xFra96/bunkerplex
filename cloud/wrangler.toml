@@ -10,7 +10,7 @@
 # cancella una pubblicazione da qui).
 
 name = "bunkerplex-account"
-# Account Cloudflare di bunkerplex@outlook.it
+# L'account Cloudflare del progetto
 account_id = "4a8fc3154525d41fd733768c7ea45e18"
 main = "worker.js"
 compatibility_date = "2026-11-01"

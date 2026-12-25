@@ -383,13 +383,52 @@ class AbbinamentoSenzaInternet(unittest.TestCase):
 
     def test_password_giusta_entra(self):
         self.assertEqual(self.conferma("segreta1")["name"], "anna")
-        r = app.auth_pair_poll(self.code)
-        self.assertTrue(json.loads(r.body)["done"])
+        prima = app.auth_pair_poll(self.code)
+        self.assertTrue(json.loads(prima.body)["done"])
+        poi = app.auth_pair_poll(self.code)              # la risposta si era persa: arriva la stessa, per un minuto
+        self.assertEqual(poi.headers["set-cookie"], prima.headers["set-cookie"])
+        app.pairs[self.code]["at"] -= 60
+        with self.assertRaises(app.HTTPException):
+            app.auth_pair_poll(self.code)
 
     def test_password_sbagliata_no(self):
         with self.assertRaises(app.HTTPException) as e:
             self.conferma("sbagliata")
         self.assertEqual(e.exception.status_code, 503)
+
+
+class RispostaPersa(unittest.TestCase):
+    """Chi non ha ricevuto la risposta chiede o preme di nuovo: deve andare come la prima volta."""
+
+    def setUp(self):
+        prepara()
+        con = app.db(raw=True)
+        self.anna = con.execute("SELECT * FROM users").fetchone()
+        con.close()
+
+    def collega(self, uid):
+        async def body(_):
+            return {"name": "Studio"}
+        tok = app.CURRENT.set({"id": uid, "admin": False, "guest": False, "linked": True})
+        try:
+            with mock.patch.object(app, "read_json", side_effect=body), mock.patch.object(app, "password_token", return_value="t"):
+                return asyncio.run(app.claim_confirm(None))
+        finally:
+            app.CURRENT.reset(tok)
+
+    def test_il_server_gia_collegato_al_suo_account(self):
+        self.assertTrue(self.collega(self.anna["id"])["claimed"])
+        with self.assertRaises(app.HTTPException) as e:
+            self.collega(self.anna["id"] + 1)
+        self.assertEqual(e.exception.status_code, 409)
+
+    def test_entrato_con_google(self):
+        app.gflows["f"] = {"at": time.time(), "poll": "p", "kind": "tv"}
+        self.addCleanup(app.gflows.pop, "f", None)
+        entra = mock.AsyncMock(return_value=(self.anna, "gettone", []))
+        with mock.patch.object(app.accounts, "call", return_value={"done": True}), mock.patch.object(app, "complete_login", entra):
+            for _ in range(2):
+                self.assertIn("gettone", asyncio.run(app.auth_google_poll("f")).headers["set-cookie"])
 
 
 class IngressoDiCasaSenzaInternet(unittest.TestCase):

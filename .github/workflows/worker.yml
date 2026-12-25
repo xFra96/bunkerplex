@@ -1,7 +1,7 @@
 # Avviato a mano quando cambia il servizio account (cloud/) o la PWA che serve
 # (server/web/ e server/static/): pubblica il Worker su Cloudflare.
 # Serve il segreto del repo CLOUDFLARE_API_TOKEN (token Cloudflare col modello
-# «Edit Cloudflare Workers» sull'account di bunkerplex@outlook.it, piu' D1: Edit).
+# «Edit Cloudflare Workers» sull'account del progetto, piu' D1: Edit).
 # Senza segreto il giro si ferma senza errori.
 
 name: Pubblica il Worker

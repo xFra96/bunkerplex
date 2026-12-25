@@ -89,14 +89,12 @@ function listNamed(id) {
 }
 
 // Una modifica alle liste (path: '' = tutte). Comunque vada, la copia di qui non vale piu': la risposta puo' essersi
-// persa, o la lista averla tolta un altro dispositivo (404: era da togliere, o la pagina aperta lo dice)
+// persa, o la lista averla tolta un altro dispositivo (404: la pagina aperta lo dice)
 function listDo(method, path, body) {
   var old = function () { LISTS = { text: LISTS.text }; };
   return cloud(method, '/me/lists' + path + listsQ(), body).then(function (r) { old(); return r; }, function (e) {
     old();
-    if (e.status !== 404) throw e;
-    if (method === 'DELETE') return;
-    render();
+    if (e.status === 404) render();
     throw e;
   });
 }

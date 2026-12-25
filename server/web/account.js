@@ -207,7 +207,10 @@ async function tvLoginPage() {
       cache.pair = null;
       toast('Entrato come ' + r.user.name);
       enterApp(r);
-    }, function () { clearInterval(cache.pairTimer); cache.pair = null; render(); });   // scaduto: codice nuovo
+    }, function (e) {
+      if (e.net) return;                                      // rete: il codice resta buono, si riprova
+      clearInterval(cache.pairTimer); cache.pair = null; render();   // scaduto: codice nuovo
+    });
   }, 2000);
   var site = p.base ? p.base.replace(/^https?:\/\//, '') + '/#/tv' : '';
   return '<div class="auth"><div class="tvlink">' +
@@ -281,6 +284,7 @@ async function googlePage() {
       toast('Entrato come ' + r.user.name);
       enterApp(r);
     }, function (e) {
+      if (e.net) return;                                      // rete: il codice resta buono, si riprova
       clearInterval(cache.gTimer);
       cache.gflow = null;
       if (location.hash !== here) return;

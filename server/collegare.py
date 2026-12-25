@@ -65,12 +65,12 @@ def auth_pair_start(request: Request):
 
 @app.get("/api/auth/pair/{code}")
 def auth_pair_poll(code: str):
-    """La TV chiede se il telefono ha finito. Quando si', entra (una volta sola)."""
+    """La TV chiede se il telefono ha finito. Quando si', entra."""
     code, p = pair_get(code)
     if not p["token"]:
         return {"done": False, "seen": bool(p.get("seen"))}   # seen: aperto sul telefono
-    with pairs_lock:
-        pairs.pop(code, None)
+    with pairs_lock:                 # vale ancora un minuto: se la risposta si perde, chiedendo di nuovo arriva la stessa
+        p["at"] = min(p["at"], time.time() - PAIR_TTL + 60)
     return with_session({"done": True, "ok": True, "user": p["user"], "conflicts": p["conflicts"]}, p["token"])
 
 
@@ -205,7 +205,5 @@ async def auth_google_poll(fid: str):
     if not res.get("done"):
         # seen: il codice e' stato aperto sul telefono; note: l'ultimo tentativo non riuscito
         return {"done": False, "seen": bool(res.get("seen")), "note": res.get("note") or ""}
-    with gflows_lock:
-        gflows.pop(fid, None)
     u, token, conflicts = await complete_login(res, None, f["kind"])
     return with_session({"done": True, "ok": True, "user": user_json(u), "conflicts": conflicts}, token)

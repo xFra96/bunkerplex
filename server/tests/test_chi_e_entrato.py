@@ -51,7 +51,8 @@ class ChiEntra(unittest.TestCase):
 
     def test_si_toglie_un_ospite_ma_non_il_proprietario(self):
         self.rifiutato(400, self.padrone, lambda: app.server_user_drop(self.padrone))
-        self.come(self.padrone, lambda: app.server_user_drop(self.ospiti[0]))
+        for _ in range(2):                                      # premuto di nuovo (la risposta si era persa): e' gia' fatto
+            self.assertEqual(self.come(self.padrone, lambda: app.server_user_drop(self.ospiti[0])), {"ok": True})
         self.assertEqual([u["name"] for u in self.come(self.padrone, app.server_users)], ["anna", "ugo", "mai"])
 
 

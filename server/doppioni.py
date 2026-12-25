@@ -135,9 +135,12 @@ async def duplicates_trash(request: Request):
     def work():
         con = db(raw=True)
         try:
+            row = con.execute("SELECT path FROM items WHERE id=?", (item,)).fetchone()
             group = next((g for g in duplicate_groups(con) if any(r["id"] == item for r in g["items"])), None)
         finally:
             con.close()
+        if not row or not (os.path.isfile(row["path"]) or is_offline(row["path"])):
+            return {"ok": True}                  # gia' tolto: la risposta di prima si era persa
         if group is None:
             raise HTTPException(404, "Questo file non è più un doppione")
         target = next(r for r in group["items"] if r["id"] == item)
@@ -174,6 +177,6 @@ async def duplicates_trash(request: Request):
             raise HTTPException(409, str(res.get("message") or "Non sono riuscito a spostare il file nel Cestino"))
         print("Doppione spostato nel Cestino:", win, flush=True)
         scan_async()
-        return {"ok": True, "path": win}
+        return {"ok": True}
 
     return await in_thread(work)
