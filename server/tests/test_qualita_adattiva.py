@@ -25,7 +25,7 @@ def pc(cores=12):
 
 def titolo(path="/x.mkv", h=1080, dur=40.0):
     return {"id": 7, "path": path, "pix": "yuv420p", "acodec": "aac", "height": h, "width": h * 16 // 9,
-            "duration": dur, "vcodec": "h264", "size": 0, "hdr": "", "tracks": None}
+            "duration": dur, "vcodec": "h264", "size": 0, "hdr": "", "tracks": None, "kind": "movie", "credits_s": None}
 
 
 class Elenchi(unittest.TestCase):
@@ -332,6 +332,63 @@ class Conversione(unittest.TestCase):
             self.assertEqual([run["key"] for run in app.abr_runs], [(7, 0, 720, 4000), (7, 1, 720, 4000)])
             app.abr_janitor.cancel()
         asyncio.run(guarda())
+
+    def test_la_puntata_dopo_e_gia_pronta(self):
+        """Ai titoli di coda il PC prepara l'inizio di quella dopo: chi la apre parte da li', alla stessa qualita'."""
+        self.r["credits_s"], dopo = 10, dict(self.r, id=8)
+
+        async def apri(chi, item, **k):
+            tok = app.CURRENT.set(MIO)
+            try:
+                lista = (await app.abr_master_get(item, chi, 0, **k)).body.decode()
+            finally:
+                app.CURRENT.reset(tok)
+            return next(x for x in lista.splitlines() if not x.startswith("#"))
+
+        async def guarda():
+            await apri("primo1234-1", 7)
+            prendi = lambda k: app.abr_get(7, "primo1234-1", "a0-v720-1500", f"s{k:05d}.ts")
+            await prendi(4)
+            self.assertNotIn("next", app.abr_tokens["primo1234-1"])
+            for k in (5, 6):
+                await prendi(k)
+                await app.abr_tokens["primo1234-1"]["next"]
+            prima, pronta = app.abr_runs
+            self.assertEqual((pronta["key"], pronta["start"], list(pronta["who"])), ((8, 0, 720, 1500), 0, ["next"]))
+            with mock.patch.object(app, "abr_made", lambda r: 8):
+                await app.abr_tidy(False)                # ancora non la guarda nessuno: bastano i primi pezzi
+            self.assertTrue(pronta["paused"])
+            await app.hls_left("primo1234")
+            # Con questa linea si partirebbe da 480p: ma 720p andava bene fino a un attimo fa, e pesa meno del suo tetto
+            self.assertGreater(pronta["weight"], 1000)
+            pronta["weight"] = 1500
+            self.assertEqual(app.abr_first(app.abr_rungs(dopo), 1800), (480, 800))
+            self.assertEqual(await apri("dopo12345-1", 8, bw=1800), "a0-v720-1500/index.m3u8")
+            await app.abr_get(8, "dopo12345-1", "a0-v720-1500", "s00000.ts")
+            self.assertEqual((app.abr_runs, list(pronta["who"]), pronta["paused"]), ([pronta], ["dopo12345"], False))
+            # La linea e' cambiata: non ci sta piu'
+            pronta["weight"] = 1700
+            self.assertEqual(await apri("altro1234-1", 8, bw=1800), "a0-v480-800/index.m3u8")
+            app.abr_janitor.cancel()
+        with mock.patch.object(app, "next_video", lambda r: dopo if r["id"] == 7 else None), \
+                mock.patch.object(app, "get_item", lambda con, i: dopo if i == 8 else self.r):
+            asyncio.run(guarda())
+
+    def test_la_puntata_dopo_nella_stessa_lingua(self):
+        def tracce(*lingue):
+            return json.dumps({"audio": [{"lang": x, "codec": "aac", "channels": 2, "title": ""} for x in lingue], "subs": []})
+
+        async def prepara(audio, ora, poi):
+            app.abr_runs.clear()
+            avviata = []
+            run = {"key": (7, audio, 720, 1500), "dir": Path(self.tmp), "who": {}}
+            with mock.patch.object(app, "next_video", lambda r: dict(self.r, id=8, tracks=tracce(*poi))), \
+                    mock.patch.object(app, "abr_start", mock.AsyncMock(side_effect=lambda key, *_: avviata.append(key) or {"who": {}})):
+                await app.abr_next(dict(self.r, tracks=tracce(*ora)), run)
+            return avviata[0][1]
+        self.assertEqual(asyncio.run(prepara(1, ("ita", "eng"), ("ita", "eng"))), 1)
+        self.assertEqual(asyncio.run(prepara(0, ("ita", "eng"), ("eng", "ita"))), 1)      # l'ordine cambia: l'italiano
+        self.assertEqual(asyncio.run(prepara(1, ("ita", "eng"), ("ita",))), 0)
 
     def test_i_pezzi_gia_visti_non_restano_sul_disco(self):
         async def guarda():
