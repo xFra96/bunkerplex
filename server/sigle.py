@@ -11,8 +11,7 @@ Due fonti, in quest'ordine:
      episodio e si cerca il tratto che due episodi hanno in comune.
 
 Nei film (e negli episodi in cui l'audio non basta) i titoli di coda si
-riconoscono dall'immagine: scritte chiare su fondo nero fino alla fine. Si
-guardano pochi fotogrammi chiave negli ultimi minuti, uno alla volta.
+riconoscono dall'immagine: scritte chiare su fondo nero fino alla fine.
 
 Il riassunto e' fatto di spezzoni degli episodi prima: si cerca all'inizio
 dell'episodio un gruppo di tratti brevi, ognuno uguale a un punto diverso
@@ -40,9 +39,10 @@ HEAD_SHARE = 0.4                # ...ma non oltre il 40% dell'episodio
 TAIL = 420                      # la sigla finale negli ultimi 7 minuti
 TAIL_SHARE = 0.35
 MAX_BITS = 6                    # bit diversi (su 32) perche' due punti siano "uguali"
-GAP = int(3.5 / POINT)          # buchi piu' corti di cosi' non spezzano un tratto in comune
-INTRO_MIN, INTRO_MAX = 12, 150
-CREDITS_MIN = 15
+JOIN = int(20 / POINT)          # pezzi in comune a meno di 20 s: stessa sigla, con in mezzo un pezzo che cambia
+INTRO_MIN, INTRO_MAX = 8, 150
+CREDITS_MIN, CREDITS_MAX = 15, 300
+SURE = 25                       # un tratto lungo cosi' basta che ce l'abbia un vicino; piu' corto, almeno due
 RECAP_CLIP = int(2 / POINT)     # spezzone piu' corto che conta (2 s)
 RECAP_JOIN = 8                  # spezzoni a meno di 8 s l'uno dall'altro: stesso riassunto
 RECAP_MIN, RECAP_MAX = 15, 300  # durata del riassunto
@@ -93,104 +93,93 @@ def from_chapters(chapters):
 
 
 # ---- Titoli di coda dall'immagine ---------------------------------------------
-# Un fotogramma ogni CRED_STEP secondi negli ultimi minuti, rimpicciolito a 96x54 in
-# grigi. "Titoli": quasi tutto nero con un po' di scritte chiare. Il primo tratto
-# di titoli che dura almeno un minuto e copre gran parte di quello che resta del
-# video (le scene dopo i titoli non lo rompono) e' l'inizio dei titoli di coda.
+# Si guarda il video dal fondo, un pezzo per volta, finche' si trovano titoli: un fotogramma ogni CRED_STEP secondi,
+# rimpicciolito e in grigi. L'inizio e' quello del tratto di titoli piu' lungo.
 
-CRED_W, CRED_H = 96, 54
-CRED_STEP = 10                   # secondi tra un fotogramma e l'altro (poi si affina a 2 s)
-CRED_MAX = 20 * 60               # al massimo gli ultimi 20 minuti...
-CRED_SHARE = 0.2                 # ...e non oltre l'ultimo 20% del video
-CRED_RUN = 6                     # fotogrammi di fila (quasi tutti titoli) per iniziare: ~1 minuto
+CRED_W, CRED_H = 192, 108
+CRED_STEP = 2                    # secondi tra un fotogramma e l'altro
+CRED_LOOK = 90                   # quanti secondi si guardano per volta
+CRED_LEAST = 0.03                # almeno l'ultimo 3% del video: in un film dopo i titoli puo' esserci una scena
+CRED_MAX, CRED_SHARE = 20 * 60, 0.2    # al massimo gli ultimi 20 minuti, e non oltre l'ultimo 20% del video
+CRED_RUN = 5                     # fotogrammi con delle scritte perche' siano titoli di coda (10 s)
 CRED_COVER = 0.6                 # da li' alla fine almeno il 60% e' titoli o nero
+CRED_LINES = re.compile(r"c[cb]*(?:n{1,4}[cb]+)*")     # un tratto di titoli: anche con qualcos'altro in mezzo, fino a 8 s
 
 
-def frame_at(path, t, nice=True):
-    """Fotogramma chiave vicino al secondo t (quello prima): 96x54 grigi, o None."""
-    cmd = ["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-skip_frame", "nokey",
-           "-noaccurate_seek", "-ss", f"{max(0.0, t):.2f}", "-i", str(path), "-map", "0:v:0",
-           "-an", "-sn", "-dn", "-frames:v", "1", "-vf", f"scale={CRED_W}:{CRED_H},format=gray",
-           "-f", "rawvideo", "-"]
+def frame_kind(px):
+    """'c' scritte chiare su nero, 'b' tutto nero, 'n' una scena qualunque. Le scritte hanno tratti sottili e niente ai
+    lati; in una scena buia le luci sono larghe, e fino al bordo qualcosa c'e' sempre.
+    Si guarda solo la parte centrale: le bande nere dei film larghi non contano."""
+    area = px[int(CRED_H * 0.14) * CRED_W:int(CRED_H * 0.86) * CRED_W]
+    count = Counter(area)
+    back = max(count, key=count.get)                   # il fondo: il grigio piu' diffuso
+    if back >= 30:
+        return "n"
+    top = sorted(area)[int(len(area) * 0.998)]         # il chiaro delle scritte (i pochi punti piu' chiari non contano)
+    bare = area.translate(bytes(abs(v - back) <= 4 for v in range(256)))
+    if top - back < 28:
+        return "b" if bare.count(1) >= len(area) * 0.97 else "n"
+
+    def empty(a, b):                                   # quanto sono vuote le colonne da a a b, dai due lati
+        rows = [bare[i:i + CRED_W] for i in range(0, len(bare), CRED_W)]
+        return sum(r[a:b].count(1) + r[CRED_W - b:CRED_W - a].count(1) for r in rows) / (2 * (b - a) * len(rows))
+    light = area.translate(bytes(v > back + (top - back) // 2 for v in range(256)))
+    strokes = light.count(b"\0\1") / light.count(1)    # tratti chiari per punto chiaro: tanti = sottili
+    # Un video in 4:3 ha gia' di suo due bande nere ai lati: li' conta quello che c'e' appena dentro
+    least = 0.22 if empty(26, 38) >= 0.5 else 0.33
+    return "c" if light.count(1) <= len(area) * 0.25 and strokes >= least and empty(0, 18) >= 0.97 else "n"
+
+
+def frame_kinds(path, start, length, keys=False, nice=True):
+    """Cosa si vede da 'start' in poi, una lettera ogni CRED_STEP secondi (vedi frame_kind). keys: solo dai
+    fotogrammi chiave, piu' leggero e un po' meno preciso."""
+    cmd = ["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-skip_frame", "nokey" if keys else "noref",
+           "-noaccurate_seek", "-ss", f"{start:.2f}", "-t", f"{length:.2f}", "-i", str(path), "-map", "0:v:0",
+           "-an", "-sn", "-dn", "-f", "rawvideo", "-vf",
+           f"fps=1/{CRED_STEP}:start_time=0:round=up,scale={CRED_W}:{CRED_H}:flags=neighbor,format=gray", "-"]
     if nice and hasattr(os, "nice"):
         cmd = ["nice", "-n", "15"] + cmd
         if shutil.which("ionice"):
             cmd = ["ionice", "-c", "3"] + cmd
     try:
-        out = subprocess.run(cmd, capture_output=True, timeout=60).stdout
-    except Exception:
-        return None
-    return out if len(out) >= CRED_W * CRED_H else None
+        out = subprocess.run(cmd, capture_output=True, timeout=300).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    size = CRED_W * CRED_H
+    return "".join(frame_kind(out[i:i + size]) for i in range(0, len(out) - size + 1, size))
 
 
-def frame_kind(px):
-    """'c' scritte chiare su nero, 'b' tutto nero, 'n' una scena qualunque.
-    Si guarda solo la parte centrale: le bande nere dei film larghi non contano."""
-    top, bottom = int(CRED_H * 0.14), int(CRED_H * 0.86)
-    area = px[top * CRED_W:bottom * CRED_W]
-    dark = sum(1 for v in area if v < 40)
-    bright = sum(1 for v in area if v > 95)
-    n = len(area)
-    if dark < n * 0.8:
-        return "n"
-    return "c" if n * 0.002 <= bright <= n * 0.2 else "b"
+def credits_in(kinds):
+    """Da che fotogramma partono i titoli (o None): il tratto di titoli piu' lungo, se da li' alla fine c'e' quasi
+    solo quello (una scena dopo i titoli non si taglia)."""
+    runs = [m for m in CRED_LINES.finditer(kinds) if m[0].count("c") >= CRED_RUN
+            and kinds.count("n", m.start()) <= (len(kinds) - m.start()) * (1 - CRED_COVER)]
+    return max(runs, key=lambda m: len(m[0]) - m[0].count("n")).start() if runs else None
 
 
-def credits_from_kinds(times, kinds):
-    """Il primo istante in cui partono i titoli (o None): CRED_RUN fotogrammi di fila
-    con almeno 2 su 3 di titoli (il nero conta come titoli, ma ci vuole qualche scritta)
-    e da li' alla fine almeno CRED_COVER di titoli o nero."""
-    ok = [k in "cb" for k in kinds]
-    for i in range(len(kinds)):
-        if kinds[i] != "c" or i + CRED_RUN > len(kinds):
-            continue
-        run = kinds[i:i + CRED_RUN]
-        if sum(1 for k in run if k in "cb") < CRED_RUN - 1 or run.count("c") < CRED_RUN // 2:
-            continue
-        rest = ok[i:]
-        if sum(rest) >= len(rest) * CRED_COVER:
-            return i
-    return None
-
-
-def credits_by_image(path, duration, nice=True, stop=None, window=None):
-    """Inizio dei titoli di coda guardando i fotogrammi (secondi) o None.
-    window: quanti secondi finali guardare (di serie CRED_MAX / CRED_SHARE)."""
-    if duration <= 0:
-        return None
-    span = window or min(CRED_MAX, duration * CRED_SHARE)
-    start = max(0.0, duration - span)
-    times, kinds = [], []
-    t = start
-    while t < duration - 3:
+def credits_by_image(path, duration, nice=True, stop=None, short=False):
+    """Inizio dei titoli di coda guardando i fotogrammi (secondi) o None. short: i titoli possono durare anche solo
+    dieci secondi (una puntata), l'ultimo pezzo si guarda tutto e non solo nei fotogrammi chiave."""
+    kinds, at = "", duration
+    least, first = duration * (1 - CRED_LEAST), duration - min(CRED_MAX, duration * CRED_SHARE)
+    while at > first:
         if stop and stop():
             return None
-        px = frame_at(path, t, nice)
-        if px is None:
-            if not times and t > start + 3 * CRED_STEP:
-                return None              # il video non si legge
-        else:
-            times.append(t)
-            kinds.append(frame_kind(px))
-        t += CRED_STEP
-    i = credits_from_kinds(times, kinds)
-    if i is None:
-        return None
-    # Si affina tra il fotogramma prima (scena) e il primo dei titoli: il primo punto da
-    # cui in poi sono tutti titoli o nero. Il fotogramma preso e' quello chiave prima di t,
-    # quindi i titoli sono gia' partiti: la scheda non arriva mai in anticipo.
-    best = times[i]
-    lo = times[i - 1] if i > 0 else max(0.0, times[i] - CRED_STEP)
-    t = best - 2
-    while t > lo:
-        if stop and stop():
-            return best
-        px = frame_at(path, t, nice)
-        if px is None or frame_kind(px) == "n":
+        start = max(first, at - CRED_LOOK)
+        got = frame_kinds(path, start, at - start, bool(kinds) or not short, nice)
+        if not got and not kinds and start > least:
+            at = start                       # in qualche film le immagini finiscono prima dell'audio
+            continue
+        if not got:
+            return None                      # il video non si legge
+        if kinds:
+            n = round((at - start) / CRED_STEP)
+            got = got.ljust(n, got[-1])[:n]
+        kinds, at = got + kinds, start
+        if "c" not in got and at <= least:
             break
-        best = t
-        t -= 2
-    return best
+    i = credits_in(kinds)
+    return None if i is None else at + i * CRED_STEP
 
 
 # ---- Impronte dell'audio ------------------------------------------------------
@@ -259,58 +248,21 @@ def cached(folder, key, path, start, length, nice=True, stop=None):
     return points
 
 
-def common(a, b, min_len):
-    """Il tratto piu' lungo che le due impronte hanno in comune, anche se in punti
-    diversi dei due episodi (una scena prima della sigla, un riassunto...).
-    Restituisce ((inizio_a, fine_a), (inizio_b, fine_b)) in secondi, oppure None."""
-    if len(a) < 20 or len(b) < 20:
-        return None
-    where = {}
-    for j, v in enumerate(b):
-        where.setdefault(v, []).append(j)
-    shifts = Counter()
-    for i, v in enumerate(a):
-        for j in where.get(v, ()):
-            shifts[j - i] += 1
-    best = None
-    for shift, hits in shifts.most_common(40):
-        if hits < 3:
-            break
-        lo, hi = max(0, -shift), min(len(a), len(b) - shift)
-        run_start = last = -1
-        for i in range(lo, hi):
-            if (a[i] ^ b[i + shift]).bit_count() > MAX_BITS:
-                continue
-            if last < 0 or i - last > GAP:
-                run_start = i
-            last = i
-            if best is None or last - run_start > best[1] - best[0]:
-                best = (run_start, last, shift)
-    if best is None or (best[1] - best[0]) * POINT < min_len:
-        return None
-    s, e, shift = best
-    return (s * POINT, (e + 1) * POINT), ((s + shift) * POINT, (e + 1 + shift) * POINT)
-
-
-def find_intro(a, b):
-    """Sigla iniziale dell'episodio 'a' (impronta dei suoi primi minuti), confrontato con 'b'."""
-    m = common(a, b, INTRO_MIN)
-    if not m:
-        return None
-    (s, e), _ = m
-    if e - s > INTRO_MAX:
-        return None
-    return s, e
-
-
-def find_credits(a, b, a_start):
-    """Inizio della sigla finale dell'episodio 'a' (impronta dei suoi ultimi minuti,
-    che iniziano al secondo a_start), confrontato con 'b'."""
-    m = common(a, b, CREDITS_MIN)
-    if not m:
-        return None
-    (s, _), _ = m
-    return a_start + s
+def _hits(a, b, halves=False):
+    """I punti di 'a' uguali a uno di 'b', per spostamento: {spostamento: [punti di 'a']}. Con 'halves' basta
+    che sia uguale una meta' (16 bit su 32): in due file compressi ognuno per conto suo, uguali per intero
+    possono non essercene."""
+    hits = {}
+    for low, mask in ((0, 0xFFFF), (16, 0xFFFF)) if halves else ((0, 0xFFFFFFFF),):
+        where = {}
+        for j, v in enumerate(b):
+            where.setdefault(v >> low & mask, []).append(j)
+        for i, v in enumerate(a):
+            same = where.get(v >> low & mask, ())
+            if len(same) <= 8:           # di piu': silenzio o rumore di fondo, uguale ovunque
+                for j in same:
+                    hits.setdefault(j - i, []).append(i)
+    return hits
 
 
 def _runs(a, b, shift_hits):
@@ -341,6 +293,63 @@ def _runs(a, b, shift_hits):
             if last - first >= RECAP_CLIP and good >= (last - first + 1) * 0.5:
                 out.append((first, last + 1, shift))
     return out
+
+
+def common(a, b, min_len):
+    """Il tratto piu' lungo che le due impronte hanno in comune, anche se in punti
+    diversi dei due episodi (una scena prima della sigla, un riassunto...).
+    Restituisce ((inizio_a, fine_a), (inizio_b, fine_b)) in secondi, oppure None."""
+    hits, best = _hits(a, b, halves=True), None
+    for shift in sorted(hits, key=lambda k: -len(hits[k]))[:40]:
+        start = end = None
+        for s, e, _ in _runs(a, b, {shift: hits[shift]}):
+            if end is None or s - end > JOIN:
+                start, same = s, 0
+            end, same = e, same + e - s
+            if same >= (end - start) * 0.4 and (best is None or end - start > best[1] - best[0]):
+                best = (start, end, shift)
+    if best is None or (best[1] - best[0]) * POINT < min_len:
+        return None
+    s, e, shift = best
+    return (s * POINT, e * POINT), ((s + shift) * POINT, (e + shift) * POINT)
+
+
+def shared(a, others, least, good):
+    """Il tratto che l'episodio 'a' ha in comune coi vicini. others: coppie (episodio, impronta), una alla
+    volta, i piu' vicini prima; good(inizio, fine): puo' essere quello che si cerca. Al primo tratto lungo ci
+    si ferma. Se sono corti vince quello che ne contiene di piu': di una sigla con pezzi che cambiano un
+    vicino puo' averne solo una parte.
+    [(episodio, inizio, fine)]: prima quello di 'a' (None), poi dov'e' nei vicini. Vuoto se non c'e'."""
+    seen = []
+    for o, b in others:
+        m = common(a, b, least)
+        if m and good(*m[0]):
+            seen.append((*m[0], (o, *m[1])))
+            if m[0][1] - m[0][0] >= SURE:
+                break
+
+    def inside(x):
+        return [y for y in seen if min(x[1], y[1]) - max(x[0], y[0]) > 0.6 * (y[1] - y[0])]
+    best = max(seen, key=lambda x: (x[1] - x[0] >= SURE, len(inside(x)), x[1] - x[0]), default=None)
+    if best is None or best[1] - best[0] < SURE and len(inside(best)) < 2:
+        return []
+    return [(None, *best[:2])] + [y[2] for y in inside(best)]
+
+
+def find_intro(a, others):
+    """La sigla iniziale di 'a' (impronta dei suoi primi minuti): vedi shared()."""
+    return shared(a, others, INTRO_MIN, lambda s, e: e - s <= INTRO_MAX)
+
+
+def closing(s, e, end):
+    """Un tratto di musica che chiude l'episodio, che finisce a 'end': dopo restano al massimo una scenetta o le
+    anticipazioni. Una musica che torna in mezzo all'episodio non lo e', e nemmeno due copie dello stesso video."""
+    return 0.4 * (end - s) <= e - s <= CREDITS_MAX
+
+
+def find_credits(a, others):
+    """La sigla finale di 'a' (impronta dei suoi ultimi minuti): vedi shared()."""
+    return shared(a, others, CREDITS_MIN, lambda s, e: closing(s, e, len(a) * POINT))
 
 
 # ---- Riassunto dai sottotitoli ------------------------------------------------
@@ -602,17 +611,7 @@ def find_recap(a, others, skip=(), after=0.0):
     for ep, (b, b_skip) in enumerate(others):
         if len(b) < 20:
             continue
-        where = {}
-        for j, v in enumerate(b):
-            where.setdefault(v, []).append(j)
-        hits = {}
-        for i, v in enumerate(a):
-            js = where.get(v, ())
-            if len(js) > 8:          # silenzio o rumore di fondo: uguale ovunque
-                continue
-            for j in js:
-                hits.setdefault(j - i, []).append(i)
-        for s, e, shift in _runs(a, b, hits):
+        for s, e, shift in _runs(a, b, _hits(a, b)):
             bs, be = (s + shift) * POINT, (e + shift) * POINT
             if any(min(be, y) - max(bs, x) > 1 for x, y in b_skip):
                 continue
