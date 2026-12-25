@@ -54,6 +54,7 @@ class Ingresso(unittest.TestCase):
         return d
 
     def wait(self, *servers, hands=lambda ip, name: True, seconds=3):
+        """((si entra?, il nome c'e'?), quanto ci ha messo, la stretta di mano)"""
         with mock.patch.object(ingresso, "zone_servers", return_value=[s.address for s in servers]), \
                 mock.patch.object(ingresso, "shakes_hands", side_effect=hands) as shaken:
             start = time.monotonic()
@@ -62,8 +63,8 @@ class Ingresso(unittest.TestCase):
     def test_aspetta_che_il_nome_sia_su_tutti_i_server(self):
         first = self.dns(lambda n: address("203.0.113.7"))
         late = self.dns(lambda n: address("203.0.113.7") if n > 3 else [])
-        ok, _, shaken = self.wait(first, late)
-        self.assertTrue(ok)
+        found, _, shaken = self.wait(first, late)
+        self.assertEqual(found, (True, True))
         self.assertEqual(len(late.asked), 4)
         shaken.assert_called_once_with("203.0.113.7", NAME)
         # Domande dirette: senza chiedere di cercare altrove (chi cerca si ricorda «inesistente»)
@@ -71,28 +72,39 @@ class Ingresso(unittest.TestCase):
 
     def test_aspetta_che_la_porta_risponda(self):
         tries = []
-        ok, _, _ = self.wait(self.dns(lambda n: address("203.0.113.7")),
-                             hands=lambda ip, name: tries.append(1) or len(tries) > 2)
-        self.assertTrue(ok)
+        found, _, _ = self.wait(self.dns(lambda n: address("203.0.113.7")),
+                                hands=lambda ip, name: tries.append(1) or len(tries) > 2)
+        self.assertEqual(found, (True, True))
         self.assertEqual(len(tries), 3)
 
     def test_non_ancora(self):
-        ok, took, shaken = self.wait(self.dns(lambda n: []), seconds=0.6)
-        self.assertFalse(ok)
+        found, took, shaken = self.wait(self.dns(lambda n: []), seconds=0.6)
+        self.assertEqual(found, (False, False))           # il nome non c'e': e' solo presto
         self.assertLess(took, 2)
         shaken.assert_not_called()
+        found, took, _ = self.wait(self.dns(lambda n: address("203.0.113.7")), hands=lambda ip, name: False, seconds=0.6)
+        self.assertEqual(found, (False, True))            # il nome c'e' ma non si entra: e' fermo
+        self.assertLess(took, 2)
+
+    def test_la_porta_ha_il_suo_tempo(self):
+        """Il nome compare tardi: la porta ha comunque tutti i suoi secondi."""
+        tries = []
+        found, took, _ = self.wait(self.dns(lambda n: address("203.0.113.7") if n > 3 else []),
+                                   hands=lambda ip, name: tries.append(1) or len(tries) > 3, seconds=1)
+        self.assertEqual(found, (True, True))
+        self.assertGreater(took, 1.2)
 
     def test_se_non_lo_si_puo_vedere_non_fa_perdere_tempo(self):
         # Il router o il fornitore risponde al posto dei server della zona
         self.assertLess(self.wait(self.dns(lambda n: [], authoritative=False))[1], 1)
         # Domande bloccate
-        ok, took, _ = self.wait(self.dns(lambda n: None), self.dns(lambda n: None), seconds=9)
-        self.assertFalse(ok)
+        found, took, _ = self.wait(self.dns(lambda n: None), self.dns(lambda n: None), seconds=9)
+        self.assertEqual(found, (None, False))
         self.assertLess(took, 3)
-        self.assertFalse(self.wait()[0])                  # nessun server trovato
+        self.assertEqual(self.wait()[0], (None, False))   # nessun server trovato
 
     def test_un_pacchetto_perso_non_conta(self):
-        self.assertTrue(self.wait(self.dns(lambda n: address("203.0.113.7") if n > 1 else None))[0])
+        self.assertEqual(self.wait(self.dns(lambda n: address("203.0.113.7") if n > 1 else None))[0], (True, True))
 
     def test_legge_i_nomi_con_i_rimandi(self):
         def servers(n):

@@ -34,6 +34,7 @@ PUBLIC_PORT = int(os.environ.get("PUBLIC_PORT", "32502") or 0)
 public = {"on": False, "url": "", "error": "", "at": 0.0, "until": 0.0,
           "since": 0.0,          # quando si e' acceso (o spento)
           "open": None,          # da Internet si entra? (None: non lo si sa)
+          "named": False,        # guardando, il suo nome nel DNS c'era
           "look": False, "looked": 0.0,          # e' da guardare; quando lo si e' guardato
           "seen": 0.0}           # quando da Internet e' arrivato qualcuno
 PUBLIC_IDLE = 3600               # acceso fino a un'ora dopo l'ultima visita da fuori
@@ -93,8 +94,8 @@ def wake_ask():
                                    token=cred["secret"], timeout=wait + 12).get("wake")
             if wanted:
                 public_need(10 * 60)
-            if (on and enters is False and config["public_last"]["known"] and start - public["since"] > 10
-                    and start - tailnet["again"] > 10 * 60):
+            if (on and enters is False and public["named"] and config["public_last"]["known"]
+                    and time.time() - public["since"] > 10 and start - tailnet["again"] > 10 * 60):
                 tailnet["stuck"] = True          # le altre volte si entrava, e non e' appena acceso: da capo
                 tailnet_wake.set()
             elif on and wanted and (enters is False or start - max(public["seen"], public["looked"]) > WAKE_EVERY):
@@ -113,8 +114,8 @@ def public_look():
     """Guarda se da Internet si entra (vedi ingresso.py). Appena acceso serve un momento; se prima
     si entrava, o risponde subito o e' fermo."""
     start = time.time()
-    enters = ingresso.wait_open(public["url"].removeprefix("https://"), 4 if public["open"] else 12)
-    public.update(open=enters, look=False, looked=time.time())
+    enters, named = ingresso.wait_open(public["url"].removeprefix("https://"), 4 if public["open"] else 12)
+    public.update(open=enters, named=named, look=False, looked=time.time())
     with config_lock:                    # (il log si azzera a ogni aggiornamento)
         known = (config.get("public_last") or {}).get("known", 0)
         config["public_last"] = {"at": int(start), "open": enters, "seconds": round(time.time() - start, 1),
@@ -135,13 +136,25 @@ def public_listener():
         print("Porta per l'indirizzo pubblico non disponibile:", PUBLIC_PORT, ex, flush=True)
 
 
+def public_shut(url):
+    """Il Funnel da spento: non entra nessuno (falso), ma Tailscale ne tiene pronto il nome nel DNS.
+    Togliendolo, a rimetterlo puo' metterci piu' di dieci minuti (github.com/tailscale/tailscale/issues/21911):
+    chi apriva da fuori dopo qualche ora non entrava."""
+    return {url.removeprefix("https://") + ":443": False} if url else {}
+
+
+def public_off(url):
+    if tailnet_cli("serve", "set-raw", text=json.dumps({"AllowFunnel": public_shut(url)}), timeout=10).returncode:
+        tailnet_cli("serve", "reset", timeout=10)
+
+
 def public_sync():
     """Accende o spegne il Funnel come chiesto (dentro tailnet_loop, Tailscale acceso)."""
-    try:
-        st = json.loads(tailnet_cli("funnel", "status", "--json", timeout=15).stdout or "{}")
-    except (ValueError, OSError, subprocess.SubprocessError):
-        st = {}
-    active = any(st.get("AllowFunnel") or {})
+    allow = tailnet_says("funnel", "status").get("AllowFunnel") or {}
+    active = any(allow.values())
+    name = str((tailnet_says("status", "--peers=false").get("Self") or {}).get("DNSName") or "").rstrip(".")
+    # L'indirizzo resta lo stesso anche a Funnel spento, e una risposta mancata non lo toglie
+    url = "https://" + name if re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+", name) else public["url"]
     if not public["at"] and (active or (TS_DIR / "bin.prima").is_dir()):
         public_need(10 * 60)             # appena riavviato: qualcuno lo stava usando, o c'e' un Tailscale nuovo da provare
     want = public_wanted()
@@ -158,17 +171,9 @@ def public_sync():
             tailnet["stuck"] = (TS_DIR / "bin.prima").is_dir()   # con la versione di Tailscale di prima andava
             return
         active = True
-    elif not want and active:
-        tailnet_cli("serve", "reset", timeout=30)
+    elif not want and allow != public_shut(url):
+        public_off(url)
         active = False
-    url = public["url"]              # l'indirizzo resta lo stesso anche a Funnel spento
-    try:
-        me = json.loads(tailnet_cli("status", "--json", "--peers=false", timeout=15).stdout or "{}")
-        name = str((me.get("Self") or {}).get("DNSName") or "").rstrip(".")
-        if re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+", name):
-            url = "https://" + name
-    except (ValueError, OSError, subprocess.SubprocessError):
-        pass
     if url != config.get("public_url", ""):
         with config_lock:
             config["public_url"] = url
@@ -282,10 +287,18 @@ def tailnet_binaries():
         raise
 
 
-def tailnet_cli(*args, timeout=30):
+def tailnet_cli(*args, timeout=30, text=None):
     exe = TS_RUN / "tailscale"
     return subprocess.run([str(exe), "--socket", str(TS_SOCK), *args],
-                          capture_output=True, text=True, timeout=timeout)
+                          capture_output=True, text=True, timeout=timeout, input=text)
+
+
+def tailnet_says(*args):
+    """Una domanda a Tailscale ({} se non risponde)."""
+    try:
+        return json.loads(tailnet_cli(*args, "--json", timeout=15).stdout or "{}") or {}
+    except (ValueError, OSError, subprocess.SubprocessError):
+        return {}
 
 
 def tailnet_start():
@@ -294,8 +307,10 @@ def tailnet_start():
     bindir = tailnet_binaries()
     TS_RUN.mkdir(parents=True, exist_ok=True)
     for n in ("tailscale", "tailscaled"):
-        shutil.copy2(bindir / n, TS_RUN / n)
-        os.chmod(TS_RUN / n, 0o755)
+        # Mai scriverci sopra: un programma resta occupato ancora un attimo dopo che e' finito
+        shutil.copy2(bindir / n, TS_RUN / "nuovo")
+        os.chmod(TS_RUN / "nuovo", 0o755)
+        os.replace(TS_RUN / "nuovo", TS_RUN / n)
     (TS_DIR / "stato").mkdir(parents=True, exist_ok=True)
     TS_SOCK.unlink(missing_ok=True)      # se quello di prima e' stato chiuso di forza resta li'
     log = open(TS_RUN / "tailscaled.log", "ab")
@@ -332,7 +347,7 @@ def tailnet_again():
     print("Tailscale: non risponde, o da Internet non si entra piu'. Lo riavvio", flush=True)
     tailnet.update(stuck=False, again=time.time())
     try:
-        tailnet_cli("serve", "reset", timeout=10)
+        public_off(public["url"])
     except (OSError, subprocess.SubprocessError):
         pass                             # non risponde neanche a questo
     tailnet_stop()
@@ -419,7 +434,7 @@ def tailnet_loop():
             now = time.time()
             tailnet.update(state="", ip="", error=msg[:200], at=now)
             print("Tailscale:", msg[:300], flush=True)
-            wait = min(max(wait * 2, 60), 1800)
+            wait = WAKE_EVERY if public_wanted() else min(max(wait * 2, 60), 1800)      # da fuori qualcuno aspetta?
             if not isinstance(ex, (TailnetError, OSError)) and now - public["seen"] > 60:
                 tailnet["stuck"] = True      # non risponde, e da Internet non arriva nessuno
                 if now - tailnet["again"] > 10 * 60:
