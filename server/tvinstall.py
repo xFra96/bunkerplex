@@ -508,6 +508,7 @@ def _run(phase, target, fn, *args):
 
 
 # ---------------------------------------------------------------- API
+# Mai «async def»: lo stato lo si chiede ad adb, e una TV che non risponde fermerebbe i video di tutti
 
 def _target(body, default_port=ADB_PORT):
     raw = str(body.get("target") or "").strip()
@@ -563,15 +564,13 @@ def tv_scan(request: Request):
 
 
 @router.post("/connect")
-async def tv_connect(request: Request):
-    body = await request.json()
+def tv_connect(body: dict):
     _run("connect", _target(body), _connect_job, _target(body))
     return _status()
 
 
 @router.post("/pair")
-async def tv_pair(request: Request):
-    body = await request.json()
+def tv_pair(body: dict):
     code = re.sub(r"\D", "", str(body.get("code") or ""))
     if len(code) != 6:
         raise HTTPException(400, "Il codice di associazione ha 6 cifre")
@@ -636,8 +635,7 @@ def tv_cancel():
 
 
 @router.post("/install")
-async def tv_install(request: Request):
-    body = await request.json()
+def tv_install(body: dict):
     target = _target(body)
     _run("install", target, _install, target, bool(body.get("replace")))
     return _status()
