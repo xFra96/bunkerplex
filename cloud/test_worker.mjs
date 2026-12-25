@@ -1183,6 +1183,9 @@ test('google: dalla TV, account sbagliato si riprova, poi entra (PKCE, nonce, st
     const page = await worker.fetch(new Request('https://acc.test/g/' + code), t.env);
     assert.equal(page.status, 200);
     assert.equal((await t.call('POST', '/google/poll', { poll })).body.seen, true);
+    // Da un altro sito non si va dritti a Google: prima la pagina, che dice quale dispositivo entra
+    const far = await worker.fetch(new Request('https://acc.test/g/' + code, { method: 'POST', headers: { 'Sec-Fetch-Site': 'cross-site' } }), t.env);
+    assert.deepEqual([far.status, far.headers.get('Location')], [302, '/g/' + code]);
     const to = await googleGo(t, code, g);
     assert.equal(to.searchParams.get('login_hint'), 'anna@example.com');
     // Account Google sconosciuto: il codice resta buono e la TV legge il motivo
