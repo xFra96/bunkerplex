@@ -1,19 +1,19 @@
 """Locandine, anteprime degli episodi e fotogrammi."""
-import os
 import re
 import subprocess
 import threading
 import time
 import urllib.error
-import urllib.request
 from pathlib import Path
 
 from fastapi import HTTPException
 from fastapi.responses import FileResponse, Response
 
+import backup
 from base import app, db, IMG
 from video import is_hdr, TO_SDR
 from dischi import missing_file
+from schede import download_image
 from catalogo import get_item
 
 
@@ -50,13 +50,7 @@ def small_image(f, w):
         if target.is_file():
             return target
         try:
-            req = urllib.request.Request(f"https://image.tmdb.org/t/p/w{w}/{m.group(3)}",
-                                         headers={"User-Agent": "media-server"})
-            with urllib.request.urlopen(req, timeout=5) as r:
-                data = r.read()
-            tmp = target.with_name(target.name + ".part")
-            tmp.write_bytes(data)
-            os.replace(tmp, target)
+            download_image(f"/{m.group(3)}", f"w{w}", target, timeout=5)
             return target
         except urllib.error.HTTPError:
             small_state["fail"].add(target.name)      # TMDB non ce l'ha: la grande va bene
@@ -106,7 +100,7 @@ def thumb(item_id: int):
         pic = not missing_file(r) and (frame_jpeg(r, (r["duration"] or 0) * 0.15, 640) or frame_jpeg(r, 0, 640))
         if not pic:
             raise HTTPException(404)
-        target.write_bytes(pic)
+        backup.save_file(target, pic)
     # Vary: la Home la richiede anche per leggerne il colore, e la copia tenuta dal browser non le andrebbe
     return FileResponse(target, headers={"Cache-Control": "public, max-age=86400", "Vary": "Origin"})
 

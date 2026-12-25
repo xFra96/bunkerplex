@@ -1,9 +1,12 @@
-"""Voti IMDb e scelta della locandina. Avvio (da server/): python -m unittest tests.test_schede"""
+"""Voti IMDb e locandine. Avvio (da server/): python -m unittest tests.test_schede"""
 import gzip
 import io
 import os
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from unittest import mock
 
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
@@ -31,6 +34,40 @@ class Locandina(unittest.TestCase):
             {"file_path": "/x.jpg", "iso_639_1": "en", "vote_count": 9, "vote_average": 6}]}}
         self.assertEqual(app.show_poster(m), "/en.jpg")
         self.assertEqual(app.show_poster({"poster_path": "/p.jpg"}), "/p.jpg")
+
+
+class Immagini(unittest.TestCase):
+    """Un'immagine che c'e' non si scarica piu': salvata a meta' resterebbe rotta per sempre."""
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.img = Path(tmp.name)
+        for p in (mock.patch.object(app, "IMG", self.img), mock.patch.dict(app.small_state, fail=set(), down_until=0.0)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_disco_pieno(self):
+        with mock.patch.object(app.urllib.request, "urlopen", side_effect=lambda *a, **k: io.BytesIO(b"locandina")):
+            with mock.patch("os.fsync", side_effect=OSError("disco pieno")):
+                self.assertIsNone(app.fetch_image("/a.jpg", "w500"))
+            self.assertFalse((self.img / "w500_a.jpg").exists())
+            self.assertEqual(app.fetch_image("/a.jpg", "w500"), "w500_a.jpg")
+        self.assertEqual((self.img / "w500_a.jpg").read_bytes(), b"locandina")
+
+    def test_la_stessa_a_piu_dispositivi(self):
+        """La chiedono in quattro nello stesso momento: ce l'hanno tutti, e le versioni leggere non si spengono."""
+        together = threading.Barrier(4)
+
+        class Risposta(io.BytesIO):
+            def read(self, *a):
+                together.wait(5)
+                return super().read(*a)
+        with mock.patch.object(app.urllib.request, "urlopen", side_effect=lambda *a, **k: Risposta(b"x" * 90000)), \
+                ThreadPoolExecutor(4) as pool:
+            for n in range(25):
+                got = list(pool.map(lambda _: app.small_image(self.img / f"w500_{n}.jpg", 342), range(4)))
+                self.assertEqual(got, [self.img / f"w342_{n}.jpg"] * 4)
+        self.assertEqual(app.small_state["down_until"], 0)
 
 
 class VotiImdb(unittest.TestCase):

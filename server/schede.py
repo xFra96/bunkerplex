@@ -10,6 +10,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+import backup
 import updater
 from base import _year, config, config_lock, DAY, db, IMG, save_config, TMDB_LANG
 from utenti import tmdb_key
@@ -34,18 +35,21 @@ def tmdb(path, _key=None, **params):
         return json.load(r)
 
 
+def download_image(tmdb_path, size, target, timeout=20):
+    """Un'immagine di TMDB, tutta o niente: una salvata a meta' (corrente che va via, disco pieno) resterebbe
+    rotta per sempre, perche' un file che c'e' non si scarica piu'."""
+    req = urllib.request.Request(f"https://image.tmdb.org/t/p/{size}{tmdb_path}", headers={"User-Agent": "media-server"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        backup.save_file(target, r.read())
+
+
 def fetch_image(tmdb_path, size):
     if not tmdb_path:
         return None
     name = size + "_" + tmdb_path.strip("/").replace("/", "_")
-    target = IMG / name
-    if not target.exists():
+    if not (IMG / name).exists():
         try:
-            req = urllib.request.Request(
-                f"https://image.tmdb.org/t/p/{size}{tmdb_path}",
-                headers={"User-Agent": "media-server"})
-            with urllib.request.urlopen(req, timeout=20) as r:
-                target.write_bytes(r.read())
+            download_image(tmdb_path, size, IMG / name)
         except Exception:
             return None
     return name
