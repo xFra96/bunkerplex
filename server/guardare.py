@@ -112,6 +112,8 @@ def play_info(con, r):
                            if nxt else ""),
             # Il film che viene dopo nella stessa saga: il player lo propone, non parte da solo
             "saga": saga,
+            # Film con una scena durante (1) o dopo (2) i titoli di coda, o tutte e due (3): il player lo dice
+            "stinger": r["stinger"] or 0,
             # Sigle: «Salta intro» e il prossimo episodio appena partono i titoli di coda
             **marks_info(r),
             "chapters": chapters(r),

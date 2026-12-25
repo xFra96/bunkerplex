@@ -33,6 +33,12 @@ function trailerBtn(x, begun) {
     ? sheetBtn(IC.trailer, 'Trailer', 'gopen', 'https://www.youtube.com/watch?v=' + encodeURIComponent(x.trailer), 'trailer') : '';
 }
 
+// Le scene nei titoli di coda di un film: 1 durante, 2 dopo, 3 tutte e due
+function stingerText(n) {
+  return n === 3 ? 'Ci sono scene durante e dopo i titoli di coda' :
+    n ? 'C\'è una scena ' + (n === 1 ? 'durante' : 'dopo') + ' i titoli di coda' : '';
+}
+
 // Le azioni che si usano di rado, in un elenco solo: e' lo stesso menu ⋯ delle locandine
 function moreBtn(x) {
   cardData.sheet = x;
@@ -207,12 +213,13 @@ async function item(id) {
         (isEp ? sheetBtn(IC.list, 'Tutta la serie', 'goshow', x.show_id, 'toshow') : '') +
         moreBtn(x) +
       '</div>' +
-      (!isEp && (x.genres.length || x.director || x.actors.length || x.collection) ? '<div class="credits">' +
+      (!isEp && (x.genres.length || x.director || x.actors.length || x.collection || x.stinger) ? '<div class="credits">' +
         (x.collection ? '<div><b>Collezione</b><a class="chip f" href="#/saga/' + x.collection.id + '" data-key="chip-saga">' +
           esc(x.collection.title) + ' · ' + x.collection.count + ' film</a></div>' : '') +
         (x.genres.length ? '<div><b>Genere</b>' + chips(x.genres, base, 'genre') + '</div>' : '') +
         (x.director ? '<div><b>Regia</b>' + chips(directorsOf(x), base, 'director') + '</div>' : '') +
         (x.actors.length && !faces ? '<div><b>Cast</b>' + chips(x.actors, base, 'actor') + '</div>' : '') +
+        (x.stinger ? '<div><b>Alla fine</b>' + stingerText(x.stinger) + '</div>' : '') +
       '</div>' : '') +
       '<div class="fine">' + esc(tech) + '</div>' +
     '</div></div></header>' + faces;

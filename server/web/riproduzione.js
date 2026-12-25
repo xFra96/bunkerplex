@@ -224,6 +224,7 @@ async function playRoute(id) {
       // Scheda dei titoli di coda: prossimo episodio, film dopo nella collezione o fine
       '<div class="pcard" hidden><small>' + (p.next ? 'Prossimo episodio' : p.saga ? 'Prossimo film della collezione' : 'Titoli di coda') +
         '</small><b>' + esc(p.next ? p.next_label || '' : p.saga ? p.saga.title || '' : p.title || '') + '</b>' +
+        (p.stinger ? '<p>' + stingerText(p.stinger) + '</p>' : '') +
         '<div class="pcard-b"><button class="pcb" data-p="credits">Guarda i titoli di coda</button>' +
         '<button class="pcb go" data-p="cardgo"><i></i><span>' + (p.next ? 'Episodio successivo' : p.saga ? 'Film successivo' : 'Fine') +
         '</span></button></div></div>' +

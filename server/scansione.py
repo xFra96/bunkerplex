@@ -505,8 +505,8 @@ def reclassify_catalog():
             con.execute(
                 "UPDATE items SET kind='episode', show_id=?, season=?, episode=?, title=?, "
                 "original_title=NULL, year=NULL, overview=NULL, tagline=NULL, poster=NULL, backdrop=NULL, "
-                "tmdb_id=NULL, imdb_id=NULL, imdb_rating=NULL, frc=NULL, frc_parts=NULL, trailer=NULL, poster_pick=NULL, "
-                "genres=NULL, director=NULL, actors=NULL, people=NULL, rating=NULL, "
+                "tmdb_id=NULL, imdb_id=NULL, imdb_rating=NULL, frc=NULL, frc_parts=NULL, trailer=NULL, stinger=NULL, "
+                "poster_pick=NULL, genres=NULL, director=NULL, actors=NULL, people=NULL, rating=NULL, "
                 "collection_id=NULL, meta_done=0 WHERE id=?",
                 (show_ids[key], season, number, ep_title, it["id"]))
             (IMG / f"thumb_{it['id']}.jpg").unlink(missing_ok=True)
