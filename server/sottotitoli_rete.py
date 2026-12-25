@@ -51,6 +51,10 @@ class SubsError(Exception):
     pass
 
 
+class SubsOver(SubsError):
+    """Quella fonte per oggi ha finito: si prova con l'altra."""
+
+
 def subs_available():
     return bool(subdl_key() or os_conf()["key"])
 
@@ -159,7 +163,7 @@ def os_conf():
 def os_call(method, path, params=None, body=None, conf=None, token="", base=""):
     conf = conf or os_conf()
     if not conf["key"]:
-        raise SubsError("OpenSubtitles non e' disponibile in questo momento")
+        raise SubsError("OpenSubtitles non è disponibile in questo momento")
     url = (f"https://{base}/api/v1" if base else OS_API) + path
     if params:   # OpenSubtitles vuole i parametri in ordine alfabetico (se no reindirizza)
         url += "?" + urllib.parse.urlencode(sorted((k, str(v)) for k, v in params.items()))
@@ -175,6 +179,10 @@ def os_call(method, path, params=None, body=None, conf=None, token="", base=""):
         with urllib.request.urlopen(req, timeout=20) as r:
             return json.load(r)
     except urllib.error.HTTPError as ex:
+        if ex.code == 406:                    # (i suoi messaggi sono in inglese)
+            raise SubsOver("OpenSubtitles: download di oggi finiti, riprova domani")
+        if ex.code == 429:
+            raise SubsOver("OpenSubtitles: troppe richieste, riprova tra poco")
         try:
             detail = json.loads(ex.read().decode("utf-8", "replace"))
             msg = detail.get("message") or detail.get("error") or ""
@@ -183,8 +191,6 @@ def os_call(method, path, params=None, body=None, conf=None, token="", base=""):
         if ex.code in (401, 403):
             msg = ("chiave API o account non validi (controllali in Impostazioni)"
                    if os_own_conf()["key"] else "servizio non disponibile in questo momento")
-        if ex.code in (406, 429) and not msg:
-            msg = "limite di download di oggi raggiunto"
         raise SubsError(f"OpenSubtitles: {msg or 'errore ' + str(ex.code)}")
     except Exception:
         raise SubsError("Non riesco a contattare OpenSubtitles: controlla la connessione del PC")
@@ -275,8 +281,8 @@ def subs_fetch_os(file_id):
     token, base = os_login(conf)
     try:
         res = os_call("POST", "/download", body={"file_id": file_id}, conf=conf, token=token, base=base)
-    except SubsError:
-        if not token:
+    except SubsError as ex:
+        if not token or isinstance(ex, SubsOver):
             raise
         token, base = os_login(conf, force=True)    # token scaduto: si rientra una volta
         res = os_call("POST", "/download", body={"file_id": file_id}, conf=conf, token=token, base=base)
@@ -288,12 +294,12 @@ def subs_fetch_os(file_id):
         with urllib.request.urlopen(req, timeout=30) as resp:
             raw = resp.read(5_000_000)
     except Exception:
-        raise SubsError("Il file del sottotitolo non e' arrivato: riprova")
+        raise SubsError("Il file del sottotitolo non è arrivato: riprova")
     if raw[:2] == b"\x1f\x8b":
         try:
             raw = gzip.decompress(raw)
         except Exception:
-            raise SubsError("Il file scaricato e' rovinato: riprova")
+            raise SubsError("Il file scaricato è rovinato: riprova")
     return raw, res.get("remaining")
 
 
@@ -349,7 +355,7 @@ def subdl_key():
 def subdl_call(params):
     key = subdl_key()
     if not key:
-        raise SubsError("Subdl non e' disponibile in questo momento")
+        raise SubsError("Subdl non è disponibile in questo momento")
     q = dict(params, api_key=key, subs_per_page=30)
     req = urllib.request.Request(SUBDL_API + "?" + urllib.parse.urlencode(q),
                                  headers={"User-Agent": OS_UA, "Accept": "application/json"})
@@ -358,7 +364,7 @@ def subdl_call(params):
             res = json.load(resp)
     except urllib.error.HTTPError as ex:
         if ex.code == 429:
-            raise SubsError("Subdl: troppe ricerche oggi, riprova piu' tardi")
+            raise SubsOver("Subdl: troppe ricerche oggi, riprova più tardi")
         raise SubsError(f"Subdl: errore {ex.code}")
     except Exception:
         raise SubsError("Non riesco a contattare Subdl: controlla la connessione del PC")
@@ -433,19 +439,19 @@ def subs_fetch_subdl(ref, episode=None, title=""):
             raw = resp.read(20_000_000)
     except urllib.error.HTTPError as ex:
         if ex.code in (402, 403, 429):
-            raise SubsError("Subdl: download di oggi finiti, prova uno di OpenSubtitles o riprova domani")
-        raise SubsError("Il file del sottotitolo non e' arrivato: riprova")
+            raise SubsOver("Subdl: download di oggi finiti, riprova domani")
+        raise SubsError("Il file del sottotitolo non è arrivato: riprova")
     except Exception:
-        raise SubsError("Il file del sottotitolo non e' arrivato: riprova")
+        raise SubsError("Il file del sottotitolo non è arrivato: riprova")
     if raw[:4] != b"PK\x03\x04":
         if b"-->" in raw[:4000]:
             return raw                     # gia' un .srt
-        raise SubsError("Questo sottotitolo e' in un formato che non so aprire: scegline un altro")
+        raise SubsError("Questo sottotitolo è in un formato che non so aprire: scegline un altro")
     try:
         with zipfile.ZipFile(io.BytesIO(raw)) as z:
             names = [n for n in z.namelist() if n.lower().endswith((".srt", ".vtt")) and not n.endswith("/")]
             if not names:
-                raise SubsError("Nello zip non c'e' un sottotitolo che so leggere: scegline un altro")
+                raise SubsError("Nello zip non c'è un sottotitolo che so leggere: scegline un altro")
             named = [n for n in names if len(subs_norm(title)) >= 5 and subs_norm(title) in subs_norm(Path(n).name)]
             if len(names) > 1 and named:
                 names = named                # pacchetto di stagione: il file col titolo della puntata
@@ -458,7 +464,7 @@ def subs_fetch_subdl(ref, episode=None, title=""):
             names.sort(key=lambda n: -z.getinfo(n).file_size)
             return z.read(names[0])[:5_000_000]
     except zipfile.BadZipFile:
-        raise SubsError("Il file scaricato e' rovinato: riprova")
+        raise SubsError("Il file scaricato è rovinato: riprova")
 
 
 # ---- Quanti se ne possono ancora scaricare oggi ------------------------------------
@@ -573,7 +579,7 @@ def subs_online_search(item_id: int, langs: str = ""):
     if os_conf()["key"]:
         jobs.append(os_search)
     if not jobs:
-        return {"ok": False, "error": "Sottotitoli da internet non disponibili in questo momento: riprova piu' tardi"}
+        return {"ok": False, "error": "Sottotitoli da internet non disponibili in questo momento: riprova più tardi"}
     out, errors, sources = [], [], []
     quota = {}
     with concurrent.futures.ThreadPoolExecutor(len(jobs) + 1) as ex:
@@ -667,7 +673,7 @@ def subs_use_shared():
         accounts.call("POST", "/server/subs-use", {"user": uid}, cred["secret"], 8)
     except accounts.CloudError as ex:
         if ex.status == 429:
-            raise SubsError(ex.detail)
+            raise SubsOver(ex.detail)
     except accounts.CloudOffline:
         pass                           # servizio non raggiungibile: si scarica lo stesso
 
@@ -805,8 +811,8 @@ def subs_download(item_id, path, file_id, lang, release, levels=None):
         if score < SUBS_MIN_MATCH:
             with subs_refs_lock:
                 subs_rejected.setdefault(item_id, set()).add(file_id)
-            raise SubsError("Questo sottotitolo non combacia con l'audio: e' di un'altra versione "
-                            "dell'episodio (scene diverse) o e' fuori tempo. Scegline un altro")
+            raise SubsError("Questo sottotitolo non combacia con l'audio: è di un'altra versione "
+                            "dell'episodio (scene diverse) o è fuori tempo. Scegline un altro")
         if abs(shift) >= 1:              # un po' in anticipo o in ritardo: lo si rimette a tempo
             text = shift_vtt(text, -shift)
             if not text.lstrip().startswith("WEBVTT"):
@@ -814,10 +820,10 @@ def subs_download(item_id, path, file_id, lang, release, levels=None):
     ext = ".vtt" if text.lstrip().startswith("WEBVTT") else ".srt"
     folder = SUBS_DIR / str(item_id)
     folder.mkdir(parents=True, exist_ok=True)
-    for old in subs_slot_files(folder, slot):
-        old.unlink()
     tmp = folder / (slot + ext + ".tmp")
     tmp.write_text(text, "utf-8")
+    for old in subs_slot_files(folder, slot):      # (solo adesso: col disco pieno resta quello di prima)
+        old.unlink()
     os.replace(tmp, folder / (slot + ext))
     (folder / (slot + ".json")).write_text(
         json.dumps({"file_id": file_id, "release": release}), "utf-8")
@@ -839,14 +845,19 @@ def subs_auto(item_id, path, lang):
         raise SubsError("Nessun sottotitolo trovato in questa lingua")
     pool.sort(key=lambda x: (not x["match"], not x["title_ok"]))   # l'ordine della ricerca resta sotto
     levels = voice_levels(path)
-    last = None
-    for x in pool[:SUBS_AUTO_TRIES]:
+    last, tries, over = None, 0, set()
+    for x in pool:
+        if x["source"] in over:
+            continue
         try:
             remaining, slot, _ = subs_download(item_id, path, x["file_id"], lang, x["release"], levels)
             return remaining, slot, x["file_id"], x["source"]
-        except SubsError as ex:
+        except SubsOver as ex:
             last = ex
-            if "finiti" in str(ex) or "limite" in str(ex) or "troppe" in str(ex):
-                continue                 # quella fonte e' finita per oggi: si prova l'altra
+            over.add(x["source"])
+        except SubsError as ex:
+            last, tries = ex, tries + 1
+            if tries == SUBS_AUTO_TRIES:
+                break
     raise SubsError("Non ho trovato un sottotitolo che combaci con questo video: "
                     "scegline uno dall'elenco" if last is None or "combacia" in str(last) else str(last))

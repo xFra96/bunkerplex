@@ -191,5 +191,20 @@ class Bottoni(unittest.TestCase):
         self.assertEqual(self.bottoni(niente, (5, 5)), (no, no))
 
 
+class BattuteSalvate(unittest.TestCase):
+    def test_file_rovinato_si_rifa(self):
+        # La corrente e' andata via mentre lo scriveva: l'inizio e' buono, il resto e' quello che c'era sul disco
+        battute = [(k * 1.5, k * 1.5 + 1, f"una battuta numero {k}") for k in range(900)]
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(sigle, "read_subs", return_value=battute) as rilette:
+            f = os.path.join(d, "a.json.gz")
+            for giro in range(1, 6):
+                self.assertEqual(sigle.subs_cached(d, "a", "/x.mkv", 2), battute)
+                self.assertEqual(sigle.subs_cached(d, "a", "/x.mkv", 2), battute)
+                self.assertEqual(rilette.call_count, giro)
+                with open(f, "r+b") as rovinato:
+                    rovinato.seek(giro * 500)
+                    rovinato.write(random.Random(giro).randbytes(os.path.getsize(f) - giro * 500))
+
+
 if __name__ == "__main__":
     unittest.main()

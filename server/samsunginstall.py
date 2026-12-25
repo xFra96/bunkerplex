@@ -115,7 +115,7 @@ class Sdb:
                 self.banner = data.rstrip(b"\0").decode("utf-8", "replace")
                 return
             if cmd == AUTH:
-                raise SdbError("La TV chiede una chiave (AUTH): questo modello non e' supportato")
+                raise SdbError("La TV chiede una chiave (AUTH): questo modello non è supportato")
 
     def close(self):
         try:
