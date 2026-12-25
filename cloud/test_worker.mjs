@@ -2439,6 +2439,15 @@ test('richieste globali: chiunque la prende in carico, evasa da sola col catalog
   assert.equal((await t.call('GET', '/requests', undefined, bob)).body.sent.find((x) => x.id === r2.body.id).takers.length, 0);
   assert.equal((await t.call('POST', `/requests/${r2.body.id}`, { act: 'cancel' }, bob)).status, 200);
   assert.equal((await t.call('GET', '/requests', undefined, bob)).body.sent.length, 1);
+  // Anna lo chiede, poi se lo aggiunge da se': la richiesta si chiude, lo sa chi se ne occupava e a lei non si dice niente
+  const r3 = await t.call('POST', '/requests', { k: 'm7', title: 'Sette' }, anna);
+  assert.equal((await t.call('POST', `/requests/${r3.body.id}`, { act: 'take' }, carla)).status, 200);
+  const before = last(t.anna).title;
+  await t.call('POST', '/server/catalog', { own: ['m603', 'm2', 'm7'], shared: ['m603', 'm2', 'm7'] }, cred);
+  const own = (await t.call('GET', '/requests', undefined, anna)).body.sent;
+  assert.deepEqual([own[0].state, own[0].by.name, own[0].where.sid], ['done', 'anna', SID]);
+  assert.match(last(carlaId).title, /«Sette»: non serve più/);
+  assert.equal(last(t.anna).title, before);
 });
 
 test('ogni modifica si può ripetere: chi non ha ricevuto la risposta preme di nuovo, e va come la prima volta', async () => {
