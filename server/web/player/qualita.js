@@ -55,8 +55,9 @@
   // ---- Che qualita' chiedere, un pezzo dopo l'altro (dove il video lo legge hls.js)
   // La sceglie BunkerPlex. hls.js crede i pezzi gia' pronti: il tempo che il PC ci mette a convertire lo prende per
   // una linea lenta, e cambia. Ma ogni cambio e' una conversione da capo, e cosi' via.
-  // st.load, gli ultimi pezzi (piu' sono vecchi meno contano). La linea: bits arrivati in ms. La qualita' di adesso
-  // (level): own bits per sec secondi di video, e pc millisecondi d'attesa del PC per made secondi di video
+  // st.load, gli ultimi pezzi (piu' sono vecchi meno contano). La linea: bits arrivati in ms, o in net se non si conta
+  // l'attesa del primo byte. La qualita' di adesso (level): own bits per sec secondi di video, e pc millisecondi
+  // d'attesa del PC per made secondi di video
   function ahead() { return Math.max(0, loadedTo(v.currentTime) - v.currentTime); }
   // In quanti millisecondi arriva un secondo di video a quella qualita': il peso sulla linea, piu' l'attesa del PC.
   // Il peso: al massimo quanto dice l'elenco, ma quasi tutti i film stanno molto sotto, e quanto lo dice la qualita'
@@ -85,6 +86,7 @@
     var wait = Math.max(0, t.first - t.start - 300), ms = t.end - t.start - wait, old = Math.pow(0.5, ms / 2000);
     w.bits = w.bits * old + bits;
     w.ms = w.ms * old + ms;
+    w.net = w.net * old + t.end - t.first;
     if (w.level !== f.level) w.own = w.sec = w.pc = w.made = 0;
     else if (w.sn === f.sn - 1) {      // (il primo pezzo di una conversione si aspetta sempre: non conta)
       w.pc = w.pc * 0.9 + wait;
@@ -98,6 +100,14 @@
     var down = i < now && late > 0 && ahead() < 4 + late / 50;
     var up = i > now && w.made > 3 && ahead() > 6 && (L[i].height > L[now].height || w.own / w.sec > L[now].bitrate * 0.8);
     if (down || up) h.loadLevel = i;
+    lineIn(t.end - t.first);
+  }
+  // Quanto va la linea, anche per il prossimo video: non meno di bits / ms e non piu' di bits / net. Un pezzo arrivato
+  // in un attimo pero' dice solo il minimo
+  function lineIn(ms) {
+    var w = st.load, least = w.bits / w.ms / 1000, most = w.bits / w.net / 1000, known = lineNow();
+    if (ms > 500) lineIs(known > least && known < most ? known : most);
+    else if (least > known) lineIs(least);
   }
   // La linea e' crollata a meta' di un pezzo, e finirlo prende piu' della scorta: se ne chiede subito uno leggero
   // (sotto i 4 secondi no: il PC lo deve fare, e poi deve arrivare)
@@ -107,7 +117,7 @@
     var ms = performance.now() - t.first;
     if (ms < 1000 || ms * (s.total / s.loaded - 1) < Math.max(4000, ahead() * 1000 + 1000)) return;
     st.load.bits = s.loaded * 8;
-    st.load.ms = ms;
+    st.load.ms = st.load.net = ms;
     var i = best(h);
     if (i >= h.loadLevel) return;
     h.stopLoad();
@@ -128,7 +138,7 @@
     var h = Math.max(v.videoHeight, Math.round(v.videoWidth * 9 / 16));
     return [360, 480, 720, 1080, 2160].reduce(function (a, b) { return Math.abs(b - h) < Math.abs(a - h) ? b : a; });
   }
-  function bwNow() { return st.abr && st.load.ms ? st.load.bits / st.load.ms / 1000 : st.bw; }
+  function bwNow() { return st.abr && lineNow() || st.bw; }
   function fmtBw(bw) { return bw >= 1 ? bw.toFixed(bw < 10 ? 1 : 0).replace('.', ',') + ' Mbit/s' : ''; }
   function qualityText() {
     var q = vClass();
@@ -183,7 +193,7 @@
   // margine, altrimenti l'elenco a piu' qualita'; in casa la qualita' piu' alta che ci sta.
   function fitLine(bw) {
     st.bw = bw;
-    st.load = { bits: bw * 3e5, ms: bw ? 300 : 0, own: 0, sec: 0, pc: 0, made: 0 };
+    st.load = { bits: bw * 3e5, ms: bw ? 300 : 0, net: bw ? 300 : 0, own: 0, sec: 0, pc: 0, made: 0 };
     st.orig = st.pick === 'orig' || !st.pick && abrOk() && canOrig() && !st.origOff && bw * 1000 >= p.kbps * 1.5 + 2000;
     st.abr = !st.orig && abrOk();
     st.height = st.orig || st.abr ? 0 : +st.pick || pickRung(bw);
@@ -212,7 +222,7 @@
     // Originale online: alla seconda pausa in un minuto si passa alla qualita' adattiva
     if (st.orig && !v.paused && !v.seeking && Date.now() - st.lastLoad > 10000) {
       var t = Date.now();
-      st.ostalls = (st.ostalls || []).filter(function (x) { return t - x < 60000; }).concat([t]);
+      st.ostalls = st.ostalls.filter(function (x) { return t - x < 60000; }).concat([t]);
       if (st.ostalls.length >= 2) {
         if (st.pick === 'orig') toast('L\'originale si ferma troppo: torno alla qualità automatica');
         line.bw = arrived();
