@@ -541,6 +541,11 @@ class PlayerActivity : AppCompatActivity() {
         startCastLink()
         startParty(first.optJSONObject("party"))
         if (Build.VERSION.SDK_INT >= 24) networks.registerDefaultNetworkCallback(netWatch)
+        thread {
+            LastEnd.take(this, base)?.let { (id, why) ->
+                Net.postAsync("$base/api/playlog/$id", JSONObject().put("error", why).put("device", device).toString())
+            }
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -1420,6 +1425,7 @@ class PlayerActivity : AppCompatActivity() {
             if (d.optBoolean("marks_pending") || d.optBoolean("recap_pending")) fetchMarks(d.optInt("id"))
         }
         data = d
+        if (visible) LastEnd.watching(this, server, d.optInt("id"))
         // (fino alla 3.39 le lingue scelte qui restavano qui: si passano alla pagina. Da togliere a marzo 2027)
         prefs.getString("lang:" + d.optString("group"), null)?.let { old ->
             prefs.edit().remove("lang:" + d.optString("group")).apply()
@@ -1769,6 +1775,8 @@ class PlayerActivity : AppCompatActivity() {
     private fun playlog(error: String, fatal: Boolean = false) =
         tell("", JSONObject().put("error", error).put("fatal", fatal).put("at", realPosition() / 1000))
 
+    private val device = "${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE}"
+
     /** Al registro del server: che dispositivo e' questo e in che modo gli arriva il video. */
     private fun tell(path: String, more: JSONObject) {
         val mode = when {
@@ -1778,7 +1786,7 @@ class PlayerActivity : AppCompatActivity() {
         }
         val screen = resources.displayMetrics
         Net.postAsync(api("/api/playlog/${data.optInt("id")}$path"), more.put("mode", mode)
-            .put("device", "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} · Android ${android.os.Build.VERSION.RELEASE}")
+            .put("device", device)
             .put("screen", "${screen.widthPixels}x${screen.heightPixels}").toString())
     }
 
@@ -3516,6 +3524,7 @@ class PlayerActivity : AppCompatActivity() {
             askPage(off)
         }
         visible = true
+        LastEnd.watching(this, server, data.optInt("id"))
         handler.postDelayed(ticker, 10_000)
         lastMoveAt = SystemClock.elapsedRealtime()
         handler.postDelayed(watchdog, 1000)
@@ -3525,6 +3534,7 @@ class PlayerActivity : AppCompatActivity() {
 
     override fun onStop() {
         visible = false
+        LastEnd.watching(this, server, 0)
         hiddenAt = SystemClock.elapsedRealtime()
         handler.removeCallbacks(ticker)
         handler.removeCallbacks(watchdog)
