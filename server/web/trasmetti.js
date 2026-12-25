@@ -781,7 +781,7 @@ function pcPoll() {
       castState.phone = null;
       toast('La TV non riesce ad aprire il video');
     } else if (ended) {
-      var last = p.duration > 0 && p.duration - p.position < 90;
+      var last = r.done !== false && p.duration > 0 && p.duration - p.position < 90;      // (chiuso sui titoli di coda: basta cosi')
       pcSave(p, last);
       castState.phone = null;
       if (last && p.media.next_item) {

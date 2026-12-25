@@ -5,6 +5,8 @@ import os
 import tempfile
 import time
 import unittest
+from types import SimpleNamespace
+from unittest import mock
 
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
 import cast  # noqa: E402
@@ -334,6 +336,69 @@ class SempreApp(unittest.TestCase):
         self.assertFalse(cast.same_lan("172.19.0.1", "192.168.1.72"))
         self.assertFalse(cast.same_lan("192.168.1.72", "192.168.1.72"))
         self.assertTrue(cast.same_lan("192.168.1.41", "192.168.1.72"))
+
+
+class UnChromecast(unittest.TestCase):
+    """Un video arrivato in fondo, uno chiuso dal telecomando della TV, e quello di qualcun altro."""
+    def setUp(self):
+        cast.setup(lambda: "192.168.1.5", media, lambda *a: False, lambda u, i: i + 1)
+        cast._sessions.clear()
+        cast._devices.clear()
+        self.now = SimpleNamespace(content_id=None, player_state="UNKNOWN", idle_reason=None,
+                                   adjusted_current_time=0.0, duration=100.0)
+        self.lettore = mock.Mock(status=self.now)
+        self.lettore.play_media.side_effect = lambda url, *a, **k: self.dice("BUFFERING", url=url)
+        self.tv = cast.Chromecast("192.168.1.77", "Salotto", "", None)
+        self.tv._cc = mock.Mock(media_controller=self.lettore)
+        cast._devices[self.tv.id] = self.tv
+        self.addCleanup(cast._sessions.clear)
+
+    def dice(self, state, reason=None, at=0.0, url=None):
+        self.now.player_state, self.now.idle_reason, self.now.adjusted_current_time = state, reason, at
+        self.now.content_id = url or self.now.content_id
+        for s in list(cast._sessions.values()):
+            s.wake.set()
+
+    def visione(self):
+        cast.start({"id": 1}, self.tv.id, 1, at=0)
+        s = cast._sessions[self.tv.id]
+        self.addCleanup(setattr, s, "ended", True)
+        self.dice("PLAYING", at=95.0)
+        self.finche(lambda: s.position == 95.0)
+        return s
+
+    def finche(self, vero):
+        fine = time.time() + 5
+        while not vero() and time.time() < fine:
+            time.sleep(0.01)
+        self.assertTrue(vero())
+
+    def test_arrivato_in_fondo_parte_il_successivo(self):
+        s = self.visione()
+        self.dice("IDLE", "FINISHED")
+        self.finche(lambda: self.lettore.play_media.call_count == 2)
+        self.assertTrue(s.ended)
+        self.finche(lambda: self.tv.id in cast._sessions)
+        self.assertEqual(cast._sessions[self.tv.id].item, 2)
+
+    def test_chiuso_sui_titoli_di_coda(self):
+        """Ne' un tasto del telecomando ne' il video di qualcun altro fanno partire il successivo."""
+        for come in (("IDLE", "CANCELLED"), ("UNKNOWN",), ("PLAYING", None, 40.0, "http://altro/video.mp4")):
+            with self.subTest(come=come):
+                self.lettore.play_media.reset_mock()
+                self.tv._cc = mock.Mock(media_controller=self.lettore)
+                s = self.visione()
+                self.dice(*come)
+                self.finche(lambda: s.ended and self.tv._cc is None)
+                self.assertEqual((s.position, self.lettore.play_media.call_count), (95.0, 1))
+
+    def test_quello_di_prima_non_conta(self):
+        """Appena mandato un video la TV dice ancora il punto di quello di prima."""
+        self.tv.load("http://qui/2", media({"id": 1}, 2, "chromecast"), 0)
+        self.dice("PLAYING", at=70.0, url="http://qui/1")
+        self.assertEqual(self.tv.status(), ("closed", 0.0, 0.0))
+        self.dice("IDLE", url="http://qui/2")
+        self.assertEqual(self.tv.status()[0], "loading")
 
 
 if __name__ == "__main__":

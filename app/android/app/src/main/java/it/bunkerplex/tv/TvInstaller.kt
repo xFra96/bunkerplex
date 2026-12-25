@@ -9,9 +9,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
-import java.net.Inet4Address
 import java.net.InetSocketAddress
-import java.net.NetworkInterface
 import java.net.Socket
 import java.util.Collections
 import java.util.concurrent.Executors
@@ -129,36 +127,21 @@ object TvInstaller {
 
     // ---------------------------------------------------------------- ricerca
 
-    private fun localAddresses(): List<Inet4Address> {
-        val out = mutableListOf<Inet4Address>()
-        try {
-            for (ni in Collections.list(NetworkInterface.getNetworkInterfaces())) {
-                if (!ni.isUp || ni.isLoopback) continue
-                for (a in Collections.list(ni.inetAddresses)) {
-                    if (a is Inet4Address && a.isSiteLocalAddress) out.add(a)
-                }
-            }
-        } catch (_: Exception) {
-        }
-        return out
-    }
-
     /** Tutti gli indirizzi vicini (stessa rete /24 del telefono) con la porta 5555 aperta. */
     fun scan(ctx: Context) = job(ctx, "scan") {
         step = "scan"
         message = "Cerco le TV con il debug acceso nella rete di casa…"
         say("Cerco le TV", "sep")
         push(ctx)
-        val mine = localAddresses()
+        val mine = Net.lanIps()
         if (mine.isEmpty()) throw IOException("Il telefono non è collegato al Wi-Fi di casa.")
-        val own = mine.map { it.hostAddress }.toSet()
-        val prefixes = mine.map { it.hostAddress!!.substringBeforeLast('.') }.distinct()
+        val prefixes = mine.map { it.substringBeforeLast('.') }.distinct()
         say("Rete del telefono: " + prefixes.joinToString(", ") { "$it.x" }, "dbg")
         val found = Collections.synchronizedList(mutableListOf<String>())
         val pool = Executors.newFixedThreadPool(64)
         for (prefix in prefixes) for (i in 1..254) {
             val host = "$prefix.$i"
-            if (host in own) continue
+            if (host in mine) continue
             pool.execute {
                 if (cancelled) return@execute
                 try {

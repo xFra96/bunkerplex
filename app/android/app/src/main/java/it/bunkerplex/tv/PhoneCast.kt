@@ -51,6 +51,7 @@ object PhoneCast {
         var rc = ""                  // DLNA: RenderingControl (volume)
         var seen = 0L
         var cc: CastV2? = null
+        var url = ""                 // il video che gli si e' mandato
         fun json(): JSONObject = JSONObject().put("id", id).put("name", name).put("kind", kind)
             .put("online", System.currentTimeMillis() - seen < 15 * 60_000L)
             .put("busy", false).put("label", if (kind == "chromecast") "Chromecast" else "TV · DLNA")
@@ -195,6 +196,7 @@ object PhoneCast {
         val start = b.optDouble("start", 0.0)
         val seekable = b.optBoolean("seekable", true)
         if (d.kind == "chromecast") {
+            d.url = url
             linkTo(d).load(url, b.optString("mime", "video/mp4"), seekable, b.optString("title"), b.optString("subtitle"),
                 b.optString("poster"), sub, if (seekable && start > 5) start else 0.0)
             return
@@ -232,7 +234,7 @@ object PhoneCast {
         val old = d.cc
         if (old == null || old.alive) return old
         val cc = open(d)
-        try { cc.join() } catch (e: Exception) { cc.close(); throw e }
+        try { cc.join(d.url) } catch (e: Exception) { cc.close(); throw e }
         d.cc = cc
         cc
     }
@@ -278,9 +280,10 @@ object PhoneCast {
 
     private fun status(id: String): JSONObject {
         val d = dev(id)
-        val (state, pos, dur) = if (d.kind == "chromecast") (linked(d)?.status() ?: Triple("stopped", 0.0, 0.0))
-            else dlnaState(d)
-        return JSONObject().put("state", state).put("position", pos).put("duration", dur)
+        val cc = if (d.kind == "chromecast") linked(d) else null
+        val (state, pos, dur) = if (d.kind == "chromecast") (cc?.status() ?: Triple("stopped", 0.0, 0.0)) else dlnaState(d)
+        val out = JSONObject().put("state", state).put("position", pos).put("duration", dur)
+        return if (cc == null) out else out.put("done", cc.done)
     }
 
     // ------------------------------------------------------------- DLNA
@@ -370,6 +373,10 @@ object PhoneCast {
         @Volatile private var dur = 0.0
         @Volatile private var level = 0.5
         @Volatile private var idleSeenPlaying = false
+        @Volatile private var mine = ""          // l'indirizzo del nostro video
+        /** Il video e' arrivato in fondo (falso: l'hanno chiuso, o c'e' quello di qualcun altro). */
+        @Volatile var done = false
+            private set
         private val waiters = ConcurrentHashMap<Int, ArrayBlockingQueue<JSONObject>>()     // chi aspetta una risposta
         private val ping = Executors.newSingleThreadScheduledExecutor()
 
@@ -416,7 +423,8 @@ object PhoneCast {
         }
 
         /** Si riaggancia al video che sta andando; se intanto il lettore e' stato chiuso, e' finito. */
-        fun join() {
+        fun join(url: String) {
+            mine = url
             val st = receiver()
             if (!st.has("status")) throw Exception("Il Chromecast non risponde")
             transport = appTransport(st)
@@ -439,6 +447,7 @@ object PhoneCast {
                     .put("trackContentId", sub).put("trackContentType", "text/vtt").put("name", "Sottotitoli").put("language", "it")))
                 m.put("activeTrackIds", JSONArray().put(1))
             }
+            mine = url; done = false
             state = "loading"; pos = start; posAt = System.currentTimeMillis(); idleSeenPlaying = false
             val r = ask(transport, NS_MEDIA, m, 30)
             if (r.optString("type") == "LOAD_FAILED" || r.optString("type") == "LOAD_CANCELLED")
@@ -549,14 +558,18 @@ object PhoneCast {
             val arr = j.optJSONArray("status") ?: return
             if (arr.length() == 0) { if (idleSeenPlaying) state = "stopped"; return }
             val s = arr.getJSONObject(0)
-            session = s.optInt("mediaSessionId", session)
+            val id = s.optInt("mediaSessionId", session)
+            val url = s.optJSONObject("media")?.optString("contentId").orEmpty()
+            // Quello di qualcun altro (o ancora quello di prima, mentre il nostro si apre)
+            if (if (url.isNotEmpty()) url != mine else session != 0 && id != session) { if (idleSeenPlaying) state = "stopped"; return }
+            session = id
             s.optJSONObject("media")?.optDouble("duration", 0.0)?.takeIf { it > 0 }?.let { dur = it }
             if (s.has("currentTime")) { pos = s.optDouble("currentTime", pos); posAt = System.currentTimeMillis() }
             state = when (s.optString("playerState")) {
                 "PLAYING" -> { idleSeenPlaying = true; "playing" }
                 "PAUSED" -> "paused"
                 "BUFFERING" -> "loading"
-                "IDLE" -> if (s.has("idleReason")) "stopped" else "loading"
+                "IDLE" -> if (s.has("idleReason")) "stopped".also { done = s.optString("idleReason") == "FINISHED" } else "loading"
                 else -> state
             }
         }

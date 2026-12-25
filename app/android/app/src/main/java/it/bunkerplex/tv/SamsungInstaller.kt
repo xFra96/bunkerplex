@@ -9,9 +9,7 @@ import java.io.File
 import java.io.IOException
 import java.io.OutputStream
 import java.net.HttpURLConnection
-import java.net.Inet4Address
 import java.net.InetSocketAddress
-import java.net.NetworkInterface
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.net.URL
@@ -81,24 +79,10 @@ object SamsungInstaller {
     @Volatile private var cancelled = false
     @Volatile private var open: Sdb? = null
 
-    /** L'indirizzo del telefono nel Wi-Fi: va scritto sulla TV come «IP del PC host». */
-    private fun phoneIp(): String {
-        try {
-            for (ni in Collections.list(NetworkInterface.getNetworkInterfaces())) {
-                if (!ni.isUp || ni.isLoopback) continue
-                for (a in Collections.list(ni.inetAddresses)) {
-                    if (a is Inet4Address && a.isSiteLocalAddress) return a.hostAddress ?: ""
-                }
-            }
-        } catch (_: Exception) {
-        }
-        return ""
-    }
-
     @Synchronized
     fun state(ctx: Context): String = JSONObject()
         .put("phase", phase).put("step", step).put("message", message).put("error", error)
-        .put("target", target).put("scanned", scanned).put("pc", phoneIp())
+        .put("target", target).put("scanned", scanned).put("pc", Net.lanIp())
         .put("tvs", JSONArray(tvs.values.map {
             JSONObject().put("ip", it.ip).put("name", it.name).put("model", it.model).put("dev", it.dev)
                 .put("dev_ip", it.devIp).put("installed", it.installed).put("ver", it.ver).put("duid", it.duid)
@@ -189,7 +173,7 @@ object SamsungInstaller {
         step = "scan"
         message = "Cerco le TV Samsung nella rete di casa…"
         push(ctx)
-        val me = phoneIp()
+        val me = Net.lanIp()
         if (me.isEmpty()) throw IOException("Il telefono non è collegato al Wi-Fi.")
         val prefix = me.substringBeforeLast('.')
         val found = Collections.synchronizedList(mutableListOf<Tv>())
@@ -271,7 +255,7 @@ object SamsungInstaller {
         }
         job(ctx, "install", ip) {
             val tv = synchronized(this) { tvs.getOrPut(ip) { Tv(ip) } }
-            val me = phoneIp()
+            val me = Net.lanIp()
             info(ip)?.let { d ->
                 apply(tv, d)
                 if (d.optString("developerMode").isNotEmpty() && d.optString("developerMode") != "1")
@@ -295,7 +279,7 @@ object SamsungInstaller {
      * se la TV vuole il certificato Samsung (e il DUID c'e'); le altre cose le lancia.
      */
     private fun installOnce(ctx: Context, ip: String, tv: Tv, forceSigned: Boolean?): String? {
-        val me = phoneIp()
+        val me = Net.lanIp()
         message = "Mi collego alla TV…"
         push(ctx)
         val sdb = Sdb.connect(ip, SDB_PORT) ?: throw IOException(
@@ -588,7 +572,8 @@ object SamsungInstaller {
                     .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
                 var code: String? = null
                 while (code == null) {
-                    srv.accept().use { s -> code = callback(s) }
+                    // (il browser ne apre anche uno di scorta, su cui non scrive niente: si passa al prossimo)
+                    srv.accept().use { s -> code = try { callback(s) } catch (_: IOException) { null } }
                 }
                 synchronized(this) { pendingCode = code ?: "" }
                 loginMsg = "Fatto: sei entrato in Samsung. Le TV in attesa ricevono il certificato in pochi minuti."

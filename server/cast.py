@@ -251,6 +251,7 @@ class Chromecast:
         self.ip, self.name, self.model, self.udn = ip, name, model, udn
         self.id = f"cast-{ip}"
         self._cc = None
+        self._url = ""               # il video che gli si e' mandato
 
     def label(self):
         return "Chromecast"
@@ -282,6 +283,7 @@ class Chromecast:
 
     def load(self, url, media, start):
         mc = self._media()
+        self._url = url
         sub = {}
         if media.get("sub_url"):
             # Una traccia di testo sola (quella scelta), accesa subito
@@ -321,9 +323,11 @@ class Chromecast:
         if self._cc is None:
             return "stopped", 0.0, 0.0
         s = self._media().status
-        state = {"PLAYING": "playing", "PAUSED": "paused", "BUFFERING": "loading"}.get(s.player_state, "stopped")
-        if s.player_state == "IDLE" and s.idle_reason is None:
-            state = "loading"            # appena caricato, non ancora partito
+        if s.content_id and s.content_id != self._url:
+            return "closed", 0.0, 0.0    # il video di qualcun altro (o ancora quello di prima, mentre il nostro si apre)
+        state = {"PLAYING": "playing", "PAUSED": "paused", "BUFFERING": "loading"}.get(s.player_state, "closed")
+        if s.player_state == "IDLE":     # appena caricato e non ancora partito, arrivato in fondo, o chiuso
+            state = {None: "loading", "FINISHED": "stopped"}.get(s.idle_reason, "closed")
         return state, float(s.adjusted_current_time or 0), float(s.duration or 0)
 
     def close(self):
@@ -1159,14 +1163,14 @@ def _watch(s):
                 s.error = "La TV non riesce ad aprire il video"
                 _finish(s)
                 return
-        else:   # stopped
+        else:   # stopped, o closed: chiuso da qualcuno (non e' arrivato in fondo)
             if not s.seen_playing:
                 if time.time() - s.started > 30:
                     s.error = "La TV non ha fatto partire il video"
                     _finish(s)
                     return
                 continue
-            near_end = s.duration and s.position >= s.duration * 0.9
+            near_end = state == "stopped" and s.duration and s.position >= s.duration * 0.9
             _finish(s, keep_device=True)
             if near_end and not isinstance(s.device, AppTv):    # l'app passa da se' al successivo
                 _save(s, ended=True)
