@@ -86,7 +86,7 @@
     }
     if (st.abr && !st.loaded) {
       st.offset = 0;
-      v.src = abrUrl(id, v.isAvplay ? 0 : at);
+      v.src = abrUrl(id, !v.isAvplay || v.startAt(at) ? at : 0);
       tracks();
       setNote(LOADING);
       v.addEventListener('loadedmetadata', function once() {
@@ -136,6 +136,7 @@
         }, 8000);
       }
     } else if (!st.loaded) {
+      if (v.isAvplay) v.startAt(at);
       v.src = p.url;
       if (v.isAvplay && st.audio > 0) v.selectAudio(st.audio);
       st.indexed = p.mkv === false;       // l'indice degli altri file si legge all'apertura

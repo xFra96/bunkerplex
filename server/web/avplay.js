@@ -7,6 +7,7 @@
 // disegna lui leggendo il WebVTT. Si spegne da Collegamento e visione (bpAvplay = 'off').
 var AV_KEY = 'bpAvplay';
 var avplayLog = [];                  // cosa ha provato il lettore della TV (si vede se il video non parte)
+var avplayFrom = true;               // il lettore della TV accetta il punto di partenza prima di aprire (vedi open)
 function avplayOn() {
   if (!TIZEN_APP) return false;
   try { if (localStorage.getItem(AV_KEY) === 'off') return false; } catch (e) { /* niente */ }
@@ -23,7 +24,8 @@ function avplayDirect(p) {
 function avVideo(el, root) {
   var av = webapis.avplay, on = {}, subBox = document.createElement('div');
   var s = { src: '', state: 'none', ended: false, seeking: false, t: 0, dur: NaN,
-    ready: 0, err: null, want: false, seekTo: -1, w: 0, h: 0, vol: 1, muted: false, cues: [], gen: 0, lastTick: 0, audio: 0, heard: true };
+    ready: 0, err: null, want: false, seekTo: -1, w: 0, h: 0, vol: 1, muted: false, cues: [], gen: 0, lastTick: 0, audio: 0, heard: true,
+    next: 0, from: 0 };
   subBox.className = 'avsub';
   root.appendChild(subBox);
   // La superficie del lettore: senza questo <object> AVPlay non ha dove disegnare
@@ -87,22 +89,49 @@ function avVideo(el, root) {
   }
   function open(url) {
     stop();
-    var gen = s.gen;
+    var gen = s.gen, from = s.from = s.next, wrong = 0;
+    s.next = 0;
     if (url !== s.src) s.audio = 0;
     s.heard = !s.audio;                // la prima e' quella con cui la TV parte da se'
-    s.src = url; s.err = null; s.ended = s.want = false; s.t = 0; s.dur = NaN; s.seekTo = -1;
+    s.src = url; s.err = null; s.ended = s.want = false; s.t = from; s.dur = NaN; s.seekTo = -1;
     if (!url) return;
     avplayLog.push((/\/api\/hls\//.test(url) ? 'conversione' : 'originale') + (/vcopy=1/.test(url) ? ' (video copiato)' : ''));
+    // Col punto di partenza non si e' aperto: si riapre dall'inizio, e ci si va appena aperto
+    function lost(code, why) {
+      if (!from) { fail(code, why); return; }
+      var want = s.want;
+      avplayFrom = false;
+      avplayLog.push(why);
+      open(url);
+      s.want = want;
+    }
     try {
       av.open(url);
       rect();
       // 4K: il lettore lo vuole sapere prima (sulle TV che non lo sono, non cambia niente)
       try { av.setStreamingProperty('SET_MODE_4K', 'TRUE'); } catch (e) { /* niente */ }
+      // Quanti secondi di video mette da parte prima di partire, e dopo un salto: di suo 10, ne bastano 4 (il
+      // minimo). Dopo un salto solo in casa: da fuori, se si e' fermato, e' meglio che ne raccolga di piu'
+      try {
+        av.setBufferingParam('PLAYER_BUFFER_FOR_PLAY', 'PLAYER_BUFFER_SIZE_IN_SECOND', 4);
+        if (hereLocal()) av.setBufferingParam('PLAYER_BUFFER_FOR_RESUME', 'PLAYER_BUFFER_SIZE_IN_SECOND', 4);
+      } catch (e) { /* aspetta i suoi 10 */ }
+      // Da dove riprende si dice prima di aprire: dopo, avrebbe gia' raccolto l'inizio del film, da buttare
+      if (from) av.seekTo(Math.round(from * 1000));
       av.setListener({
         onbufferingstart: function () { if (gen === s.gen) { s.ready = 2; emit('waiting'); } },
         onbufferingcomplete: function () { if (gen === s.gen) { s.ready = 4; emit('canplay'); if (s.state === 'playing') emit('playing'); } },
         oncurrentplaytime: function (ms) {
           if (gen !== s.gen) return;
+          if (from && ms / 1000 < from - 30) {
+            if (++wrong < 3) return;
+            avplayFrom = false;                     // la TV e' partita lo stesso dall'inizio
+            avplayLog.push('partito dall\'inizio');
+            o.currentTime = from;
+            from = 0;
+            return;
+          }
+          from = 0;
           s.t = ms / 1000;
           s.seeking = false;
           pickAudio();
@@ -116,7 +145,9 @@ function avVideo(el, root) {
           try { av.stop(); } catch (e) { /* niente */ }
           emit('pause'); emit('ended');
         },
-        onerror: function (type) { if (gen === s.gen) fail(/NETWORK|CONNECTION/i.test(String(type)) ? 2 : 4, type); },
+        onerror: function (type) {
+          if (gen === s.gen) (s.state === 'preparing' ? lost : fail)(/NETWORK|CONNECTION/i.test(String(type)) ? 2 : 4, type);
+        },
         onevent: function () {}, onsubtitlechange: function () {}, ondrmevent: function () {}
       });
       s.state = 'preparing';
@@ -134,8 +165,8 @@ function avVideo(el, root) {
           var at = s.seekTo; s.seekTo = -1;
           av.seekTo(Math.round(at * 1000), go, go);
         } else go();
-      }, function (e) { if (gen === s.gen) fail(4, 'prepare ' + (e && (e.name || e.message) || e)); });
-    } catch (e) { fail(4, 'open ' + (e && (e.name || e.message) || e)); }
+      }, function (e) { if (gen === s.gen) lost(4, 'prepare ' + (e && (e.name || e.message) || e)); });
+    } catch (e) { lost(4, 'open ' + (e && (e.name || e.message) || e)); }
   }
 
   var o = {
@@ -166,6 +197,8 @@ function avVideo(el, root) {
       }
       emit('pause');
     },
+    // Da chiamare prima di src: il video parte gia' da li'? (per i primi secondi non vale la pena)
+    startAt: function (at) { s.next = avplayFrom && at > 40 ? at : 0; return s.next > 0; },
     // Lingua audio dal file originale: l'n-esima traccia audio (come -map 0:a:n sul PC)
     selectAudio: function (n) { s.audio = n; s.heard = false; pickAudio(); },
     // Sottotitoli: un testo WebVTT, disegnato sopra il video; '' li toglie
@@ -184,7 +217,7 @@ function avVideo(el, root) {
     get: function () { return s.seekTo >= 0 ? s.seekTo : s.t; },
     set: function (t) {
       t = Math.max(0, +t || 0);
-      if (s.state === 'preparing' || s.state === 'none') { s.seekTo = t; return; }
+      if (s.state === 'preparing' || s.state === 'none') { s.seekTo = t === s.from ? -1 : t; return; }
       var gen = s.gen;
       s.seeking = true; s.t = t; s.ended = false;
       emit('seeking'); emit('waiting');
