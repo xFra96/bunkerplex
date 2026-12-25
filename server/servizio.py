@@ -454,6 +454,8 @@ async def claim_confirm(request: Request):
     token = claim_user_token()
     body = await read_json(request)
     if server_cred():
+        if is_owner(CURRENT.get()):
+            return claim_info()   # gia' fatto: la risposta di prima si era persa
         raise HTTPException(409, "Questo server è già collegato")
     try:
         st = await asyncio.to_thread(claim_start)
@@ -502,8 +504,10 @@ async def claim_screen(pc: str = ""):
         raise HTTPException(404, "Questo server non usa il servizio account")
     if server_cred():
         with claim_lock:
-            at = claim_welcome.pop(pc, 0)
-        if not at or time.time() - at > 600:
+            at = claim_welcome.get(pc, 0)
+            if at:                    # vale ancora un minuto: se la risposta si perde, chiedendo di nuovo arriva la stessa
+                claim_welcome[pc] = min(at, time.time() - 540)
+        if time.time() - at > 600:
             return {"claimed": True, "name": pc_name()}
 
         def enter():

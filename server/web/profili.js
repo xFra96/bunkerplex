@@ -227,11 +227,10 @@ function pEditKeep() {
 }
 
 // Una modifica ai profili nel servizio. Se non riesce si rileggono: la risposta puo' essersi persa per strada, o li
-// ha cambiati un altro dispositivo (tolto due volte: va bene lo stesso)
+// ha cambiati un altro dispositivo (tolto due volte: riesce, ma senza l'elenco)
 function profileDo(method, path, body) {
-  return cloud(method, '/profiles' + path, body).then(function (r) { C.profiles = r.profiles || C.profiles; }, function (e) {
-    return cProfiles(true).then(function () { if (method !== 'DELETE' || e.status !== 404) throw e; });
-  });
+  return cloud(method, '/profiles' + path, body).then(function (r) { if (r.profiles) C.profiles = r.profiles; else return cProfiles(true); },
+    function (e) { return cProfiles(true).then(function () { throw e; }); });
 }
 
 async function profileSave() {

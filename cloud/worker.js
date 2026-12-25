@@ -49,7 +49,9 @@ export default {
         where: [cf.city, cf.country].filter(Boolean).join(', ').slice(0, 80) } };
       return await route(request, env);
     } catch (e) {
-      if (e instanceof Reply) return e.response;
+      // Ogni modifica si puo' ripetere: se la risposta si perde per strada chi ha premuto preme di nuovo, e deve
+      // andare come la prima volta. Quello che era da togliere e non c'e' piu' e' tolto
+      if (e instanceof Reply) return request.method === 'DELETE' && e.response.status === 404 ? json({ ok: true }) : e.response;
       if (globalThis.BP_DEBUG) console.error(e);
       return json({ detail: 'Errore del servizio account' }, 500);
     }
@@ -74,7 +76,7 @@ export default {
     // indirizzi di chi ha chiesto il certificato Samsung nei giorni prima, le richieste chiuse da REQUEST_KEEP_DAYS
     const gone = "FROM requests WHERE state <> 'open' AND t < ?", old = now() - REQUEST_KEEP_DAYS * 86400;
     await env.DB.batch([env.DB.prepare('DELETE FROM cast_tvs WHERE t < ?').bind(now() - 86400),
-      env.DB.prepare('DELETE FROM tries WHERE until < ?').bind(now()),
+      env.DB.prepare('DELETE FROM tries WHERE until < ?').bind(now()), env.DB.prepare('DELETE FROM claims WHERE exp < ?').bind(now()),
       env.DB.prepare("DELETE FROM kv WHERE k LIKE 'samsung_ip:%' AND json_extract(v, '$.d') < ?").bind(Math.floor(now() / 86400)),
       env.DB.prepare(`DELETE FROM request_takers WHERE rid IN (SELECT id ${gone})`).bind(old), env.DB.prepare('DELETE ' + gone).bind(old)]);
   }
@@ -1359,15 +1361,18 @@ async function requestRoutes(request, env, url, path, method, user) {
   const m = /^\/requests\/(\d+)$/.exec(path);
   if (m && method === 'POST') {
     const r = await env.DB.prepare('SELECT * FROM requests WHERE id = ?').bind(Number(m[1])).first();
-    if (!r) fail(404, 'Richiesta non trovata');
     const act = String((await body(request)).act || '');
+    if (!r && act === 'cancel') return json({ ok: true });      // gia' tolta
+    if (!r) fail(404, 'Richiesta non trovata');
     const mine = r.from_id === user.id;
     if (act === 'cancel' && mine) {
       await env.DB.batch([env.DB.prepare('DELETE FROM request_takers WHERE rid = ?').bind(r.id),
         env.DB.prepare('DELETE FROM requests WHERE id = ?').bind(r.id)]);
       return json({ ok: true });
     }
-    if (mine || r.state !== 'open') fail(400, 'Azione non valida');
+    if (mine || !['take', 'leave', 'done'].includes(act)) fail(400, 'Azione non valida');
+    if (r.state !== 'open' && act === 'take') fail(409, 'Questa richiesta è già chiusa');
+    if (r.state !== 'open') return json({ ok: true });
     const took = await env.DB.prepare('SELECT 1 FROM request_takers WHERE rid = ? AND user_id = ?').bind(r.id, user.id).first();
     if (act === 'take') {
       if (took) return json({ ok: true });
@@ -1377,16 +1382,14 @@ async function requestRoutes(request, env, url, path, method, user) {
         'Quando lo inserisce sul suo server ti arriva un avviso.', user.id, '#/richieste');
       return json({ ok: true });
     }
-    if (act === 'leave' && took) {
+    if (act === 'leave') {
       await env.DB.prepare('DELETE FROM request_takers WHERE rid = ? AND user_id = ?').bind(r.id, user.id).run();
       return json({ ok: true });
     }
-    if (act === 'done' && took) {
-      const s = serverWith(await sharedServersOf(env, [user.id]), r.k);
-      await requestClose(env, r, user.id, s ? s.sid : null, s ? (s.name || 'PC') : '');
-      return json({ ok: true });
-    }
-    fail(400, 'Azione non valida');
+    if (!took) fail(400, 'Prima prendi la richiesta in carico');
+    const s = serverWith(await sharedServersOf(env, [user.id]), r.k);
+    await requestClose(env, r, user.id, s ? s.sid : null, s ? (s.name || 'PC') : '');
+    return json({ ok: true });
   }
   return null;
 }
@@ -2090,6 +2093,11 @@ async function claimRow(env, raw) {
   return c;
 }
 
+// Un codice confermato e consegnato a chi lo mostrava: la riga resta ancora un minuto, se la risposta si perde
+// chiedendo di nuovo arriva la stessa
+const handedOver = (env, table, code) =>
+  env.DB.prepare(`UPDATE ${table} SET exp = MIN(exp, ?) WHERE code = ?`).bind(now() + 60, code).run();
+
 // I propri server sulla stessa macchina (per proporre la sostituzione)
 async function sameMachine(env, user, machine, sid) {
   if (!machine) return [];
@@ -2150,7 +2158,7 @@ async function claimPublicRoutes(request, env, path, method) {
       if (c.exp < now()) fail(404, 'Codice scaduto');
       return json({ status: 'pending', exp: Math.floor(c.exp) });
     }
-    await env.DB.prepare('DELETE FROM claims WHERE code = ?').bind(c.code).run();
+    await handedOver(env, 'claims', c.code);
     const owner = await env.DB.prepare('SELECT id, username FROM users WHERE id = ?').bind(c.user_id).first();
     return json({ status: 'done', credential: 's_' + c.target + '_' + c.secret, sid: c.target, name: c.name,
       owner: { id: owner.id, username: owner.username }, pc: c.pc || '' });
@@ -2169,6 +2177,7 @@ async function claimUserRoutes(request, env, path, method, user) {
       same_machine: await sameMachine(env, user, c.machine, c.sid) });
   }
   if (method !== 'POST') return null;
+  if (c.secret && c.user_id === user.id) return json({ ok: true, sid: c.target, name: c.name });      // gia' fatto
   if (c.secret) fail(409, 'Questo codice è già stato usato');
   if (other && other.owner_id !== user.id) fail(409, 'Questo server è già collegato a un altro account');
   const b = await body(request);
@@ -2754,13 +2763,14 @@ function userJson(u) {
 }
 
 // kind: che cosa e' entrato (server, pwa, tv, app, browser; vedi SESSION_KINDS)
-async function newSession(env, user, device, kind) {
+// secret: quello di chi aspettava un codice (TV, Google). Il suo gettone nasce da li', cosi' chiedendo di nuovo e' lo stesso
+async function newSession(env, user, device, kind, secret = '') {
   if (user.disabled) fail(403, "Questo account è disattivato: chiedi all'amministratore");
-  const token = randomHex(32);
+  const token = secret ? await sha256('gettone:' + secret) : randomHex(32);
   const t = now();
-  await env.DB.prepare('INSERT INTO sessions(token_hash, user_id, device, created, last_seen, kind) VALUES(?,?,?,?,?,?)')
+  const made = await env.DB.prepare('INSERT OR IGNORE INTO sessions(token_hash, user_id, device, created, last_seen, kind) VALUES(?,?,?,?,?,?)')
     .bind(await sha256(token), user.id, String(device || '').slice(0, 80), t, t, sessionKind(kind)).run();
-  await userLog(env, user.id, 'login', [KIND_LABEL[sessionKind(kind)] || '', String(device || '').slice(0, 80)].filter(Boolean).join(' · '));
+  if (made.meta.changes) await userLog(env, user.id, 'login', [KIND_LABEL[sessionKind(kind)] || '', String(device || '').slice(0, 80)].filter(Boolean).join(' · '));
   return token;
 }
 
@@ -2804,10 +2814,17 @@ async function attempt(env, what, id, check) {
 }
 const forgive = (env, what, id) => env.DB.prepare('DELETE FROM tries WHERE what = ? AND id = ?').bind(what, id);
 
-// Chi e' gia' entrato (signedIn: la conferma, il cambio di password) legge solo che la password non e' giusta
-async function checkPassword(env, user, verifier, signedIn = false) {
-  const wrong = await attempt(env, 'password', user.id, async () => sameString(await sha256(user.salt + verifier), user.hash));
-  if (!wrong) return;
+const isPassword = async (user, verifier) => sameString(await sha256(user.salt + verifier), user.hash);
+
+// Una password nuova che e' gia' quella dell'account: la risposta di prima si era persa, il cambio e' gia' fatto
+const alreadySet = async (env, user, verifier) => !(await attempt(env, 'password', user.id, () => isPassword(user, verifier)));
+
+// Chi e' gia' entrato (signedIn: la conferma, il cambio di password) legge solo che la password non e' giusta.
+// fresh: la password nuova, se la si sta cambiando; true se e' gia' quella (vedi alreadySet)
+async function checkPassword(env, user, verifier, signedIn = false, fresh = '') {
+  let done = false;
+  const wrong = await attempt(env, 'password', user.id, async () => await isPassword(user, verifier) || (done = !!fresh && await isPassword(user, fresh)));
+  if (!wrong) return done;
   await userLog(env, user.id, wrong < TRIES ? 'login_fail' : 'locked', wrong < TRIES ? 'Tentativo ' + wrong : 'Bloccato per qualche minuto dopo ' + TRIES + ' tentativi');
   if (signedIn) fail(400, 'La password non è giusta');
   fail(401, 'Nome utente o password sbagliati');
@@ -3163,6 +3180,7 @@ async function totpRoutes(request, env, url, path, method) {
   // Disattivare o rifare i codici di recupero: conferma chi sei e un codice (dell'app o di recupero)
   if ((path === '/2fa/disable' || path === '/2fa/recovery') && method === 'POST') {
     needReauth(u, false);
+    if (!u.totp_on && path === '/2fa/disable') return json({ ok: true, on: false });      // gia' spenta
     if (!u.totp_on) fail(409, 'La verifica in due passaggi non è attiva');
     if (!(await secondFactor(env, u, (await body(request)).code))) fail(400, 'Codice sbagliato: riprova');
     // Codici nuovi o 2FA spenta: i dispositivi ricordati non valgono piu'
@@ -3215,16 +3233,16 @@ async function tvPublicRoutes(request, env, url, path, method) {
       .bind(code, await sha256(poll), String(b.device || 'TV').slice(0, 80), now() + TV_TTL).run();
     return json({ code, poll, url: url.origin + '/#/tv/' + code, short: url.origin + '/tv', ttl: TV_TTL });
   }
-  // Confermato? Il gettone si consegna una volta sola
+  // Confermato?
   if (path === '/tv/poll' && method === 'POST') {
-    const ph = await sha256(String((await body(request)).poll || ''));
-    const r = await env.DB.prepare('SELECT * FROM tv_links WHERE poll_hash = ?').bind(ph).first();
+    const poll = String((await body(request)).poll || '');
+    const r = await env.DB.prepare('SELECT * FROM tv_links WHERE poll_hash = ?').bind(await sha256(poll)).first();
     if (!r || r.exp < now()) fail(404, 'Codice scaduto');
     if (!r.user_id) return json({ done: false, seen: !!r.seen });
-    await env.DB.prepare('DELETE FROM tv_links WHERE code = ?').bind(r.code).run();
+    await handedOver(env, 'tv_links', r.code);
     const u = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(r.user_id).first();
     if (!u) fail(404, 'Account non trovato');
-    return json({ done: true, token: await newSession(env, u, r.device, 'tv'), user: userJson(u) });
+    return json({ done: true, token: await newSession(env, u, r.device, 'tv', poll), user: userJson(u) });
   }
   // Il telefono ha aperto il codice (anche prima di entrare): la TV scrive «Continua sul telefono»
   const sm = /^\/tv\/([A-Za-z0-9-]{1,12})\/seen$/.exec(path);
@@ -3528,15 +3546,18 @@ function tempPlain(raw) {
   return p.length >= 8 && p.length <= 64 ? p : '';
 }
 
-async function resetFinish(env, email, rawCode, verifier) {
+async function resetFinish(env, origin, email, rawCode, verifier) {
   const code = String(rawCode || '').replace(/\D/g, '');
   const bad = () => fail(400, 'Codice sbagliato o scaduto: chiedine uno nuovo');
   const user = await userForEmail(env, email);
   if (!user || code.length !== 6) bad();
   const row = await env.DB.prepare('SELECT * FROM reset_codes WHERE user_id = ?').bind(user.id).first();
+  if (!row && await alreadySet(env, user, verifier)) return user;
   if (!row || row.exp < now()) bad();
   if (await attempt(env, 'reset', user.id, async () => sameString(await sha256(user.id + ':' + code), row.code_hash))) bad();
-  return setPassword(env, user, verifier);
+  const fresh = await setPassword(env, user, verifier);
+  await accessNotice(env, fresh, origin, 'la password del tuo account è cambiata.');
+  return fresh;
 }
 
 async function flowByCode(env, code) {
@@ -3659,20 +3680,19 @@ async function googleRoutes(request, env, url, path, method) {
     return res;
   }
 
-  // Chi ha chiesto il codice: finito? Il gettone si consegna una volta sola.
+  // Chi ha chiesto il codice: finito?
   // Intanto: seen = il codice è stato aperto, note = l'ultimo tentativo non riuscito.
   if (path === '/google/poll' && method === 'POST') {
-    const b = await body(request);
-    const ph = await sha256(String(b.poll || ''));
-    const f = await env.DB.prepare('SELECT * FROM google_flows WHERE poll_hash = ?').bind(ph).first();
+    const poll = String((await body(request)).poll || '');
+    const f = await env.DB.prepare('SELECT * FROM google_flows WHERE poll_hash = ?').bind(await sha256(poll)).first();
     if (!f || f.exp < now()) fail(404, 'Codice scaduto: ricomincia');
     if (!f.user_id && !f.error) return json({ done: false, seen: !!f.seen, note: f.note || '' });
-    await env.DB.prepare('DELETE FROM google_flows WHERE code = ?').bind(f.code).run();
+    await handedOver(env, 'google_flows', f.code);
     if (f.error) fail(403, f.error);
     const u = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(f.user_id).first();
     if (!u) fail(404, 'Account non trovato');
     if (f.link_user) return json({ done: true, linked: true, user: userJson(u) });
-    return json({ done: true, token: await newSession(env, u, f.device, f.kind === 'phone' ? 'app' : f.kind), user: userJson(u) });
+    return json({ done: true, token: await newSession(env, u, f.device, f.kind === 'phone' ? 'app' : f.kind, poll), user: userJson(u) });
   }
 
   // Toglie il collegamento con Google dall'account che chiede
@@ -4677,6 +4697,8 @@ async function route(request, env) {
     const b = await body(request);
     const bad = () => fail(400, 'Link di attivazione non valido o scaduto: entra con la password provvisoria dell\'email');
     const user = await userForEmail(env, cleanEmail(b.email) || fail(400, 'Scrivi l\'email'));
+    const verifier = cleanVerifier(b.verifier);
+    if (user && !user.must_change && await alreadySet(env, user, verifier)) return loginReply(env, user, b.device, b.kind, b.trust);
     if (!user || !user.must_change) bad();
     if (user.disabled) fail(403, "Questo account è disattivato: chiedi all'amministratore");
     const row = await env.DB.prepare('SELECT * FROM activations WHERE user_id = ?').bind(user.id).first();
@@ -4688,7 +4710,7 @@ async function route(request, env) {
       const other = await env.DB.prepare('SELECT id FROM users WHERE username = ? AND id <> ?').bind(username, user.id).first();
       if (other) fail(409, 'Questo nome è già di un altro account: scegline un altro');
     }
-    const fresh = await setPassword(env, user, cleanVerifier(b.verifier), { username });
+    const fresh = await setPassword(env, user, verifier, { username });
     return json({ token: await newSession(env, fresh, b.device, b.kind), user: userJson(fresh) });
   }
 
@@ -4710,8 +4732,7 @@ async function route(request, env) {
   if (path === '/reset/finish' && method === 'POST') {
     if (!resetOn(env)) fail(404, 'Il recupero della password non è attivo nel servizio account');
     const b = await body(request);
-    const user = await resetFinish(env, cleanEmail(b.email) || fail(400, 'Scrivi l\'email'), b.code, cleanVerifier(b.verifier));
-    await accessNotice(env, user, url.origin, 'la password del tuo account è cambiata.');
+    const user = await resetFinish(env, url.origin, cleanEmail(b.email) || fail(400, 'Scrivi l\'email'), b.code, cleanVerifier(b.verifier));
     return loginReply(env, user, b.device, b.kind, b.trust);
   }
 
@@ -4764,8 +4785,8 @@ async function route(request, env) {
 
   if (path === '/password' && method === 'POST') {
     const b = await body(request);
-    await checkPassword(env, user, cleanVerifier(b.verifier), true);
     const verifier = cleanVerifier(b.new_verifier);
+    if (await checkPassword(env, user, cleanVerifier(b.verifier), true, verifier)) return json({ ok: true, user: userJson(user) });
     // Primo accesso di un invitato: insieme alla password sceglie il suo nome (la verifica
     // nuova il server di casa la calcola gia' su questo nome)
     let username = user.username;
@@ -4787,10 +4808,12 @@ async function route(request, env) {
   // Invitato entrato con Google: sceglie solo il nome. Da qui entra con Google (la
   // password provvisoria smette di valere; una sua la puo' avere con «Password dimenticata?»).
   if (path === '/name' && method === 'POST') {
+    const wanted = String((await body(request)).username || '').trim();
+    if (!user.must_change && wanted === user.username) return json({ ok: true, user: userJson(user) });      // gia' fatto
     if (!user.must_change || !user.google_sub) fail(400, 'Il nome si sceglie solo al primo accesso');
     let username = user.username;
     if (pendingName(user.username)) {
-      username = cleanName((await body(request)).username);
+      username = cleanName(wanted);
       if (pendingName(username) || /^invito-/i.test(username)) fail(400, 'Scegli un nome tuo');
       const other = await env.DB.prepare('SELECT id FROM users WHERE username = ? AND id <> ?').bind(username, user.id).first();
       if (other) fail(409, 'Questo nome è già di un altro account: scegline un altro');

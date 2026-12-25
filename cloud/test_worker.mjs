@@ -313,7 +313,8 @@ test('dispositivi: elenco con il tipo, togliere uno, scadenza dopo 180 giorni', 
   assert.equal((await t.call('GET', '/me', undefined, a)).status, 401);
   // Bob non toglie i dispositivi di Anna
   const mine = (await t.call('GET', '/devices', undefined, b)).body.devices[0];
-  assert.equal((await t.call('DELETE', `/devices/${mine.id}`, undefined, await t.login('bob', 'pwa'))).status, 404);
+  await t.call('DELETE', `/devices/${mine.id}`, undefined, await t.login('bob', 'pwa'));
+  assert.equal((await t.call('GET', '/me', undefined, b)).status, 200);
   // Una sessione ferma da piu' di 180 giorni non vale piu'
   t.env.DB.raw.prepare('UPDATE sessions SET last_seen = 0').run();
   assert.equal((await t.call('GET', '/me', undefined, b)).status, 401);
@@ -978,8 +979,11 @@ test('collegamento con il codice: nuovo server, sostituzione sulla stessa macchi
   assert.deepEqual(info.body.same_machine, []);
   const ok = await t.call('POST', `/claim/${st.body.code}`, { name: 'Salotto', replace: SID }, anna);
   assert.deepEqual([ok.status, ok.body.sid], [200, SID]);
-  assert.equal((await t.call('POST', `/claim/${st.body.code}`, { name: 'Salotto' }, anna)).status, 409);
+  // Gia' fatto: chi l'ha collegato puo' ripetere, un altro account no
+  assert.deepEqual((await t.call('POST', `/claim/${st.body.code}`, { name: 'Salotto' }, anna)).body, ok.body);
+  assert.equal((await t.call('POST', `/claim/${st.body.code}`, { name: 'Salotto' }, await t.login('bob', 'pwa'))).status, 409);
   const done = await t.call('POST', '/claim/poll', { code: st.body.code, poll: st.body.poll });
+  assert.deepEqual(await t.call('POST', '/claim/poll', { code: st.body.code, poll: st.body.poll }), done);
   assert.deepEqual([done.body.status, done.body.sid, done.body.owner.username, done.body.name], ['done', SID, 'anna', 'Salotto']);
   // La credenziale vecchia non vale piu', la nuova si'
   assert.equal((await t.call('POST', '/server/heartbeat', { name: 'x' }, old)).status, 401);
@@ -1009,7 +1013,7 @@ test('collegamento con il codice: nuovo server, sostituzione sulla stessa macchi
   assert.equal((await t.call('POST', '/server/verify', { token: bobTk }, c2.credential)).status, 403);
 });
 
-test('la TV entra dal telefono: codice, conferma con l\'account, gettone una volta sola', async () => {
+test('la TV entra dal telefono: codice, conferma con l\'account, e il suo gettone', async () => {
   const t = setup();
   t.addUser('anna');
   t.addUser('bob');
@@ -1039,7 +1043,13 @@ test('la TV entra dal telefono: codice, conferma con l\'account, gettone una vol
   assert.equal(me.body.user.username, 'anna');
   const devs = await t.call('GET', '/devices', undefined, done.body.token);
   assert.ok(devs.body.devices.some((d) => d.kind === 'tv' && d.label === 'TV Sony' && d.current));
-  // Una volta sola
+  // La risposta si era persa: chiede di nuovo, ed e' lo stesso gettone. Dopo un minuto il codice non c'e' piu'
+  assert.deepEqual((await t.call('POST', '/tv/poll', { poll })).body, done.body);
+  assert.equal((await t.call('GET', '/devices', undefined, phone)).body.devices.filter((d) => d.kind === 'tv').length, 1);
+  assert.equal((await t.call('POST', '/tv/' + code, {}, await t.login('bob', 'pwa'))).status, 409);
+  const left = t.env.DB.raw.prepare('SELECT exp FROM tv_links').get().exp - Date.now() / 1000;
+  assert.ok(left > 50 && left <= 60);
+  t.env.DB.raw.prepare('UPDATE tv_links SET exp = 1').run();
   assert.equal((await t.call('POST', '/tv/poll', { poll })).status, 404);
   assert.equal((await t.call('GET', '/tv/' + code, undefined, phone)).status, 404);
   // Scritto a mano nel browser: alla pagina della PWA
@@ -1128,7 +1138,10 @@ test('google: dalla TV, account sbagliato si riprova, poi entra (PKCE, nonce, st
     assert.equal(done.done, true);
     assert.equal(done.user.username, 'anna');
     assert.equal(done.user.google, 'anna@example.com');
-    // Una volta sola
+    // La risposta si era persa: chiede di nuovo, ed e' lo stesso gettone. Il codice non fa entrare nessun altro
+    assert.deepEqual((await t.call('POST', '/google/poll', { poll })).body, done);
+    assert.equal((await worker.fetch(new Request('https://acc.test/g/' + code), t.env)).status, 404);
+    t.env.DB.raw.prepare('UPDATE google_flows SET exp = 1').run();
     assert.equal((await t.call('POST', '/google/poll', { poll })).status, 404);
   } finally {
     globalThis.fetch = real;
@@ -1325,6 +1338,7 @@ test('2FA: si attiva con un codice giusto, poi dopo la password serve il codice 
   await t.call('POST', '/reauth', { verifier: VER }, tok2);
   assert.equal((await t.call('POST', '/2fa/disable', { code: '123' }, tok2)).status, 400);
   assert.equal((await t.call('POST', '/2fa/disable', { code: en.recovery[2] }, tok2)).body.on, false);
+  assert.equal((await t.call('POST', '/2fa/disable', { code: en.recovery[2] }, tok2)).body.on, false);     // la risposta si era persa
   assert.ok((await t.call('POST', '/login', { username: 'anna', verifier: VER })).body.token);
 });
 
@@ -2193,7 +2207,8 @@ test('liste: «Da vedere» nei visti e liste personali, per account e profilo', 
   // Bob non la vede e non la tocca
   assert.equal((await t.call('GET', '/me/lists', undefined, bob)).body.lists.length, 1);
   assert.equal((await t.call('POST', `/me/lists/${nl.body.id}/items`, { k: 'm1', on: true }, bob)).status, 404);
-  assert.equal((await t.call('DELETE', `/me/lists/${nl.body.id}`, undefined, bob)).status, 404);
+  await t.call('DELETE', `/me/lists/${nl.body.id}`, undefined, bob);
+  assert.equal((await t.call('GET', '/me/lists', undefined, anna)).body.lists.length, 2);
   // Nomi e chiavi non validi
   assert.equal((await t.call('POST', '/me/lists', { name: ' ' }, anna)).status, 400);
   assert.equal((await t.call('POST', `/me/lists/${nl.body.id}/items`, { k: 'e1:1:1', on: true }, anna)).status, 400);
@@ -2377,6 +2392,55 @@ test('richieste globali: chiunque la prende in carico, evasa da sola col catalog
   assert.equal((await t.call('GET', '/requests', undefined, bob)).body.sent.find((x) => x.id === r2.body.id).takers.length, 0);
   assert.equal((await t.call('POST', `/requests/${r2.body.id}`, { act: 'cancel' }, bob)).status, 200);
   assert.equal((await t.call('GET', '/requests', undefined, bob)).body.sent.length, 1);
+});
+
+test('ogni modifica si può ripetere: chi non ha ricevuto la risposta preme di nuovo, e va come la prima volta', async () => {
+  const t = await twoFriends(), raw = t.env.DB.raw;
+  const twice = async (...a) => {
+    const one = await t.call(...a), two = await t.call(...a);
+    assert.deepEqual([one.status, two.status], [200, 200], a.slice(0, 2).join(' ') + ' ' + JSON.stringify(two.body));
+    return two.body;
+  };
+  t.env.BREVO_API_KEY = 'k';
+  raw.prepare("UPDATE users SET admin = 1, email = 'anna@example.it' WHERE id = ?").run(t.anna);
+  raw.prepare("UPDATE users SET email = 'bob@example.it' WHERE id = ?").run(t.bob);
+  let anna = await t.login('anna', 'pwa');
+  const bob = await t.login('bob', 'pwa');
+  const N = (c) => c.repeat(64), later = Date.now() / 1000 + 900;
+  // La password cambiata, scelta col codice via email, scelta dal link dell'invito
+  await twice('POST', '/password', { verifier: VER, new_verifier: N('b') }, anna);
+  assert.equal((await t.call('POST', '/password', { verifier: N('d'), new_verifier: N('e') }, anna)).status, 400);
+  raw.prepare('INSERT INTO reset_codes(user_id, code_hash, exp, sent) VALUES(?, ?, ?, 0)').run(t.anna, sha(t.anna + ':000030'), later);
+  anna = (await twice('POST', '/reset/finish', { email: 'anna@example.it', code: '000030', verifier: N('c') })).token;
+  assert.equal((await t.call('GET', '/me', undefined, anna)).status, 200);
+  assert.equal((await t.call('POST', '/reset/finish', { email: 'anna@example.it', code: '000030', verifier: N('d') })).status, 400);
+  raw.prepare("INSERT INTO users(username, salt, hash, must_change, created, email) VALUES('invito-1a2b3c', 's', 'h', 1, 0, 'leo@example.it')").run();
+  const leo = Number(raw.prepare("SELECT id FROM users WHERE email = 'leo@example.it'").get().id);
+  raw.prepare('INSERT INTO activations(user_id, token_hash, exp) VALUES(?, ?, ?)').run(leo, sha('gettone'), later);
+  const go = { email: 'leo@example.it', token: 'gettone', new_username: 'leo', verifier: N('d') };
+  assert.equal((await twice('POST', '/activate', go)).user.username, 'leo');
+  assert.equal((await t.call('POST', '/activate', { ...go, verifier: N('e') })).status, 400);
+  // Il nome scelto entrando con Google
+  raw.prepare("UPDATE users SET username = 'invito-9f8e7d', must_change = 1, google_sub = 'g' WHERE id = ?").run(leo);
+  const tok = (await t.call('POST', '/login', { username: 'invito-9f8e7d', verifier: N('d'), kind: 'pwa' })).body.token;
+  assert.equal((await twice('POST', '/name', { username: 'leone' }, tok)).user.username, 'leone');
+  assert.equal((await t.call('POST', '/name', { username: 'altro' }, tok)).status, 400);
+  // Togliere: una lista, un profilo, un accesso, un account
+  const list = (await t.call('POST', '/me/lists', { name: 'Natale' }, anna)).body.id;
+  const pid = (await t.call('POST', '/profiles', { name: 'Papà' }, anna)).body.profile.id;
+  const old = (await t.call('GET', '/devices', undefined, anna)).body.devices.find((d) => !d.current).id;
+  await twice('DELETE', '/me/lists/' + list, undefined, anna);
+  await twice('DELETE', '/profiles/' + pid, undefined, anna);
+  await twice('DELETE', '/devices/' + old, undefined, anna);
+  await twice('DELETE', `/admin/users/${leo}?confirm=leone`, undefined, anna);
+  // Le richieste di titoli
+  const r = (await t.call('POST', '/requests', { k: 'm2', title: 'Ariel' }, bob)).body.id;
+  await twice('POST', '/requests/' + r, { act: 'take' }, anna);
+  await twice('POST', '/requests/' + r, { act: 'leave' }, anna);
+  await twice('POST', '/requests/' + r, { act: 'take' }, anna);
+  await twice('POST', '/requests/' + r, { act: 'done' }, anna);
+  assert.equal((await t.call('POST', '/requests/' + r, { act: 'take' }, anna)).status, 409);
+  await twice('POST', '/requests/' + r, { act: 'cancel' }, bob);
 });
 
 test('giro di ogni ora: si toglie quello che non serve più', async () => {

@@ -89,6 +89,14 @@ class Doppioni(unittest.TestCase):
         self.assertIsNone(self.butta(ROVINATA))
         self.assertFalse((self.film / "2.mkv").exists())
         self.assertEqual(self.copie(), {})             # quella tolta sparisce subito, senza aspettare la rilettura
+        self.assertIsNone(self.butta(ROVINATA))        # premuto di nuovo (la risposta si era persa): e' gia' fatto
+        con = app.db(raw=True)
+        con.execute("DELETE FROM items WHERE id=?", (ROVINATA,))
+        con.commit()
+        con.close()
+        self.assertIsNone(self.butta(ROVINATA))        # anche a raccolte rilette
+        self.assertEqual(self.butta(BUONA)[0], 404)    # quella rimasta non e' piu' un doppione
+        self.assertTrue((self.film / "1.mkv").is_file())
 
     def test_tra_due_copie_buone_si_sceglie(self):
         con = app.db(raw=True)

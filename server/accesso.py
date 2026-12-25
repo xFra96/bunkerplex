@@ -752,7 +752,7 @@ async def remove_local_user(uid):
     try:
         row = con.execute("SELECT token FROM users WHERE id=?", (uid,)).fetchone()
         if not row:
-            raise HTTPException(404, "Questo account non c'è più su questo PC")
+            return                # gia' tolto: la risposta di prima si era persa
         heir = con.execute("SELECT id FROM users WHERE id<>? ORDER BY created, id LIMIT 1", (uid,)).fetchone()
         if not heir:
             raise HTTPException(400, "È l'unico account di questo PC: non si può togliere")

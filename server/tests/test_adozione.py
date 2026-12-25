@@ -99,8 +99,11 @@ class QrDelPc(unittest.TestCase):
             self.assertNotIn("entered", other)
             resp = self.call(self.PC)
             self.assertIn("bp_session=", resp.headers.get("set-cookie", ""))
-            again = self.call(self.PC)                   # una volta sola
-            self.assertNotIn("entered", again)
+            again = self.call(self.PC)                   # la risposta si era persa: per un minuto entra ancora
+            self.assertIn("bp_session=", again.headers.get("set-cookie", ""))
+            app.claim_welcome[self.PC] -= 60
+            self.assertNotIn("entered", self.call(self.PC))
+            self.assertEqual(list(app.claim_welcome), [self.PC])        # chi non ha mostrato il QR non resta in memoria
         con = app.db(raw=True)
         owner = con.execute("SELECT name, cloud_id FROM users").fetchall()
         con.close()

@@ -162,7 +162,7 @@ def startup():
     background(sigle_loop)
     updater.resume()      # l'aiutante sul PC stava aggiornando (e ha riacceso il server)?
     background(updater.loop, auto_update, notice_update_available)
-    background(updater.apps_loop)   # copie delle app per la prima installazione
+    background(updater.apps_loop)   # la copia dell'app Android, da installare sulle TV di casa
     cast.scan_later()     # la lista di «Guarda su» pronta quando serve
     background(sync_loop)
     background(tmdb_shared_loop)
