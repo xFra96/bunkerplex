@@ -224,7 +224,7 @@ function metaLine(parts) {
 
 function heroBg(x) {
   var img = x.backdrop || x.thumb;
-  return '<div class="bg"' + (img ? ' style="background-image:url(\'' + img + '\')"' : '') + '></div>';
+  return '<div class="bg">' + (img ? '<img decoding="async" src="' + img + '" alt="">' : '') + '</div>';
 }
 
 function cover(x) {

@@ -102,6 +102,17 @@ if (!FLEX_GAP && window.MutationObserver) {
   }).observe(document.documentElement, { childList: true, subtree: true });
 }
 
+// Le immagini ancora per strada della pagina che si lascia fanno posto a quella nuova, o al video: con poco campo la
+// pagina, e il Play, aspettavano loro. Se poi si resta qui, riprendono
+function picsAside(leaving) {
+  var from = leaving ? 'src' : 'data-src', to = leaving ? 'data-src' : 'src';
+  Array.prototype.forEach.call(view.querySelectorAll('img[' + from + ']'), function (i) {
+    if (leaving && i.complete) return;
+    i.setAttribute(to, i.getAttribute(from));
+    i.removeAttribute(from);
+  });
+}
+
 var pageWaits = false;       // una pagina si sta preparando
 async function render() {
   // Col video aperto non c'e' niente da ridisegnare: un aggiornamento in sottofondo lo chiuderebbe
@@ -120,6 +131,7 @@ async function render() {
   }
   closeModal(true);
   stopPlayer();
+  if (h !== currentHash) picsAside(true);
 
   var match = null, handler = null;
   for (var i = 0; i < routes.length; i++) {
@@ -171,7 +183,7 @@ async function render() {
   if (typeof out === 'string') out = { html: out };
   var samePage = currentHash === h;
   // Aggiornamento in sottofondo senza novita': la pagina resta com'e', senza sfarfallii
-  if (samePage && out.html === lastHtml && view.firstChild) return;
+  if (samePage && out.html === lastHtml && view.firstChild) { picsAside(false); return; }
   lastHtml = out.html;
   var keepScroll = window.pageYOffset;
   var keepPanes = settingsScroll();

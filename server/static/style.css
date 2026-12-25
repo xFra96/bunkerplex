@@ -135,7 +135,7 @@ html.tv .hint { display: block; }
 html.lite .amb i { transition: none; }
 .stage { position: fixed; z-index: 1; top: 0; left: var(--rail); right: 0; height: var(--stage); padding: 1.1rem var(--pad) 0; display: flex; }
 .htile { position: relative; flex: 1; min-width: 0; border-radius: 2rem; overflow: hidden; background: var(--surface); }
-.stage .bg { position: absolute; top: 0; right: 0; width: 100%; height: 100%; background: var(--bg) center 20% / cover no-repeat; opacity: 0; transition: opacity .35s linear; }
+.stage .bg { position: absolute; top: 0; right: 0; width: 100%; height: 100%; object-fit: cover; object-position: center 20%; opacity: 0; transition: opacity .35s linear; }
 .stage .bg.on { opacity: 1; }
 .stage .shade {
   position: absolute; top: 0; left: 0; right: 0; bottom: -2px;
@@ -219,7 +219,8 @@ html.tv .rows .card.wide { width: 46vh; }
 /* ---------- Scheda film / serie / saga ---------- */
 .hero { position: relative; min-height: 100vh; display: flex; align-items: flex-end; padding: 6rem var(--pad) 3rem; }
 .hero.short { min-height: 30rem; padding-bottom: 1.4rem; }
-.hero .bg { position: absolute; top: 0; left: calc(-1 * var(--rail)); right: 0; height: 100vh; max-height: 100%; background: var(--bg) center 20% / cover no-repeat; }
+.hero .bg { position: absolute; top: 0; left: calc(-1 * var(--rail)); right: 0; height: 100vh; max-height: 100%; background: var(--bg); }
+.hero .bg img { position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover; object-position: center 20%; }
 .hero .bg::after {
   content: ""; position: absolute; top: 0; left: 0; right: 0; bottom: 0;
   background:

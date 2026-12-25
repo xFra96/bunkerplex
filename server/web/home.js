@@ -50,7 +50,7 @@ async function home() {
 
   return {
     html: '<div class="home"><div class="amb" id="amb" aria-hidden="true"><i></i><i></i></div>' +
-      '<div class="stage" id="stage"><div class="htile"><div class="bg"></div><div class="bg"></div>' +
+      '<div class="stage" id="stage"><div class="htile"><img class="bg" alt=""><img class="bg" alt="">' +
       '<div class="shade"></div><div class="info"></div>' +
       '<div class="hacts"><button class="btn primary f" data-act="stageplay" data-key="stage-play">' + IC.play + '<span>Guarda</span></button>' +
       '<button class="btn f" data-act="stageinfo" data-key="stage-info">Scheda</button></div>' +
@@ -327,17 +327,15 @@ function paintStage(key) {
   var lite = document.documentElement.classList.contains('lite');
   var img = (lite ? small(x.backdrop, 780) : x.backdrop) || x.thumb;
   if (!img) { next.classList.remove('on'); prev.classList.remove('on'); return; }
-  var pre = new Image();
-  pre.onload = function () {
+  next.onload = function () {
     if (key !== stageKey) return;
     ambFrom(key, x, img);
-    next.style.backgroundImage = 'url("' + img + '")';
     next.classList.add('on');
     prev.classList.remove('on');
     stageFlip = !stageFlip;
   };
-  pre.onerror = function () { if (key === stageKey) { next.classList.remove('on'); prev.classList.remove('on'); } };
-  pre.src = img;
+  next.onerror = function () { if (key === stageKey) { next.classList.remove('on'); prev.classList.remove('on'); } };
+  next.src = img;
 }
 
 function emptyLibrary(hasLibraries) {
