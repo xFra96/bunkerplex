@@ -561,12 +561,12 @@ async function publicProfiles(env, origin) {
   return out;
 }
 
-async function avatarRoute(env, path) {
+async function avatarRoute(env, url, path) {
   const m = /^\/avatars\/(\d+)\.jpg$/.exec(path);
   if (!m) return null;
-  const r = await env.DB.prepare('SELECT p.avatar FROM user_profiles p JOIN users u ON u.id = p.user_id WHERE p.user_id = ? AND u.disabled = 0')
+  const r = await env.DB.prepare('SELECT p.avatar, p.av FROM user_profiles p JOIN users u ON u.id = p.user_id WHERE p.user_id = ? AND u.disabled = 0')
     .bind(Number(m[1])).first();
-  if (!r || !r.avatar) return new Response('', { status: 404 });
+  if (!r || !r.avatar || url.href !== avatarUrl(url.origin, m[1], r.av)) return new Response('', { status: 404 });
   const bin = Uint8Array.from(atob(r.avatar), (c) => c.charCodeAt(0));
   return new Response(bin, { headers: { 'Content-Type': 'image/jpeg', 'Cache-Control': 'public, max-age=31536000, immutable' } });
 }
@@ -1047,18 +1047,14 @@ async function partyCandidates(env, user, sid) {
 }
 
 async function partyInvite(env, p, user, ids, t) {
-  const ok = await partyCandidates(env, user, p.sid);
-  let sent = 0;
-  for (const raw of (Array.isArray(ids) ? ids : []).slice(0, PARTY_MAX)) {
-    const f = ok.find((x) => x.id === raw);
-    if (!f) continue;
-    await env.DB.prepare('INSERT INTO party_invites(code, user_id, t, declined) VALUES (?, ?, ?, 0) ' +
-      'ON CONFLICT(code, user_id) DO UPDATE SET t = excluded.t, declined = 0').bind(p.code, f.id, t).run();
-    await notifySafe(env, f.id, 'friends', user.username + ' ti invita a guardare insieme',
-      '«' + p.d.title + '»' + (p.d.subtitle ? ' · ' + p.d.subtitle : '') + ': tocca per unirti', user.id, 'party/' + p.code);
-    sent++;
-  }
-  return sent;
+  const asked = Array.isArray(ids) ? ids : [];
+  const who = (await partyCandidates(env, user, p.sid)).map((f) => f.id).filter((id) => asked.includes(id)).slice(0, PARTY_MAX);
+  if (!who.length) return 0;
+  await env.DB.prepare('INSERT INTO party_invites(code, user_id, t, declined) SELECT ?, value, ?, 0 FROM json_each(?) WHERE true ' +
+    'ON CONFLICT(code, user_id) DO UPDATE SET t = excluded.t, declined = 0').bind(p.code, t, JSON.stringify(who)).run();
+  await notifySafe(env, who, 'friends', user.username + ' ti invita a guardare insieme',
+    '«' + p.d.title + '»' + (p.d.subtitle ? ' · ' + p.d.subtitle : '') + ': tocca per unirti', user.id, 'party/' + p.code);
+  return who.length;
 }
 
 // Gli inviti per me ancora validi
@@ -1258,10 +1254,8 @@ async function requestClose(env, r, by, sid, serverName) {
     who + ' ha inserito il titolo richiesto' + (serverName ? ' su ' + serverName : '') + '. Tocca per aprirlo.', by,
     (sid && titleLink(sid, r.k)) || '#/richieste');
   const others = (await env.DB.prepare('SELECT user_id FROM request_takers WHERE rid = ? AND user_id <> ?').bind(r.id, by).all()).results;
-  for (const o of others) {
-    await notifySafe(env, o.user_id, 'friends', title + ': non serve più',
-      who + ' l\'ha già inserito' + (serverName ? ' su ' + serverName : '') + '. Grazie lo stesso!', by, '#/richieste');
-  }
+  if (others.length) await notifySafe(env, others.map((o) => o.user_id), 'friends', title + ': non serve più',
+    who + ' l\'ha già inserito' + (serverName ? ' su ' + serverName : '') + '. Grazie lo stesso!', by, '#/richieste');
 }
 
 // Dal catalogo appena ricevuto: le richieste aperte (di altri) che ora ci sono
@@ -1350,10 +1344,8 @@ async function requestRoutes(request, env, url, path, method, user) {
     const id = (await env.DB.prepare("INSERT INTO requests(from_id, to_id, k, note, state, created, t) VALUES(?,0,?,?,'open',?,?)")
       .bind(user.id, k, note, t, t).run()).meta.last_row_id;
     // Avviso a chi puo' aggiungerlo: gli altri con un server condiviso
-    for (const f of await requestFriends(env, user)) {
-      await notifySafe(env, f.id, 'friends', user.username + ' cerca «' + title + '»',
-        (note ? '«' + note + '» · ' : '') + 'Se puoi aggiungerlo, prendila in carico in BunkerPlex → Richieste.', user.id, '#/richieste');
-    }
+    await notifySafe(env, (await requestFriends(env, user)).map((f) => f.id), 'friends', user.username + ' cerca «' + title + '»',
+      (note ? '«' + note + '» · ' : '') + 'Se puoi aggiungerlo, prendila in carico in BunkerPlex → Richieste.', user.id, '#/richieste');
     return json({ ok: true, id, title });
   }
 
@@ -4144,7 +4136,7 @@ async function samsungKick(env) {
 
 async function samsungTellAdmins(env, title, text) {
   const ids = (await env.DB.prepare('SELECT id FROM users WHERE admin = 1').all()).results.map((r) => r.id);
-  for (const id of ids) await notifySafe(env, id, 'samsung', title, text, null, '#/settings/admin');
+  await notifySafe(env, ids, 'samsung', title, text, null, '#/settings/admin');
 }
 
 // Com'e' messa una TV: nel certificato (app pronta), in attesa, o sconosciuta
@@ -4296,31 +4288,36 @@ const titleLink = (sid, k) => (/^[ms]\d{1,10}$/.test(k || '') ? (sid ? '@' + sid
 
 const cleanText = (raw, max) => String(raw || '').replace(/[\u0000-\u001f]+/g, ' ').trim().slice(0, max);
 
-// Un avviso a un account: si salva e parte subito verso i suoi dispositivi iscritti
-// (Web Push per la PWA e BP Avvisi, FCM per l'app Android)
-async function notify(env, uid, kind, title, text, from, link) {
-  if (!(await noticePrefs(env, uid))[kind]) return 0;
-  const t = now();
+// Un avviso a un account o a tanti (uids): si salva, a chi non l'ha spento, e parte subito verso i dispositivi iscritti
+// (Web Push per la PWA e BP Avvisi, FCM per l'app Android). Risposta: a quanti account e' andato.
+// ref: il numero che gli ha dato chi lo manda. Se la risposta si era persa lo rimanda, e non arriva due volte.
+async function notify(env, uids, kind, title, text, from, link, ref = null) {
+  const t = now(), to = JSON.stringify([].concat(uids));
+  from = from || null;
   link = noticeLink(link);
-  const id = (await env.DB.prepare('INSERT INTO notices(user_id, kind, title, body, t, from_user, link) VALUES(?,?,?,?,?,?,?)')
-    .bind(uid, kind, title, text, t, from || null, link).run()).meta.last_row_id;
-  await env.DB.prepare('DELETE FROM notices WHERE user_id = ? AND (t < ? OR id <= (SELECT id FROM notices WHERE user_id = ? ' +
-    'ORDER BY id DESC LIMIT 1 OFFSET ?))').bind(uid, t - NOTICE_DAYS * 86400, uid, NOTICE_KEEP).run();
-  // Gli aggiornamenti del server restano nella campanella: niente notifica sui telefoni
-  if (kind === 'update') return id;
-  const fcm = !!fcmAccount(env);
-  const devs = (await env.DB.prepare('SELECT token_hash, endpoint, p256dh, auth, fcm FROM notice_devices ' +
-    'WHERE user_id = ? AND (endpoint IS NOT NULL OR fcm IS NOT NULL)').bind(uid).all()).results;
-  const payload = { id, title, body: text, kind, tag: 'bp-' + kind + '-' + id, t, link };
+  const [made, , devs] = await ask(env,
+    env.DB.prepare('INSERT INTO notices(user_id, kind, title, body, t, from_user, link, ref) SELECT u.value, ?, ?, ?, ?, ?, ?, ? ' +
+      "FROM json_each(?) u LEFT JOIN notice_prefs p ON p.user_id = u.value AND json_valid(p.v) WHERE json_extract(p.v, '$.' || ?) IS NOT 0 " +
+      'AND NOT EXISTS (SELECT 1 FROM notices n WHERE n.user_id = u.value AND n.from_user = ? AND n.ref = ?) RETURNING id, user_id')
+      .bind(kind, title, text, t, from, link, ref, to, kind, from, ref),
+    env.DB.prepare('DELETE FROM notices WHERE id IN (SELECT id FROM (SELECT id, t, ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY id DESC) ' +
+      `AS nth FROM notices WHERE user_id ${IN_LIST}) WHERE nth > ? OR t < ?)`).bind(to, NOTICE_KEEP, t - NOTICE_DAYS * 86400),
+    env.DB.prepare('SELECT user_id, token_hash, endpoint, p256dh, auth, fcm FROM notice_devices ' +
+      `WHERE (endpoint IS NOT NULL OR fcm IS NOT NULL) AND user_id ${IN_LIST}`).bind(to));
+  const ids = new Map(made.map((n) => [n.user_id, n.id])), fcm = !!fcmAccount(env);
+  // Gli aggiornamenti del server restano nella campanella: niente notifica sui telefoni.
   // In parallelo: un telefono lento non fa aspettare gli altri. Gli errori non contano:
   // il telefono vedra' comunque l'avviso nella lista (campanella, controllo dell'app).
-  await Promise.all(devs.filter((d) => d.endpoint || fcm).map((d) => pushDevice(env, d, payload).catch(() => 0)));
-  return id;
+  await Promise.all(devs.filter((d) => kind !== 'update' && ids.has(d.user_id) && (d.endpoint || fcm)).map((d) => {
+    const id = ids.get(d.user_id);
+    return pushDevice(env, d, { id, title, body: text, kind, tag: 'bp-' + kind + '-' + id, t, link }).catch(() => 0);
+  }));
+  return ids.size;
 }
 
 // Un avviso che non deve far fallire la richiesta che lo genera (es. l'amicizia)
-async function notifySafe(env, uid, kind, title, text, from, link) {
-  try { await notify(env, uid, kind, title, text, from, link); } catch (e) { /* niente */ }
+async function notifySafe(env, uids, kind, title, text, from, link) {
+  try { await notify(env, uids, kind, title, text, from, link); } catch (e) { /* niente */ }
 }
 
 // Gli altri account attivi: dal 15/12/2026 tutti sono amici di tutti
@@ -4520,15 +4517,12 @@ async function noticeAccountRoutes(request, env, url, path, method, user) {
     const sent = await env.DB.prepare("SELECT COUNT(*) n FROM notices WHERE user_id = ? AND from_user = ? AND t > ? " +
       "AND kind IN ('titles', 'update', 'releases')").bind(user.id, user.id, now() - 3600).first('n');
     if (sent >= NOTICE_RATE) fail(429, 'Troppi avvisi: riprova più tardi');
-    const link = noticeLink(b.link);
-    const ids = [await notify(env, user.id, kind, title, text, user.id, link)];
-    if (b.friends && kind === 'titles') {
-      const ftitle = cleanText(b.friends_title, 80) || title;
-      for (const fid of (await friendIds(env, user.id)).slice(0, 200)) {
-        ids.push(await notify(env, fid, 'friends_titles', ftitle, cleanText(b.friends_body, 240) || text, user.id, link));
-      }
-    }
-    return json({ ok: true, sent: ids.filter(Boolean).length });
+    const ref = cleanText(b.ref, 64) || null;
+    const friends = b.friends && kind === 'titles' ? await friendIds(env, user.id) : [];
+    const went = await Promise.all([notify(env, user.id, kind, title, text, user.id, b.link, ref),
+      friends.length ? notify(env, friends, 'friends_titles', cleanText(b.friends_title, 80) || title,
+        cleanText(b.friends_body, 240) || text, user.id, b.link, ref) : 0]);
+    return json({ ok: true, sent: went[0] + went[1] });
   }
   if (path === '/notices' && method === 'GET') {
     const [rows, [unread], [seen]] = await ask(env,
@@ -4604,7 +4598,7 @@ async function route(request, env) {
   if (method === 'GET' || method === 'HEAD') {
     const page = await pwaPage(request, env, path);
     if (page) return page;
-    const av = await avatarRoute(env, path);
+    const av = await avatarRoute(env, url, path);
     if (av) return av;
   }
 

@@ -178,6 +178,25 @@ class Giro(unittest.TestCase):
         self.assertIn(("GET", "/profiles"), self.giro())
         self.assertTrue(app.cloud_link["online"])
 
+    def test_risposta_persa_l_avviso_riparte_e_si_riconosce(self):
+        vero, sent = self.s, []
+
+        def call(method, path, body=None, *a, **k):
+            if (method, path) != ("POST", "/notices"):
+                return vero(method, path, body, *a, **k)
+            sent.append(body)
+            if len(sent) == 1:
+                raise app.accounts.CloudOffline("risposta persa")
+            return {"ok": True, "sent": 0}
+        app.queue_notice(self.uid, {"title": "Nuovo film", "body": "Dune"})
+        with mock.patch.object(app.accounts, "call", side_effect=call):
+            self.giro()
+            self.giro()
+            self.giro()
+        self.assertEqual(len(sent), 2)                 # arrivata la risposta, non si manda piu'
+        self.assertEqual(sent[0], sent[1])
+        self.assertEqual((sent[0]["title"], bool(sent[0]["ref"])), ("Nuovo film", True))
+
     def test_servizio_di_prima_si_rilegge_tutto(self):
         vero = self.s
         with mock.patch.object(app.accounts, "call", side_effect=lambda m, p, *a, **k: {"ok": True} if p == "/server/heartbeat" else vero(m, p, *a, **k)):

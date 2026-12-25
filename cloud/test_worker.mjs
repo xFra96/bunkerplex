@@ -22,30 +22,40 @@ function fakeD1() {
   for (const f of readdirSync(join(here, 'migrations')).filter((n) => n.endsWith('.sql')).sort()) {
     db.exec(readFileSync(join(here, 'migrations', f), 'utf8'));
   }
+  const d1 = { raw: db, trips: 0 };      // trips: quante volte si va al database (un batch e' un viaggio solo)
   // I limiti di D1 che SQLite da solo non ha: oltre, la domanda fallisce
   const stmt = (sql, args = []) => ({
-    reads: /^SELECT/.test(sql),
+    reads: /^SELECT|RETURNING/.test(sql),
     bind: (...a) => {
       if (a.length > 100) throw new Error('too many SQL variables');
       if (a.some((x) => x === undefined)) throw new Error('D1_TYPE_ERROR: Type \'undefined\' not supported');
       return stmt(sql, a);
     },
     first: async (col) => {
+      d1.trips++;
       const r = db.prepare(sql).get(...args);
       if (!r) return null;
       return col ? r[col] : { ...r };
     },
-    all: async () => ({ results: db.prepare(sql).all(...args).map((r) => ({ ...r })) }),
+    all: async () => {
+      d1.trips++;
+      return { results: db.prepare(sql).all(...args).map((r) => ({ ...r })) };
+    },
     run: async () => {
+      d1.trips++;
       const r = db.prepare(sql).run(...args);
       return { meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } };
     }
   });
-  return {
-    raw: db,
+  return Object.assign(d1, {
     prepare: (sql) => stmt(sql),
-    batch: async (list) => { const out = []; for (const s of list) out.push(await (s.reads ? s.all() : s.run())); return out; }
-  };
+    batch: async (list) => {
+      const out = [], before = d1.trips;
+      for (const s of list) out.push(await (s.reads ? s.all() : s.run()));
+      d1.trips = before + 1;
+      return out;
+    }
+  });
 }
 
 const sha = (t) => createHash('sha256').update(t).digest('hex');
@@ -835,6 +845,43 @@ test('notifiche: il gettone FCM che Google rifiuta (app tolta) si dimentica', as
   const again = await noticeDev(t, 'anna');
   await t.call('POST', `/avvisi/${again.dev}/fcm`, { token: FCM_TOK });
   assert.equal(t.env.DB.raw.prepare('SELECT COUNT(*) n FROM notice_devices WHERE fcm IS NOT NULL').get().n, 1);
+});
+
+test('notifiche: un avviso per tutti va al database poche volte, e mandato due volte arriva una volta', async () => {
+  const t = await twoFriends();
+  const net = fakeFcm();
+  t.env.FCM_SERVICE_ACCOUNT = JSON.stringify(net.sa);
+  const raw = t.env.DB.raw;
+  for (let i = 0; i < 20; i++) t.addUser('amico' + i);
+  const bob = await noticeDev(t, 'bob'), leo = await noticeDev(t, 'amico0');
+  await t.call('POST', `/avvisi/${bob.dev}/fcm`, { token: FCM_TOK });
+  await t.call('POST', `/avvisi/${leo.dev}/fcm`, { token: FCM_TOK + 'leo' });
+  await t.call('PUT', '/notices/prefs', { friends_titles: false }, leo.acc);       // non li vuole
+  raw.prepare("UPDATE users SET disabled = 1 WHERE username = 'amico1'").run();
+  raw.prepare("INSERT OR REPLACE INTO notice_prefs(user_id, v) SELECT id, 'rovinate' FROM users WHERE username = 'amico2'").run();
+  for (let i = 0; i < 120; i++) raw.prepare("INSERT INTO notices(user_id, kind, title, body, t) VALUES(?, 'friends', 'x', '', ?)").run(t.bob, Date.now() / 1000);
+  const srv = await t.login('anna', 'server');
+  const notice = { title: 'Nuovo film', body: 'Dune', friends: true, friends_title: 'Nuovo film da anna', ref: '7-1798.5', link: '#/novita' };
+  const got = () => raw.prepare("SELECT u.username, n.kind, n.title, n.link FROM notices n JOIN users u ON u.id = n.user_id WHERE n.body = 'Dune'").all();
+  await withNet(net, async () => {
+    const before = t.env.DB.trips;
+    assert.equal((await t.call('POST', '/notices', notice, srv)).body.sent, 20);     // anna, bob e 18 dei 20
+    assert.ok(t.env.DB.trips - before <= 6, 'viaggi al database: ' + (t.env.DB.trips - before));
+    const names = got().map((n) => n.username);
+    assert.equal(new Set(names).size, 20);
+    assert.ok(!names.includes('amico0') && !names.includes('amico1') && names.includes('amico2'));
+    assert.deepEqual({ ...got().find((n) => n.username === 'bob') },
+      { username: 'bob', kind: 'friends_titles', title: 'Nuovo film da anna', link: '#/novita' });
+    assert.deepEqual(net.st.sent.map((m) => [m.token, m.data.title]), [[FCM_TOK, 'Nuovo film da anna']]);
+    assert.equal(raw.prepare('SELECT COUNT(*) n FROM notices WHERE user_id = ?').get(t.bob).n, 100, 'restano gli ultimi cento');
+    // La risposta si era persa: il server lo rimanda
+    assert.equal((await t.call('POST', '/notices', notice, srv)).body.sent, 0);
+    assert.deepEqual([got().length, net.st.sent.length], [20, 1]);
+    // Uguale ma con un altro numero (o senza): e' un avviso nuovo
+    assert.equal((await t.call('POST', '/notices', { ...notice, ref: '8-1798.6' }, srv)).body.sent, 20);
+    assert.equal((await t.call('POST', '/notices', { ...notice, ref: undefined }, srv)).body.sent, 20);
+    assert.equal((await t.call('POST', '/notices', { ...notice, ref: undefined }, srv)).body.sent, 20);
+  });
 });
 
 test("notifiche: senza FCM_SERVICE_ACCOUNT non si rompe niente (l'app controlla da sola)", async () => {
@@ -2590,15 +2637,16 @@ test('profilo: foto e descrizione, commenti alle visioni, visti in comune', asyn
   const put = (await t.call('PUT', '/me/profile', { image: 'data:image/jpeg;base64,' + jpg, bio: '  Amo i film\nhorror  ' }, anna)).body;
   assert.match(put.avatar, new RegExp('/avatars/' + t.anna + '\\.jpg\\?v='));
   assert.equal(put.bio, 'Amo i film horror');
-  const img = await t.call('GET', '/avatars/' + t.anna + '.jpg');
-  assert.equal(img.status, 200);
+  const photo = put.avatar.replace('https://acc.test', '');
+  assert.equal((await t.call('GET', photo)).status, 200);
+  assert.equal((await t.call('GET', photo.replace(/\?.*/, ''))).status, 404, "serve l'indirizzo intero");
   assert.deepEqual((await t.call('GET', '/me/profile', undefined, anna)).body, { avatar: put.avatar, bio: 'Amo i film horror' });
   const people = (await t.call('GET', '/social/people', undefined, bob)).body.people;
   assert.equal(people.find((p) => p.username === 'anna').avatar, put.avatar);
   assert.equal(people.find((p) => p.username === 'anna').bio, 'Amo i film horror');
   assert.equal((await t.call('GET', '/social/users/' + t.anna, undefined, bob)).body.user.avatar, put.avatar);
   assert.equal((await t.call('PUT', '/me/profile', { image: null }, anna)).body.avatar, '');
-  assert.equal((await t.call('GET', '/avatars/' + t.anna + '.jpg')).status, 404);
+  assert.equal((await t.call('GET', photo)).status, 404);
   assert.equal((await t.call('GET', '/me/profile', undefined, anna)).body.bio, 'Amo i film horror');
   // visti in comune
   const st = raw.prepare('INSERT INTO state(user_id, k, w, t, rev) VALUES(?,?,1,?,1)');
