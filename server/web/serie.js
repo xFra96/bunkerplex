@@ -43,6 +43,7 @@ async function show(id) {
   cache.show = s;   // per il menu delle stagioni
   var q = parseQuery(location.hash);
   var up = s.up_next;
+  if (up && !up.offline) readyPage(up.id);
   var base = '#/lib/' + s.library_id;
   var current = parseInt(q.season, 10);
   if (isNaN(current)) current = up ? up.season : (s.seasons[0] ? s.seasons[0].season : 1);

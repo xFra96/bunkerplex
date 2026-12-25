@@ -695,8 +695,9 @@ html.tv .player .phint { display: inline; }
 .pcard { min-width: min(24rem, calc(100vw - 2rem)); max-width: min(36rem, calc(100vw - 2rem)); padding: 1.2rem 1.2rem 1.1rem; border-radius: var(--rb); background: var(--surface); border: 1px solid #ffffff17; }
 .pcard small { display: block; color: var(--accent-text); font-size: .72rem; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
 /* Titolo su due righe al massimo; i bottoni non si stringono mai (se non ci stanno vanno sotto) */
-.pcard > b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; margin: .3rem 0 1rem; font-size: 1.3rem; font-weight: 800; letter-spacing: -.02em; line-height: 1.2; overflow: hidden; overflow-wrap: anywhere; }
-.pcard-b { display: flex; flex-wrap: wrap; gap: .6rem; }
+.pcard > b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; margin-top: .3rem; font-size: 1.3rem; font-weight: 800; letter-spacing: -.02em; line-height: 1.2; overflow: hidden; overflow-wrap: anywhere; }
+.pcard > p { margin-top: .5rem; color: var(--sun); font-weight: 700; }
+.pcard-b { display: flex; flex-wrap: wrap; gap: .6rem; margin-top: 1rem; }
 .pcb { position: relative; flex: 1 0 auto; overflow: hidden; padding: .8rem 1.1rem; border-radius: 99rem; background: var(--surface2); font-size: .92rem; font-weight: 700; white-space: nowrap; }
 .pcb.go { background: var(--ink); color: var(--bg); }
 .pcb.go i { position: absolute; top: 0; bottom: 0; left: 0; right: 0; background: var(--p-fill); transform: scaleX(0); transform-origin: 0 50%; }

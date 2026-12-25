@@ -133,7 +133,7 @@ async function render() {
   }
   closeModal(true);
   stopPlayer();
-  if (h !== currentHash) picsAside(true);
+  if (h !== currentHash) { picsAside(true); dropPage(h); }
 
   var match = null, handler = null;
   for (var i = 0; i < routes.length; i++) {
@@ -262,7 +262,7 @@ window.fpBack = function () {
   if (rail.contains(document.activeElement)) { focusView(); return true; }
   return false;
 };
-window.fpRefresh = function () { libsLoadedAt = 0; dropCached(); render(); };
+window.fpRefresh = function () { libsLoadedAt = 0; dropCached(); dropPage(); render(); };
 
 // Ogni mezzo minuto: e' andata via (o tornata) la rete? Si aggiorna il segnale «Offline»
 // e, se e' cambiato qualcosa (account collegato, password da ridare...), la pagina

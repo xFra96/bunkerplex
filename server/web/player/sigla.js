@@ -30,7 +30,8 @@
     if (p.next && alone()) card.querySelector('small').textContent = 'Stai ancora guardando?';
     cardFill.style.transform = 'scaleX(0)';
     if (st.nav) leaveRow();
-    card.querySelector('.go').focus();
+    // Con una scena nei titoli il pulsante pronto e' «Guarda i titoli di coda»
+    card.querySelector(p.stinger ? '.pcb' : '.go').focus();
   }
   function hideCard() {
     st.card = false;

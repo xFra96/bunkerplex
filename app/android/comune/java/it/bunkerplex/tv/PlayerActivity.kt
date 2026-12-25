@@ -1210,12 +1210,12 @@ class PlayerActivity : AppCompatActivity() {
         floatWrap = LinearLayout(this)
         floatWrap.orientation = LinearLayout.VERTICAL
         floatWrap.gravity = Gravity.END
-        // Il titolo del prossimo episodio va a capo (al massimo due righe) e non e' mai
-        // piu' largo di cosi': con titoli lunghi i bottoni restano interi sotto
+        // Il titolo del prossimo episodio va a capo (al massimo due righe, la terza e' per una scena
+        // nei titoli) e non e' mai piu' largo di cosi': con titoli lunghi i bottoni restano interi sotto
         nextInfo = label(18f, true)
         nextInfo.typeface = fontXBold
         nextInfo.setTextColor(inkC)
-        nextInfo.maxLines = 2
+        nextInfo.maxLines = 3
         nextInfo.maxWidth = dp(if (touch) 320 else 560)
         nextInfo.gravity = Gravity.END
         nextInfo.visibility = View.GONE
@@ -2252,6 +2252,7 @@ class PlayerActivity : AppCompatActivity() {
         nextBtn.fill = 0f
         creditsBtn.text = if (kind == 1) "Guarda i titoli di coda" else "Esci"
         val saga = data.optJSONObject("saga")
+        val scene = if (kind == 1) sceneText() else ""
         val label: String
         if (data.optInt("next", 0) > 0) {
             nextBtn.text = "Prossimo episodio"
@@ -2264,20 +2265,29 @@ class PlayerActivity : AppCompatActivity() {
         } else {
             // Film (o ultimo episodio) senza seguito: «Fine» lo segna come visto ed esce
             nextBtn.text = "Fine"
-            label = "Titoli di coda"
+            label = if (scene.isEmpty()) "Titoli di coda" else ""
         }
-        nextInfo.text = label
-        nextInfo.visibility = if (label.isBlank()) View.GONE else View.VISIBLE
+        nextInfo.text = listOf(label, scene).filter { it.isNotBlank() }.joinToString("\n")
+        nextInfo.visibility = View.VISIBLE
         setVisible(skipBtn, false)
         setVisible(creditsBtn, true)
         setVisible(nextBtn, true)
         if (!(shown && zone == Zone.ROW)) {
             zone = Zone.FLOAT
-            floatAt = floats().indexOf(nextBtn)
+            // Con una scena nei titoli il pulsante pronto e' «Guarda i titoli di coda»
+            floatAt = floats().indexOf(if (scene.isEmpty()) nextBtn else creditsBtn)
         }
         if (kind == 2) hideControls()
         shade.animate().alpha(if (shown) 1f else 0.6f).setDuration(200).start()
         paintFocus()
+    }
+
+    /** Le scene nei titoli di coda di un film (lo dice il server): 1 durante, 2 dopo, 3 tutte e due. */
+    private fun sceneText() = when (data.optInt("stinger", 0)) {
+        1 -> "C'è una scena durante i titoli di coda"
+        2 -> "C'è una scena dopo i titoli di coda"
+        3 -> "Ci sono scene durante e dopo i titoli di coda"
+        else -> ""
     }
 
     private fun hideCard() {

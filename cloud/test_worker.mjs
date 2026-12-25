@@ -63,9 +63,10 @@ const VER = 'a'.repeat(64);
 
 function setup() {
   const env = { DB: fakeD1(), SETUP_KEY: 'k' };
-  const call = async (method, path, body, token, ip) => {
+  const call = async (method, path, body, token, ip, device) => {
     const headers = { 'Content-Type': 'application/json' };
     if (ip) headers['CF-Connecting-IP'] = ip;
+    if (device) headers['X-Device'] = device;
     if (token) headers.Authorization = 'Bearer ' + token;
     const work = [];
     const res = await worker.fetch(new Request('https://acc.test' + path,
@@ -327,6 +328,16 @@ test('dispositivi: elenco con il tipo, togliere uno, scadenza dopo 180 giorni', 
   const mine = (await t.call('GET', '/devices', undefined, b)).body.devices[0];
   await t.call('DELETE', `/devices/${mine.id}`, undefined, await t.login('bob', 'pwa'));
   assert.equal((await t.call('GET', '/me', undefined, b)).status, 200);
+  // Il nome lo dice l'app web a ogni chiamata, e si scrive insieme all'ora: una volta ogni ora, mai uno rovinato
+  const named = async (name) => {
+    await t.call('GET', '/me', undefined, b, undefined, name);
+    return (await t.call('GET', '/devices', undefined, b)).body.devices[0].label;
+  };
+  assert.equal(await named(encodeURIComponent('Windows · Chrome')), 'Telefono');
+  t.env.DB.raw.prepare('UPDATE sessions SET last_seen = last_seen - 4000').run();
+  assert.equal(await named(encodeURIComponent('Windows · Chrome')), 'Windows · Chrome');
+  t.env.DB.raw.prepare('UPDATE sessions SET last_seen = last_seen - 4000').run();
+  assert.equal(await named('%E0%A4%A'), 'Windows · Chrome');
   // Una sessione ferma da piu' di 180 giorni non vale piu'
   t.env.DB.raw.prepare('UPDATE sessions SET last_seen = 0').run();
   assert.equal((await t.call('GET', '/me', undefined, b)).status, 401);

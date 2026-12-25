@@ -10,7 +10,7 @@ async function play(id, fromStart, at, viaParty) {
   play.at = Date.now();
   picsAside(true);
   var p, page = location.hash;
-  try { p = await api('/play/' + id); } catch (e) {
+  try { p = await api('/play/' + id + (APP ? '?ver=' + encodeURIComponent(appVer()) : '')); } catch (e) {
     play.at = 0;
     picsAside(false);
     if (e.data && e.data.missing) missingBox(e.data.missing); else toast(e.message);
@@ -23,6 +23,7 @@ async function play(id, fromStart, at, viaParty) {
   if (at > 0 || viaParty) p.start = at;      // (insieme: dal punto della sala, anche se e' l'inizio)
   fromHere(p);
   if (APP) { appPlay(p); return; }
+  p.ready = pageReady(p.id);
   cache.pendingPlay = p;
   // Mandato dal telefono mentre se ne guarda un altro: ne prende il posto (Indietro non torna a quello)
   if (player) location.replace('#/play/' + id); else location.hash = '#/play/' + id;
@@ -224,6 +225,7 @@ async function playRoute(id) {
       // Scheda dei titoli di coda: prossimo episodio, film dopo nella collezione o fine
       '<div class="pcard" hidden><small>' + (p.next ? 'Prossimo episodio' : p.saga ? 'Prossimo film della collezione' : 'Titoli di coda') +
         '</small><b>' + esc(p.next ? p.next_label || '' : p.saga ? p.saga.title || '' : p.title || '') + '</b>' +
+        (p.stinger ? '<p>' + stingerText(p.stinger) + '</p>' : '') +
         '<div class="pcard-b"><button class="pcb" data-p="credits">Guarda i titoli di coda</button>' +
         '<button class="pcb go" data-p="cardgo"><i></i><span>' + (p.next ? 'Episodio successivo' : p.saga ? 'Film successivo' : 'Fine') +
         '</span></button></div></div>' +
@@ -266,3 +268,10 @@ function canDecode(v, codec, bits, k4) {
     return v.canPlayType(type) === 'probably';
   } catch (e) { return false; }
 }
+// Convertendo, il PC puo' lasciare il video com'e' e cambiare solo contenitore e audio (vcopy: vedi canDecode)
+function copyOk(p, vcopy) { return vcopy || p.vcodec === 'h264' && p.bits === 8 && p.quality !== '4K'; }
+// Online l'originale, se questo dispositivo ne sa leggere il video: il file com'e', o con il
+// video copiato dal PC in un contenitore che il browser legge (quasi nessun lavoro, e parte prima)...
+function origOk(p, vcopy) { return !!p.orig_ok && p.kbps > 0 && (!!p.browser_direct || copyOk(p, vcopy)); }
+// ...e se la linea (Mbit/s) lo regge
+function origFits(p, bw) { return bw * 1000 >= p.kbps * 1.5 + 2000; }

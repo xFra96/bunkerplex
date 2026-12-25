@@ -79,9 +79,10 @@ function cGooglePage(g) {
     '<button class="authlink f" data-act="cgcancel" data-key="cgcancel">Annulla</button>');
 }
 
-// Il nome del dispositivo nell'elenco dell'account: il dispositivo e il browser, in breve
+// Il nome di questo dispositivo in «Dove sei entrato»: la TV, il telefono o il PC, con la versione dell'app o il browser
 function devLabel() {
-  return UA.os + (UA.browser ? ' · ' + UA.browser : '');
+  var by = APP ? 'app ' + appVer() : TVLOGIN ? '' : UA.browser;
+  return (TVLOGIN ? tvName() : UA.model || UA.os) + (by ? ' · ' + by : '');
 }
 
 Object.assign(actions, {

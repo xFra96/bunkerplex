@@ -425,6 +425,8 @@ def init_db():
                           ("shows", "frc INT"), ("shows", "frc_parts TEXT"),
                           # Trailer su YouTube (vedi trailer_of): '' = non c'e', NULL = non ancora chiesto
                           ("items", "trailer TEXT"), ("shows", "trailer TEXT"),
+                          # Scene nei titoli di coda di un film (vedi stinger_of), NULL = non ancora chiesto
+                          ("items", "stinger INT"),
                           # Per i filtri delle raccolte (vedi probe): hdr = '' (niente),
                           # 'HDR10', 'HLG', 'DV' (anche 'DV,HDR10'); lingue audio e sottotitoli del
                           # file come codici ISO separati da virgole. NULL = file non ancora letto

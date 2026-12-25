@@ -20,24 +20,13 @@
     if (pr && pr.catch) pr.catch(function () { /* intanto si e' rimesso in pausa, o si e' riaperto */ });
   }
 
-  // hls.js, sopra il lettore del browser. Il primo pezzo lo scarica anche prima di avere un <video> (vedi readyNext)
-  function openHls(H, url, at) {
-    var h = new H({ maxBufferLength: 30, maxMaxBufferLength: 90, startPosition: at > 1 ? at : -1, preserveManualLevelOnError: true, startFragPrefetch: true });
-    // Si parte dalla prima dell'elenco, che il server sta gia' convertendo; poi decide pieceIn (qualita.js)
-    h.on(H.Events.MANIFEST_PARSED, function () { h.loadLevel = h.firstLevel; });
-    h.loadSource(url);
-    return h;
-  }
-
   // Apre (o riapre) il video al secondo 'at'. Nel file originale basta spostarsi;
   // in conversione il flusso riparte da li'. Se era in pausa ci resta (tranne con 'go')
   function load(at, go) {
     at = Math.max(0, Math.min(at, Math.max(0, dur() - 3)));
     if (gone()) { st.at = at; reopen(); return; }
     st.still = !go && !v.ended && !st.hold && (!!st.still || !st.opening && v.paused);
-    // Le qualita' adattive arrivano a pezzi di 2 secondi: partendo dall'inizio del suo ne basta uno. (Un decimo dopo:
-    // il primo fotogramma puo' stare 4 centesimi piu' in la', e hls.js chiederebbe anche il pezzo prima)
-    if (st.abr && !(st.loaded && loadedTo(at))) at = Math.floor(at / 2) * 2 + 0.1;
+    if (st.abr && !(st.loaded && loadedTo(at))) at = pieceAt(at);
     clearTimeout(st.seekTimer);
     st.pending = null;
     st.at = at;
@@ -50,6 +39,7 @@
     st.got = [];
     if (st.opening) showTime();
     if (!st.abr || !st.loaded && !st.kept) dropHls();
+    st.early = st.abr && st.kept;
     st.kept = false;
     var way = st.abr ? 'abr' : st.transcoding ? 'pc' : 'file';
     if (way !== st.way) freePc();
@@ -63,7 +53,7 @@
       hlsJs().then(function (H) {
         if (player !== st || id !== st.loadId) return;
         if (!H.isSupported()) throw new Error('hls');
-        var h = st.hls = st.hls || openHls(H, abrUrl(p.abr, pcName(id), st.audio, at), at);
+        var h = st.hls = st.hls || openHls(H, abrList(id, at), at);
         h.on(H.Events.ERROR, function (e, d) {
           if (!d || !d.fatal || player !== st || st.hls !== h) return;
           if (d.type === H.ErrorTypes.NETWORK_ERROR && !(d.response && d.response.code)) { recover(); return; }      // nessuna risposta
@@ -98,7 +88,7 @@
     }
     if (st.abr && !st.loaded) {
       st.offset = 0;
-      v.src = abrUrl(p.abr, pcName(id), st.audio, !v.isAvplay || v.startAt(at) ? at : 0);
+      v.src = abrList(id, !v.isAvplay || v.startAt(at) ? at : 0);
       tracks();
       setNote(LOADING);
       v.addEventListener('loadedmetadata', function once() {
@@ -211,7 +201,8 @@
   function tell(path, more) {
     post('/playlog/' + p.id + path, Object.assign({
       mode: (st.abr ? 'qualità automatica' : !st.transcoding ? 'file originale' : 'conversione' + (copied() && !st.height ? ' (video copiato)' : '')) +
-        (st.height ? ' ' + st.height + 'p' : '') + (v.isAvplay ? ' · lettore Samsung' : HLS ? ' · HLS' : ''),
+        (st.height ? ' ' + st.height + 'p' : '') + (st.early ? ' già pronta' : '') + (v.isAvplay ? ' · lettore Samsung' : HLS ? ' · HLS' : '') +
+        (hereReach() === 'net' && bwNow() ? ' · linea ' + bwNow().toFixed(1) : ''),
       device: UA.os + (UA.browser ? ' · ' + UA.browser : '') + (UA.model ? ' · ' + UA.model : '') + (TIZEN_VER ? ' · Tizen ' + TIZEN_VER : ''),
       screen: Math.round(screen.width * (window.devicePixelRatio || 1)) + 'x' + Math.round(screen.height * (window.devicePixelRatio || 1))
     }, more)).catch(function () {});

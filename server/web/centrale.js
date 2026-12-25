@@ -83,7 +83,7 @@ function cloud(method, path, body) {
 function cloudText(method, path, body) {
   var h = { Accept: 'application/json' };
   if (body !== undefined) h['Content-Type'] = 'application/json';
-  if (C.token) h.Authorization = 'Bearer ' + C.token;
+  if (C.token) { h.Authorization = 'Bearer ' + C.token; h['X-Device'] = encodeURIComponent(devLabel()); }
   var go = function () { return fetch(path, { method: method, headers: h, body: body === undefined ? undefined : JSON.stringify(body) }); };
   return (method === 'GET' ? cAsk(path, go) : go()).catch(function () {
     if (!cKept()) cOffline();
@@ -151,6 +151,7 @@ function cEntered(r, offer) {
 
 // Via dal server scelto (non dall'account)
 function cDrop() {
+  dropPage();
   C.base = ''; C.session = ''; C.mkey = ''; C.mexp = 0; C.reads = false;
   cKnown(true); cSeek = null;
   auth = null;
@@ -628,7 +629,7 @@ async function cMailLink() {
   if (/^#\/entra/.test(h)) {
     if (p.email && p.t) {
       try {
-        cEntered(await cloud('POST', '/magic/finish', { email: p.email, token: p.t, device: devName(), kind: 'pwa' }));
+        cEntered(await cloud('POST', '/magic/finish', { email: p.email, token: p.t, device: devLabel(), kind: 'pwa' }));
       } catch (e) {
         cache.cLogin = { email: p.email, username: '', activate: false };
         try { cache.cLogin.username = (await cloud('POST', '/lookup', { email: p.email })).username; } catch (e2) {}
@@ -863,11 +864,37 @@ function cAccountArea(u) {
   return settingsShell('account', 'Account', '', who + watchersPanel(u || {}) + tv + access + leave);
 }
 
-// Come si entra nell'account: password, email, Google, impronta, verifica in due passaggi.
+// Telefoni, PC e TV in cui l'account e' aperto. Compaiono appena il servizio risponde: intanto si vede
+// l'elenco dell'ultima volta
+function cDevices(me) {
+  cloud('GET', '/devices').then(function (r) {
+    cache.cdevs = r.devices;
+    var el = document.getElementById('cdevs');
+    if (el) el.innerHTML = cDevRows();
+  }, function () { /* resta quello che c'era */ });
+  return '<h2 style="margin-top:1.2rem">Dove sei entrato</h2>' +
+    '<p>Telefoni, PC e TV in cui il tuo account è aperto. Se non ne riconosci uno, fallo uscire' +
+    (me.no_password ? '' : ' e cambia la password') + '.</p><div id="cdevs">' + cDevRows() + '</div>';
+}
+
+// Questo per primo, poi gli ultimi usati (i server no: stanno nel loro elenco)
+function cDevRows() {
+  var list = (cache.cdevs || []).filter(function (d) { return d.kind !== 'server'; }).sort(function (a, b) {
+    return b.current - a.current || b.seen - a.seen;
+  });
+  var all = cache.cdevAll || list.length < 6;
+  return list.slice(0, all ? list.length : 5).map(function (d) {
+    return uline(deviceLabel(d.label), [], 'Entrato il ' + when(d.created) + (d.current ? '' : ' · ultimo uso ' + ago(d.seen)),
+      d.current ? '<span class="achip ok">Questo dispositivo</span>'
+        : '<button class="btn f" data-act="cdevout" data-arg="' + d.id + '" data-key="cdev-' + d.id + '">Fai uscire</button>');
+  }).join('') + (all ? '' : '<div class="actions"><button class="btn f" data-act="cdevall" data-key="cdevall">Mostra tutti (' + list.length + ')</button></div>');
+}
+
+// Come si entra nell'account: password, email, Google, impronta, verifica in due passaggi, e dove si e' entrati.
 // Lo stesso riquadro in Impostazioni → Account e prima di scegliere un server (#/sicurezza)
 function cAccess(me) {
   return (TVLOGIN || me.no_password ? '' : '<div class="actions"><a class="btn f" href="#/password" data-key="pwchange">Cambia password</a></div>') +
-    cEmailPanel(me) + cGooglePanel(me) + bioPanel() + (TVLOGIN ? '' : secBox());
+    cEmailPanel(me) + cGooglePanel(me) + bioPanel() + (TVLOGIN ? '' : secBox() + cDevices(me));
 }
 
 // Email dell'account (dal servizio): per entrare con l'email e per ritrovare la password

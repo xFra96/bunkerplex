@@ -262,6 +262,7 @@ def item_detail(item_id: int):
         d = item_json(r, show)
         d["cast"] = people_json(r["people"])
         d["trailer"] = r["trailer"] or ""
+        d["stinger"] = r["stinger"] or 0
         nxt = next_episode(con, r)
         d["next"] = nxt["id"] if nxt else 0
         d["collection"] = None

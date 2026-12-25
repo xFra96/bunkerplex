@@ -51,10 +51,10 @@ function measureBw() {
 
 // Da fuori casa la linea e il lettore delle qualita' adattive sono gia' pronti quando si preme Play. Aperto
 // un server si aspetta un attimo, per non rallentare la Home; tornando nell'app la pagina c'e' gia'.
+function canPrepare() { return hereReach() === 'net' && !(navigator.connection && navigator.connection.saveData); }
 function warmPlayer(wait) {
   var base = C.base;
-  if (hereReach() !== 'net' || (navigator.connection && navigator.connection.saveData)) return;
-  setTimeout(function () {
+  if (canPrepare()) setTimeout(function () {
     if (C.base !== base || player) return;
     lineSpeed();
     if (hlsJsOk() && !nativeHls()) hlsJs().catch(function () {});
@@ -150,12 +150,12 @@ function startPlayer(p) {
   // Lingua e sottotitoli: si parte gia' con quelli giusti. Lo stesso titolo riaperto (vedi reopen) tiene i suoi
   var from = startTracks(p);
   st.audio = was.id === p.id ? was.audio : from.audio;
-  // La puntata prima ne ha gia' scaricato i primi 2 secondi (readyNext): valgono se si parte da li', nella stessa lingua
-  if (p.ready && p.ready.hls) {
-    st.hls = p.ready.hls;
+  // L'inizio e' gia' pronto (anticipo.js): vale se si parte da li', nella stessa lingua
+  if (p.ready) {
+    st.hls = p.ready.hls || null;
     st.onPc = p.ready.onPc;
     st.way = 'abr';
-    st.kept = st.at < 2 && p.ready.audio === st.audio;
+    st.kept = pieceAt(st.at) === p.ready.at && p.ready.audio === st.audio;
   }
   st.sub = was.id === p.id ? p.subs.map(function (s) { return s.label; }).indexOf(was.sub) : from.sub;
   if (from.missing && p.subs_online) {
