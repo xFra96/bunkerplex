@@ -30,7 +30,17 @@ class Qualita : TransferListener, ExoTrackSelection.Factory {
     class Conti(known: Double) {
         class Level(val height: Int, val bitrate: Int)
 
+        /** Fra queste si sceglie. Se lo schermo cambia misura (risparmio energetico, telefono piegato) non sono piu' le stesse,
+         *  perche' il lettore toglie quelle troppo grandi: di quella di adesso allora non si sa piu' niente. */
         var levels = emptyList<Level>()
+            set(new) {
+                val same = new.size == field.size
+                field = new
+                if (same) return
+                level = -1
+                forget()
+                if (now >= 0) now = best()
+            }
         var now = -1                          // la qualita' da chiedere, un numero di levels
         private var bits = known * 300        // la linea: bits arrivati in ms millisecondi...
         private var ms = if (known > 0) 300.0 else 0.0
@@ -42,6 +52,8 @@ class Qualita : TransferListener, ExoTrackSelection.Factory {
         private var made = 0.0
         private var level = -1
         private var sn = -1L
+
+        private fun forget() { own = 0.0; sec = 0.0; pc = 0.0; made = 0.0 }
 
         /** In quanti millisecondi arriva un secondo di video a quella qualita'. */
         private fun takes(i: Int): Double {
@@ -72,7 +84,7 @@ class Qualita : TransferListener, ExoTrackSelection.Factory {
             ms = ms * old + time
             last = end - first
             net = net * old + last
-            if (level != at) { own = 0.0; sec = 0.0; pc = 0.0; made = 0.0 }
+            if (level != at) forget()
             else if (sn == n - 1) {            // (il primo pezzo di una conversione si aspetta sempre: non conta)
                 pc = pc * 0.9 + wait
                 made = made * 0.9 + seconds
@@ -168,6 +180,7 @@ class Qualita : TransferListener, ExoTrackSelection.Factory {
         // Lui le mette in ordine di peso, i conti le vogliono prima per altezza: il suo numero di ognuna
         private val index = (0 until length).sortedWith(compareBy({ getFormat(it).height }, { getFormat(it).bitrate }))
         private val sums = videos.getOrPut(video) { Conti(line.toDouble()) }
+        private var asked = 0                 // quella che il lettore chiede. Resta anche dopo una scelta nuova: gli serve per lasciarla
 
         init {
             if (videos.size > 2) videos.remove(videos.keys.first())
@@ -175,9 +188,10 @@ class Qualita : TransferListener, ExoTrackSelection.Factory {
             sums.levels = index.map { Conti.Level(getFormat(it).height, getFormat(it).bitrate) }
             // Si parte dalla prima dell'elenco, che il server sta gia' convertendo
             if (sums.now !in index.indices) sums.now = index.indexOf(indexOf(0)).let { if (it < 0) sums.best() else it }
+            asked = index[sums.now]
         }
 
-        override fun getSelectedIndex() = index[sums.now]
+        override fun getSelectedIndex() = asked
         override fun getSelectionReason() = C.SELECTION_REASON_ADAPTIVE
         override fun getSelectionData(): Any? = null
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean) { goes = playWhenReady }
@@ -200,6 +214,7 @@ class Qualita : TransferListener, ExoTrackSelection.Factory {
             val now = SystemClock.elapsedRealtime()
             if (isTrackExcluded(index[sums.now], now))
                 sums.now = ((sums.now downTo 0) + (sums.now until length)).firstOrNull { !isTrackExcluded(index[it], now) } ?: sums.now
+            asked = index[sums.now]
         }
 
         override fun shouldCancelChunkLoad(playbackPositionUs: Long, loadingChunk: Chunk, queue: List<MediaChunk>): Boolean {
