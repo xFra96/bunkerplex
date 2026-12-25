@@ -151,6 +151,7 @@ function cEntered(r, offer) {
 
 // Via dal server scelto (non dall'account)
 function cDrop() {
+  dropPage();
   C.base = ''; C.session = ''; C.mkey = ''; C.mexp = 0; C.reads = false;
   cKnown(true); cSeek = null;
   auth = null;

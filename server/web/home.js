@@ -47,6 +47,8 @@ async function home() {
   var feat = Object.keys(map).filter(function (k) { return /^(cont|next)-/.test(k); });
   if (feat.length < 3) feat = feat.concat(Object.keys(map).filter(function (k) { return /^lib/.test(k) && map[k].x.backdrop; }).slice(0, 5 - feat.length));
   feat = feat.slice(0, 5);
+  var up = d.continue[0] || d.nextup[0];
+  if (up && !up.offline) readyPage(up.id);
 
   return {
     html: '<div class="home"><div class="amb" id="amb" aria-hidden="true"><i></i><i></i></div>' +

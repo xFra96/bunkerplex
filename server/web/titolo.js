@@ -183,6 +183,7 @@ function listCard(i, here, watch, prefix) {
 async function item(id) {
   var x = await cached('/items/' + id);
   cache.navLib = x.library_id;
+  if (!x.offline) readyPage(x.id);
   var isEp = x.kind === 'episode';
   var resume = halfway(x);
   var base = '#/lib/' + x.library_id;
