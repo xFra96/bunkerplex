@@ -67,7 +67,7 @@ def cast_people(credits):
 
 
 # ---- Dalla scheda di TMDB al catalogo ----------------------------------------------
-# Cio' che si chiede a TMDB insieme alla scheda, per il trailer e l'FRC Meter
+# Cio' che si chiede a TMDB insieme alla scheda, per il trailer, l'FRC Meter e le scene nei titoli di coda
 EXTRAS = {"movie": "credits,keywords,release_dates,videos", "show": "credits,keywords,content_ratings,videos"}
 VIDEO_LANGS = TMDB_LANG[:2] + ",en"
 
@@ -82,9 +82,20 @@ def trailer_of(m):
     return videos[0]["key"] if videos else ""
 
 
+STINGERS = {179431: 1, 179430: 2, 387150: 2}      # parole chiave di TMDB: «during» e «after credits stinger»
+
+
+def stinger_of(m):
+    """Le scene nei titoli di coda di un film: 0 nessuna, 1 durante, 2 dopo, 3 tutte e due."""
+    words = (m.get("keywords") or {}).get("keywords") or []
+    return sum({STINGERS.get(w.get("id"), 0) for w in words})
+
+
 def extras_save(con, table, row_id, m, kind):
-    """Trailer e FRC Meter, da una scheda TMDB scaricata con EXTRAS."""
+    """Trailer, scene nei titoli di coda e FRC Meter, da una scheda TMDB scaricata con EXTRAS."""
     con.execute(f"UPDATE {table} SET trailer=? WHERE id=?", (trailer_of(m), row_id))
+    if kind == "movie":
+        con.execute("UPDATE items SET stinger=? WHERE id=?", (stinger_of(m), row_id))
     try:
         row = con.execute(f"SELECT imdb_rating, imdb_votes FROM {table} WHERE id=?", (row_id,)).fetchone()
         val, parts = frc_from_tmdb(m, kind, (row["imdb_rating"], row["imdb_votes"]) if row else None)
@@ -96,8 +107,8 @@ def extras_save(con, table, row_id, m, kind):
 
 
 def extras_fill(limit=600):
-    """Trailer e FRC Meter dei titoli che ancora non li hanno (quelli gia' in catalogo
-    prima che esistessero): in sottofondo, senza fretta."""
+    """Trailer, scene nei titoli di coda e FRC Meter dei titoli che ancora non li hanno (quelli gia' in
+    catalogo prima che esistessero): in sottofondo, senza fretta."""
     con = db()
     try:
         if (config.get("frc_version") or 0) < FRC_VERSION:   # calcolo cambiato: si rifanno tutti
@@ -107,10 +118,11 @@ def extras_fill(limit=600):
             with config_lock:
                 config["frc_version"] = FRC_VERSION
                 save_config()
-        missing = "tmdb_id IS NOT NULL AND (frc IS NULL OR trailer IS NULL) LIMIT ?"
-        todo = [("shows", "show", *r) for r in con.execute("SELECT id, tmdb_id FROM shows WHERE " + missing, (limit,))]
+        todo = [("shows", "show", *r) for r in con.execute(
+            "SELECT id, tmdb_id FROM shows WHERE tmdb_id IS NOT NULL AND (frc IS NULL OR trailer IS NULL) LIMIT ?", (limit,))]
         todo += [("items", "movie", *r) for r in con.execute(
-            "SELECT id, tmdb_id FROM items WHERE kind='movie' AND " + missing, (limit,))]
+            "SELECT id, tmdb_id FROM items WHERE kind='movie' AND tmdb_id IS NOT NULL "
+            "AND (frc IS NULL OR trailer IS NULL OR stinger IS NULL) LIMIT ?", (limit,))]
         for table, kind, row_id, tmdb_id in todo[:limit]:
             try:
                 m = tmdb(f"/{'movie' if kind == 'movie' else 'tv'}/{tmdb_id}", append_to_response=EXTRAS[kind],
@@ -121,6 +133,8 @@ def extras_fill(limit=600):
                     continue
                 # Non piu' su TMDB: non si riprova a ogni giro
                 con.execute(f"UPDATE {table} SET frc=-1, trailer='' WHERE id=?", (row_id,))
+                if kind == "movie":
+                    con.execute("UPDATE items SET stinger=0 WHERE id=?", (row_id,))
             con.commit()
             time.sleep(0.1)
     finally:
