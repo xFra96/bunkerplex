@@ -30,6 +30,7 @@ import shutil
 import struct
 import subprocess
 import tempfile
+import zlib
 from collections import Counter
 from pathlib import Path
 
@@ -246,7 +247,7 @@ def cached(folder, key, path, start, length, nice=True, stop=None):
     try:
         raw = gzip.decompress(f.read_bytes())
         return list(struct.unpack(f"<{len(raw) // 4}I", raw))
-    except (OSError, EOFError, struct.error, gzip.BadGzipFile):
+    except (OSError, EOFError, struct.error, zlib.error):       # non c'e', o rovinato: si rifa'
         pass
     points = fingerprint(path, start, length, nice, stop)
     if points:
@@ -528,7 +529,7 @@ def subs_cached(folder, key, path, index, length=None, nice=True, stop=None):
     f = Path(folder) / f"{key}.json.gz"
     try:
         return [tuple(c) for c in json.loads(gzip.decompress(f.read_bytes()))]
-    except (OSError, EOFError, ValueError, gzip.BadGzipFile):
+    except (OSError, EOFError, ValueError, zlib.error):
         pass
     cues = read_subs(path, index, length, nice, stop)
     if cues is not None:

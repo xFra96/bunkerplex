@@ -214,6 +214,18 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class FinitiPerOggi(unittest.TestCase):
+    def test_opensubtitles_lo_dice_in_italiano(self):
+        for codice, parola in ((406, "finiti"), (429, "troppe richieste")):
+            no = app.urllib.error.HTTPError("https://x", codice, "no", {}, io.BytesIO(
+                b'{"message": "You have downloaded your allowed 5 subtitles for 24h."}'))
+            with mock.patch.object(app.urllib.request, "urlopen", side_effect=no), \
+                    self.assertRaises(app.SubsOver) as ex:
+                app.os_call("POST", "/download", body={"file_id": 1}, conf={"key": "k", "user": "", "password": ""})
+            self.assertIn(parola, str(ex.exception))
+            self.assertNotIn("allowed", str(ex.exception))
+
+
 class NumeriDeiSottotitoli(unittest.TestCase):
     """TMDB (e Subdl) contano lo speciale di Natale di The Office (3x10) come una puntata,
     altri siti come due: «La trattativa» e' 3x18 per i primi, 3x19 per gli altri."""
@@ -324,15 +336,17 @@ class SceltaAutomatica(unittest.TestCase):
            {"file_id": 3, "lang": "it", "forced": True, "current": False, "match": True, "title_ok": True,
             "release": "forzati", "source": "Subdl"}]
 
-    def prova(self, scarta):
+    def prova(self, scarta, trovati=RIS, finita=()):
         provati = []
 
         def scarica(item_id, path, fid, lang, release, levels=None):
             provati.append(fid)
+            if fid in finita:
+                raise app.SubsOver("download di oggi finiti")
             if fid in scarta:
                 raise app.SubsError("Questo sottotitolo non combacia con l'audio")
             return 7, lang, 0.4
-        with mock.patch.object(app, "subs_online_search", return_value={"ok": True, "results": list(self.RIS)}), \
+        with mock.patch.object(app, "subs_online_search", return_value={"ok": True, "results": list(trovati)}), \
                 mock.patch.object(app, "subs_download", side_effect=scarica), \
                 mock.patch.object(app, "voice_levels", return_value=[]):
             try:
@@ -353,3 +367,10 @@ class SceltaAutomatica(unittest.TestCase):
     def test_nessuno_combacia(self):
         res, provati = self.prova({1, 2})
         self.assertIn("scegline uno dall'elenco", res)
+
+    def test_fonte_finita_per_oggi_si_passa_all_altra(self):
+        # Otto di OpenSubtitles davanti a quello buono di Subdl, e OpenSubtitles per oggi ha finito
+        os_, subdl = self.RIS[0], dict(self.RIS[1], title_ok=None)
+        res, provati = self.prova(set(), [dict(os_, file_id=k) for k in range(10, 18)] + [subdl], finita=range(10, 18))
+        self.assertEqual(provati, [10, 2])
+        self.assertEqual(res, (7, "it", 2, "Subdl"))
