@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
@@ -49,9 +50,10 @@ class CastService : Service() {
         private var posterUrl = ""
         private var poster: Bitmap? = null
         private val main = Handler(Looper.getMainLooper())
+        private var lock: PowerManager.WakeLock? = null
 
         /** Mostra o aggiorna la notifica (json: title, sub, tv, state, remotes, poster,
-         *  position, duration, next). */
+         *  position, duration, next, phone). */
         fun show(c: Context, json: String) {
             val o = try { JSONObject(json) } catch (_: Exception) { return }
             last = o
@@ -74,8 +76,19 @@ class CastService : Service() {
             NotificationManagerCompat.from(c).cancel(ID)
             running = false
             last = null
+            awake(c, false)
             session?.let { it.isActive = false; it.release() }
             session = null
+        }
+
+        /** La TV la segue questo telefono e non un server (PhoneCast): in tasca deve restare sveglio, e' lui che
+         *  salva i minuti visti e fa partire l'episodio dopo. */
+        private fun awake(c: Context, on: Boolean) {
+            if (!on) { lock?.release(); lock = null; return }
+            val l = lock ?: (c.getSystemService(Context.POWER_SERVICE) as PowerManager)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "bunkerplex:trasmetti").apply { setReferenceCounted(false) }
+            lock = l
+            l.acquire(4 * 3600_000L)
         }
 
         private fun notify(c: Context, o: JSONObject) {
@@ -131,6 +144,7 @@ class CastService : Service() {
         }
 
         private fun update(c: Context, o: JSONObject) {
+            awake(c, o.optBoolean("phone") && o.optString("state") != "paused")
             val s = session(c)
             val title = o.optString("title").ifEmpty { "Trasmetti" }
             val dur = o.optLong("duration", 0) * 1000
@@ -265,6 +279,7 @@ class CastService : Service() {
 
     override fun onDestroy() {
         running = false
+        awake(this, false)
         super.onDestroy()
     }
 }

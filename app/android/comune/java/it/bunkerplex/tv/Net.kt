@@ -201,39 +201,23 @@ object Net {
         return s
     }
 
-    /** L'indirizzo di questo dispositivo nella rete di casa ("" se non c'e'). */
-    fun lanIp(): String {
-        try {
-            for (ni in Collections.list(NetworkInterface.getNetworkInterfaces())) {
-                if (!ni.isUp || ni.isLoopback) continue
-                for (a in Collections.list(ni.inetAddresses)) {
-                    if (a is Inet4Address && a.isSiteLocalAddress) return a.hostAddress ?: ""
-                }
-            }
-        } catch (_: Exception) {
-        }
-        return ""
+    /** Gli indirizzi privati di questo dispositivo: prima quello del Wi-Fi o del cavo, perche' anche la rete del
+     *  cellulare (e una VPN) puo' darne uno. */
+    fun lanIps(): List<String> = try {
+        Collections.list(NetworkInterface.getNetworkInterfaces()).filter { it.isUp && !it.isLoopback }
+            .sortedBy { if (it.name.startsWith("wlan") || it.name.startsWith("eth")) 0 else 1 }
+            .flatMap { Collections.list(it.inetAddresses) }
+            .filter { it is Inet4Address && it.isSiteLocalAddress }.mapNotNull { it.hostAddress }
+    } catch (_: Exception) {
+        emptyList()
     }
 
-    private fun localPrefixes(): List<String> {
-        val out = mutableListOf<String>()
-        try {
-            for (ni in Collections.list(NetworkInterface.getNetworkInterfaces())) {
-                if (!ni.isUp || ni.isLoopback) continue
-                for (a in Collections.list(ni.inetAddresses)) {
-                    if (a is Inet4Address && a.isSiteLocalAddress) {
-                        out.add(a.hostAddress!!.substringBeforeLast('.'))
-                    }
-                }
-            }
-        } catch (_: Exception) {
-        }
-        return out.distinct()
-    }
+    /** L'indirizzo di questo dispositivo nella rete di casa ("" se non c'e'). */
+    fun lanIp(): String = lanIps().firstOrNull() ?: ""
 
     /** Cerca il server sulla rete di casa provando tutti gli indirizzi vicini. */
     fun discover(): String? {
-        val prefixes = localPrefixes()
+        val prefixes = lanIps().map { it.substringBeforeLast('.') }.distinct()
         if (prefixes.isEmpty()) return null
         val pool = Executors.newFixedThreadPool(48)
         val found = AtomicReference<String?>(null)
