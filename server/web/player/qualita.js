@@ -110,13 +110,16 @@
     else if (least > known) lineIs(least);
   }
   // La linea e' crollata a meta' di un pezzo, e finirlo prende piu' della scorta: se ne chiede subito uno leggero
-  // (sotto i 4 secondi no: il PC lo deve fare, e poi deve arrivare)
+  // (sotto i 3 secondi no: il PC lo deve fare, e poi deve arrivare). Si guarda l'ultimo secondo: la media del pezzo se
+  // ne accorge tardi. Con 5 secondi di scorta si aspetta: la linea puo' tornare
   function pieceLate() {
-    var h = st.hls, s = h && st.piece && st.piece.stats, t = s && s.loading;
+    var h = st.hls, f = st.piece, s = h && f && f.stats, t = s && s.loading;
     if (!t || !t.first || t.end || s.aborted || !s.loaded || v.paused) return;
-    var ms = performance.now() - t.first;
-    if (ms < 1000 || ms * (s.total / s.loaded - 1) < Math.max(4000, ahead() * 1000 + 1000)) return;
-    st.load.bits = s.loaded * 8;
+    var now = performance.now(), was = f.was || [t.first, 0], ms = now - was[0], bits = (s.loaded - was[1]) * 8;
+    if (ms < 900) return;
+    f.was = [now, s.loaded];
+    if (ahead() > 5 || (s.total - s.loaded) * 8 / bits * ms < Math.max(3000, ahead() * 1000)) return;
+    st.load.bits = bits;
     st.load.ms = st.load.net = ms;
     var i = best(h);
     if (i >= h.loadLevel) return;

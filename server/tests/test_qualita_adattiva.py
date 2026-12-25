@@ -120,6 +120,26 @@ for (let sn = 0; sn < 45; sn++) {
 console.log(JSON.stringify({ chiesti, fermo, nota }));
 """
 
+# Un pezzo a meta' strada: arriva, i kbit di ogni secondo; scorta, i secondi di video gia' arrivati quando comincia.
+# Risponde dopo quanti secondi lo si lascia (0: mai) e la qualita' chiesta al suo posto
+A_META = """
+const testo = require('fs').readFileSync(process.argv[1], 'utf8'), c = JSON.parse(process.argv[2]);
+let ora = 0, lasciato = 0;
+const h = { levels: [500, 800, 1500, 2800, 4500].map((kb, i) => ({ height: [360, 480, 720, 1080, 1080][i], bitrate: (kb + 192) * 1000 })),
+  loadLevel: 4, stopLoad() { lasciato = ora / 1000; }, startLoad() {} };
+const s = { loading: { start: 0, first: 1, end: 0 }, loaded: 0, total: c.peso * 125 }, v = { currentTime: 0, paused: false };
+const pieceLate = new Function('st', 'v', 'loadedTo', 'performance',
+  testo.slice(testo.indexOf('  function ahead()'), testo.indexOf('  function dropHls()')) + '; return pieceLate;')(
+  { hls: h, piece: { stats: s }, load: { own: 0, sec: 0, pc: 0, made: 0 } }, v, () => c.scorta, { now: () => ora });
+for (const kbit of c.arriva) {
+  ora += 1000; v.currentTime += 1; s.loaded += kbit * 125;
+  if (s.loaded >= s.total) break;
+  pieceLate();
+  if (lasciato) break;
+}
+console.log(JSON.stringify([lasciato, h.levels[h.loadLevel].height]));
+"""
+
 
 @unittest.skipUnless(shutil.which("node"), "serve node")
 class SceltaDelLettore(unittest.TestCase):
@@ -153,6 +173,19 @@ class SceltaDelLettore(unittest.TestCase):
         self.assertAlmostEqual(self.nota, 0.9, delta=0.1)
         self.guarda(60000, nota=60)                      # i pezzi arrivano in un attimo: si sa solo che va veloce
         self.assertEqual(self.nota, 60)
+
+    def lascia(self, scorta, *arriva, peso=9000):
+        r = subprocess.run(["node", "-e", A_META, str(Path(app.__file__).parent / "web/player/qualita.js"),
+                            json.dumps({"scorta": scorta, "arriva": arriva, "peso": peso})], capture_output=True, text=True, timeout=20)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def test_la_linea_crolla_a_meta_di_un_pezzo(self):
+        crolla = [4500] + [650] * 12
+        self.assertEqual(self.lascia(4, *crolla), [2, 360])          # subito, e non quando la scorta e' finita
+        self.assertEqual(self.lascia(12, *crolla), [0, 1080])        # scorta ne ha: il pezzo arriva
+        self.assertEqual(self.lascia(5, 4500, 0, 0, 0), [2, 360])    # non arriva piu' niente
+        self.assertEqual(self.lascia(5, 3000, 2900, 2900, 2900), [0, 1080])      # lenta ma ci sta
 
     def test_il_pc_che_parte_tardi_non_e_una_linea_lenta(self):
         self.assertEqual(self.guarda(8000, primo=1900, peso=3000), ["v1080-4500"])
