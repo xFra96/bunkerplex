@@ -8,9 +8,11 @@ async function play(id, fromStart, at, viaParty) {
   // Un OK ripetuto mentre il video si prepara non apre un secondo player
   if (Date.now() - (play.at || 0) < 2500) return;
   play.at = Date.now();
+  picsAside(true);
   var p, page = location.hash;
   try { p = await api('/play/' + id); } catch (e) {
     play.at = 0;
+    picsAside(false);
     if (e.data && e.data.missing) missingBox(e.data.missing); else toast(e.message);
     return;
   }
