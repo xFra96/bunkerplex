@@ -67,8 +67,10 @@ function setup() {
     const headers = { 'Content-Type': 'application/json' };
     if (ip) headers['CF-Connecting-IP'] = ip;
     if (token) headers.Authorization = 'Bearer ' + token;
+    const work = [];
     const res = await worker.fetch(new Request('https://acc.test' + path,
-      { method, headers, body: body === undefined ? undefined : JSON.stringify(body) }), env);
+      { method, headers, body: body === undefined ? undefined : JSON.stringify(body) }), env, { waitUntil: (p) => work.push(p) });
+    await Promise.all(work);          // quello che il servizio finisce dopo aver risposto
     const ct = res.headers.get('Content-Type') || '';
     return { status: res.status, to: res.headers.get('Location'), body: ct.includes('json') ? await res.json() : await res.arrayBuffer() };
   };
@@ -720,6 +722,25 @@ async function noticeDev(t, name, kind = 'android') {
   assert.equal(r.status, 200);
   return { acc: tok, dev: r.body.token, key: r.body.key };
 }
+
+test('notifiche: chi ha premuto ha subito la risposta, e a Google si chiede un gettone solo per tutti i telefoni', async () => {
+  const t = await twoFriends(), net = fakeFcm(), work = [];
+  t.env.FCM_SERVICE_ACCOUNT = JSON.stringify(net.sa);
+  t.known(t.bob, 'b0b0b0b0');
+  t.env.DB.raw.prepare('UPDATE servers SET friends = 1').run();       // Bob puo' aggiungere titoli: a lui arriva l'avviso
+  for (const n of [1, 2, 3]) await t.call('POST', `/avvisi/${(await noticeDev(t, 'bob')).dev}/fcm`, { token: FCM_TOK + n });
+  let answer;
+  const slow = new Promise((go) => { answer = go; });
+  net.st.reply = () => slow.then(() => new Response('{}'));
+  const ask = new Request('https://acc.test/requests', { method: 'POST', body: JSON.stringify({ k: 'm7', title: 'Sette' }),
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + await t.login('anna', 'pwa') } });
+  await withNet(net, async () => {
+    assert.equal((await worker.fetch(ask, t.env, { waitUntil: (p) => work.push(p) })).status, 200);     // Google deve ancora rispondere
+    answer();
+    await Promise.all(work);
+  });
+  assert.deepEqual([net.st.sent.length, net.st.oauth], [3, 1]);
+});
 
 test("notifiche: l'app Android con FCM riceve subito, ad alta priorita'", async () => {
   const t = await twoFriends();
