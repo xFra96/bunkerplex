@@ -254,12 +254,13 @@ def sync_notices(uid, token, read=True):
     try:
         con.execute("DELETE FROM notice_out WHERE t < ?", (time.time() - NOTICE_MAX_AGE,))
         con.commit()
-        rows = con.execute("SELECT id, body FROM notice_out WHERE user_id=? ORDER BY id LIMIT 20", (uid,)).fetchall()
+        rows = con.execute("SELECT id, body, t FROM notice_out WHERE user_id=? ORDER BY id LIMIT 20", (uid,)).fetchall()
     finally:
         con.close()
     for r in rows:
         try:
-            accounts.call("POST", "/notices", json.loads(r["body"]), token)
+            # ref: se la risposta si perde l'avviso riparte al giro dopo, e il servizio riconosce che e' lo stesso
+            accounts.call("POST", "/notices", {**json.loads(r["body"]), "ref": f"{r['id']}-{r['t']}"}, token)
         except accounts.CloudError as ex:
             if ex.status in (429, 401) or ex.status >= 500:
                 break                # si riprova al prossimo giro

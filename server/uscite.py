@@ -52,17 +52,14 @@ def _rel_new(con, new, k):
     return True
 
 
-# Le due ricerche chiedono a TMDB un titolo per volta, e scrivono tutto insieme alla fine: con una scrittura
-# aperta a ogni attesa, chi segna un film visto aspetterebbe la fine del giro.
-def _rel_save(con, sql, rows, new):
-    con.executemany(sql, rows)
-    con.executemany("INSERT OR IGNORE INTO release_alerts(k, t) VALUES(?, ?)", new.items())
-    con.commit()
+# Le due ricerche chiedono a TMDB un titolo per volta e non scrivono niente: ci pensa releases_check, in un colpo solo
+# alla fine. Con una scrittura aperta a ogni attesa, chi segna un film visto aspetterebbe la fine del giro; e se la
+# rete cade a meta' non resta segnata come detta un'uscita che nessuno ha saputo.
 
-
-def releases_shows(con, owners, today, notify):
-    """Episodi usciti da poco, per serie ancora in corso. Risposta: [(uid, nome, titolo, testo, pagina)]."""
-    out, seen, new = [], [], {}
+def releases_shows(con, owners, today, notify, new):
+    """Episodi usciti da poco, per serie ancora in corso. Risposta: [(uid, nome, titolo, testo, pagina)] e le schede
+    da aggiornare."""
+    out, seen = [], []
     rows = con.execute(
         "SELECT s.id, s.title, s.tmdb_id, s.library_id FROM shows s WHERE s.tmdb_id IS NOT NULL "
         "AND (s.status IS NULL OR s.status NOT IN (?, ?)) "
@@ -118,13 +115,12 @@ def releases_shows(con, owners, today, notify):
             title = f"{name}: {len(fresh)} nuovi episodi usciti"
             text = f"Stagione {season}, episodi {fresh[0][0]}–{fresh[-1][0]}"
         out.append((uid, name, title, text, f"#/show/{s['id']}?season={season}"))
-    _rel_save(con, "UPDATE shows SET status=?, next_air=?, last_air=? WHERE id=?", seen, new)
-    return out
+    return out, seen
 
 
-def releases_sagas(con, owners, today, notify):
-    """Film delle saghe usciti da poco o appena annunciati, che sul server non ci sono."""
-    out, seen, new = [], [], {}
+def releases_sagas(con, owners, today, notify, new):
+    """Lo stesso per i film delle saghe usciti da poco o appena annunciati, che sul server non ci sono."""
+    out, seen = [], []
     rows = con.execute(
         "SELECT c.id, c.name, c.parts, c.updated, MIN(i.library_id) lib FROM collections c "
         "JOIN items i ON i.collection_id = c.id AND i.kind = 'movie' GROUP BY c.id").fetchall()
@@ -160,8 +156,7 @@ def releases_sagas(con, owners, today, notify):
                 if _rel_new(con, new, f"movie:{p['id']}:new") and notify:
                     out.append((uid, p["title"], f"Nuovo film annunciato nella saga «{saga}»",
                                 f"«{p['title']}»" + (f", esce {_rel_when(d, today)}" if d else ""), f"#/saga/{c['id']}"))
-    _rel_save(con, "UPDATE collections SET parts=?, updated=? WHERE id=?", seen, new)
-    return out
+    return out, seen
 
 
 def releases_check(notify=True):
@@ -170,13 +165,18 @@ def releases_check(notify=True):
     with config_lock:
         owners = {lib["id"]: lib.get("owner") for lib in config.get("libraries") or []}
     today = datetime.date.today()
-    con = db(raw=True)
+    con, new = db(raw=True), {}
     try:
-        found = releases_shows(con, owners, today, notify) + releases_sagas(con, owners, today, notify)
+        episodes, shows = releases_shows(con, owners, today, notify, new)
+        movies, sagas = releases_sagas(con, owners, today, notify, new)
+        con.executemany("UPDATE shows SET status=?, next_air=?, last_air=? WHERE id=?", shows)
+        con.executemany("UPDATE collections SET parts=?, updated=? WHERE id=?", sagas)
+        con.executemany("INSERT OR IGNORE INTO release_alerts(k, t) VALUES(?, ?)", new.items())
         con.execute("DELETE FROM release_alerts WHERE t < ?", (time.time() - 400 * DAY,))
         con.commit()
     finally:
         con.close()
+    found = episodes + movies
     where = pc_name()
     per_owner = {}
     for uid, name, title, text, route in found:
@@ -194,6 +194,7 @@ def releases_check(notify=True):
 def releases_loop():
     time.sleep(15 * 60)          # dopo la prima lettura delle raccolte e delle schede
     while True:
+        wait = RELEASES_EVERY
         try:
             first = not config.get("releases_seeded")
             releases_check(notify=not first)
@@ -203,4 +204,5 @@ def releases_loop():
                     save_config()
         except Exception as ex:
             print("Uscite nuove:", ex, flush=True)
-        time.sleep(RELEASES_EVERY)
+            wait = 3600                  # la rete era caduta: si rifa' tra poco
+        time.sleep(wait)
