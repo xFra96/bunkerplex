@@ -371,9 +371,7 @@ function startPlayer(p) {
     // In pausa da un'ora, da fuori casa: l'indirizzo pubblico si spegne. Da solo il browser continuerebbe
     // a cercarlo, e poi se lo ricorderebbe «inesistente» (vedi cWake). Al Play si riapre tutto
     if (asleep() && hereReach() === 'net' && v.getAttribute('src')) { dropHls(); v.removeAttribute('src'); v.load(); }
-    // Dopo un salto (vedi load) il primo pezzo e' arrivato, o e' davvero la linea che non ce la fa
-    var got = st.hls && st.piece && st.piece.stats.loading;
-    if (got && got.first && (got.end || performance.now() - got.first > 3000)) st.hls.loadLevel = -1;
+    pieceLate();
     mediaPos(!halted(), dur(), shown(), st.rate);
     if (v.paused || v.ended || st.done || st.fatal || st.pending !== null || st.dragging) {
       if (v.paused && !st.dragging) showTime();    // in pausa l'ora di fine si sposta in avanti

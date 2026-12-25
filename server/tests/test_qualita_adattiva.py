@@ -1,6 +1,7 @@
 """Qualita' adattiva online: elenco HLS a piu' qualita', pezzi convertiti a richiesta
 su una griglia fissa (Francesco 09/12). Avvio (da server/): python -m unittest tests.test_qualita_adattiva"""
 import asyncio
+import json
 import os
 import shutil
 import subprocess
@@ -33,44 +34,50 @@ class Elenchi(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
 
+    FINO_A = {1080: [(1080, 8000), (1080, 4500), (1080, 2800), (720, 1500), (480, 800), (360, 500)],
+              720: [(720, 4000), (720, 1500), (480, 800), (360, 500)],
+              480: [(480, 1500), (480, 800), (360, 500)]}
+
     def test_qualita_fino_a_quella_del_file(self):
-        self.assertEqual(app.abr_rungs(titolo(h=2160)), [1080, 720, 480, 360])
-        self.assertEqual(app.abr_rungs(titolo(h=720)), [720, 480, 360])
-        self.assertEqual(app.abr_rungs(titolo(h=360)), [480, 360])
+        """La misura del file ha tutti i suoi gradini; di quelle sotto basta il piu' leggero."""
+        for h, top in ((2160, 1080), (1080, 1080), (720, 720), (480, 480), (360, 480)):
+            self.assertEqual(app.abr_rungs(titolo(h=h)), self.FINO_A[top], h)
 
     def test_tetto_per_gli_amici(self):
-        self.assertEqual(app.abr_rungs(titolo(h=2160), cap=720), [720, 480, 360])
+        self.assertEqual(app.abr_rungs(titolo(h=2160), cap=720), self.FINO_A[720])
 
     def test_un_pc_lento_non_offre_quello_che_non_regge(self):
         hdr = dict(titolo(h=2160), pix="yuv420p10le", hdr="HDR10")
-        self.assertEqual(app.abr_rungs(hdr), [1080, 720, 480, 360])
+        self.assertEqual(app.abr_rungs(hdr), self.FINO_A[1080])
         with pc(8):
-            self.assertEqual(app.abr_rungs(titolo(h=2160)), [1080, 720, 480, 360])
-            self.assertEqual(app.abr_rungs(hdr), [720, 480, 360])
+            self.assertEqual(app.abr_rungs(titolo(h=2160)), self.FINO_A[1080])
+            self.assertEqual(app.abr_rungs(hdr), self.FINO_A[720])
         with pc(4):
-            self.assertEqual(app.abr_rungs(titolo(h=2160)), [720, 480, 360])
+            self.assertEqual(app.abr_rungs(titolo(h=2160)), self.FINO_A[720])
 
     def righe(self, h=1080, **k):
         return [x for x in app.abr_master(titolo(h=h), 2, **k).splitlines() if not x.startswith("#")]
 
     def test_in_cima_la_qualita_da_cui_partire(self):
-        self.assertEqual(self.righe(), [f"a2-v{h}/index.m3u8" for h in (720, 1080, 480, 360)])
+        self.assertEqual(self.righe(), [f"a2-v{x}/index.m3u8" for x in ("1080-2800", "1080-8000", "1080-4500",
+                                                                        "720-1500", "480-800", "360-500")])
         self.assertIn("RESOLUTION=1920x1080", app.abr_master(titolo(), 2))
         # Con la linea gia' misurata dall'app: la piu' alta che ci sta
-        for bw, h in ((30000, 1080), (10000, 720), (5200, 720), (3000, 480), (1500, 360), (100, 360)):
-            self.assertEqual(self.righe(bw=bw)[0], f"a2-v{h}/index.m3u8", bw)
-        self.assertEqual(self.righe(bw=30000, cap=720)[0], "a2-v720/index.m3u8")
+        for bw, x in ((30000, "1080-8000"), (10000, "1080-4500"), (4000, "1080-2800"), (3000, "720-1500"),
+                      (1500, "480-800"), (900, "360-500"), (100, "360-500")):
+            self.assertEqual(self.righe(bw=bw)[0], f"a2-v{x}/index.m3u8", bw)
+        self.assertEqual(self.righe(bw=30000, cap=720)[0], "a2-v720-4000/index.m3u8")
 
     def test_senza_la_linea_non_si_parte_mai_dalla_piu_leggera(self):
-        for h, prima in ((2160, 720), (720, 480), (480, 480), (360, 480)):
+        for h, prima in ((2160, "1080-2800"), (720, "720-1500"), (480, "480-800"), (360, "480-800")):
             self.assertEqual(self.righe(h=h)[0], f"a2-v{prima}/index.m3u8", h)
 
-    def test_con_un_mbit_la_piu_leggera_ci_sta(self):
-        """Telefono con poco campo: video e audio insieme devono restare sotto 1 Mbit/s, con margine."""
+    def test_con_poco_campo_la_piu_leggera_ci_sta(self):
+        """Video e audio insieme devono stare in 0,7 Mbit/s."""
         righe = app.abr_master(titolo(), 0).splitlines()
-        info = righe[righe.index("a0-v360/index.m3u8") - 1]
+        info = righe[righe.index("a0-v360-500/index.m3u8") - 1]
         self.assertIn("RESOLUTION=640x360", info)
-        self.assertLess(int(info.split("BANDWIDTH=")[1].split(",")[0]), 800_000)
+        self.assertLess(int(info.split("BANDWIDTH=")[1].split(",")[0]), 700_000)
 
     def test_riprende_dal_punto(self):
         self.assertIn("#EXT-X-START:TIME-OFFSET=61.5,PRECISE=YES", app.abr_master(titolo(), 0, at=61.5))
@@ -82,6 +89,73 @@ class Elenchi(unittest.TestCase):
         self.assertEqual(pl.count("#EXTINF"), 6)
         self.assertIn("#EXTINF:0.500,\ns00005.ts", pl)
         self.assertTrue(pl.rstrip().endswith("#EXT-X-ENDLIST"))
+
+
+# La regola dell'app web (web/player/qualita.js, da ahead a pieceLate) con un video, una linea e un PC finti: scrive
+# le qualita' chieste, un pezzo dopo l'altro, e quante volte il video si e' fermato.
+# linea, kbit/s; peso, kbit/s del film a 1080p; primo e pezzo, i millisecondi che il PC ci mette per il primo pezzo
+# di una conversione e per ognuno degli altri, a 1080p. (linea e pezzo: anche un elenco, e poi resta l'ultimo)
+FINTO = """
+const testo = require('fs').readFileSync(process.argv[1], 'utf8'), c = JSON.parse(process.argv[2]);
+const h = { levels: c.qualita.slice().sort((a, b) => a.bitrate - b.bitrate) };
+h.loadLevel = h.levels.findIndex((x) => x.nome === c.qualita[0].nome);
+const di = (x, sn) => [].concat(x)[Math.min(sn, [].concat(x).length - 1)];
+let ora = 0, scorta = 0, fermo = 0, prima = -1, pronto = 0;
+const st = { hls: h, load: { bits: (c.misura || di(c.linea, 0)) * 300, ms: 300, own: 0, sec: 0, pc: 0, made: 0 } }, chiesti = [];
+const pieceIn = new Function('st', 'v', 'loadedTo', testo.slice(testo.indexOf('  function ahead()'), testo.indexOf('  function dropHls()')) +
+  '; return pieceIn;')(st, { currentTime: 0 }, () => scorta);
+for (let sn = 0; sn < 45; sn++) {
+  const i = h.loadLevel, q = h.levels[i], bits = Math.min(q.bitrate, c.peso * Math.pow(q.height / 1080, 1.6) * 1000) * 2;
+  pronto = i === prima ? pronto + di(c.pezzo, sn) * Math.pow(q.height / 1080, 0.7) : ora + c.primo;
+  const first = Math.max(ora + 100, pronto), end = first + bits / di(c.linea, sn);
+  if (sn && end - ora > scorta * 1000) fermo++;
+  scorta = Math.max(0, scorta - (end - ora) / 1000) + 2;
+  pieceIn(h, { sn, level: i, duration: 2, stats: { loaded: bits / 8, loading: { start: ora, first, end } } });
+  ora = end;
+  prima = i;
+  chiesti.push(q.nome);
+}
+console.log(JSON.stringify({ chiesti, fermo }));
+"""
+
+
+@unittest.skipUnless(shutil.which("node"), "serve node")
+class SceltaDelLettore(unittest.TestCase):
+    def guarda(self, linea, misura=0, peso=1900, primo=1500, pezzo=300, fermi=0):
+        """Le qualita' nell'ordine in cui sono arrivate, una volta per conversione."""
+        with pc():
+            righe = app.abr_master(titolo(h=2160), 0, bw=misura or (linea[0] if isinstance(linea, list) else linea)).splitlines()
+        qualita = [{"nome": x.split("/")[0].split("-", 1)[1], "bitrate": int(righe[i].split("BANDWIDTH=")[1].split(",")[0]),
+                    "height": int(righe[i].split("RESOLUTION=")[1].split(",")[0].split("x")[1])}
+                   for i, x in enumerate(righe[1:]) if not x.startswith("#")]
+        caso = {"qualita": qualita, "linea": linea, "misura": misura, "peso": peso, "primo": primo, "pezzo": pezzo}
+        r = subprocess.run(["node", "-e", FINTO, str(Path(app.__file__).parent / "web/player/qualita.js"), json.dumps(caso)],
+                           capture_output=True, text=True, timeout=20)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = json.loads(r.stdout)
+        self.assertLessEqual(r["fermo"], fermi, r)
+        return [x for i, x in enumerate(r["chiesti"]) if not i or x != r["chiesti"][i - 1]]
+
+    def test_un_film_normale_a_1080p_con_4_mbit(self):
+        self.assertEqual(self.guarda(4000), ["v1080-2800"])
+
+    def test_misurata_male_la_linea_si_corregge_in_un_cambio(self):
+        self.assertEqual(self.guarda(6000, misura=1100), ["v480-800", "v1080-2800"])
+
+    def test_il_pc_che_parte_tardi_non_e_una_linea_lenta(self):
+        self.assertEqual(self.guarda(8000, primo=1900, peso=3000), ["v1080-4500"])
+
+    def test_il_pc_che_non_ce_la_fa_scende_di_misura(self):
+        self.assertEqual(self.guarda(30000, pezzo=2400, fermi=2), ["v1080-8000", "v720-1500"])
+
+    def test_il_pc_che_rallenta_a_meta_film_non_fa_avanti_e_indietro(self):
+        """Per esempio perche' parte un'altra conversione."""
+        self.assertEqual(self.guarda(30000, pezzo=[300] * 15 + [3000]), ["v1080-8000", "v720-1500", "v480-800"])
+
+    def test_la_linea_che_cala_non_ferma_il_video(self):
+        giro = self.guarda([8000] * 8 + [900])
+        self.assertEqual((giro[0], giro[-1]), ("v1080-4500", "v480-800"))
+        self.assertLess(len(giro), 5)
 
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "serve ffmpeg")
@@ -133,8 +207,8 @@ class Conversione(unittest.TestCase):
 
         loop = asyncio.new_event_loop()
         try:
-            ta = self.inizio(loop.run_until_complete(prendi("a0-v720", "s00001.ts")).path)
-            b = loop.run_until_complete(prendi("a0-v480", "s00005.ts"))     # salto + qualita' piu' bassa
+            ta = self.inizio(loop.run_until_complete(prendi("a0-v720-1500", "s00001.ts")).path)
+            b = loop.run_until_complete(prendi("a0-v480-800", "s00005.ts"))     # salto + qualita' piu' bassa
             tb = self.inizio(b.path)
             self.assertEqual(len(app.abr_runs), 1)       # la conversione a 720p si e' fermata
         finally:
@@ -166,8 +240,8 @@ class Conversione(unittest.TestCase):
             finally:
                 app.CURRENT.reset(tok)
             run, = app.abr_runs
-            self.assertEqual((run["key"], list(run["who"]), run["start"]), ((7, 0, 720), ["partenza"], 5))
-            r = await app.abr_get(7, "partenza-1", "a0-v720", "s00005.ts")
+            self.assertEqual((run["key"], list(run["who"]), run["start"]), ((7, 0, 720, 4000), ["partenza"], 5))
+            r = await app.abr_get(7, "partenza-1", "a0-v720-4000", "s00005.ts")
             self.assertEqual(app.abr_runs, [run])          # la stessa conversione, non una nuova
             app.abr_janitor.cancel()
             return r.path
@@ -181,7 +255,7 @@ class Conversione(unittest.TestCase):
                     await app.abr_master_get(7, t, 0)
             finally:
                 app.CURRENT.reset(tok)
-            prendi = lambda t, k, v="a0-v720": app.abr_get(7, t + "1234-1", v, f"s{k:05d}.ts")
+            prendi = lambda t, k, v="a0-v720-4000": app.abr_get(7, t + "1234-1", v, f"s{k:05d}.ts")
             chi = lambda: [sorted(t[:5] for t in run["who"]) for run in app.abr_runs]
             # Insieme, anche chiedendo nello stesso istante: una conversione sola, gli stessi pezzi
             a, b = await asyncio.gather(prendi("primo", 2), prendi("altro", 3))
@@ -197,11 +271,11 @@ class Conversione(unittest.TestCase):
             self.assertEqual(chi(), [["altro", "primo"]])
             self.assertNotIn(insieme, app.abr_runs)
             # Qualita' diverse: due conversioni; nessuna senza qualcuno che la usa
-            await prendi("primo", 1, "a0-v480")
+            await prendi("primo", 1, "a0-v480-800")
             self.assertEqual(chi(), [["altro"], ["primo"]])
             # Da solo, un salto: la cartella coi pezzi gia' pronti resta quella
             prima = next(run for run in app.abr_runs if run["key"][2] == 480)
-            await prendi("primo", 14, "a0-v480")
+            await prendi("primo", 14, "a0-v480-800")
             dopo = next(run for run in app.abr_runs if run["key"][2] == 480)
             self.assertEqual((dopo["dir"], dopo["start"], len(app.abr_runs)), (prima["dir"], 14, 2))
             # Lo stesso player riapre il video (un'altra lingua): la conversione di prima si ferma
@@ -210,7 +284,7 @@ class Conversione(unittest.TestCase):
                 await app.abr_master_get(7, "primo1234-2", 1, bw=30000, at=6)
             finally:
                 app.CURRENT.reset(tok)
-            self.assertEqual([run["key"] for run in app.abr_runs], [(7, 0, 720), (7, 1, 720)])
+            self.assertEqual([run["key"] for run in app.abr_runs], [(7, 0, 720, 4000), (7, 1, 720, 4000)])
             app.abr_janitor.cancel()
         asyncio.run(guarda())
 
@@ -221,7 +295,7 @@ class Conversione(unittest.TestCase):
                 await app.abr_master_get(7, "primo1234-1", 0)
             finally:
                 app.CURRENT.reset(tok)
-            prendi = lambda k: app.abr_get(7, "primo1234-1", "a0-v480", f"s{k:05d}.ts")
+            prendi = lambda k: app.abr_get(7, "primo1234-1", "a0-v480-800", f"s{k:05d}.ts")
             for k in range(0, 9):
                 await prendi(k)
             run, = app.abr_runs
@@ -254,12 +328,12 @@ class Conversione(unittest.TestCase):
                     await app.abr_master_get(7, t, 0)
             finally:
                 app.CURRENT.reset(tok)
-            prendi = lambda t, k: app.abr_get(7, t + "1234-1", "a0-v480", f"s{k:05d}.ts")
+            prendi = lambda t, k: app.abr_get(7, t + "1234-1", "a0-v480-800", f"s{k:05d}.ts")
             await asyncio.gather(prendi("primo", 0), prendi("altro", 0))
             run, = app.abr_runs
             await app.hls_left("primo1234")              # l'altro la usa ancora
             self.assertEqual((app.abr_runs, list(run["who"])), ([run], ["altro1234"]))
-            for chiede in (prendi("primo", 1), app.abr_run("primo1234-1", self.r, 1, 0, 480)):
+            for chiede in (prendi("primo", 1), app.abr_run("primo1234-1", self.r, 1, 0, 480, 800)):
                 with self.assertRaises(app.HTTPException):       # i pezzi chiesti uscendo non la riaccendono
                     await chiede
             await app.hls_left("altro1234")
@@ -274,7 +348,7 @@ class Conversione(unittest.TestCase):
                 await app.abr_master_get(7, "primo1234-1", 0)
             finally:
                 app.CURRENT.reset(tok)
-            await app.abr_get(7, "primo1234-1", "a0-v480", "s00007.ts")
+            await app.abr_get(7, "primo1234-1", "a0-v480-800", "s00007.ts")
             run, = app.abr_runs
             app.abr_janitor.cancel()
             run["proc"].kill()
@@ -340,7 +414,7 @@ class Conversione(unittest.TestCase):
         try:
             with mock.patch.dict(app.config, {"guest_quality": "720"}):
                 with self.assertRaises(app.HTTPException):
-                    loop.run_until_complete(app.abr_get(7, "ospite12-1", "a0-v1080", "s00000.ts"))
+                    loop.run_until_complete(app.abr_get(7, "ospite12-1", "a0-v1080-2800", "s00000.ts"))
         finally:
             loop.close()
 

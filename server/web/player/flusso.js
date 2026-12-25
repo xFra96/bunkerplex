@@ -26,8 +26,9 @@
     at = Math.max(0, Math.min(at, Math.max(0, dur() - 3)));
     if (gone()) { st.at = at; reopen(); return; }
     st.still = !go && !v.ended && !st.hold && (!!st.still || !st.opening && v.paused);
-    // Le qualita' adattive arrivano a pezzi di 2 secondi: partendo dall'inizio del suo ne basta uno
-    if (st.abr && !(st.loaded && loadedTo(at))) at = Math.floor(at / 2) * 2;
+    // Le qualita' adattive arrivano a pezzi di 2 secondi: partendo dall'inizio del suo ne basta uno. (Un decimo dopo:
+    // il primo fotogramma puo' stare 4 centesimi piu' in la', e hls.js chiederebbe anche il pezzo prima)
+    if (st.abr && !(st.loaded && loadedTo(at))) at = Math.floor(at / 2) * 2 + 0.1;
     clearTimeout(st.seekTimer);
     st.pending = null;
     st.at = at;
@@ -52,11 +53,9 @@
       hlsJs().then(function (H) {
         if (player !== st || id !== st.loadId) return;
         if (!H.isSupported()) throw new Error('hls');
-        var h = st.hls = new H(Object.assign({ maxBufferLength: 30, maxMaxBufferLength: 90, startPosition: at > 1 ? at : -1 },
-          st.bw ? { abrEwmaDefaultEstimate: st.bw * 1e6 } : {}));
-        // Si parte dalla prima dell'elenco, che il server sta gia' convertendo. (Di suo hls.js chiede
-        // un pezzo a 480p solo per misurare la linea, e lo butta: due conversioni invece di una.)
-        h.on(H.Events.MANIFEST_PARSED, function () { h.startLevel = h.firstLevel; });
+        var h = st.hls = new H({ maxBufferLength: 30, maxMaxBufferLength: 90, startPosition: at > 1 ? at : -1, preserveManualLevelOnError: true });
+        // Si parte dalla prima dell'elenco, che il server sta gia' convertendo; poi decide pieceIn (qualita.js)
+        h.on(H.Events.MANIFEST_PARSED, function () { h.loadLevel = h.firstLevel; });
         h.on(H.Events.ERROR, function (e, d) {
           if (!d || !d.fatal || player !== st || st.hls !== h) return;
           if (d.type === H.ErrorTypes.NETWORK_ERROR && !(d.response && d.response.code)) { recover(); return; }      // nessuna risposta
@@ -75,7 +74,12 @@
           abrFallback('hls.js ' + d.details + (d.response && d.response.code ? ' HTTP ' + d.response.code : ''));
         });
         h.on(H.Events.FRAG_LOADING, function (e, d) { st.piece = d.frag; });
-        h.on(H.Events.FRAG_LOADED, function () { st.hlsRetry = 0; if (player === st) showQuality(); });
+        h.on(H.Events.FRAG_LOADED, function (e, d) {
+          st.hlsRetry = 0;
+          if (player !== st || st.hls !== h) return;
+          pieceIn(h, d.frag);
+          showQuality();
+        });
         h.loadSource(abrUrl(id, at));
         h.attachMedia(v);
         tracks();
@@ -96,10 +100,8 @@
       });
       showQuality();
     } else if (st.abr) {
-      // Il pezzo del punto nuovo il PC lo deve ancora preparare. hls.js, se tarda un secondo, crede lenta la
-      // linea e passa a 360p: un'altra conversione da capo. La qualita' si sceglie qui, e resta quella finche'
-      // il pezzo non e' arrivato; poi sceglie di nuovo lui (vedi il giro di ogni secondo in player.js)
-      if (st.hls && !loadedTo(at)) { st.hls.loadLevel = fitting(st.hls); st.piece = null; }
+      // Un punto non ancora arrivato e' comunque una conversione da capo: gia' con la qualita' giusta per la linea di adesso
+      if (st.hls && st.load.ms && !loadedTo(at)) st.hls.loadLevel = best(st.hls);
       v.currentTime = at;
     } else if (st.transcoding) {
       st.offset = at;

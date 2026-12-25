@@ -23,7 +23,7 @@
     st.ostalls = [];
     st.abrOff = st.origOff = false;
     st.height = 0;
-    fitLine(st.bw);
+    fitLine(bwNow());
     st.loaded = false;
     showQuality();
     load(at);
@@ -32,7 +32,7 @@
   function abrFallback(why) {
     playlog(why || 'elenco delle qualità non leggibile', 'percorso di sempre');
     st.abrOff = true;
-    fitLine(st.bw);
+    fitLine(bwNow());
     st.loaded = false;
     showQuality();
     load(st.at);
@@ -50,13 +50,69 @@
   // Il server parte a convertire gia' da qui, se sa la linea e il punto
   function abrUrl(id, at) {
     return p.abr + pcName(id) + '/master.m3u8?audio=' + st.audio +
-      (st.bw ? '&bw=' + Math.round(st.bw * 1000) : '') + (at ? '&at=' + at : '') + (st.pick ? '&top=' + st.pick : '');
+      (bwNow() ? '&bw=' + Math.round(bwNow() * 1000) : '') + (at ? '&at=' + at : '') + (st.pick ? '&top=' + st.pick : '');
   }
-  // La piu' alta che ci sta con margine nella linea: la regola del server all'apertura (abr_first)
-  function fitting(h) {
+  // ---- Che qualita' chiedere, un pezzo dopo l'altro (dove il video lo legge hls.js)
+  // La sceglie BunkerPlex. hls.js crede i pezzi gia' pronti: il tempo che il PC ci mette a convertire lo prende per
+  // una linea lenta, e cambia. Ma ogni cambio e' una conversione da capo, e cosi' via.
+  // st.load, gli ultimi pezzi (piu' sono vecchi meno contano). La linea: bits arrivati in ms. La qualita' di adesso
+  // (level): own bits per sec secondi di video, e pc millisecondi d'attesa del PC per made secondi di video
+  function ahead() { return Math.max(0, loadedTo(v.currentTime) - v.currentTime); }
+  // In quanti millisecondi arriva un secondo di video a quella qualita': il peso sulla linea, piu' l'attesa del PC.
+  // Il peso: al massimo quanto dice l'elenco, ma quasi tutti i film stanno molto sotto, e quanto lo dice la qualita'
+  // di adesso (79 titoli veri, 25/12/2026). Il PC: a una misura piu' piccola fatica meno, ma non in proporzione ai
+  // punti (un 4K HDR a 1080p va a 1,8 volte il tempo reale, a 360p a 3,8). Si sa dal secondo pezzo misurato
+  function takes(h, i) {
+    var w = st.load, L = h.levels, weight = L[i].bitrate, pc = 0;
+    if (w.sec) {
+      var more = L[i].height / L[w.level].height;
+      if (i === w.level || i && L[i].height > L[i - 1].height) weight = Math.min(weight, w.own / w.sec * Math.pow(more, 1.6));
+      if (w.made > 3) pc = w.pc / w.made * more;
+    }
+    return weight * w.ms / w.bits + pc;
+  }
+  // La piu' alta che arriva in tempo, con margine
+  function best(h) {
     var i = h.levels.length - 1;
-    while (i > 0 && h.levels[i].bitrate * 1.3 > h.bandwidthEstimate) i--;
+    while (i > 0 && !(takes(h, i) < 870)) i--;
     return i;
+  }
+  // Un pezzo e' arrivato. Si scende se i pezzi arrivano in ritardo e la scorta sta per finire: tanto prima quanto piu'
+  // tardano. Si sale con 6 secondi di scorta, sapendo quanto ci mette il PC, e se cambia qualcosa: a pari altezza solo
+  // se questa qualita' taglia le scene piene. (Numeri scelti su migliaia di visioni simulate, coi pesi di quei titoli)
+  function pieceIn(h, f) {
+    var w = st.load, t = f.stats.loading, bits = f.stats.loaded * 8, now = h.loadLevel;
+    var wait = Math.max(0, t.first - t.start - 300), ms = t.end - t.start - wait, old = Math.pow(0.5, ms / 2000);
+    w.bits = w.bits * old + bits;
+    w.ms = w.ms * old + ms;
+    if (w.level !== f.level) w.own = w.sec = w.pc = w.made = 0;
+    else if (w.sn === f.sn - 1) {      // (il primo pezzo di una conversione si aspetta sempre: non conta)
+      w.pc = w.pc * 0.9 + wait;
+      w.made = w.made * 0.9 + f.duration;
+    }
+    w.own = w.own * 0.9 + bits;
+    w.sec = w.sec * 0.9 + f.duration;
+    w.level = f.level;
+    w.sn = f.sn;
+    var i = best(h), L = h.levels, late = takes(h, now) - 950;
+    var down = i < now && late > 0 && ahead() < 4 + late / 50;
+    var up = i > now && w.made > 3 && ahead() > 6 && (L[i].height > L[now].height || w.own / w.sec > L[now].bitrate * 0.8);
+    if (down || up) h.loadLevel = i;
+  }
+  // La linea e' crollata a meta' di un pezzo, e finirlo prende piu' della scorta: se ne chiede subito uno leggero
+  // (sotto i 4 secondi no: il PC lo deve fare, e poi deve arrivare)
+  function pieceLate() {
+    var h = st.hls, s = h && st.piece && st.piece.stats, t = s && s.loading;
+    if (!t || !t.first || t.end || s.aborted || !s.loaded || v.paused) return;
+    var ms = performance.now() - t.first;
+    if (ms < 1000 || ms * (s.total / s.loaded - 1) < Math.max(4000, ahead() * 1000 + 1000)) return;
+    st.load.bits = s.loaded * 8;
+    st.load.ms = ms;
+    var i = best(h);
+    if (i >= h.loadLevel) return;
+    h.stopLoad();
+    h.loadLevel = i;
+    h.startLoad();
   }
   function dropHls() {
     if (!st.hls) return;
@@ -72,10 +128,7 @@
     var h = Math.max(v.videoHeight, Math.round(v.videoWidth * 9 / 16));
     return [360, 480, 720, 1080, 2160].reduce(function (a, b) { return Math.abs(b - h) < Math.abs(a - h) ? b : a; });
   }
-  function bwNow() {
-    var e = st.hls && st.hls.bandwidthEstimate;
-    return e > 0 ? e / 1e6 : st.bw || 0;
-  }
+  function bwNow() { return st.abr && st.load.ms ? st.load.bits / st.load.ms / 1000 : st.bw; }
   function fmtBw(bw) { return bw >= 1 ? bw.toFixed(bw < 10 ? 1 : 0).replace('.', ',') + ' Mbit/s' : ''; }
   function qualityText() {
     var q = vClass();
@@ -130,6 +183,7 @@
   // margine, altrimenti l'elenco a piu' qualita'; in casa la qualita' piu' alta che ci sta.
   function fitLine(bw) {
     st.bw = bw;
+    st.load = { bits: bw * 3e5, ms: bw ? 300 : 0, own: 0, sec: 0, pc: 0, made: 0 };
     st.orig = st.pick === 'orig' || !st.pick && abrOk() && canOrig() && !st.origOff && bw * 1000 >= p.kbps * 1.5 + 2000;
     st.abr = !st.orig && abrOk();
     st.height = st.orig || st.abr ? 0 : +st.pick || pickRung(bw);
