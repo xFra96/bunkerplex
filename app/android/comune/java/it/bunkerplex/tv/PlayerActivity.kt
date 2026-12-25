@@ -77,6 +77,9 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.upstream.Allocator
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -139,9 +142,13 @@ class PlayerActivity : AppCompatActivity() {
     private var abrOff = false         // non e' andata: per questa visione il percorso di sempre
     private var abrName = newName()
     private var abrHeight = 0
-    // Quanto va la linea: lo conta dal video che arriva, partendo dalla velocita' gia' misurata verso il server.
-    // Senza, il lettore ne immagina al massimo 4 Mbit/s: da fuori casa ogni video cominciava a 480p
+    private val quality = Qualita()
+    // Quanto va la linea secondo il lettore, partendo dalla velocita' gia' misurata verso il server
     private lateinit var meter: DefaultBandwidthMeter
+    // Con che cosa il lettore apre i video, e la memoria in cui li tiene
+    private lateinit var sources: MediaSource.Factory
+    private lateinit var memory: Allocator
+    private var ahead: Prossima? = null        // la puntata dopo, gia' aperta (vedi readyNext)
     // Riquadro della qualita' (sempre automatica): ultimo testo mostrato e quando e' partito il video
     private var qualityShown = ""
     private var qualityRes = ""
@@ -155,7 +162,7 @@ class PlayerActivity : AppCompatActivity() {
     // Qualita' scelta a mano per questa visione: "" automatica, "orig" originale, "720" automatica fino a 720p
     private var qPick = ""
     private var qPickFor = -1
-    private var origStalls = mutableListOf<Long>()
+    private var origStalls = mutableListOf<Pair<Long, Long>>()      // (quando, a che punto del video)
     private var settledAt = 0L         // ultimo avvio, salto o pausa: le attese subito dopo sono normali
 
     // In conversione: true = il PC copia il video cosi' com'e' (la TV lo sa decodificare,
@@ -424,7 +431,7 @@ class PlayerActivity : AppCompatActivity() {
                 if (pendingSeek >= 0) handler.post(applySeek)
             }
             else -> {
-                if (base != server) recoveries = 0
+                if (base != server) { recoveries = 0; dropNext() }
                 server = base
                 d.optString("session").let { if (it.isNotEmpty()) Net.session = it }
                 abrOff = false          // la linea e' un'altra: la qualita' si sceglie di nuovo
@@ -443,7 +450,10 @@ class PlayerActivity : AppCompatActivity() {
         override fun onAvailable(network: Network) {
             val changed = was != null && was != network
             was = network
-            if (changed) handler.post { if (visible) askPage(false) }
+            if (changed) handler.post {
+                Net.setLine(server, 0)          // di questa linea non si sa niente
+                if (visible) askPage(false)
+            }
         }
     }
     private val networks by lazy { getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager }
@@ -462,7 +472,11 @@ class PlayerActivity : AppCompatActivity() {
             val e = loadErrorInfo.exception
             if (e is HttpDataSource.HttpDataSourceException && e !is HttpDataSource.InvalidResponseCodeException)
                 handler.post { if (visible) locate() }
-            return if (transcoding) C.TIME_UNSET else super.getRetryDelayMsFor(loadErrorInfo)
+            // Sottotitoli che il server non ha piu': riprovando, anche il video restava fermo ad aspettarli
+            val gone = e is HttpDataSource.InvalidResponseCodeException && e.responseCode < 500 &&
+                "subs/" in e.dataSpec.uri.path.orEmpty()
+            if (gone) handler.post { if (visible) showOsd("Questi sottotitoli non si leggono", 3000) }
+            return if (transcoding || gone) C.TIME_UNSET else super.getRetryDelayMsFor(loadErrorInfo)
         }
 
         override fun getMinimumLoadableRetryCount(dataType: Int): Int =
@@ -959,13 +973,13 @@ class PlayerActivity : AppCompatActivity() {
         if (castCloud.isNotEmpty()) Net.postAsync(castCloud, last, castAuth)
     }
 
-    /** La linea fino al server (kbit/s, 0 = non si sa): misurata qui, o dalla pagina appena l'ha aperto. */
-    private fun lineKbps(d: JSONObject) = Net.line(server).let { if (it > 0) it else d.optInt("line_kbps") }
-
-    // Da kbit/s della linea alla stima del lettore, e ritorno. Lui tiene libero il 30% della linea e conta anche
-    // l'audio, il PC fa un altro conto (abr_first, server/hls.py): cosi' scelgono la stessa qualita'
-    private fun toMeter(kbps: Int) = kbps * 1100L + 280_000
-    private fun fromMeter(bps: Long) = ((bps - 280_000) / 1100).coerceAtLeast(1)
+    /** La linea fino al server (kbit/s, 0 = non si sa). Quella misurata dalla pagina vale una volta sola: poi si misura qui. */
+    private fun lineKbps(d: JSONObject): Int {
+        val page = d.optInt("line_kbps")
+        d.remove("line_kbps")
+        if (page > 0 && Net.line(server) == 0) Net.setLine(server, page)
+        return Net.line(server)
+    }
 
     private fun buildPlayer(d: JSONObject) {
         // Prima i decodificatori della TV (video 4K/HDR in hardware, audio che conosce);
@@ -1014,22 +1028,24 @@ class PlayerActivity : AppCompatActivity() {
             .setTargetBufferBytes(budget)
             .setBackBuffer(20_000, true)
             .build()
+        memory = load.allocator
         // La conversione su un PC lento puo' metterci un po' a mandare i primi dati. Un file cosi' com'e' no: se dopo
         // una pausa il collegamento e' morto lo si rifa' finche' c'e' scorta (20 secondi), senza che il video si fermi
-        val http = DefaultHttpDataSource.Factory().setConnectTimeoutMs(10_000)
+        val http = DefaultHttpDataSource.Factory().setConnectTimeoutMs(10_000).setTransferListener(quality)
         val wire = DataSource.Factory {
             http.setReadTimeoutMs(if (transcoding || abrMode) 30_000 else 10_000).createDataSource()
         }
         // Il video arriva solo a chi e' entrato con un account: si usa il suo gettone
         if (Net.session.isNotEmpty()) http.setDefaultRequestProperties(mapOf("X-BP-Session" to Net.session))
-        val sources = DefaultMediaSourceFactory(DefaultDataSource.Factory(this, wire))
+        sources = DefaultMediaSourceFactory(DefaultDataSource.Factory(this, wire))
             .setLoadErrorHandlingPolicy(loadPolicy)
             // Sottotitoli ASS degli anime: senza i disegni, che apparivano come "m 0 0 l..."
             .setSubtitleParserFactory(AssDrawingsFilter())
         val line = lineKbps(d)
-        meter = DefaultBandwidthMeter.Builder(this).apply { if (line > 0) setInitialBitrateEstimate(toMeter(line)) }.build()
+        meter = DefaultBandwidthMeter.Builder(this).apply { if (line > 0) setInitialBitrateEstimate(line * 1000L) }.build()
         val p = ExoPlayer.Builder(this, renderers)
             .setMediaSourceFactory(sources)
+            .setTrackSelector(DefaultTrackSelector(this, quality))
             .setLoadControl(load)
             .setBandwidthMeter(meter)
             .build()
@@ -1061,6 +1077,7 @@ class PlayerActivity : AppCompatActivity() {
         val old = player ?: return
         handler.removeCallbacks(applySeek)
         pendingSeek = -1
+        dropNext()
         old.removeListener(listener)
         playerView.player = null
         old.release()
@@ -1376,9 +1393,10 @@ class PlayerActivity : AppCompatActivity() {
     /** La conversione a pezzi non serve piu' (si esce, o si legge il video in un altro modo): il PC la
      *  ferma subito. Il nome dopo e' nuovo, cosi' non puo' fermare quella che si apre adesso. */
     private fun freePc() {
-        Net.postAsync(api("/api/hls/$abrName/stop"), "{}")
+        stopPc(abrName)
         abrName = newName()
     }
+    private fun stopPc(name: String) = Net.postAsync(api("/api/hls/$name/stop"), "{}")
 
     /** Riapre lo stesso video (salto in conversione, altra lingua, collegamento caduto): se era in
      *  pausa ci resta, e si vede il punto nuovo. */
@@ -1395,15 +1413,11 @@ class PlayerActivity : AppCompatActivity() {
             player?.playWhenReady = true
             return
         }
-        // «Voci chiare» si ricorda per film o serie: se per questo video e' diversa da
-        // come e' fatto il lettore, si rifà il lettore
-        if (player != null && vociOn(d) != vociBuilt) {
-            data = d
-            dropPlayer()
-            buildPlayer(d)
-        }
-        val p = player ?: return
+        if (player == null) return
+        if (ahead?.d !== d) dropNext()
         if (d.optInt("id") != data.optInt("id")) {      // un altro video: si riparte puliti
+            if (abrMode) freePc()
+            abrMode = false
             serverAudio = 0
             serverAudios = listOf()
             serverTracks = listOf()
@@ -1425,6 +1439,10 @@ class PlayerActivity : AppCompatActivity() {
             if (d.optBoolean("marks_pending") || d.optBoolean("recap_pending")) fetchMarks(d.optInt("id"))
         }
         data = d
+        // «Voci chiare» si ricorda per film o serie: se per questo video e' diversa da
+        // come e' fatto il lettore, si rifà il lettore
+        if (vociOn(d) != vociBuilt) { dropPlayer(); buildPlayer(d) }
+        val p = player ?: return
         if (visible) LastEnd.watching(this, server, d.optInt("id"))
         // (fino alla 3.39 le lingue scelte qui restavano qui: si passano alla pagina. Da togliere a marzo 2027)
         prefs.getString("lang:" + d.optString("group"), null)?.let { old ->
@@ -1436,18 +1454,19 @@ class PlayerActivity : AppCompatActivity() {
         readMarks(d)
         d.optString("session").let { if (it.isNotEmpty() && it != Net.session) Net.session = it }
         finished = false
-        // Online, con l'elenco a piu' qualita' disponibile: si usa quello (vedi abrMode)
-        val wantAbr = d.optBoolean("abr_on") && d.optString("abr").isNotEmpty() && !abrOff
+        val wantAbr = wantsAbr(d)
         // L'originale supera la qualita' decisa per gli ospiti: senza quell'elenco lo converte il PC
         val convert = useTranscode || (!wantAbr && !d.optBoolean("orig_ok", true))
         val id = d.optInt("id")
         if (qPickFor != id) { qPickFor = id; qPick = "" }
         if (qPick.isNotEmpty()) { origFor = id; origMode = qPick == "orig" }
+        val early = ahead
+        ahead = null
+        if (early != null) { origFor = id; origMode = !early.abr; abrName = early.name }
         if (wantAbr && !convert && origFor != id) {
             origFor = id
             origMode = false
-            val kbps = d.optInt("kbps")
-            if (!origOff && d.optBoolean("orig_ok") && kbps > 0) {
+            if (!origOff && hasOrig(d)) {
                 val line = lineKbps(d)
                 if (line == 0) {
                     lastMoveAt = SystemClock.elapsedRealtime()
@@ -1459,14 +1478,14 @@ class PlayerActivity : AppCompatActivity() {
                         Net.setLine(to, bw)
                         runOnUiThread {
                             if (player == null || isFinishing || data.optInt("id") != id) return@runOnUiThread
-                            origMode = bw >= kbps * 3 / 2 + 2000
+                            origMode = origFits(d, bw)
                             if (!origMode) { dropPlayer(); buildPlayer(d) }        // uno nuovo, che parte da questa velocita'
                             open(d, startMs, false)
                         }
                     }
                     return
                 }
-                origMode = line >= kbps * 3 / 2 + 2000
+                origMode = origFits(d, line)
             }
         }
         if (convert || !wantAbr) origMode = false
@@ -1505,66 +1524,101 @@ class PlayerActivity : AppCompatActivity() {
             val list = d.optJSONArray("audios")
             if (list != null) serverAudio = useServerAudios(list) else loadServerAudios(id)
         }
-        val uri: String
-        if (useAbr) {
-            offsetMs = 0
-            // Con la linea e il punto il PC comincia subito a preparare quello che il lettore sta per chiedere
-            uri = abs(d.optString("abr")) + "/$abrName-1/master.m3u8?audio=$serverAudio&bw=" + fromMeter(meter.bitrateEstimate) +
-                "&at=" + String.format(Locale.US, "%.1f", start / 1000.0) + (if (qPick == "720") "&top=720" else "")
-        } else if (convert) {
-            offsetMs = start
-            uri = abs(d.optString("transcode")) + "?start=" + String.format(Locale.US, "%.1f", start / 1000.0) +
+        offsetMs = if (transcoding) start else 0
+        val uri = when {
+            useAbr -> abrUri(d, abrName, serverAudio, start)
+            transcoding -> abs(d.optString("transcode")) + "?start=" + String.format(Locale.US, "%.1f", start / 1000.0) +
                 (if (videoCopy) "&vcopy=1" else "") + (if (serverAudio > 0) "&audio=$serverAudio" else "") +
                 "&aout=$audioOut"
-            if (start > 0) askStart(id, uri.substringAfter('?'), start)
-        } else {
-            offsetMs = 0
-            uri = abs(d.optString("url"))
+            else -> abs(d.optString("url"))
         }
+        if (transcoding && start > 0) askStart(id, uri.substringAfter('?'), start)
+        val opened = early?.takeIf { start == 0L && it.audio == serverAudio }?.take()
+        if (opened != null) p.setMediaSource(opened, 0)
+        else {
+            early?.drop()
+            p.setMediaItem(mediaItem(d, uri, useAbr, transcoding, start), if (transcoding) 0L else start)
+        }
+        p.prepare()
+        p.playWhenReady = true
+    }
 
-        val subs = mutableListOf<MediaItem.SubtitleConfiguration>()
-        val list = JSONArray()
-        d.optJSONArray("subs")?.let { for (i in 0 until it.length()) list.put(it.get(i)) }
+    /** Online, con l'elenco a piu' qualita' disponibile, si usa quello (vedi abrMode). */
+    private fun wantsAbr(d: JSONObject) = d.optBoolean("abr_on") && d.optString("abr").isNotEmpty() && !abrOff
+
+    /** Online l'originale: se si puo', e se la linea (kbit/s) lo regge. */
+    private fun hasOrig(d: JSONObject) = d.optBoolean("orig_ok") && d.optInt("kbps") > 0
+    private fun origFits(d: JSONObject, line: Int) = line >= d.optInt("kbps") * 3 / 2 + 2000
+
+    /** L'elenco a piu' qualita'. Con la linea e il punto il PC comincia subito a preparare quello che il lettore sta per chiedere. */
+    private fun abrUri(d: JSONObject, name: String, audio: Int, start: Long): String {
+        val line = lineKbps(d).let { if (it > 0) it else (meter.bitrateEstimate / 1000).toInt() }
+        quality.next(server, line)
+        return abs(d.optString("abr")) + "/$name-1/master.m3u8?audio=$audio&bw=$line" +
+            "&at=" + String.format(Locale.US, "%.1f", start / 1000.0) +
+            (if (qPick == "720" && qPickFor == d.optInt("id")) "&top=720" else "")
+    }
+
+    /** Il video per il lettore, coi suoi sottotitoli. */
+    private fun mediaItem(d: JSONObject, uri: String, abr: Boolean, convert: Boolean = false, start: Long = 0): MediaItem {
+        // Video copiato: riparte dal keyframe prima del punto scelto, il server lo sa
+        val shift = if (convert) "?offset=" + String.format(Locale.US, "%.1f", start / 1000.0) + (if (videoCopy) "&vcopy=1" else "") else ""
         // Quelli dentro il file, letti dal PC come testo: servono quando il video arriva convertito
         // (dal file originale ExoPlayer li legge da se'). Il lettore scarica solo quello acceso.
         // (esubs: un server di prima della 3.115, che dice solo quelli gia' pronti)
-        if (useAbr || transcoding) (d.optJSONArray("esubs_all") ?: d.optJSONArray("esubs"))?.let {
-            for (i in 0 until it.length()) list.put(it.get(i))
+        val inside = if (abr || convert) rows(d.optJSONArray("esubs_all") ?: d.optJSONArray("esubs")) else listOf()
+        val subs = (rows(d.optJSONArray("subs")) + inside).map { s ->
+            MediaItem.SubtitleConfiguration.Builder(Uri.parse(abs(s.optString("url")) + shift)).setId(s.optString("url"))
+                .setMimeType(MimeTypes.TEXT_VTT)
+                .setLabel(s.optString("label", "Sottotitoli"))
+                .setLanguage(s.optString("lang").ifBlank { null })
+                .setSelectionFlags(if (s.optBoolean("forced")) C.SELECTION_FLAG_FORCED else 0)
+                .build()
         }
-        run {
-            for (i in 0 until list.length()) {
-                val s = list.getJSONObject(i)
-                var subUrl = abs(s.optString("url"))
-                // Video copiato: riparte dal keyframe prima del punto scelto, il server lo sa
-                if (transcoding) subUrl += "?offset=" + String.format(Locale.US, "%.1f", start / 1000.0) +
-                    (if (videoCopy) "&vcopy=1" else "")
-                subs.add(
-                    MediaItem.SubtitleConfiguration.Builder(Uri.parse(subUrl)).setId(s.optString("url"))
-                        .setMimeType(MimeTypes.TEXT_VTT)
-                        .setLabel(s.optString("label", "Sottotitoli"))
-                        .setLanguage(s.optString("lang").ifBlank { null })
-                        .setSelectionFlags(if (s.optBoolean("forced")) C.SELECTION_FLAG_FORCED else 0)
-                        .build()
-                )
+        return MediaItem.Builder().setUri(uri).setSubtitleConfigurations(subs)
+            .apply { if (abr) setMimeType(MimeTypes.APPLICATION_M3U8) }.build()
+    }
+
+    /** La puntata dopo parte da sola tra poco: la si apre gia', come fara' open(). */
+    private fun readyNext() {
+        val now = data
+        thread {
+            val d = try { askVideo(now.optInt("next")) } catch (_: Exception) { return@thread }       // (si richiede al passaggio)
+            runOnUiThread {
+                val p = player
+                if (p == null || data !== now || ahead != null) return@runOnUiThread
+                likeThis(d)
+                val abr = wantsAbr(d) && (origOff || !hasOrig(d) || !origFits(d, Net.line(server)))
+                if (!abr && !d.optBoolean("orig_ok", true)) return@runOnUiThread
+                val name = newName()
+                val audio = if (abr) firstAudio(d, rows(d.optJSONArray("audios"))) else 0
+                val uri = if (abr) abrUri(d, name, audio, 0) else abs(d.optString("url"))
+                ahead = Prossima(d, abr, audio, name).open(p, sources, memory, meter, mediaItem(d, uri, abr))
             }
         }
+    }
 
-        val item = MediaItem.Builder().setUri(uri).setSubtitleConfigurations(subs)
-            .apply { if (useAbr) setMimeType(MimeTypes.APPLICATION_M3U8) }.build()
-        p.setMediaItem(item, if (transcoding) 0L else start)
-        p.prepare()
-        p.playWhenReady = true
+    /** Non e' quella che si apre, o si esce: smette anche il PC, se la stava convertendo. */
+    private fun dropNext() {
+        val x = ahead ?: return
+        ahead = null
+        x.drop()
+        if (x.abr) stopPc(x.name)
     }
 
     /** In conversione le lingue non si leggono dal flusso (ne arriva una sola): le elenca il PC.
      *  Torna quella scelta per la serie, o quella con cui dice di partire (l'italiano, se c'e'). */
     private fun useServerAudios(list: JSONArray): Int {
-        serverTracks = (0 until list.length()).map { list.getJSONObject(it) }
+        serverTracks = rows(list)
         serverAudios = serverTracks.mapIndexed { i, t -> t.optString("label", "Traccia ${i + 1}") }
-        val saved = savedAudio() ?: return data.optInt("audio")
-        val scores = serverTracks.map { audioScore(saved, it.optString("title"), it.optString("lang"), it.optInt("channels")) }
+        return firstAudio(data, serverTracks)
+    }
+
+    private fun firstAudio(d: JSONObject, tracks: List<JSONObject>): Int {
+        val saved = savedAudio(d) ?: return d.optInt("audio")
+        val scores = tracks.map { audioScore(saved, it.optString("title"), it.optString("lang"), it.optInt("channels")) }
         val best = scores.maxOrNull() ?: 0
-        return if (best > 0) scores.indexOf(best) else data.optInt("audio")
+        return if (best > 0) scores.indexOf(best) else d.optInt("audio")
     }
 
     /** Il video copiato parte dal fotogramma chiave prima del punto chiesto, anche 10 secondi: quale
@@ -1622,12 +1676,16 @@ class PlayerActivity : AppCompatActivity() {
             if (state == Player.STATE_BUFFERING && origMode && p != null && p.playWhenReady &&
                 SystemClock.elapsedRealtime() - settledAt > 10000) {
                 val now = SystemClock.elapsedRealtime()
-                origStalls.removeAll { now - it > 60000 }
-                origStalls.add(now)
+                origStalls.removeAll { now - it.first > 60000 }
+                origStalls.add(now to realPosition())
                 if (origStalls.size >= 2) {
+                    // Tra le due pause si e' visto tutto quello che e' arrivato: la linea e' quella. Con prudenza, come
+                    // nell'app web: ripartire in basso e salire e' un attimo
+                    val (a, b) = origStalls
+                    val part = ((b.second - a.second).toDouble() / (b.first - a.first)).coerceIn(0.1, 1.0)
+                    Net.setLine(server, (data.optInt("kbps") * 0.6 * part).toInt())
                     origStalls.clear()
                     if (qPick == "orig") { qPick = ""; showOsd("L'originale si ferma troppo: torno alla qualità automatica", 4000) }
-                    Net.setLine(server, data.optInt("kbps"))      // la linea regge meno di questo file
                     origOff = true
                     origMode = false
                     reopen(realPosition(), false)
@@ -1816,6 +1874,7 @@ class PlayerActivity : AppCompatActivity() {
         if (player == null || finished) return
         val position = realPosition()
         if (!ended && position < 5000) return
+        if (origMode && origStalls.isEmpty() && player?.isPlaying == true) Net.keepLine(server)
         val body = JSONObject()
             .put("position", position / 1000.0)
             .put("duration", durationMs() / 1000.0)
@@ -2189,6 +2248,7 @@ class PlayerActivity : AppCompatActivity() {
             nextBtn.text = "Prossimo episodio"
             label = listOf(if (alone()) "Stai ancora guardando?" else "Prossimo episodio", data.optString("next_label"))
                 .filter { it.isNotBlank() }.joinToString(" · ")
+            if (ahead == null && autoplay()) readyNext()
         } else if (saga != null) {
             nextBtn.text = "Film successivo"
             label = "Prossimo film della collezione · ${sagaLabel(saga)}"
@@ -2412,33 +2472,44 @@ class PlayerActivity : AppCompatActivity() {
     /** startMs null = dal punto dove lo si era lasciato. */
     private fun playNext(next: Int, startMs: Long? = 0L, message: String = "Avvio il successivo", fromParty: Boolean = false) {
         val pressed = System.currentTimeMillis()
+        val early = ahead?.d?.takeIf { it.optInt("id") == next && !gone }
+        if (early != null) {
+            goInto(early, if (startMs == null || startMs > 2000) startMs else 0, message, fromParty, pressed)
+            return
+        }
         thread {
             try {
-                val info = JSONObject(Net.get(api("/api/play/$next"))).put("pressed", pressed)
-                val at = startMs ?: (info.optDouble("start", 0.0) * 1000).toLong()
-                // Online con la qualita' automatica anche l'episodio dopo
-                if (data.optBoolean("abr_on") && info.optString("abr").isNotEmpty()) info.put("abr_on", true)
-                if (data.optBoolean("local")) info.put("local", true)
-                runOnUiThread {
-                    if (!isFinishing && player != null) {
-                        stopSearching()        // ha risposto
-                        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
-                        // Ogni nuovo episodio riparte come la prima volta: sottotitoli spenti,
-                        // salvo quelli forzati
-                        autoSubs = true
-                        subOff()
-                        // Le lingue della serie valgono anche per gli episodi dopo
-                        if (info.optString("group") == data.optString("group") && data.has("lang_memo"))
-                            info.put("lang_memo", data.optJSONObject("lang_memo"))
-                        open(info, at, false)
-                        // Insieme: l'episodio dopo (o il titolo scelto) vale per tutti
-                        if (!fromParty) partyAct("item", at, info)
-                    }
-                }
+                val info = askVideo(next)
+                runOnUiThread { if (!isFinishing && player != null) goInto(info, startMs, message, fromParty, pressed) }
             } catch (_: Exception) {
                 runOnUiThread { locate({ finish() }, { playNext(next, startMs, message, fromParty) }) }
             }
         }
+    }
+
+    /** Come si apre un altro titolo (si aspetta la risposta del server). */
+    private fun askVideo(id: Int) = JSONObject(Net.get(api("/api/play/$id")))
+
+    /** Si apre come questo: anche lui online con la qualita' automatica, o in casa, e nella serie con le stesse lingue. */
+    private fun likeThis(info: JSONObject) {
+        if (data.optBoolean("abr_on") && info.optString("abr").isNotEmpty()) info.put("abr_on", true)
+        if (data.optBoolean("local")) info.put("local", true)
+        if (info.optString("group") == data.optString("group") && data.has("lang_memo")) info.put("lang_memo", data.optJSONObject("lang_memo"))
+    }
+
+    private fun goInto(info: JSONObject, startMs: Long?, message: String, fromParty: Boolean, pressed: Long) {
+        val at = startMs ?: (info.optDouble("start", 0.0) * 1000).toLong()
+        likeThis(info)
+        info.put("pressed", pressed)
+        stopSearching()        // ha risposto
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+        // Ogni nuovo episodio riparte come la prima volta: sottotitoli spenti,
+        // salvo quelli forzati
+        autoSubs = true
+        subOff()
+        open(info, at, false)
+        // Insieme: l'episodio dopo (o il titolo scelto) vale per tutti
+        if (!fromParty) partyAct("item", at, info)
     }
 
     private fun format(ms: Long): String {
@@ -2932,7 +3003,7 @@ class PlayerActivity : AppCompatActivity() {
         remember("audio", JSONObject().put("lang", lang(language)).put("title", title ?: "").put("ch", channels))
     }
 
-    private fun savedAudio(): JSONObject? = memo().optJSONObject("audio")
+    private fun savedAudio(d: JSONObject = data): JSONObject? = d.optJSONObject("lang_memo")?.optJSONObject("audio")
 
     /** Quanto somiglia alla traccia ricordata: stesso nome («Italiano 2.0») vale di piu',
      *  poi stessa lingua e canali; 0 = lingua diversa (non va bene). */
@@ -3104,9 +3175,8 @@ class PlayerActivity : AppCompatActivity() {
         // Qualita': sempre automatica; fuori casa si puo' forzare per questa visione
         val online = data.optBoolean("abr_on") && data.optString("abr").isNotEmpty() && data.optString("friend").isBlank()
         if (online) {
-            val canOrig = data.optBoolean("orig_ok") && data.optInt("kbps") > 0
             val picks = mutableListOf("" to "Automatica")
-            if (canOrig) picks.add("orig" to "Originale (serve una linea veloce)")
+            if (hasOrig(data)) picks.add("orig" to "Originale (serve una linea veloce)")
             picks.add("720" to "Fino a 720p (consuma meno dati)")
             val label = when (qPick) { "orig" -> "Originale"; "720" -> "Fino a 720p"; else -> "Automatica" }
             items.add("Qualità:  $label" to {
@@ -3248,7 +3318,7 @@ class PlayerActivity : AppCompatActivity() {
         val hdr = f?.colorInfo?.colorTransfer.let { it == C.COLOR_TRANSFER_ST2084 || it == C.COLOR_TRANSFER_HLG }
         // In locale (flag "local" dalla pagina) la velocita' non si mostra
         val bps = if (!data.optBoolean("local") && qualityAt - openedAt > 5000 && (player?.totalBufferedDuration ?: 0L) > 0)
-            meter.bitrateEstimate else 0L
+            if (abrMode) Net.line(server) * 1000L else meter.bitrateEstimate else 0L
         val mb = bps / 1e6
         val bw = if (mb >= 1) String.format(Locale.ITALY, if (mb < 10) "%.1f" else "%.0f", mb) + " Mbit/s" else ""
         val key = "$res|$hdr|$bw"
@@ -3554,9 +3624,7 @@ class PlayerActivity : AppCompatActivity() {
         resumeAfterSwitch = false
         endRefreshSwitch()
         handler.removeCallbacksAndMessages(null)
-        player?.removeListener(listener)
-        player?.release()
-        player = null
+        dropPlayer()
         if (abrMode) freePc()
         super.onDestroy()
     }

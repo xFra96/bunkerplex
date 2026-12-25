@@ -60,7 +60,8 @@ object Net {
     }
 
     // La velocita' della linea fino al server (kbit/s), misurata dalla pagina appena lo si apre o
-    // qui al primo video. Vale mezz'ora: l'episodio dopo parte senza misurarla di nuovo.
+    // qui al primo video. Vale mezz'ora, ma il video che arriva la tiene aggiornata (Qualita, keepLine):
+    // l'episodio dopo parte senza misurarla di nuovo.
     private var lineServer = ""
     private var lineKbps = 0
     private var lineAt = 0L
@@ -76,6 +77,10 @@ object Net {
         lineKbps = kbps
         lineAt = System.nanoTime()
     }
+
+    /** E' ancora quella: il video arriva senza pause. */
+    @Synchronized
+    fun keepLine(server: String) { if (server == lineServer) lineAt = System.nanoTime() }
 
     /** Misura la velocita' scaricando dati a vuoto, 0 se non riesce. Conta la seconda meta': all'inizio
      *  ogni collegamento va piano. Bastano 1,5 MB in un secondo, al massimo 2,5 secondi. */
