@@ -463,7 +463,7 @@ function castNotify() {
   var poster = '';
   try { poster = s.poster ? new URL(small(s.poster, 342), location.href).href : ''; } catch (e) { poster = ''; }
   var info = { title: s.title, sub: s.subtitle || '', tv: s.device_name, state: s.state, remotes: s.remotes || 1,
-    poster: poster, duration: Math.round(s.duration || 0), next: !!s.next_item };
+    poster: poster, duration: Math.round(s.duration || 0), next: !!s.next_item, phone: !!castState.phone };
   var sig = JSON.stringify(info);
   var pos = Math.max(0, s.position || 0);
   // Dove dovrebbe essere la barra, se nel frattempo il video e' andato avanti da solo
@@ -711,7 +711,7 @@ async function pcStart(t, item, at, audio, sub, on) {
   var old = castState.phone;
   castState.phone = { device: t.id, name: t.name, kind: t.kind, media: m, offset: off, audio: m.audio || 0, sub: sub, wait: wait, asked: Date.now(),
     state: 'loading', position: start, duration: m.duration || 0, volume: old && old.device === t.id ? old.volume : null,
-    saved: Date.now(), playing: false, at: Date.now() };
+    saved: Date.now(), playing: false, at: Date.now(), fails: 0 };
   castState.session = pcSession();
   if (!off || !m.keyframe) return;
   var now = castState.phone;               // l'orario si conta da dove parte davvero (vedi load nel player)
@@ -770,8 +770,10 @@ function pcPoll() {
   if (!p) { show(); return; }
   pcDo('status', { device: p.device }).then(function (r) {
     if (castState.phone !== p || castState.turn !== turn) return;
+    p.fails = 0;
     if (r.state === 'playing') p.playing = true;
-    if (r.state !== 'loading' || r.position > 0) p.position = p.offset + (r.position || 0);
+    // Finito il video la TV dice «ferma, a 0»: vale l'ultimo punto visto
+    if (r.state !== 'stopped' && (r.state !== 'loading' || r.position > 0)) p.position = p.offset + (r.position || 0);
     if (r.duration > 0 && p.media.seekable) p.duration = r.duration;
     p.state = r.state === 'stopped' && !p.playing ? 'loading' : r.state;
     var ended = r.state === 'stopped' && p.playing;
@@ -794,7 +796,12 @@ function pcPoll() {
     show();
     if (castState.phone) castState.timer = setTimeout(castPoll, location.hash === '#/cast' ? 1000 : 2000);
   }, function () {
-    if (castState.phone === p && castState.turn === turn) castState.timer = setTimeout(castPoll, 5000);
+    if (castState.phone !== p || castState.turn !== turn) return;
+    if (++p.fails < 8) { castState.timer = setTimeout(castPoll, 5000); return; }
+    pcSave(p, false);
+    castState.phone = null;
+    toast('«' + p.name + '» non risponde più');
+    show();
   });
 }
 

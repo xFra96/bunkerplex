@@ -6,11 +6,12 @@
     <!-- Per aggiornarsi da sola con l'APK che sta sul server di casa -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Notifiche sul telefono e sul tablet (nuovi titoli, amici, aggiornamenti), vedi Notices.
-         Firebase Cloud Messaging aggiunge da solo i suoi permessi (INTERNET, WAKE_LOCK, c2dm RECEIVE) -->
+         Firebase Cloud Messaging aggiunge da solo i suoi permessi (INTERNET, c2dm RECEIVE) -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- Trasmetti: la notifica con i comandi della TV tiene viva l'app in tasca (CastService) -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Trasmetti dal telefono: cerca le TV della Wi-Fi (SSDP), vedi PhoneCast -->
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />

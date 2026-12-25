@@ -19,9 +19,11 @@ import java.net.Socket
 import java.net.URL
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManager
@@ -186,15 +188,14 @@ object PhoneCast {
     private fun load(b: JSONObject) {
         val d = dev(b.getString("device"))
         val old = current
-        if (old != null && old !== d) try { stopOn(old) } catch (_: Exception) {}
         current = d
+        if (old != null && old !== d) pool.submit { stopOn(old) }          // (se e' spenta non risponde: non si aspetta)
         val url = b.getString("url")
         val sub = b.optString("sub_url")
         val start = b.optDouble("start", 0.0)
         val seekable = b.optBoolean("seekable", true)
         if (d.kind == "chromecast") {
-            val cc = d.cc?.takeIf { it.alive } ?: CastV2(d.ip).also { d.cc = it }
-            cc.load(url, b.optString("mime", "video/mp4"), seekable, b.optString("title"), b.optString("subtitle"),
+            linkTo(d).load(url, b.optString("mime", "video/mp4"), seekable, b.optString("title"), b.optString("subtitle"),
                 b.optString("poster"), sub, if (seekable && start > 5) start else 0.0)
             return
         }
@@ -216,15 +217,31 @@ object PhoneCast {
     private fun wake(id: String) {
         val d = dev(id)
         if (d.kind != "chromecast") return
-        val cc = d.cc?.takeIf { it.alive } ?: CastV2(d.ip).also { d.cc = it }
-        cc.launch()
+        linkTo(d).launch()
+    }
+
+    private fun open(d: Dev): CastV2 = try { CastV2(d.ip) } catch (_: java.io.IOException) {
+        throw Exception("«${d.name}» non risponde: è acceso?")
+    }
+
+    private fun linkTo(d: Dev): CastV2 = synchronized(d) { d.cc?.takeIf { it.alive } ?: open(d).also { d.cc = it } }
+
+    /** Il collegamento col Chromecast a cui si e' mandato un video (null: a nessuno). Se e' caduto (telefono in
+     *  tasca, Wi-Fi che va e viene) la TV va avanti lo stesso: ci si riaggancia. Se e' spenta non risponde. */
+    private fun linked(d: Dev): CastV2? = synchronized(d) {
+        val old = d.cc
+        if (old == null || old.alive) return old
+        val cc = open(d)
+        try { cc.join() } catch (e: Exception) { cc.close(); throw e }
+        d.cc = cc
+        cc
     }
 
     private fun control(cmd: String, b: JSONObject): JSONObject {
         val d = dev(b.getString("device"))
         val out = JSONObject().put("ok", true)
         if (d.kind == "chromecast") {
-            val cc = d.cc?.takeIf { it.alive } ?: throw Exception("«${d.name}» non sta trasmettendo")
+            val cc = linked(d) ?: throw Exception("«${d.name}» non sta trasmettendo")
             when (cmd) {
                 "pause" -> cc.media("PAUSE")
                 "play" -> cc.media("PLAY")
@@ -252,14 +269,16 @@ object PhoneCast {
     }
 
     private fun stopOn(d: Dev) {
-        if (d.kind == "chromecast") { d.cc?.let { try { it.media("STOP") } catch (_: Exception) {}; it.close() }; d.cc = null }
-        else try { soap(d, "Stop", "") } catch (_: Exception) {}
+        if (d.kind == "chromecast") {
+            try { linked(d)?.run { try { media("STOP") } finally { close() } } } catch (_: Exception) {}
+            d.cc = null
+        } else try { soap(d, "Stop", "") } catch (_: Exception) {}
         if (current === d) current = null
     }
 
     private fun status(id: String): JSONObject {
         val d = dev(id)
-        val (state, pos, dur) = if (d.kind == "chromecast") (d.cc?.takeIf { it.alive }?.status() ?: Triple("stopped", 0.0, 0.0))
+        val (state, pos, dur) = if (d.kind == "chromecast") (linked(d)?.status() ?: Triple("stopped", 0.0, 0.0))
             else dlnaState(d)
         return JSONObject().put("state", state).put("position", pos).put("duration", dur)
     }
@@ -342,7 +361,7 @@ object PhoneCast {
         private val out: DataOutputStream
         private val inp: DataInputStream
         @Volatile var alive = true
-        private var req = 1
+        private val req = AtomicInteger(1)
         @Volatile private var transport = ""
         @Volatile private var session = 0
         @Volatile private var state = "loading"
@@ -351,7 +370,7 @@ object PhoneCast {
         @Volatile private var dur = 0.0
         @Volatile private var level = 0.5
         @Volatile private var idleSeenPlaying = false
-        private val waiters = ConcurrentHashMap<Int, JSONObject>()
+        private val waiters = ConcurrentHashMap<Int, ArrayBlockingQueue<JSONObject>>()     // chi aspetta una risposta
         private val ping = Executors.newSingleThreadScheduledExecutor()
 
         init {
@@ -364,6 +383,7 @@ object PhoneCast {
             val raw = Socket()
             raw.connect(InetSocketAddress(ip, 8009), 5000)
             sock = ctx.socketFactory.createSocket(raw, ip, 8009, true) as SSLSocket
+            sock.soTimeout = 20_000      // ai PING risponde ogni 5 secondi: dopo 20 di silenzio e' spento, o lontano
             sock.startHandshake()
             out = DataOutputStream(sock.outputStream)
             inp = DataInputStream(sock.inputStream)
@@ -387,13 +407,26 @@ object PhoneCast {
                     repeat(20) {
                         if (transport.isNotEmpty()) return@repeat
                         Thread.sleep(500)
-                        transport = appTransport(ask("receiver-0", NS_RECV, JSONObject().put("type", "GET_STATUS"), 5))
+                        transport = appTransport(receiver())
                     }
                 }
                 if (transport.isEmpty()) throw Exception("Il Chromecast non ha aperto il lettore")
                 send(transport, NS_CONN, JSONObject().put("type", "CONNECT"))
             }
         }
+
+        /** Si riaggancia al video che sta andando; se intanto il lettore e' stato chiuso, e' finito. */
+        fun join() {
+            val st = receiver()
+            if (!st.has("status")) throw Exception("Il Chromecast non risponde")
+            transport = appTransport(st)
+            idleSeenPlaying = true
+            if (transport.isEmpty()) { state = "stopped"; return }
+            send(transport, NS_CONN, JSONObject().put("type", "CONNECT"))
+            ask(transport, NS_MEDIA, JSONObject().put("type", "GET_STATUS"), 5)
+        }
+
+        private fun receiver(): JSONObject = ask("receiver-0", NS_RECV, JSONObject().put("type", "GET_STATUS"), 5)
 
         private fun loadMedia(url: String, mime: String, seekable: Boolean, title: String, subtitle: String, poster: String, sub: String, start: Double) {
             val meta = JSONObject().put("metadataType", 0).put("title", title).put("subtitle", subtitle)
@@ -419,18 +452,18 @@ object PhoneCast {
             if (type == "PAUSE") state = "paused"
             if (type == "PLAY") state = "playing"
             if (type == "SEEK") { pos = m.optDouble("currentTime"); posAt = System.currentTimeMillis() }
-            send(transport, NS_MEDIA, m.put("requestId", req++))
+            send(transport, NS_MEDIA, m.put("requestId", req.getAndIncrement()))
         }
 
         fun volume(by: Int): Int {
             val v = (level + by / 100.0).coerceIn(0.0, 1.0)
-            send("receiver-0", NS_RECV, JSONObject().put("type", "SET_VOLUME").put("volume", JSONObject().put("level", v)).put("requestId", req++))
+            send("receiver-0", NS_RECV, JSONObject().put("type", "SET_VOLUME").put("volume", JSONObject().put("level", v)).put("requestId", req.getAndIncrement()))
             level = v
             return Math.round(v * 100).toInt()
         }
 
         fun status(): Triple<String, Double, Double> {
-            if (transport.isNotEmpty()) try { send(transport, NS_MEDIA, JSONObject().put("type", "GET_STATUS").put("requestId", req++)) } catch (_: Exception) {}
+            if (transport.isNotEmpty()) try { send(transport, NS_MEDIA, JSONObject().put("type", "GET_STATUS").put("requestId", req.getAndIncrement())) } catch (_: Exception) {}
             val now = if (state == "playing") pos + (System.currentTimeMillis() - posAt) / 1000.0 else pos
             return Triple(state, now, dur)
         }
@@ -439,6 +472,7 @@ object PhoneCast {
             alive = false
             ping.shutdownNow()
             try { sock.close() } catch (_: Exception) {}
+            waiters.values.forEach { it.offer(JSONObject()) }
         }
 
         private fun appTransport(st: JSONObject?): String {
@@ -451,16 +485,15 @@ object PhoneCast {
         }
 
         private fun ask(dest: String, ns: String, m: JSONObject, secs: Int): JSONObject {
-            val id = synchronized(this) { req++ }
-            m.put("requestId", id)
-            send(dest, ns, m)
-            val end = System.currentTimeMillis() + secs * 1000L
-            while (System.currentTimeMillis() < end && alive) {
-                waiters.remove(id)?.let { return it }
-                Thread.sleep(100)
-            }
-            if (!alive) throw Exception("Il Chromecast ha chiuso il collegamento")
-            return JSONObject()
+            val id = req.getAndIncrement()
+            val answer = ArrayBlockingQueue<JSONObject>(1)
+            waiters[id] = answer
+            try {
+                send(dest, ns, m.put("requestId", id))
+                val r = answer.poll(secs.toLong(), TimeUnit.SECONDS)
+                if (!alive) throw Exception("Il Chromecast ha chiuso il collegamento")
+                return r ?: JSONObject()
+            } finally { waiters.remove(id) }
         }
 
         @Synchronized private fun send(dest: String, ns: String, payload: JSONObject) {
@@ -474,9 +507,14 @@ object PhoneCast {
             b.write(0x28); varint(0)                // payload_type STRING
             str(0x32, payload.toString())
             val bytes = b.toByteArray()
-            out.writeInt(bytes.size)
-            out.write(bytes)
-            out.flush()
+            try {
+                out.writeInt(bytes.size)
+                out.write(bytes)
+                out.flush()
+            } catch (_: java.io.IOException) {
+                close()
+                throw Exception("Il Chromecast ha chiuso il collegamento")
+            }
         }
 
         private fun readLoop() {
@@ -491,30 +529,29 @@ object PhoneCast {
                     when {
                         ns == NS_BEAT && j.optString("type") == "PING" -> send("receiver-0", NS_BEAT, JSONObject().put("type", "PONG"))
                         ns == NS_RECV -> {
+                            // Il volume della TV (quello che sta nello stato del video e' del video, sempre al massimo)
                             j.optJSONObject("status")?.optJSONObject("volume")?.let { level = it.optDouble("level", level) }
-                            val apps = j.optJSONObject("status")?.optJSONArray("applications")
                             // Il lettore e' stato chiuso (dal telecomando della TV o da un'altra app)
-                            if (transport.isNotEmpty() && apps != null && appTransport(j).isEmpty()) {
-                                state = "stopped"; transport = ""; session = 0
-                            }
+                            if (transport.isNotEmpty() && j.has("status") && appTransport(j).isEmpty()) gone()
                         }
                         ns == NS_MEDIA -> onMedia(j)
-                        ns == NS_CONN && j.optString("type") == "CLOSE" -> { state = "stopped" }
+                        ns == NS_CONN && j.optString("type") == "CLOSE" -> gone()
                     }
-                    if (j.has("requestId")) waiters[j.optInt("requestId")] = j
+                    waiters[j.optInt("requestId")]?.offer(j)
                 }
             } catch (_: Exception) {}
             close()
         }
 
+        private fun gone() { state = "stopped"; transport = ""; session = 0 }
+
         private fun onMedia(j: JSONObject) {
             val arr = j.optJSONArray("status") ?: return
-            if (arr.length() == 0) { if (session != 0 && idleSeenPlaying) state = "stopped"; return }
+            if (arr.length() == 0) { if (idleSeenPlaying) state = "stopped"; return }
             val s = arr.getJSONObject(0)
             session = s.optInt("mediaSessionId", session)
             s.optJSONObject("media")?.optDouble("duration", 0.0)?.takeIf { it > 0 }?.let { dur = it }
             if (s.has("currentTime")) { pos = s.optDouble("currentTime", pos); posAt = System.currentTimeMillis() }
-            s.optJSONObject("volume")?.let { if (it.has("level")) level = it.optDouble("level", level) }
             state = when (s.optString("playerState")) {
                 "PLAYING" -> { idleSeenPlaying = true; "playing" }
                 "PAUSED" -> "paused"
