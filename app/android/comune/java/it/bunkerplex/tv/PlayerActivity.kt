@@ -339,8 +339,8 @@ class PlayerActivity : AppCompatActivity() {
             recoveries++
             recoveredAt = now
             showOsd("Riprendo la riproduzione…", 2500)
-            if (stuckReady && recoveries >= 2 && !audioCompat) {
-                audioCompat = true          // solo per questa visione
+            if (stuckReady && !audioCompat) {
+                audioCompat = true          // solo per questa visione. Riaprirlo con la stessa uscita non serve (TCL, 23 e 26/12/2026)
                 rebuildPlayer()
             } else if (stuckReady) {
                 reopen(realPosition(), transcoding)
@@ -1847,7 +1847,7 @@ class PlayerActivity : AppCompatActivity() {
     private fun tell(path: String, more: JSONObject) {
         val mode = when {
             abrMode -> "qualità automatica" + (if (abrHeight > 0) " ${abrHeight}p" else "")
-            !transcoding -> "file originale"
+            !transcoding -> "file originale" + (if (audioCompat) ", audio dall'app" else "")
             else -> "conversione" + (if (videoCopy) " (video copiato)" else "") + ", audio $audioOut"
         }
         val screen = resources.displayMetrics
