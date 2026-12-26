@@ -128,6 +128,15 @@ class Telecomando(unittest.TestCase):
         self.assertEqual((r["item"], r["audio"]), (2, 1))
         self.assertEqual(r["sub"], 1)                   # Italiano, che qui e' il secondo
 
+    def test_successivo_non_salta_una_puntata(self):
+        """La TV e' appena passata da sola alla puntata dopo e il telefono non lo sa ancora, o si tocca due volte."""
+        cast.setup(lambda: "192.168.1.5", media, lambda *a: False, lambda u, i: i + 1)
+        cast.start(self.user, self.tv.id, 1, at=0)
+        dopo = lambda *quale: cast.control(self.tv.id, "next", *quale)["item"]
+        self.assertEqual([dopo(2), dopo(2), dopo(3)], [2, 2, 3])
+        self.assertEqual(len(self.tv.loads), 3)         # quella che va gia' non riparte da capo
+        self.assertEqual(dopo(), 4)                     # una pagina di prima non dice quale
+
     def test_parte_con_quello_che_dice_il_telefono(self):
         r = cast.start(self.user, self.tv.id, 1, at=0, audio=1, sub=1)
         self.assertEqual((r["audio"], r["sub"]), (1, 1))

@@ -876,7 +876,8 @@ function castControl(what, to) {
   } else if (what === 'volup' || what === 'voldown') {
     body.action = 'volume';
     body.to = what === 'volup' ? 5 : -5;
-  } else if (to !== undefined) body.to = to;
+  } else if (what === 'next') body.to = s.next_item;
+  else if (to !== undefined) body.to = to;
   if (what === 'stop') { castDisconnect(); return; }
   if (body.action === 'seek') s.position = body.to;
   if (what === 'pause') s.state = 'paused';

@@ -1047,6 +1047,8 @@ def control(device_id, action, to=None):
     elif action in ("audio", "sub"):
         _tracks(s, action, int(_num(to)) if to is not None else (-1 if action == "sub" else 0))
     elif action == "next":
+        if _num(to) == s.item:       # quella che vuole il telefono: la TV ci e' gia' passata da sola
+            return s.public()
         nxt = 0
         try:
             nxt = _hooks["next"](s.user, s.item)
