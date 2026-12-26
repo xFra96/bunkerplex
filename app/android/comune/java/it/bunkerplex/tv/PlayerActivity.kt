@@ -1440,6 +1440,7 @@ class PlayerActivity : AppCompatActivity() {
             partyAim = true
             partyJumpAt = 0L
             hideCard()
+            zone = Zone.BAR             // un altro OK su «Prossimo episodio» salterebbe anche questo
             if (d.optBoolean("marks_pending") || d.optBoolean("recap_pending")) fetchMarks(d.optInt("id"))
         }
         data = d
