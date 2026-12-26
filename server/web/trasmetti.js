@@ -287,7 +287,6 @@ function castDevicePicker(id, at, done, r) {
     return { value: d.id, label: d.name, count: d.online ? castKindIcon(d.kind) + (d.busy ? ' · sta trasmettendo' : '') : 'spenta o non raggiungibile' };
   });
   opts.push({ value: '__scan', label: devs.length ? 'Cerca di nuovo' : 'Cerca le TV' });
-  if (cur) opts.push({ value: '__off', label: 'Scollega' });
   var title = devs.length ? 'Trasmetti su' : (r.error || 'Nessuna TV trovata: accendila e controlla che sia nella rete di casa');
   openPicker(title, opts, cur, function (dev) {
     if (dev === '__scan') {
@@ -295,7 +294,6 @@ function castDevicePicker(id, at, done, r) {
       castDevices(true).then(function (r2) { castDevicePicker(id, at, done, r2); }, function (e) { toast(e.message); });
       return;
     }
-    if (dev === '__off') { castDisconnect(); return; }
     var d = devs.filter(function (x) { return x.id === dev; })[0];
     if (!d) return;
     var old = castState.session;
