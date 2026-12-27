@@ -41,6 +41,12 @@ class Interfaccia(unittest.TestCase):
             perse += re.findall(r"^ +(?:else )?((?:api|post|send|cloud|noticeApi|pushCall)\(.*)", blocco, re.M)
         self.assertEqual([r for r in perse if "/notices/read" not in r], [])
 
+    def test_ogni_ripresa_dice_perche(self):
+        """Un video fermo che si riapre lascia il motivo nel registro: se no di chi rinuncia non resta niente."""
+        riprese = re.findall(r"\brecover\(([^)]*)", interfaccia.app_js())
+        self.assertGreater(len(riprese), 4)
+        self.assertNotIn("", riprese)
+
     def test_app_js(self):
         def chiedi(tag=""):
             return app.app_js(types.SimpleNamespace(headers={"if-none-match": tag}))
