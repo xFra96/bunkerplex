@@ -6,6 +6,7 @@ import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Canvas
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.graphics.Color
 import android.graphics.Paint
@@ -201,7 +202,7 @@ class PlayerActivity : AppCompatActivity() {
     private var endedAt = -1L
 
     // Opzioni
-    private var audioCompat = false     // audio decodificato dall'app invece che dalla TV
+    private var audioCompat = false     // audio decodificato dall'app invece che dalla TV (vedi suonaDaSola)
     private var vociBuilt = false       // il lettore attuale e' fatto con «Voci chiare»
     private var multiCh = false         // la traccia audio in uso ha 6 canali o piu'
     private var sleepAt = 0L
@@ -532,7 +533,7 @@ class PlayerActivity : AppCompatActivity() {
         server = base
         val first = JSONObject(from.getString("data") ?: "{}")
         first.optString("session").let { if (it.isNotEmpty()) Net.session = it }
-        audioCompat = prefs.getBoolean("p_audio_compat", false)
+        audioCompat = prefs.getBoolean("p_audio_app", suonaDaSola())
         if (touch) {
             // Sul telefono il video si guarda in orizzontale e a tutto schermo
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -986,8 +987,9 @@ class PlayerActivity : AppCompatActivity() {
     private fun buildPlayer(d: JSONObject) {
         // Prima i decodificatori della TV (video 4K/HDR in hardware, audio che conosce);
         // per l'audio che la TV non conosce subentra quello interno all'app.
-        // "Audio compatibile": l'audio lo decodifica sempre l'app, per le TV la cui
-        // uscita audio si inceppa dopo una pausa o un salto.
+        // "Audio compatibile": l'audio lo decodifica sempre l'app, anche il Dolby e il DTS
+        // che andrebbero alla TV cosi' com'e'. Acceso da solo dove non c'e' un impianto a cui
+        // mandarli interi: su qualche TV quell'uscita si inceppa dopo una pausa (TCL, 23 e 26/12/2026).
         // "Dolby Vision: No": i video DV (profilo 8, con base HDR10) vanno al normale
         // decodificatore HEVC. Su alcune TV il DV di un film 2,40:1 mostra strisce
         // velate/strappate sotto la banda nera (Seven, 06/12/2026): in HDR10 no.
@@ -996,19 +998,18 @@ class PlayerActivity : AppCompatActivity() {
             if (noDv && mime == MimeTypes.VIDEO_DOLBY_VISION) emptyList()
             else MediaCodecUtil.getDecoderInfos(mime, secure, tunneling)
         }
-        // "Voci chiare": l'audio lo decodifica l'app (anche il Dolby/DTS che andrebbe
-        // alla TV o alla soundbar cosi' com'e') e il 5.1 diventa stereo con i dialoghi
-        // in primo piano e il volume livellato (VociChiare).
+        // Dalle casse della TV, e con "Voci chiare", il 5.1 diventa stereo nell'app (InStereo).
         val voci = vociOn(d)
         vociBuilt = voci
+        val stereo = voci || (audioCompat && suonaDaSola())
         val renderers = object : DefaultRenderersFactory(this@PlayerActivity) {
             override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink? {
-                if (!voci) return super.buildAudioSink(context, enableFloatOutput, enableAudioTrackPlaybackParams)
+                if (!stereo) return super.buildAudioSink(context, enableFloatOutput, enableAudioTrackPlaybackParams)
                     ?.let { StereoDecodificato(it) }
                 // Senza Context: niente passthrough, all'uscita va solo audio gia' decodificato
                 @Suppress("DEPRECATION")
                 return DefaultAudioSink.Builder()
-                    .setAudioProcessors(arrayOf(VociChiare()))
+                    .setAudioProcessors(arrayOf(InStereo(voci)))
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
                     .build()
             }
@@ -3295,16 +3296,16 @@ class PlayerActivity : AppCompatActivity() {
             prefs.edit().putBoolean("p_autoplay", !auto).apply()
             showOsd(if (!auto) "A fine episodio parte il successivo" else "A fine episodio si torna alla scheda", 3000)
         })
-        val savedCompat = prefs.getBoolean("p_audio_compat", false)
-        items.add("Audio compatibile:  " + (if (audioCompat) "Sì" else "No") to {
+        val savedCompat = prefs.getBoolean("p_audio_app", suonaDaSola())
+        if (!touch) items.add("Audio compatibile:  " + (if (audioCompat) "Sì" else "No") to {
             AlertDialog.Builder(this).setTitle("Audio compatibile")
                 .setMessage(
-                    "Attivalo se dopo una pausa o un salto il video resta fermo o l'audio sparisce: " +
-                        "l'audio viene decodificato dall'app invece che dalla TV o dall'impianto. " +
-                        "Funziona con tutte le TV, ma all'impianto audio arriva già decodificato."
+                    "L'audio lo decodifica l'app invece della TV o dell'impianto. È già acceso se alla TV " +
+                        "non risulta collegato un impianto in HDMI. Spegnilo se hai una soundbar con il cavo " +
+                        "ottico: così le arriva il Dolby 5.1. Accendilo se dopo una pausa il video resta fermo."
                 )
                 .setPositiveButton(if (savedCompat) "Disattiva" else "Attiva") { _, _ ->
-                    prefs.edit().putBoolean("p_audio_compat", !savedCompat).apply()
+                    prefs.edit().putBoolean("p_audio_app", !savedCompat).apply()
                     audioCompat = !savedCompat
                     rebuildPlayer()
                 }
@@ -3488,6 +3489,15 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun vociOn(d: JSONObject): Boolean = prefs.getBoolean(vociKey(d), false)
+
+    /** Suonano le casse della TV: niente impianto in HDMI (da un box o da una chiavetta si esce sempre di li').
+     *  L'uscita ottica non si conta: va in una direzione sola, la TV non sa se in fondo c'e' qualcosa. */
+    private fun suonaDaSola(): Boolean {
+        if (touch || Build.VERSION.SDK_INT < 23) return false
+        val hdmi = setOf(AudioDeviceInfo.TYPE_HDMI, AudioDeviceInfo.TYPE_HDMI_ARC, AudioDeviceInfo.TYPE_HDMI_EARC)
+        val outs = (getSystemService(AUDIO_SERVICE) as AudioManager).getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        return outs.none { it.type in hdmi }
+    }
 
     private fun toggleVoci() {
         val on = !vociBuilt

@@ -13,21 +13,27 @@ import kotlin.math.exp
 import kotlin.math.pow
 
 /**
- * «Voci chiare»: l'audio 5.1/7.1 diventa stereo con i dialoghi in primo piano.
+ * L'audio 5.1/7.1 diventa stereo dentro l'app, quando a suonare sono le casse della TV.
  *
- * Le casse della TV riducono da sole il 5.1 a due canali, ma il canale centrale (le
- * voci) finisce mescolato a pari peso con effetti e musica, e tutto esce basso: per
- * lasciare spazio ai picchi delle esplosioni i film hanno i dialoghi molto sotto il
- * massimo. Qui il centrale pesa quasi il doppio degli altri canali e un compressore
- * avvicina le parti forti a quelle piano, poi alza tutto (come «Night mode» o
- * «Dialoghi chiari» delle soundbar). Un limitatore evita che i picchi gracchino.
+ * Lasciato fare ad Android (fino alla 12) esce a meta' volume e con gli altri canali piu' forti di
+ * quello centrale: le voci, che stanno li', ci affogano. Qui il mix e' lo stesso della conversione
+ * in stereo del server, con le voci davanti, e un limitatore evita che i picchi sommati gracchino.
+ *
+ * «Voci chiare» va oltre: il centrale pesa quasi il doppio degli altri canali e un compressore
+ * avvicina le parti forti a quelle piano, poi alza tutto (come «Night mode» o «Dialoghi chiari»
+ * delle soundbar).
  *
  * Lavora solo sull'audio a 16 bit con 6 o 8 canali (ordine Android: FL FR FC LFE BL BR
  * [SL SR]); lo stereo passa com'e'.
  */
 @OptIn(UnstableApi::class)
-class VociChiare : BaseAudioProcessor() {
+class InStereo(private val voci: Boolean) : BaseAudioProcessor() {
 
+    // Quanto pesa ogni canale. Senza «Voci chiare» come stereo_args nel server: lo controlla una prova
+    private val front = if (voci) 0.45f else 0.6f
+    private val centre = if (voci) 0.85f else 0.8f
+    private val bass = if (voci) 0.25f else 0.5f
+    private var surround = 0f
     private var channels = 0
     private var attack = 0f        // coefficienti per frame del gain che scende/sale
     private var release = 0f
@@ -38,6 +44,7 @@ class VociChiare : BaseAudioProcessor() {
         val ch = inputAudioFormat.channelCount
         if (ch != 6 && ch != 8) return AudioFormat.NOT_SET          // non serve: resta spento
         channels = ch
+        surround = if (voci) 0.30f else if (ch == 6) 0.5f else 0.35f
         val sr = inputAudioFormat.sampleRate.toFloat()
         attack = 1f - exp(-1f / (0.005f * sr))      // 5 ms: scende subito sui colpi forti
         release = 1f - exp(-1f / (0.300f * sr))     // 300 ms: risale dolce, niente "pompaggio"
@@ -65,13 +72,12 @@ class VociChiare : BaseAudioProcessor() {
                 sr = inBuf.getShort(p + 14) / 32768f
             }
             inBuf.position(p + 2 * n)
-            // Voci (centrale) a pieno, frontali e surround più bassi, un po' di bassi dal LFE
-            var l = C_FRONT * fl + C_VOICE * fc + C_SURR * (bl + sl) + C_LFE * lfe
-            var r = C_FRONT * fr + C_VOICE * fc + C_SURR * (br + sr) + C_LFE * lfe
-            // Compressore: sopra la soglia il livello cresce solo di 1/RATIO
+            var l = front * fl + centre * fc + surround * (bl + sl) + bass * lfe
+            var r = front * fr + centre * fc + surround * (br + sr) + bass * lfe
             val level = maxOf(abs(l), abs(r))
-            var target = MAKEUP
-            if (level > THRESHOLD) target *= (THRESHOLD / level).pow(1f - 1f / RATIO)
+            var target = if (voci) MAKEUP else 1f
+            // Compressore: sopra la soglia il livello cresce solo di 1/RATIO
+            if (voci && level > THRESHOLD) target *= (THRESHOLD / level).pow(1f - 1f / RATIO)
             if (level * target > CEILING) target = CEILING / level        // limitatore
             gain += (target - gain) * (if (target < gain) attack else release)
             l = soft(l * gain)
@@ -100,10 +106,6 @@ class VociChiare : BaseAudioProcessor() {
     }
 
     companion object {
-        const val C_VOICE = 0.85f
-        const val C_FRONT = 0.45f
-        const val C_SURR = 0.30f
-        const val C_LFE = 0.25f
         const val THRESHOLD = 0.08f     // circa -22 dBFS
         const val RATIO = 3f
         const val MAKEUP = 2.2f         // +7 dB sulle parti piano (i dialoghi)

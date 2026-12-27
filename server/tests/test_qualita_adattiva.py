@@ -222,6 +222,15 @@ class StessaRegolaSuAndroid(unittest.TestCase):
             with self.subTest(web):
                 self.assertEqual(self.numeri(REGOLA, web), self.numeri(ANDROID, *android))
 
+    def test_stesso_stereo(self):
+        """Dal 5.1 e dal 7.1 allo stereo l'app pesa i canali come la conversione del server."""
+        testo = (ANDROID.parent / "InStereo.kt").read_text(encoding="utf-8")
+        davanti, centro, bassi = (re.search(n + r" = if \(voci\) [\d.]+f else ([\d.]+)f", testo)[1] for n in ("front", "centre", "bass"))
+        dietro = dict(zip((6, 8), re.search(r"surround = if \(voci\) [\d.]+f else if \(ch == 6\) ([\d.]+)f else ([\d.]+)f", testo).groups()))
+        for canali, layout in (6, "5.1"), (8, "7.1"):
+            sinistra = app.stereo_args({"channels": canali, "layout": layout})[1].split("|")[1]
+            self.assertEqual(re.findall(r"([\d.]+)\*c", sinistra), [davanti, centro, bassi] + [dietro[canali]] * (canali // 2 - 2))
+
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "serve ffmpeg")
 class Conversione(unittest.TestCase):

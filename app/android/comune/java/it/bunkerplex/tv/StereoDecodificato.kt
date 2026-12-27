@@ -8,9 +8,9 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.ForwardingAudioSink
 
 /**
- * L'audio Dolby o DTS alla TV va cosi' com'e', se lo sa leggere: il 5.1 deve arrivare intero
- * alla soundbar. Con due canali non c'e' niente da far arrivare intero, e su qualche TV l'uscita
- * audio si inceppa a meta' video (TCL, AC3 2.0, 23/12/2026): lo stereo le arriva gia' decodificato.
+ * A un impianto l'audio Dolby o DTS va cosi' com'e', se lo sa leggere: il 5.1 deve arrivargli intero.
+ * Con due canali non c'e' niente da far arrivare intero, e su qualche TV quell'uscita si inceppa a
+ * meta' video (TCL, AC3 2.0, 23/12/2026): lo stereo gli arriva gia' decodificato.
  */
 @OptIn(UnstableApi::class)
 class StereoDecodificato(sink: AudioSink) : ForwardingAudioSink(sink) {
