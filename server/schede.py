@@ -649,31 +649,6 @@ def kept_as_is(con, table, row_id):
     con.execute(f"UPDATE {table} SET meta_done=1, meta_at=? WHERE id=?", (time.time(), row_id))
 
 
-def spread(row_id):
-    """Un numero tra 0 e 1 fisso per ogni titolo: serve a non riscaricare tutto lo stesso giorno."""
-    return (row_id * 2654435761 % 1000) / 1000
-
-
-def stamp_unknown(con, now):
-    """Schede scaricate prima di questo sistema (meta_at vuoto): ricevono una data
-    sparsa nel loro intervallo, cosi' tornano in coda un po' alla volta."""
-    for r in con.execute("SELECT id, tmdb_id, year, released FROM items WHERE kind='movie' "
-                         "AND meta_done=1 AND meta_at IS NULL").fetchall():
-        if r["tmdb_id"]:
-            con.execute("UPDATE items SET meta_at=? WHERE id=?",
-                        (now - spread(r["id"]) * age_ttl(r["released"], r["year"], now), r["id"]))
-        else:
-            con.execute("UPDATE items SET meta_at=?, meta_tries=1 WHERE id=?", (now - spread(r["id"]) * DAY, r["id"]))
-    for r in con.execute("SELECT id, tmdb_id FROM shows WHERE meta_done=1 AND meta_at IS NULL").fetchall():
-        if r["tmdb_id"]:
-            con.execute("UPDATE shows SET meta_at=? WHERE id=?", (now - spread(r["id"]) * 30 * DAY, r["id"]))
-        else:
-            con.execute("UPDATE shows SET meta_at=?, meta_tries=1 WHERE id=?", (now - spread(r["id"]) * DAY, r["id"]))
-    con.execute("UPDATE items SET meta_at=?-((id*2654435761)%1000)/1000.0*86400, meta_tries=1 "
-                "WHERE kind='episode' AND meta_done=1 AND meta_at IS NULL AND tmdb_id IS NULL", (now,))
-    con.commit()
-
-
 def lang_check(con):
     """Cambiata la lingua delle schede: tutte tornano in coda (un po' alla volta)."""
     with config_lock:
@@ -725,7 +700,6 @@ def plan_refresh(con):
         return
     now = time.time()
     lang_check(con)
-    stamp_unknown(con, now)
     try:
         tmdb_changes(con, now)
     except Exception as ex:          # rete o TMDB giu': restano i controlli per eta'

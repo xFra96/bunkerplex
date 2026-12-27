@@ -369,13 +369,13 @@ class LocandinePrima(unittest.TestCase):
                 mock.patch.object(app, "fetch_cards", side_effect=lambda con: (fatto.append("locandine"), schede(con))), \
                 mock.patch.object(app, "probe", side_effect=lambda path: fatto.append("file") or
                                   {**app.UNREADABLE, "duration": 60, "vcodec": "h264"}), \
-                mock.patch.object(app, "fetch_details", side_effect=lambda con: fatto.append("dettagli")), \
+                mock.patch.object(app, "fetch_episodes", side_effect=lambda con: fatto.append("episodi")), \
                 mock.patch.object(app, "queue_notice"):
             app.scan()
         return fatto, app.state["message"]
 
     def test_ordine(self):
-        self.assertEqual(self.leggi(lambda con: None), (["locandine", "file", "dettagli"], ""))
+        self.assertEqual(self.leggi(lambda con: None), (["locandine", "file", "episodi"], ""))
 
     def test_senza_internet_i_file_si_leggono_lo_stesso(self):
         def cade(con):

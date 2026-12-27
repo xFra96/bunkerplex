@@ -370,12 +370,6 @@ def init_db():
                           ("items", "released TEXT"),
                           ("shows", "meta_at REAL"), ("shows", "meta_tries INT DEFAULT 0"),
                           ("shows", "status TEXT"), ("shows", "next_air TEXT"), ("shows", "last_air TEXT"),
-                          # manual = quando la scheda e' stata scelta a mano con «Correggi scheda»
-                          # (0: trovata da sola). fp, catalog_rev, catalog_at: della vecchia copia
-                          # del catalogo nell'account, non piu' usati
-                          ("items", "fp TEXT"), ("items", "manual REAL DEFAULT 0"),
-                          ("shows", "manual REAL DEFAULT 0"),
-                          ("users", "catalog_rev INT DEFAULT 0"), ("users", "catalog_at REAL DEFAULT 0"),
                           # Sigle degli episodi (vedi sigle_loop), in secondi: intro_s / intro_e = sigla
                           # iniziale, credits_s = inizio della sigla finale; marks_v = versione del
                           # riconoscimento con cui l'episodio e' stato guardato (0: ancora da fare)
@@ -444,7 +438,6 @@ def init_db():
             con.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
     con.execute("CREATE INDEX IF NOT EXISTS items_collection ON items(collection_id)")
     con.execute("CREATE INDEX IF NOT EXISTS items_tmdb ON items(tmdb_id)")
-    con.execute("CREATE INDEX IF NOT EXISTS items_fp ON items(fp)")
     con.execute("CREATE INDEX IF NOT EXISTS shows_tmdb ON shows(tmdb_id)")
     con.commit()
     con.close()

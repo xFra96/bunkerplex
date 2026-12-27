@@ -347,14 +347,11 @@ def match(body: dict = JSON_BODY):
         check.close()
     con = db(raw=True)
     try:
-        # manual: scelta a mano, da riprendere su un'installazione nuova o sugli altri PC (copia del catalogo)
         if body.get("kind") == "movie":
             apply_movie(con, int(body["id"]), int(body["tmdb_id"]))
-            con.execute("UPDATE items SET manual=? WHERE id=?", (time.time(), int(body["id"])))
         else:
             apply_show(con, int(body["id"]), int(body["tmdb_id"]))
             kept = merge_duplicate_show(con, int(body["id"]))
-            con.execute("UPDATE shows SET manual=? WHERE id=?", (time.time(), kept))
             con.commit()
             enrich_episodes(con, get_show(con, kept))
         con.commit()

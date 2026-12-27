@@ -74,10 +74,6 @@ class Watch(unittest.TestCase):
         def apply_movie(con, item_id, tmdb_id):     # scheda trovata (senza rete)
             con.execute("UPDATE items SET tmdb_id=?, meta_done=1, coll_done=1 WHERE id=?", (tmdb_id, item_id))
 
-        def tmdb(path, *a, **k):                    # i lavori lunghi dopo: cast, IMDb...
-            order.append("tmdb " + path)
-            return {}
-
         with mock.patch.object(app, "get_libraries", return_value=self.libs), \
                 mock.patch.object(app, "probe", return_value={"duration": 1, "vcodec": "", "acodec": "", "pix": "",
                                                               "width": 0, "height": 0, "fps": 0}), \
@@ -85,12 +81,10 @@ class Watch(unittest.TestCase):
                 mock.patch.object(app, "plan_refresh"), \
                 mock.patch.object(app, "find_movie", return_value=[{"id": 5}]), \
                 mock.patch.object(app, "apply_movie", side_effect=apply_movie), \
-                mock.patch.object(app, "tmdb", side_effect=tmdb), \
+                mock.patch.object(app, "fetch_episodes", side_effect=lambda con: order.append("episodi")), \
                 mock.patch.object(app, "announce_new", side_effect=lambda *a: order.append("announce")):
             app.scan()
-        self.assertEqual(order[0], "announce")
-        self.assertGreater(len(order), 1)
-        self.assertEqual(order.count("announce"), 1)
+        self.assertEqual(order, ["announce", "episodi"])
 
 
 if __name__ == "__main__":
