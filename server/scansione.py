@@ -21,7 +21,7 @@ from nomi import classify, EP_PIECE, local_art, parse_title, show_key, store_loc
 from schede import (
     apply_movie, apply_show, cast_people, enrich_episodes, extras_fill, find_movie, find_show, find_tmdb,
     folder_candidates, GOOD_MATCH, kept_as_is, library_root, merge_duplicate_show, name_score, not_found,
-    plan_refresh, search_variants, set_collection, tmdb)
+    plan_refresh, search_variants, set_collection, tmdb, tmdb_maybe)
 from catalogo import ESUBS_DIR, save_probe
 from notifiche import announce_new, remember_titles
 
@@ -167,13 +167,7 @@ def fetch_cards(con):
                        "AND tmdb_id IS NOT NULL AND coll_done=0").fetchall()
     for n, r in enumerate(todo, 1):
         state["message"] = f"Riunisco i film in saghe... {n} di {len(todo)}"
-        try:
-            m = tmdb(f"/movie/{r['tmdb_id']}")
-        except urllib.error.HTTPError as ex:
-            if ex.code != 404:
-                raise
-            m = {}
-        set_collection(con, r["id"], m)
+        set_collection(con, r["id"], tmdb_maybe(f"/movie/{r['tmdb_id']}"))
         con.commit()
     state["message"] = "Scarico le schede delle serie..."
     for r in con.execute("SELECT * FROM shows WHERE meta_done=0").fetchall():

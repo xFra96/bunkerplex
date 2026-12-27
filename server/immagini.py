@@ -1,9 +1,6 @@
 """Locandine, anteprime degli episodi e fotogrammi."""
-import re
 import subprocess
 import threading
-import time
-import urllib.error
 from pathlib import Path
 
 from fastapi import HTTPException
@@ -13,17 +10,16 @@ import backup
 from base import app, db, IMG
 from video import is_hdr, TO_SDR
 from dischi import missing_file
-from schede import download_image
+from schede import PICTURE, picture
 from catalogo import get_item
 
 
 @app.get("/api/image/{name}")
 def image(name: str, size: int = 0):
-    f = IMG / Path(name).name
-    if not f.is_file():
+    name = Path(name).name
+    f = small_image(name, size) or picture(name)
+    if not f:
         raise HTTPException(404)
-    if size in SMALL_SIZES:   # versione leggera per le griglie (vedi small_image)
-        f = small_image(f, size) or f
     return FileResponse(f, headers={"Cache-Control": "public, max-age=31536000, immutable"})
 
 
@@ -33,30 +29,13 @@ def image(name: str, size: int = 0):
 # scarica da TMDB la prima volta che serve; senza internet si usa quella grande.
 # Quella da 300 serve alla Home per il colore dello sfondo (ambFrom, home.js).
 SMALL_SIZES = (300, 342, 780)
-small_slots = threading.Semaphore(4)
-small_state = {"fail": set(), "down_until": 0.0}
 
 
-def small_image(f, w):
-    m = re.match(r"(w(\d+)|original)_(.+)$", f.name)
-    if not m or (m.group(2) and int(m.group(2)) <= w):
+def small_image(name, w):
+    m = PICTURE.fullmatch(name)
+    if w not in SMALL_SIZES or not m or (m.group(2) and int(m.group(2)) <= w):
         return None
-    target = IMG / f"w{w}_{m.group(3)}"
-    if target.is_file():
-        return target
-    if target.name in small_state["fail"] or time.time() < small_state["down_until"]:
-        return None
-    with small_slots:
-        if target.is_file():
-            return target
-        try:
-            download_image(f"/{m.group(3)}", f"w{w}", target, timeout=5)
-            return target
-        except urllib.error.HTTPError:
-            small_state["fail"].add(target.name)      # TMDB non ce l'ha: la grande va bene
-        except Exception:
-            small_state["down_until"] = time.time() + 600   # niente internet: riprova fra 10 minuti
-        return None
+    return picture(f"w{w}_{m.group(3)}")
 
 
 # Due alla volta e a bassa priorita': aprendo una serie con centinaia di episodi senza

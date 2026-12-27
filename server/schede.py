@@ -4,6 +4,7 @@ import difflib
 import json
 import math
 import re
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -35,23 +36,61 @@ def tmdb(path, _key=None, **params):
         return json.load(r)
 
 
-def download_image(tmdb_path, size, target, timeout=20):
-    """Un'immagine di TMDB, tutta o niente: una salvata a meta' (corrente che va via, disco pieno) resterebbe
-    rotta per sempre, perche' un file che c'e' non si scarica piu'."""
-    req = urllib.request.Request(f"https://image.tmdb.org/t/p/{size}{tmdb_path}", headers={"User-Agent": "media-server"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        backup.save_file(target, r.read())
+def tmdb_maybe(path, **params):
+    """La risposta di TMDB, o {} se quel titolo non ce l'ha (piu'). Se invece e' TMDB che non va l'errore sale:
+    il titolo resta in coda, e si riprova al prossimo giro."""
+    try:
+        return tmdb(path, **params)
+    except urllib.error.HTTPError as ex:
+        if ex.code != 404:
+            raise
+        return {}
+
+
+def plot(path, m):
+    """La trama di una scheda: se TMDB non l'ha in italiano, quella in inglese."""
+    return m.get("overview") or tmdb_maybe(path, language="en-US").get("overview") or ""
+
+
+PICTURE = re.compile(r"(w(\d+)|original)_([\w\-]+\.\w+)")     # un file di IMG: la misura e il nome che ha su TMDB
+picture_slots = threading.Semaphore(4)
+picture_state = {"missing": set(), "down_until": 0.0}
+
+
+def picture(name):
+    """Il file di un'immagine del catalogo, o None. Se sul disco non c'e' si scarica adesso, il nome dice quale:
+    la prima volta, ma anche dopo una rete caduta a meta' o con un catalogo arrivato dal backup di un altro PC.
+    Tutta o niente: una salvata a meta' (corrente che va via, disco pieno) resterebbe rotta per sempre."""
+    f, m = IMG / name, PICTURE.fullmatch(name)
+    if f.is_file():
+        return f
+    if not m:
+        return None
+    with picture_slots:
+        if f.is_file():               # l'ha appena scaricata un altro
+            return f
+        if name in picture_state["missing"] or time.time() < picture_state["down_until"]:
+            return None
+        req = urllib.request.Request(f"https://image.tmdb.org/t/p/{m.group(1)}/{m.group(3)}",
+                                     headers={"User-Agent": "media-server"})
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                backup.save_file(f, r.read())
+            return f
+        except Exception as ex:
+            if 400 <= getattr(ex, "code", 0) < 500 and ex.code != 429:
+                picture_state["missing"].add(name)                   # TMDB non ce l'ha
+            else:
+                picture_state["down_until"] = time.time() + 60       # niente Internet: si riprova fra un minuto
+            return None
 
 
 def fetch_image(tmdb_path, size):
+    """Il nome che un'immagine di TMDB ha qui. Intanto la si scarica: se adesso non si riesce lo fa chi la guarda."""
     if not tmdb_path:
         return None
-    name = size + "_" + tmdb_path.strip("/").replace("/", "_")
-    if not (IMG / name).exists():
-        try:
-            download_image(tmdb_path, size, IMG / name)
-        except Exception:
-            return None
+    name = size + "_" + tmdb_path.strip("/")
+    picture(name)
     return name
 
 
@@ -159,22 +198,14 @@ def set_collection(con, item_id, movie):
     if c:
         known = con.execute("SELECT updated FROM collections WHERE id=?", (c["id"],)).fetchone()
         if not known or time.time() - (known["updated"] or 0) > SAGA_REFRESH:
-            try:
-                full = tmdb(f"/collection/{c['id']}")
-            except urllib.error.HTTPError:
-                full = {}
-            overview = full.get("overview") or ""
-            if full and not overview:
-                try:
-                    overview = tmdb(f"/collection/{c['id']}", language="en-US").get("overview") or ""
-                except Exception:
-                    pass
+            path = f"/collection/{c['id']}"
+            full = tmdb_maybe(path)
             parts = sorted(({"id": p["id"], "title": p.get("title") or "", "date": p.get("release_date") or ""}
                             for p in full.get("parts", [])), key=lambda p: (p["date"] or "9999", p["title"]))
             con.execute(
                 "INSERT OR REPLACE INTO collections(id, name, overview, poster, backdrop, parts, updated) "
                 "VALUES(?,?,?,?,?,?,?)",
-                (c["id"], full.get("name") or c.get("name") or "", overview,
+                (c["id"], full.get("name") or c.get("name") or "", plot(path, full) if full else "",
                  fetch_image(full.get("poster_path") or c.get("poster_path"), "w500"),
                  fetch_image(full.get("backdrop_path") or c.get("backdrop_path"), "w1280"),
                  json.dumps(parts, ensure_ascii=False), time.time() if full else 0))
@@ -193,12 +224,6 @@ def card_poster(row, m, best):
 def apply_movie(con, item_id, tmdb_id):
     """Scarica la scheda completa di un film e la salva."""
     m = tmdb(f"/movie/{tmdb_id}", append_to_response=EXTRAS["movie"], include_video_language=VIDEO_LANGS)
-    overview = m.get("overview") or ""
-    if not overview:
-        try:
-            overview = tmdb(f"/movie/{tmdb_id}", language="en-US").get("overview") or ""
-        except Exception:
-            pass
     credits = m.get("credits") or {}
     directors = [c["name"] for c in credits.get("crew", []) if c.get("job") == "Director"]
     actors = [c["name"] for c in credits.get("cast", [])[:8]]
@@ -210,7 +235,7 @@ def apply_movie(con, item_id, tmdb_id):
         "meta_at=?, meta_tries=0, released=?, imdb_rating=CASE WHEN imdb_id IS ? THEN imdb_rating END, "
         "imdb_id=? WHERE id=?",
         (m.get("title") or row["title"], m.get("original_title"),
-         _year(m.get("release_date"), row["year"]), overview, m.get("tagline") or "",
+         _year(m.get("release_date"), row["year"]), plot(f"/movie/{tmdb_id}", m), m.get("tagline") or "",
          card_poster(row, m, m.get("poster_path")), fetch_image(m.get("backdrop_path"), "w1280"), m["id"], m["id"],
          json.dumps([g["name"] for g in m.get("genres", [])], ensure_ascii=False),
          ", ".join(directors), json.dumps(actors, ensure_ascii=False),
@@ -246,12 +271,6 @@ def show_poster(m):
 def apply_show(con, show_id, tmdb_id):
     m = tmdb(f"/tv/{tmdb_id}", append_to_response=EXTRAS["show"] + ",external_ids,images",
              include_image_language=TMDB_LANG[:2] + ",en,null", include_video_language=VIDEO_LANGS)
-    overview = m.get("overview") or ""
-    if not overview:
-        try:
-            overview = tmdb(f"/tv/{tmdb_id}", language="en-US").get("overview") or ""
-        except Exception:
-            pass
     actors = [c["name"] for c in (m.get("credits") or {}).get("cast", [])[:8]]
     row = con.execute("SELECT poster, year, title, poster_pick, tmdb_id FROM shows WHERE id=?", (show_id,)).fetchone()
     con.execute(
@@ -261,7 +280,7 @@ def apply_show(con, show_id, tmdb_id):
         "meta_at=?, meta_tries=0, status=?, next_air=?, last_air=?, "
         "imdb_rating=CASE WHEN imdb_id IS ? THEN imdb_rating END, imdb_id=? WHERE id=?",
         (m.get("name") or row["title"], m.get("original_name"),
-         _year(m.get("first_air_date"), row["year"]), overview, card_poster(row, m, show_poster(m)),
+         _year(m.get("first_air_date"), row["year"]), plot(f"/tv/{tmdb_id}", m), card_poster(row, m, show_poster(m)),
          fetch_image(m.get("backdrop_path"), "w1280"), m["id"], m["id"],
          json.dumps([g["name"] for g in m.get("genres", [])], ensure_ascii=False),
          ", ".join(c["name"] for c in m.get("created_by", [])),
@@ -286,7 +305,7 @@ def map_absolute(con, show):
     if not rows:
         return
     counts = [(s["season_number"], s.get("episode_count") or 0)
-              for s in tmdb(f"/tv/{show['tmdb_id']}").get("seasons", []) if s.get("season_number", 0) > 0]
+              for s in tmdb_maybe(f"/tv/{show['tmdb_id']}").get("seasons", []) if s.get("season_number", 0) > 0]
     counts.sort()
     if not counts or counts[0][0] != 1 or max(r["episode"] for r in rows) <= counts[0][1]:
         return
@@ -307,20 +326,14 @@ def map_absolute(con, show):
 
 
 def enrich_episodes(con, show):
-    try:
-        map_absolute(con, show)
-        con.commit()
-    except urllib.error.HTTPError:
-        pass
+    map_absolute(con, show)
+    con.commit()
     todo = con.execute(
         "SELECT id, season, episode, title FROM items WHERE show_id=? AND meta_done=0",
         (show["id"],)).fetchall()
     for season in sorted({r["season"] for r in todo}):
-        try:
-            eps = {e["episode_number"]: e for e in
-                   tmdb(f"/tv/{show['tmdb_id']}/season/{season}").get("episodes", [])}
-        except urllib.error.HTTPError:
-            eps = {}
+        eps = {e["episode_number"]: e for e in
+               tmdb_maybe(f"/tv/{show['tmdb_id']}/season/{season}").get("episodes", [])}
         mine = [(r, eps.get(r["episode"])) for r in todo if r["season"] == season]
         # prima tutte le immagini, poi si scrive: intanto il catalogo resta libero per chi guarda
         stills = {r["id"]: fetch_image(e.get("still_path"), "w300") for r, e in mine if e}
@@ -494,11 +507,9 @@ def find_tmdb(kind, title, year=None, extra=()):
 
 
 def library_root(path):
-    for lib in get_libraries():
-        for folder in lib["folders"]:
-            if path.startswith(folder.rstrip("/") + "/"):
-                return Path(folder)
-    return None
+    """La cartella della raccolta in cui sta il file. Se una sta dentro l'altra, quella piu' interna: come in scan()."""
+    found = [f for lib in get_libraries() for f in lib["folders"] if path.startswith(f.rstrip("/") + "/")]
+    return Path(max(found, key=len)) if found else None
 
 
 def folder_candidates(path):
@@ -544,10 +555,7 @@ def tmdb_by_imdb(kind, imdb_id):
     """La scheda TMDB che corrisponde a un id IMDb (lista vuota se TMDB non ce l'ha)."""
     if not imdb_id:
         return []
-    try:
-        res = tmdb(f"/find/{imdb_id}", external_source="imdb_id")
-    except urllib.error.HTTPError:
-        return []
+    res = tmdb_maybe(f"/find/{imdb_id}", external_source="imdb_id")
     return res.get("movie_results" if kind == "movie" else "tv_results") or []
 
 

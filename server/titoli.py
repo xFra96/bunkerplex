@@ -12,8 +12,8 @@ from utenti import sync_soon, tmdb_key
 from dischi import broken, get_libraries, missing_file
 from nomi import IMDB_ID
 from schede import (
-    apply_movie, apply_show, enrich_episodes, fetch_image, find_movie, find_show, merge_duplicate_show, saga_name,
-    search_tmdb, tmdb, tmdb_by_imdb)
+    apply_movie, apply_show, enrich_episodes, fetch_image, find_movie, find_show, merge_duplicate_show, picture,
+    saga_name, search_tmdb, tmdb, tmdb_by_imdb)
 from catalogo import (
     collection_json, collection_rows, get_item, get_show, item_json, next_episode, set_state, show_json, to_watch)
 from scansione import scan_async
@@ -403,7 +403,7 @@ def set_poster(body: dict = JSON_BODY):
     finally:
         check.close()
     name = fetch_image(path, "w500")
-    if not name:
+    if not picture(name):
         raise HTTPException(502, "Non riesco a scaricare la locandina")
     con = db(raw=True)
     try:

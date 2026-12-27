@@ -76,6 +76,14 @@ class Classify(unittest.TestCase):
             self.assertEqual(app.imdb_in_path(str(ep), "show"), "tt0386676")
         self.assertEqual(app.parse_title("Le ali della liberta (1994) {imdb-tt0111161}"), ("Le ali della liberta", 1994))
 
+    def test_raccolta_dentro_un_altra(self):
+        """«Serie TV» e' il nome della raccolta, non della serie: non si cerca su TMDB."""
+        libs = [{"folders": ["/disco"]}, {"folders": ["/disco/Serie TV"]}]
+        with mock.patch.object(app, "get_libraries", return_value=libs):
+            self.assertEqual([t for t, _, _ in app.folder_candidates("/disco/Serie TV/Fargo/Stagione 1/1x01.mkv")], ["Fargo"])
+            self.assertEqual(app.library_root("/disco/Film/a.mkv"), Path("/disco"))
+            self.assertIsNone(app.library_root("/altro/a.mkv"))
+
 
 if __name__ == "__main__":
     unittest.main()
