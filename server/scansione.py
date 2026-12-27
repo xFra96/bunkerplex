@@ -1,5 +1,4 @@
 """La lettura delle raccolte: file nuovi, spostati, tolti, rovinati."""
-import collections
 import gzip
 import io
 import os
@@ -13,15 +12,14 @@ from pathlib import Path
 
 import accounts
 import updater
-from base import _year, config, config_lock, DAY, db, IMG, save_config, SUBS_DIR
+from base import config, config_lock, DAY, db, IMG, save_config, SUBS_DIR
 from utenti import server_cred, tmdb_key
 from dischi import broken, display_path, drive_roots, get_libraries, has_content, moved_folder
 from video import has_holes, probe, READER
 from nomi import classify, EP_PIECE, local_art, parse_title, show_key, store_local_art, walk_videos
 from schede import (
-    apply_movie, apply_show, cast_people, enrich_episodes, extras_fill, find_movie, find_show, find_tmdb,
-    folder_candidates, GOOD_MATCH, kept_as_is, library_root, merge_duplicate_show, name_score, not_found,
-    plan_refresh, search_variants, set_collection, tmdb, tmdb_maybe)
+    apply_movie, apply_show, enrich_episodes, extras_fill, find_movie, find_show, kept_as_is, merge_duplicate_show,
+    not_found, plan_refresh, set_collection, tmdb_maybe)
 from catalogo import ESUBS_DIR, save_probe
 from notifiche import announce_new, remember_titles
 
@@ -162,7 +160,7 @@ def fetch_cards(con):
         else:
             not_found(con, "items", r["id"])
         con.commit()
-    # Saghe: i film che avevano gia' la scheda prima che esistessero le saghe
+    # Saghe: i film con la scheda, ma la rete e' caduta prima di sapere di quale saga sono
     todo = con.execute("SELECT id, tmdb_id FROM items WHERE kind='movie' "
                        "AND tmdb_id IS NOT NULL AND coll_done=0").fetchall()
     for n, r in enumerate(todo, 1):
@@ -188,45 +186,12 @@ def fetch_cards(con):
         con.commit()
 
 
-def fetch_details(con):
-    """Quello che si vede solo aprendo un titolo, e che su tutto il catalogo e' lungo: episodi, cast, IMDb."""
+def fetch_episodes(con):
+    """I titoli degli episodi: si vedono solo aprendo una serie, e su tutto il catalogo e' un lavoro lungo."""
     todo = con.execute("SELECT * FROM shows WHERE tmdb_id IS NOT NULL").fetchall()
     for n, r in enumerate(todo, 1):
         state["message"] = f"Scarico i titoli degli episodi... serie {n} di {len(todo)}"
         enrich_episodes(con, r)
-    # Foto del cast: i titoli che avevano gia' la scheda prima che esistessero
-    todo = [("items", "movie", r) for r in con.execute(
-        "SELECT id, tmdb_id FROM items WHERE kind='movie' AND tmdb_id IS NOT NULL "
-        "AND people IS NULL").fetchall()]
-    todo += [("shows", "tv", r) for r in con.execute(
-        "SELECT id, tmdb_id FROM shows WHERE tmdb_id IS NOT NULL AND people IS NULL").fetchall()]
-    for n, (table, kind, r) in enumerate(todo, 1):
-        state["message"] = f"Scarico le foto del cast... {n} di {len(todo)}"
-        try:
-            credits = tmdb(f"/{kind}/{r['tmdb_id']}/credits")
-        except urllib.error.HTTPError as ex:
-            if ex.code != 404:
-                raise
-            credits = {}
-        con.execute(f"UPDATE {table} SET people=? WHERE id=?", (cast_people(credits), r["id"]))
-        con.commit()
-    # Id IMDb: i titoli che avevano gia' la scheda prima che si salvasse
-    # ('' = TMDB non lo conosce, non si richiede piu')
-    todo = [("items", "movie", r) for r in con.execute(
-        "SELECT id, tmdb_id FROM items WHERE kind='movie' AND tmdb_id IS NOT NULL "
-        "AND imdb_id IS NULL").fetchall()]
-    todo += [("shows", "tv", r) for r in con.execute(
-        "SELECT id, tmdb_id FROM shows WHERE tmdb_id IS NOT NULL AND imdb_id IS NULL").fetchall()]
-    for n, (table, kind, r) in enumerate(todo, 1):
-        state["message"] = f"Collego le schede a IMDb... {n} di {len(todo)}"
-        try:
-            ext = tmdb(f"/{kind}/{r['tmdb_id']}/external_ids")
-        except urllib.error.HTTPError as ex:
-            if ex.code != 404:
-                raise
-            ext = {}
-        con.execute(f"UPDATE {table} SET imdb_id=? WHERE id=?", (ext.get("imdb_id") or "", r["id"]))
-        con.commit()
 
 
 def ask_tmdb(step):
@@ -353,7 +318,7 @@ def scan():
         except Exception as ex:
             print("Notifiche dei titoli nuovi non preparate:", repr(ex), flush=True)
         read_files()                          # su un disco lento puo' volerci mezzo secondo a file
-        state["message"] = problem or ask_tmdb(fetch_details)
+        state["message"] = problem or ask_tmdb(fetch_episodes)
     except Exception as ex:
         state["message"] = f"Errore scansione: {ex}"
         print("Scan error:", repr(ex), flush=True)
@@ -373,151 +338,6 @@ def scan_async():
     else:
         state["scanning"] = True
     threading.Thread(target=scan, daemon=True).start()
-
-
-# ---- Rimettere a posto il catalogo -------------------------------------------------
-
-def split_merged_shows():
-    """Una volta sola, dopo il miglioramento degli abbinamenti: le serie diverse
-    finite insieme per errore (Dragon Ball e Dragon Ball Z, abbinate entrambe a
-    DBZ e poi riunite) vengono separate. Si separa un gruppo di episodi solo se
-    il nuovo abbinamento e' sicuro: le correzioni fatte a mano restano.
-    Visti e punto di ripresa non si perdono: gli episodi cambiano solo serie."""
-    if config.get("classifier", 1) >= 3 or not tmdb_key():
-        return
-    con = db()
-    try:
-        cache = {}
-        for show in con.execute("SELECT * FROM shows WHERE tmdb_id IS NOT NULL").fetchall():
-            groups = {}
-            for it in con.execute("SELECT id, path FROM items WHERE show_id=?", (show["id"],)).fetchall():
-                root = library_root(it["path"])
-                ep = classify(Path(it["path"]), root, cache) if root else None
-                if ep:
-                    groups.setdefault(show_key(ep[0]), {"title": ep[0], "year": ep[1], "items": []}
-                                      )["items"].append((it["id"], ep[4], it["path"]))
-            if len(groups) < 2:
-                continue
-            # A quale scheda TMDB va ogni gruppo: una nuova solo se sicura, se no resta dov'e'
-            for key, g in groups.items():
-                first = sorted(g["items"], key=lambda x: x[2])[0][2]
-                extra = [c for c in folder_candidates(first) if show_key(c[0]) != key]
-                res = find_tmdb("show", g["title"], g["year"], extra)
-                sure = res and max(name_score(t, res[0]) * w
-                                   for t, y, w in [(g["title"], g["year"], 1)] + extra) >= GOOD_MATCH
-                g["tmdb"] = res[0]["id"] if sure else show["tmdb_id"]
-            if len({g["tmdb"] for g in groups.values()}) < 2:
-                continue
-            main = groups.get(show["folder"]) or next(iter(groups.values()))
-            targets = {main["tmdb"]: show["id"]}
-            if main["tmdb"] != show["tmdb_id"]:
-                con.execute("UPDATE shows SET title=?, year=?, tmdb_id=?, poster=NULL, backdrop=NULL, "
-                            "meta_done=0 WHERE id=?", (main["title"], main["year"], main["tmdb"], show["id"]))
-            for key, g in groups.items():
-                if g["tmdb"] not in targets:
-                    con.execute("DELETE FROM aliases WHERE key=?", (key,))
-                    targets[g["tmdb"]] = con.execute(
-                        "INSERT INTO shows(folder, title, year, tmdb_id, added_at, library_id, meta_done) "
-                        "VALUES(?,?,?,?,?,?,0)",
-                        (key, g["title"], g["year"], g["tmdb"], show["added_at"], show["library_id"])).lastrowid
-                elif g is not main:
-                    con.execute("INSERT OR REPLACE INTO aliases(key, show_id) VALUES(?,?)",
-                                (key, targets[g["tmdb"]]))
-                print(f"«{g['title']}»: {len(g['items'])} episodi -> TMDB {g['tmdb']}", flush=True)
-                for item_id, ep_title, _ in g["items"]:
-                    con.execute("UPDATE items SET show_id=?, title=?, poster=NULL, tmdb_id=NULL, "
-                                "overview=NULL, meta_done=0 WHERE id=?", (targets[g["tmdb"]], ep_title, item_id))
-            con.commit()
-        # Film con una scheda che non c'entra col nome del file ('Ran (Kurosawa 1985)'
-        # abbinato a un documentario su Kurosawa): si correggono se ora il risultato e' sicuro.
-        # Quelli il cui nome somiglia gia' alla scheda (o corretti a mano) non si toccano.
-        for r in con.execute("SELECT * FROM items WHERE kind='movie' AND tmdb_id IS NOT NULL").fetchall():
-            p, root = Path(r["path"]), library_root(r["path"])
-            title, year = parse_title(p.stem)
-            if year is None and root and p.parent != root:
-                t2, y2 = parse_title(p.parent.name)
-                if y2:
-                    title, year = t2, y2
-            if max(name_score(v, {"title": r["title"], "original_title": r["original_title"]})
-                   for v, _ in search_variants(title)) >= 0.75:
-                continue
-            res = find_tmdb("movie", title, year)
-            if res and res[0]["id"] != r["tmdb_id"] and name_score(title, res[0]) >= 0.9                     and (not year or abs(_year(res[0].get("release_date"), year) - year) <= 1):
-                print(f"Correggo «{r['title']}» -> «{res[0].get('title')}» ({p.name})", flush=True)
-                apply_movie(con, r["id"], res[0]["id"])
-                con.commit()
-    finally:
-        con.close()
-    with config_lock:
-        config["classifier"] = 3
-        save_config()
-
-
-def reclassify_catalog():
-    """Una volta sola, dopo il miglioramento del riconoscimento delle serie
-    (miniserie con puntate lunghe come Band of Brothers, nomi di file con un
-    errore di battitura come 'True.Detectives.S02E01', poi stagione ed episodio
-    separati da un trattino come 'House of Cards - S01 - 01'): si rilegge ogni video gia'
-    in catalogo e quelli che ora risultano altro cambiano posto. Gli id dei
-    video restano gli stessi, quindi visti e punti di ripresa non si perdono."""
-    if config.get("classifier", 1) not in (3, 4, 5):   # prima va fatta la separazione delle serie
-        return
-    con = db()
-    missing = False
-    try:
-        show_ids = {r["folder"]: r["id"] for r in con.execute("SELECT id, folder FROM shows")}
-        show_ids.update({r["key"]: r["show_id"] for r in con.execute(
-            "SELECT key, show_id FROM aliases WHERE show_id IN (SELECT id FROM shows)")})
-        cache, touched = {}, set()
-        rows = con.execute("SELECT id, kind, path, show_id, season, episode, library_id FROM items").fetchall()
-        # Quanti file ha ogni episodio salvato: due file sullo stesso episodio con nomi diversi
-        # ('S01 - 02' letto 1x01 dalla vecchia versione) vanno riletti
-        slots = collections.Counter((r["show_id"], r["season"], r["episode"]) for r in rows if r["kind"] == "episode")
-        for it in rows:
-            con.breathe()
-            p, root = Path(it["path"]), library_root(it["path"])
-            if root is None or not p.is_file():
-                missing = missing or root is not None
-                continue
-            ep = classify(p, root, cache)
-            if ep is None:
-                continue          # da episodio a film non succede con queste modifiche
-            title, year, season, number, ep_title = ep
-            key = show_key(title)
-            if it["kind"] == "episode" and show_ids.get(key) == it["show_id"]:
-                if (it["season"], it["episode"]) != (season, number) and \
-                        slots[(it["show_id"], it["season"], it["episode"])] > 1:
-                    print(f"Correggo {p.name} -> {season}x{number:02d}", flush=True)
-                    con.execute("UPDATE items SET season=?, episode=?, meta_done=0 WHERE id=?",
-                                (season, number, it["id"]))
-                continue
-            if key not in show_ids:
-                show_ids[key] = con.execute(
-                    "INSERT INTO shows(folder, title, year, added_at, library_id) VALUES(?,?,?,?,?)",
-                    (key, title, year, time.time(), it["library_id"])).lastrowid
-            print(f"Riclassifico {p.name} -> «{title}» {season}x{number:02d}", flush=True)
-            con.execute(
-                "UPDATE items SET kind='episode', show_id=?, season=?, episode=?, title=?, "
-                "original_title=NULL, year=NULL, overview=NULL, tagline=NULL, poster=NULL, backdrop=NULL, "
-                "tmdb_id=NULL, imdb_id=NULL, imdb_rating=NULL, frc=NULL, frc_parts=NULL, trailer=NULL, stinger=NULL, "
-                "poster_pick=NULL, genres=NULL, director=NULL, actors=NULL, people=NULL, rating=NULL, "
-                "collection_id=NULL, meta_done=0 WHERE id=?",
-                (show_ids[key], season, number, ep_title, it["id"]))
-            (IMG / f"thumb_{it['id']}.jpg").unlink(missing_ok=True)
-            touched.add(it["show_id"])
-        # Le serie rimaste senza episodi (es. 'True Detectives' del 1990) spariscono
-        for show_id in touched - {None}:
-            if not con.execute("SELECT 1 FROM items WHERE show_id=? LIMIT 1", (show_id,)).fetchone():
-                con.execute("DELETE FROM aliases WHERE show_id=?", (show_id,))
-                con.execute("DELETE FROM user_shows WHERE show_id=?", (show_id,))
-                con.execute("DELETE FROM shows WHERE id=?", (show_id,))
-        con.commit()
-    finally:
-        con.close()
-    if not missing:           # un disco scollegato: si riprova al prossimo avvio
-        with config_lock:
-            config["classifier"] = 6
-            save_config()
 
 
 # ---- Dischi spostati e video nuovi -------------------------------------------------
@@ -743,26 +563,6 @@ SCAN_INTERVAL_MIN = int(os.environ.get("SCAN_INTERVAL_MIN", "30") or 30)
 
 
 def scan_loop():
-    try:
-        split_merged_shows()
-    except Exception as ex:   # rete assente: si riprova al prossimo avvio
-        print("Separazione serie non riuscita:", repr(ex), flush=True)
-    try:
-        reclassify_catalog()
-    except Exception as ex:
-        print("Riclassificazione non riuscita:", repr(ex), flush=True)
-    if config.get("show_posters", 0) < 1:
-        # Una volta sola: le serie riprendono la scheda con la nuova scelta della
-        # locandina (vedi show_poster), al prossimo giro della scansione
-        con = db(raw=True)
-        try:
-            con.execute("UPDATE shows SET meta_done=0 WHERE tmdb_id IS NOT NULL")
-            con.commit()
-        finally:
-            con.close()
-        with config_lock:
-            config["show_posters"] = 1
-            save_config()
     while True:
         try:
             auto_relocate()

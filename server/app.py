@@ -44,7 +44,7 @@ import trasmetti
 import tvinstall
 import updater
 import uscite
-from base import APK_PATH, app, background, config, config_lock, DATA, DATA_PROBLEM, db, IMG, init_db, save_config, VERSION
+from base import APK_PATH, app, background, DATA, DATA_PROBLEM, init_db, VERSION
 from utenti import auto_update, ensure_identity, server_cred
 from notifiche import notice_update_available
 from scansione import drives_loop, scan_loop, tmdb_shared_loop, WATCH_INTERVAL_SEC, watch_loop
@@ -90,25 +90,6 @@ class SmallAndFast:
 app.add_middleware(SmallAndFast)
 
 
-def migrate_catalog():
-    """Dopo un miglioramento del riconoscimento, i titoli rimasti senza scheda
-    vengono tolti dal catalogo e riletti da capo (i file non si toccano)."""
-    if config.get("classifier", 1) >= 2:
-        return
-    con = db()
-    try:
-        for r in con.execute("SELECT id FROM items WHERE kind='movie' AND tmdb_id IS NULL").fetchall():
-            (IMG / f"thumb_{r['id']}.jpg").unlink(missing_ok=True)
-        con.execute("DELETE FROM items WHERE kind='movie' AND tmdb_id IS NULL")
-        con.execute("UPDATE shows SET meta_done=0 WHERE tmdb_id IS NULL")
-        con.commit()
-    finally:
-        con.close()
-    with config_lock:
-        config["classifier"] = 2
-        save_config()
-
-
 NO_DATA_PAGE = """<!doctype html><html lang="it"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>BunkerPlex</title>
 <body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
@@ -152,7 +133,6 @@ def startup():
     diario.start(DATA)
     shutil.rmtree(HLS_DIR, ignore_errors=True)        # pezzi di video rimasti da prima dell'avvio
     init_db()
-    migrate_catalog()
     ensure_identity()
     background(note_update)
     background(scan_loop)
