@@ -3297,7 +3297,7 @@ class PlayerActivity : AppCompatActivity() {
             showOsd(if (!auto) "A fine episodio parte il successivo" else "A fine episodio si torna alla scheda", 3000)
         })
         val savedCompat = prefs.getBoolean("p_audio_app", suonaDaSola())
-        items.add("Audio compatibile:  " + (if (audioCompat) "Sì" else "No") to {
+        if (!touch) items.add("Audio compatibile:  " + (if (audioCompat) "Sì" else "No") to {
             AlertDialog.Builder(this).setTitle("Audio compatibile")
                 .setMessage(
                     "L'audio lo decodifica l'app invece della TV o dell'impianto. È già acceso se alla TV " +
