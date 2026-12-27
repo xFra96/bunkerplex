@@ -56,7 +56,7 @@
         var h = st.hls = st.hls || openHls(H, abrList(id, at), at);
         h.on(H.Events.ERROR, function (e, d) {
           if (!d || !d.fatal || player !== st || st.hls !== h) return;
-          if (d.type === H.ErrorTypes.NETWORK_ERROR && !(d.response && d.response.code)) { recover(); return; }      // nessuna risposta
+          if (d.type === H.ErrorTypes.NETWORK_ERROR && !(d.response && d.response.code)) { recover('hls.js ' + d.details + ': nessuna risposta'); return; }
           // Un pezzo si richiede. L'elenco no: hls.js non lo rilegge
           if (d.type === H.ErrorTypes.NETWORK_ERROR && !/^manifest/.test(d.details) && (st.hlsRetry = (st.hlsRetry || 0) + 1) <= 3) {
             h.startLoad();
@@ -252,14 +252,14 @@
     setNote(text);
   }
 
-  // Riapre il video dal punto in cui era: per quando si blocca o cade il collegamento. Tre tentativi,
-  // senza contare quelli in cui il server non rispondeva (away): li' si aspetta che torni
+  // Riapre il video dal punto in cui era: per quando si blocca o cade il collegamento (why, per il registro).
+  // Tre tentativi, senza contare quelli in cui il server non rispondeva (away): li' si aspetta che torni
   function recover(why, away) {
     if (st.finding) return;            // si sta gia' cercando il server
     if (v.paused && !v.ended && !st.opening) { st.stale = true; return; }      // in pausa: al Play
-    if (why) playlog(why, 'riprova');
-    if (st.recov >= 3 && !away) {
-      playlog('fermo dopo 3 tentativi');
+    var enough = st.recov >= 3 && !away;
+    playlog(why, enough ? '' : 'riprova');
+    if (enough) {
       stuck('Il video non riparte. Controlla che il PC sia acceso e il disco collegato, poi premi Play.');
       return;
     }
@@ -277,7 +277,7 @@
     }, function () {
       st.finding = false;
       st.recov = 3;
-      if (player === st) recover();
+      if (player === st) recover(why);
     });
   }
 

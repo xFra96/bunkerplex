@@ -258,7 +258,7 @@ function startPlayer(p) {
     if (st.transcoding && dur() && pos() < dur() - 45 && (st.endAt === null || Math.abs(st.endAt - pos()) > 2)) {
       st.endAt = pos();
       st.at = pos();
-      recover();
+      recover('flusso finito prima del film');
       return;
     }
     report(true);
@@ -393,10 +393,11 @@ function startPlayer(p) {
       if (st.recov && now - st.recovAt > 30000) st.recov = 0;
       return;
     }
-    if (now - st.lastMove > 3000 && !note.textContent) setNote(LOADING);
+    var still = now - st.lastMove;
+    if (still > 3000 && !note.textContent) setNote(LOADING);
     // Fermo da 5 secondi: il server risponde ancora li'? (Se e' da un'altra parte il video si riapre)
-    if (now - st.lastMove > 5000 && st.looked !== st.lastMove) { st.looked = st.lastMove; cLost(); }
-    if (now - st.lastMove > (st.transcoding || st.abr ? 25000 : 15000)) recover();
+    if (still > 5000 && st.looked !== st.lastMove) { st.looked = st.lastMove; cLost(); }
+    if (still > (st.transcoding || st.abr ? 25000 : 15000)) recover('Fermo da ' + Math.round(still / 1000) + ' s');
   }, 1000);
 
   mediaKeys({ title: p.title, artist: p.subtitle || '', poster: p.poster }, {
