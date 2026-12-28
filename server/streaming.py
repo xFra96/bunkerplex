@@ -291,12 +291,12 @@ def transcode_plan(r, vcopy=False):
 
 
 # Che audio vuole chi chiede la conversione ('aout'):
-#   ""     browser e app TV vecchie: stereo AAC (l'AAC originale si copia).
+#   ""     browser, iPhone e iPad: stereo AAC.
 #   "tv"   app TV: l'audio che la TV legge (AAC, AC3, E-AC3, Atmos compreso) si copia
 #          cosi' com'e'; DTS, TrueHD e il resto diventano AC3 5.1, il Dolby che ogni
 #          TV passa alla soundbar. Prima diventava stereo: niente surround e niente bassi.
 #   "ac3"  app TV a cui l'audio originale non e' andato: si converte sempre (AC3 5.1).
-#   "aac"  app TV che non legge neanche l'AC3: AAC, fino a 5.1.
+#   "aac"  Chromecast, lettore delle TV Samsung e app TV che non legge neanche l'AC3: AAC, fino a 5.1.
 AOUTS = ("", "tv", "ac3", "aac")
 TV_COPY = {"aac", "ac3", "eac3"}
 
@@ -332,7 +332,9 @@ def audio_plan(track, aout=""):
         return ["-c:a", "ac3", "-b:a", "640k"] + (["-ac", "6"] if ch > 6 else [])
     sync = ["-af", "aresample=async=1:first_pts=0"]      # riallinea l'audio al video
     if aout == "aac" and ch > 2:
-        return sync + ["-c:a", "aac", "-b:a", "384k"] + (["-ac", "6"] if ch > 6 else [])
+        # Sempre -ac 6: AC3, E-AC3 e DTS si aprono come «5.1(side)», che in AAC ffmpeg scrive senza dire quanti
+        # canali sono (0), e molti lettori non lo leggono. Cosi' e' il 5.1 di tutti, con gli stessi sei canali
+        return sync + ["-c:a", "aac", "-b:a", "384k", "-ac", "6"]
     # Per il browser l'audio esce sempre stereo, anche dall'AAC 5.1: il 5.1 mandato al
     # browser andava fuori sincrono (es. Dr House in inglese) e un PC o un telefono
     # lo riducono comunque a due canali.
