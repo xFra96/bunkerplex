@@ -108,6 +108,14 @@ class TranscodeSync(unittest.TestCase):
         args = app.audio_plan({"codec": "aac", "channels": 6, "layout": "5.1"}, "")
         self.assertIn("pan=stereo", " ".join(args))
 
+    def test_in_aac_il_5_1_dice_quanti_canali_sono(self):
+        """Il 5.1 di AC3, E-AC3 e DTS e' «5.1(side)»: in AAC usciva con «0 canali», che molti lettori non leggono."""
+        for layout, channels in (("5.1(side)", 6), ("5.1", 6), ("5.0(side)", 5), ("7.1", 8)):
+            args = app.audio_plan({"codec": "ac3", "channels": channels, "layout": layout}, "aac")
+            aac = subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"anullsrc=cl={layout}:r=48000", "-t", "0.2",
+                                  *args, "-f", "adts", "pipe:1"], capture_output=True, check=True).stdout
+            self.assertEqual((aac[2] & 1) << 2 | aac[3] >> 6, 6, layout)       # i canali, come li dice ogni pezzo di AAC
+
 
 if __name__ == "__main__":
     unittest.main()

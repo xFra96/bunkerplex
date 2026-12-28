@@ -574,6 +574,24 @@ class Conversione(unittest.TestCase):
         with mock.patch.object(app, "transcode", flusso), mock.patch.object(app, "hls_janitor", None):
             asyncio.run(guarda())
 
+    def test_iphone_stereo_come_ogni_browser_e_tv_5_1(self):
+        """L'audio lo dice chi chiede, come per l'MP4."""
+        avuti = []
+
+        def flusso(item_id, start, vcopy, audio, aout, height):
+            avuti.append((item_id, start, vcopy, audio, aout, height))
+            raise app.HTTPException(502)
+
+        with mock.patch.object(app, "transcode", flusso), mock.patch.object(app, "hls_janitor", mock.Mock()):
+            tok = app.CURRENT.set(MIO)
+            try:
+                for altro in ({}, {"aout": "aac"}):
+                    with self.assertRaises(app.HTTPException):
+                        asyncio.run(app.hls(7, "primo1234-1", "index.m3u8", start=30, vcopy=1, audio=1, height=0, **altro))
+            finally:
+                app.CURRENT.reset(tok)
+        self.assertEqual(avuti, [(7, 30, 1, 1, "", 0), (7, 30, 1, 1, "aac", 0)])
+
     def test_iphone_col_pc_lento(self):
         """Il secondo pezzo tarda: dopo un po' si parte col primo."""
         with tempfile.TemporaryDirectory() as d:

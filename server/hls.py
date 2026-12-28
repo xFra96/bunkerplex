@@ -100,7 +100,7 @@ async def hls_clean_loop():
                 await asyncio.to_thread(prune, s["dir"], s["last"])
 
 
-async def hls_start(item_id, tok, start, vcopy, audio, height=0):
+async def hls_start(item_id, tok, start, vcopy, audio, height=0, aout=""):
     global hls_janitor
     if hls_janitor is None:
         hls_janitor = asyncio.get_running_loop().create_task(hls_clean_loop())
@@ -110,8 +110,7 @@ async def hls_start(item_id, tok, start, vcopy, audio, height=0):
             hls_stop(key)
     while len(hls_sessions) >= HLS_MAX:
         hls_stop(min(hls_sessions, key=lambda k: hls_sessions[k]["seen"]))
-    # Lo stesso flusso MP4 di sempre, con audio AAC
-    src = await asyncio.to_thread(transcode, item_id, start, vcopy, audio, "aac", height)
+    src = await asyncio.to_thread(transcode, item_id, start, vcopy, audio, aout, height)
     if not isinstance(src, StreamingResponse):
         raise HTTPException(502, "Il video non arriva")
     d = pieces_dir(item_id)
@@ -152,12 +151,12 @@ async def hls_start(item_id, tok, start, vcopy, audio, height=0):
 
 @app.get("/api/hls/{item_id}/{tok}/{name}")
 async def hls(item_id: int, tok: str, name: str, start: float = 0, vcopy: int = 0, audio: int = 0,
-              height: int = 0):
+              height: int = 0, aout: str = ""):
     height, vcopy = stream_limits(height, vcopy)
-    return await hls_serve(item_id, tok, name, start, vcopy, audio, height=height)
+    return await hls_serve(item_id, tok, name, start, vcopy, audio, height, aout)
 
 
-async def hls_serve(item_id, tok, name, start=0, vcopy=0, audio=0, height=0):
+async def hls_serve(item_id, tok, name, start=0, vcopy=0, audio=0, height=0, aout=""):
     m = HLS_FILE.match(name)
     if not HLS_TOK.match(tok) or not m:
         raise HTTPException(404)
@@ -170,7 +169,7 @@ async def hls_serve(item_id, tok, name, start=0, vcopy=0, audio=0, height=0):
         # (il player di Safari non sempre manda il cookie a ogni pezzo).
         if CURRENT.get() is None:
             raise HTTPException(401, "Scegli chi guarda per continuare")
-        s = await hls_start(item_id, tok, start, vcopy, audio, height if height in HEIGHTS_OK else 0)
+        s = await hls_start(item_id, tok, start, vcopy, audio, height if height in HEIGHTS_OK else 0, aout)
     s["seen"] = time.monotonic()
     path = s["dir"] / name
     if name == "index.m3u8":

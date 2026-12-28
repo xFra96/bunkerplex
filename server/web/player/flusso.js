@@ -103,7 +103,7 @@
     } else if (st.transcoding) {
       st.offset = at;
       var q = '?start=' + at.toFixed(1) + (st.vcopy ? '&vcopy=1' : '') + (st.audio ? '&audio=' + st.audio : '') +
-        (st.height ? '&height=' + st.height : '');
+        (st.height ? '&height=' + st.height : '') + (v.isAvplay ? '&aout=aac' : '');      // la TV sa fare il 5.1
       // Safari (iPhone, iPad, Mac) non legge un MP4 senza lunghezza: lo stesso flusso in HLS
       var src = HLS || v.isAvplay ? p.transcode.replace('/api/transcode/', '/api/hls/') + pcName(id) + '/index.m3u8' + q
         : p.transcode + q;
