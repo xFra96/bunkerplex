@@ -99,6 +99,7 @@ class Dlna:
         self.ip, self.name, self.model, self.control = ip, name, model, control
         self.rc = rc                 # RenderingControl: il volume (non tutte le TV lo danno)
         self.id = f"dlna-{ip}"
+        self.turn = 0                # cresce a ogni video mandato, a ogni salto e a ogni stop
 
     def label(self):
         return "TV · DLNA"
@@ -126,6 +127,7 @@ class Dlna:
             raise CastError(f"«{self.name}» non risponde: è accesa?")
 
     def load(self, url, media, start):
+        self.turn = turn = self.turn + 1
         try:
             self._soap("Stop", timeout=4)
         except CastError:
@@ -133,12 +135,16 @@ class Dlna:
         self._soap("SetAVTransportURI", [("CurrentURI", url), ("CurrentURIMetaData", didl(url, media))])
         self._soap("Play", [("Speed", "1")])
         if start > 5 and media["seekable"]:
-            # Il salto funziona solo a video partito: si aspetta che la TV lo dica
+            # Il salto funziona solo a video partito: si aspetta che la TV lo dica. Se intanto si e' passati
+            # ad altro, quel punto non e' piu' del video che sta andando
             def later():
                 for _ in range(40):
                     time.sleep(0.5)
                     try:
-                        if self.status()[0] == "playing":
+                        going = self.status()[0] == "playing"
+                        if turn != self.turn:
+                            return
+                        if going:
                             self.seek(start)
                             return
                     except CastError:
@@ -153,8 +159,10 @@ class Dlna:
 
     def seek(self, pos):
         self._soap("Seek", [("Unit", "REL_TIME"), ("Target", hms(pos))])
+        self.turn += 1
 
     def stop(self):
+        self.turn += 1
         self._soap("Stop", timeout=4)
 
     def status(self):
@@ -872,6 +880,7 @@ class Session:
         self.ended = False
         self.wake = threading.Event()
         self.gen = 0                 # cambia a ogni nuovo video (salto in conversione, episodio dopo)
+        self.opening = False         # la TV lo sta aprendo: di quello che dice non ci si fida (parla ancora del video di prima)
         self.audio = media.get("audio") or 0     # lingua audio (per la TV senza app: la conversione)
         self.sub = -1                # sottotitolo scelto (-1: nessuno)
         self.volume = None           # ultimo volume noto (0-100)
@@ -971,16 +980,20 @@ def _load(s, pos):
     s.seen_playing = False
     s.started = time.time()
     s.state = "loading"
-    if s.media["seekable"]:
-        s.offset = 0.0
-        s.media["sub_url"] = s.sub_url()
-        s.device.load(s.url(0), s.media, pos)
-    else:
-        s.offset = pos
-        s.media["sub_url"] = s.sub_url()
-        s.device.load(s.url(pos), s.media, 0)
-        s.offset = _hooks["start"](s.item, s.media["plan"], int(pos))      # l'orario si conta da li'
     s.position = pos
+    s.opening = True
+    try:
+        if s.media["seekable"]:
+            s.offset = 0.0
+            s.media["sub_url"] = s.sub_url()
+            s.device.load(s.url(0), s.media, pos)
+        else:
+            s.offset = pos
+            s.media["sub_url"] = s.sub_url()
+            s.device.load(s.url(pos), s.media, 0)
+            s.offset = _hooks["start"](s.item, s.media["plan"], int(pos))      # l'orario si conta da li'
+    finally:
+        s.opening = False
 
 
 def session_on(device_id):
@@ -1133,6 +1146,8 @@ def _watch(s):
         if s.ended:
             return
         gen = s.gen
+        if s.opening:
+            continue
         try:
             res = s.device.status()
             state, pos, dur = res[:3]
