@@ -3,8 +3,10 @@ Avvio (da server/): python -m unittest tests.test_cast"""
 import asyncio
 import os
 import tempfile
+import threading
 import time
 import unittest
+import xml.etree.ElementTree as ET
 from types import SimpleNamespace
 from unittest import mock
 
@@ -93,6 +95,19 @@ class Telecomando(unittest.TestCase):
         self.assertEqual(s.offset, 37)
         self.assertIn("/42/video", self.tv.loads[-1][0])
         self.assertTrue(self.tv.loads[-1][1]["sub_url"].endswith("/sub/0/42/sub.srt"))
+
+    def test_mentre_si_apre_vale_il_punto_nuovo(self):
+        """In conversione ogni salto e' un video nuovo: finche' la TV non l'ha aperto parla ancora di quello di prima."""
+        cast.start(self.user, self.tv.id, 1, at=0, audio=1)
+        s, visto = cast._sessions[self.tv.id], []
+
+        def apre(*_):
+            s.wake.set()                   # _watch adesso chiederebbe alla TV: «in onda, a 10 secondi»
+            time.sleep(0.1)
+            visto.append((s.state, s.public()["position"]))
+        self.tv.load = apre
+        cast.control(self.tv.id, "seek", 60)
+        self.assertEqual(visto, [("loading", 60)])
 
     def test_sottotitoli_ancora_da_preparare(self):
         """Quelli dentro il file, la prima volta: il video sulla TV va avanti, e riparte con quelli quando ci sono."""
@@ -345,6 +360,54 @@ class SempreApp(unittest.TestCase):
         self.assertFalse(cast.same_lan("172.19.0.1", "192.168.1.72"))
         self.assertFalse(cast.same_lan("192.168.1.72", "192.168.1.72"))
         self.assertTrue(cast.same_lan("192.168.1.41", "192.168.1.72"))
+
+
+class UnaTvDlna(unittest.TestCase):
+    """Il punto di ripresa le si chiede a video partito: intanto si puo' essere passati ad altro."""
+    def setUp(self):
+        self.stato, self.salti = "TRANSITIONING", []
+        self.tv = cast.Dlna("192.168.1.90", "Cucina", "", "http://192.168.1.90/avt")
+        self.tv._soap = self.risponde
+        presto = mock.patch.object(cast, "time", SimpleNamespace(sleep=lambda s: time.sleep(s / 50), time=time.time))
+        presto.start()
+        self.addCleanup(presto.stop)
+        self.prima = set(threading.enumerate())
+
+    def risponde(self, action, args=(), *_, **__):
+        if action == "Seek":
+            self.salti.append(dict(args)["Target"])
+        return ET.fromstring(f"<r><CurrentTransportState>{self.stato}</CurrentTransportState></r>")
+
+    def parte(self):
+        self.stato = "PLAYING"
+        for t in set(threading.enumerate()) - self.prima:
+            t.join(5)
+
+    def manda(self, item, start):
+        self.tv.load(f"http://qui/{item}", media({"id": 1}, item, "dlna"), start)
+
+    def test_riprende_da_dov_era(self):
+        self.manda(1, 300)
+        self.parte()
+        self.assertEqual(self.salti, ["0:05:00"])
+
+    def test_un_altro_film(self):
+        self.manda(1, 300)
+        self.manda(2, 0)
+        self.parte()
+        self.assertEqual(self.salti, [])
+
+    def test_interrotto(self):
+        self.manda(1, 300)
+        self.tv.stop()
+        self.parte()
+        self.assertEqual(self.salti, [])
+
+    def test_il_telefono_salta_prima(self):
+        self.manda(1, 300)
+        self.tv.seek(100)
+        self.parte()
+        self.assertEqual(self.salti, ["0:01:40"])
 
 
 class UnChromecast(unittest.TestCase):

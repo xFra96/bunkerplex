@@ -700,20 +700,40 @@ async function pcStart(t, item, at, audio, sub, on) {
   var m = await post('/cast/phone', { item: item, audio: audio, sub: sub, kind: t.kind === 'dlna' ? 'dlna' : 'chromecast' });
   sub = m.sub_index === undefined ? (sub >= 0 ? sub : -1) : m.sub_index;        // (un server di prima)
   var wait = sub >= 0 && m.sub_ready === false;
-  if (on && (castState.phone !== on || wait)) return;
+  if (!castState.target || castState.target.id !== t.id || (on && (castState.phone !== on || wait))) return;
   var start = at === null || at === undefined ? (m.resume || 0) : Math.max(0, +at);
   var off = m.seekable ? 0 : start;        // in conversione il video parte gia' da li'
-  await pcDo('load', { device: t.id, url: pcUrl(m.video, off), mime: m.mime, seekable: !!m.seekable,
-    title: m.title, subtitle: m.subtitle || '', poster: /^https?:/.test(m.poster || '') ? m.poster : '',
-    sub_url: sub >= 0 && !wait ? pcUrl(m.sub, off, sub) : '', start: m.seekable ? start : 0, size: m.size || 0, duration: m.duration || 0 });
   var old = castState.phone;
-  castState.phone = { device: t.id, name: t.name, kind: t.kind, media: m, offset: off, audio: m.audio || 0, sub: sub, wait: wait, asked: Date.now(),
-    state: 'loading', position: start, duration: m.duration || 0, volume: old && old.device === t.id ? old.volume : null,
-    saved: Date.now(), playing: false, at: Date.now(), fails: 0 };
+  if (old && old.media.item !== item) pcSave(old, false);
+  // Da adesso si segue questo. Finche' la TV non l'ha aperto (opening) non le si chiede niente: parlerebbe ancora di quello di prima
+  var p = castState.phone = { device: t.id, name: t.name, kind: t.kind, media: m, offset: off, audio: m.audio || 0, sub: sub, wait: wait, asked: Date.now(),
+    state: 'loading', opening: true, position: start, duration: m.duration || 0, volume: old && old.device === t.id ? old.volume : null,
+    saved: Date.now(), playing: false, at: 0, fails: 0 };
   castState.session = pcSession();
-  if (!off || !m.keyframe) return;
-  var now = castState.phone;               // l'orario si conta da dove parte davvero (vedi load nel player)
-  api(m.keyframe.replace('{start}', Math.floor(off))).then(function (r) { now.offset = r.start; }, function () {});
+  castPaint();
+  try {
+    await pcDo('load', { device: t.id, url: pcUrl(m.video, off), mime: m.mime, seekable: !!m.seekable,
+      title: m.title, subtitle: m.subtitle || '', poster: /^https?:/.test(m.poster || '') ? m.poster : '',
+      sub_url: sub >= 0 && !wait ? pcUrl(m.sub, off, sub) : '', start: m.seekable ? start : 0, size: m.size || 0, duration: m.duration || 0 });
+  } catch (e) {
+    if (castState.phone !== p) return;     // intanto se n'e' chiesto un altro, o si e' interrotto
+    pcFailed(t, item, e.message);
+    // Quello di prima di solito e' gia' chiuso: ci si torna se la TV proprio non risponde (magari va ancora)
+    var r = old && !old.opening ? await pcDo('status', { device: t.id }).catch(function () { return null; }) : {};
+    if (castState.phone === p) castState.phone = r ? null : old;
+    castPoll();
+    throw e;
+  }
+  if (!castState.phone) return pcDo('stop', { device: t.id });       // interrotto mentre si apriva
+  p.opening = false;
+  p.at = p.saved = Date.now();
+  // L'orario si conta da dove parte davvero (vedi load nel player)
+  if (off && m.keyframe) api(m.keyframe.replace('{start}', Math.floor(off))).then(function (r) { p.offset = r.start; }, function () {});
+}
+
+// Una trasmissione che non va lascia una riga tra i problemi di riproduzione, come un video che non va qui
+function pcFailed(t, item, why) {
+  post('/playlog/' + item, { fatal: true, mode: 'Trasmetti dal telefono · ' + castKindIcon(t.kind), error: why }).catch(function () {});
 }
 
 function pcSession() {
@@ -731,7 +751,7 @@ function pcControl(b) {
   if (!p || p.device !== b.device) return b.action === 'stop' ? pcDo('stop', b) : Promise.reject(new Error('Niente in onda su questa TV'));
   var t = { id: p.device, name: p.name, kind: p.kind };
   // In conversione (e per lingua e sottotitoli) il video riparte da li' con un indirizzo nuovo
-  if (b.action === 'seek' && !p.media.seekable) return pcStart(t, p.media.item, b.to, p.audio, p.sub);
+  if (b.action === 'seek' && (p.opening || !p.media.seekable)) return pcStart(t, p.media.item, b.to, p.audio, p.sub);
   if (b.action === 'audio') return pcStart(t, p.media.item, p.position, b.to, p.sub);
   if (b.action === 'sub') {
     if (b.to === p.sub) return Promise.resolve({});
@@ -742,6 +762,7 @@ function pcControl(b) {
   }
   if (b.action === 'next') return p.media.next_item ? pcNext(p) : Promise.resolve({});
   if (b.action === 'stop') { pcSave(p, false); castState.phone = castState.session = null; }
+  if (p.opening && b.action !== 'volume') return Promise.resolve({});      // (lo stop lo da' pcStart, appena il video e' aperto)
   if (b.action === 'volume') return pcDo('volume', { device: b.device, by: b.to });
   if (b.action === 'seek') return pcDo('seek', { device: b.device, to: b.to - p.offset });
   return pcDo(b.action, { device: b.device });
@@ -765,7 +786,7 @@ function pcPoll() {
   var p = castState.phone, turn = castState.turn;
   if (p && p.device !== castState.target.id) p = castState.phone = null;      // il video di un'altra TV, lasciata
   function show() { castState.session = pcSession(); castPaint(); }
-  if (!p) { show(); return; }
+  if (!p || p.opening) { show(); return; }
   pcDo('status', { device: p.device }).then(function (r) {
     if (castState.phone !== p || castState.turn !== turn) return;
     p.fails = 0;
@@ -778,14 +799,21 @@ function pcPoll() {
     if (!ended && !p.playing && Date.now() - p.at > 45000) {
       castState.phone = null;
       toast('La TV non riesce ad aprire il video');
+      pcFailed(p, p.media.item, 'La TV non riesce ad aprire il video');
     } else if (ended) {
       var last = r.done !== false && p.duration > 0 && p.duration - p.position < 90;      // (chiuso sui titoli di coda: basta cosi')
       pcSave(p, last);
-      castState.phone = null;
       if (last && p.media.next_item) {
+        // Barra e notifica restano fino all'altro: tolta la notifica, col telefono in tasca Android ferma l'app
+        p.state = 'loading';
+        p.opening = true;
+        p.playing = false;
         toast('Episodio successivo…');
-        pcNext(p).then(function () { castPoll(); }, function (e) { toast(e.message); });
-      } else toast('Trasmissione finita');
+        pcNext(p).then(castPoll, function (e) { toast(e.message); if (castState.phone === p) castState.phone = null; castPoll(); });
+      } else {
+        castState.phone = null;
+        toast('Trasmissione finita');
+      }
     } else if (p.playing && Date.now() - p.saved > 15000) pcSave(p, false);
     if (p.wait && r.state === 'playing' && Date.now() - p.asked > 4000) {
       p.asked = Date.now();
@@ -795,7 +823,7 @@ function pcPoll() {
     if (castState.phone) castState.timer = setTimeout(castPoll, location.hash === '#/cast' ? 1000 : 2000);
   }, function () {
     if (castState.phone !== p || castState.turn !== turn) return;
-    if (++p.fails < 8) { castState.timer = setTimeout(castPoll, 5000); return; }
+    if (++p.fails < 8) { show(); castState.timer = setTimeout(castPoll, 5000); return; }
     pcSave(p, false);
     castState.phone = null;
     toast('«' + p.name + '» non risponde più');

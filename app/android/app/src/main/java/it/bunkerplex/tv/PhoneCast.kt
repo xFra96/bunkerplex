@@ -49,6 +49,7 @@ object PhoneCast {
     class Dev(val id: String, val kind: String, val ip: String, var name: String) {
         var control = ""             // DLNA: AVTransport
         var rc = ""                  // DLNA: RenderingControl (volume)
+        @Volatile var turn = 0       // DLNA: cresce a ogni video mandato, a ogni salto e a ogni stop
         var seen = 0L
         var cc: CastV2? = null
         fun json(): JSONObject = JSONObject().put("id", id).put("name", name).put("kind", kind)
@@ -200,14 +201,21 @@ object PhoneCast {
             return
         }
         // DLNA: le TV leggono http; un server in https passa dal ponte del telefono
-        val u = Relay.wrap(url, seekable); val s = if (sub.isNotEmpty()) Relay.wrap(sub, true) else ""
+        val turn = ++d.turn
+        val u = Relay.wrap(url); val s = if (sub.isNotEmpty()) Relay.wrap(sub) else ""
         try { soap(d, "Stop", "") } catch (_: Exception) {}
         soap(d, "SetAVTransportURI", "<CurrentURI>${xml(u)}</CurrentURI><CurrentURIMetaData>${xml(didl(u, b, s))}</CurrentURIMetaData>")
         soap(d, "Play", "<Speed>1</Speed>")
+        // Il salto funziona solo a video partito: si aspetta che la TV lo dica. Se intanto si e' passati ad altro,
+        // quel punto non e' piu' del video che sta andando
         if (seekable && start > 5) pool.submit {
             repeat(40) {
                 Thread.sleep(500)
-                try { if (dlnaState(d).first == "playing") { soap(d, "Seek", "<Unit>REL_TIME</Unit><Target>${hms(start)}</Target>"); return@submit } } catch (_: Exception) {}
+                try {
+                    val going = dlnaState(d).first == "playing"
+                    if (turn != d.turn) return@submit
+                    if (going) { seek(d, start); return@submit }
+                } catch (_: Exception) {}
             }
         }
     }
@@ -254,7 +262,7 @@ object PhoneCast {
         when (cmd) {
             "pause" -> soap(d, "Pause", "")
             "play" -> soap(d, "Play", "<Speed>1</Speed>")
-            "seek" -> soap(d, "Seek", "<Unit>REL_TIME</Unit><Target>${hms(b.optDouble("to"))}</Target>")
+            "seek" -> seek(d, b.optDouble("to"))
             "stop" -> stopOn(d)
             "volume" -> {
                 if (d.rc.isEmpty()) throw Exception("Questa TV non lascia cambiare il volume da qui: usa il suo telecomando")
@@ -272,7 +280,7 @@ object PhoneCast {
         if (d.kind == "chromecast") {
             try { linked(d)?.run { try { media("STOP") } finally { close() } } } catch (_: Exception) {}
             d.cc = null
-        } else try { soap(d, "Stop", "") } catch (_: Exception) {}
+        } else { d.turn++; try { soap(d, "Stop", "") } catch (_: Exception) {} }
         if (current === d) current = null
     }
 
@@ -291,6 +299,11 @@ object PhoneCast {
         val p = soap(d, "GetPositionInfo", "")
         val state = when (t) { "PLAYING" -> "playing"; "PAUSED_PLAYBACK" -> "paused"; "STOPPED", "NO_MEDIA_PRESENT" -> "stopped"; else -> "loading" }
         return Triple(state, secs(Regex("<RelTime>([^<]*)<").find(p)?.groupValues?.get(1)), secs(Regex("<TrackDuration>([^<]*)<").find(p)?.groupValues?.get(1)))
+    }
+
+    private fun seek(d: Dev, to: Double) {
+        soap(d, "Seek", "<Unit>REL_TIME</Unit><Target>${hms(to)}</Target>")
+        d.turn++
     }
 
     private fun soap(d: Dev, action: String, args: String, rc: Boolean = false): String {
@@ -615,7 +628,7 @@ object PhoneCast {
         private val targets = ConcurrentHashMap<String, String>()
         private val io = Executors.newCachedThreadPool()
 
-        fun wrap(url: String, seekable: Boolean): String {
+        fun wrap(url: String): String {
             if (!url.startsWith("https://")) return url
             val me = Net.lanIp()
             if (me.isEmpty()) return url
@@ -652,28 +665,29 @@ object PhoneCast {
             val out = c.getOutputStream()
             if (target == null) { out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray()); return }
             val conn = URL(target).openConnection() as HttpURLConnection
-            conn.connectTimeout = 10000; conn.readTimeout = 60000
-            conn.requestMethod = if (method == "HEAD") "HEAD" else "GET"
-            conn.setRequestProperty("Accept-Encoding", "identity")
-            for (l in lines.drop(1)) {
-                val k = l.substringBefore(':').trim().lowercase()
-                if (k == "range") conn.setRequestProperty("Range", l.substringAfter(':').trim())
-            }
-            val code = conn.responseCode
-            val sb = StringBuilder("HTTP/1.1 $code ${conn.responseMessage ?: ""}\r\n")
-            for ((k, v) in conn.headerFields) {
-                if (k == null) continue
-                if (k.lowercase() in setOf("connection", "transfer-encoding", "keep-alive")) continue
-                v.forEach { sb.append("$k: $it\r\n") }
-            }
-            sb.append("Connection: close\r\n\r\n")
-            out.write(sb.toString().toByteArray())
-            if (method != "HEAD") {
-                val src: InputStream = if (code >= 400) (conn.errorStream ?: return) else conn.inputStream
-                copy(src, out)
-            }
-            out.flush()
-            conn.disconnect()
+            try {
+                conn.connectTimeout = 10000; conn.readTimeout = 60000
+                conn.requestMethod = if (method == "HEAD") "HEAD" else "GET"
+                conn.setRequestProperty("Accept-Encoding", "identity")
+                for (l in lines.drop(1)) {
+                    val k = l.substringBefore(':').trim().lowercase()
+                    if (k == "range") conn.setRequestProperty("Range", l.substringAfter(':').trim())
+                }
+                val code = conn.responseCode
+                val sb = StringBuilder("HTTP/1.1 $code ${conn.responseMessage ?: ""}\r\n")
+                for ((k, v) in conn.headerFields) {
+                    if (k == null) continue
+                    if (k.lowercase() in setOf("connection", "transfer-encoding", "keep-alive")) continue
+                    v.forEach { sb.append("$k: $it\r\n") }
+                }
+                sb.append("Connection: close\r\n\r\n")
+                out.write(sb.toString().toByteArray())
+                if (method != "HEAD") {
+                    val src: InputStream = if (code >= 400) (conn.errorStream ?: return) else conn.inputStream
+                    copy(src, out)
+                }
+                out.flush()
+            } finally { conn.disconnect() }      // anche quando la TV smette di leggere a meta' (ogni salto)
         }
 
         private fun copy(src: InputStream, dst: OutputStream) {
