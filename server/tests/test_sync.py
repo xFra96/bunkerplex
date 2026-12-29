@@ -117,5 +117,19 @@ class TranscodeSync(unittest.TestCase):
             self.assertEqual((aac[2] & 1) << 2 | aac[3] >> 6, 6, layout)       # i canali, come li dice ogni pezzo di AAC
 
 
+class LineaCaduta(unittest.TestCase):
+    def test_una_conversione_non_si_riprende_a_meta(self):
+        """Chrome la richiede «dal byte N»: se gli torna l'inizio resta fermo finche' non riarriva li'."""
+        def chiede(pezzo):
+            with mock.patch.object(app, "run_transcode", return_value="il video"):
+                return app.transcode(1, mock.Mock(headers={"range": pezzo} if pezzo else {}))
+        for pezzo in ("", "bytes=0-", "bytes=0-1"):
+            self.assertEqual(chiede(pezzo), "il video", pezzo)
+        for pezzo in ("bytes=1-", "bytes=33092273-"):
+            with self.assertRaises(app.HTTPException) as no:
+                chiede(pezzo)
+            self.assertNotEqual(no.exception.status_code, 416)       # per Chrome sarebbe la fine del film
+
+
 if __name__ == "__main__":
     unittest.main()

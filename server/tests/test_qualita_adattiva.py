@@ -489,13 +489,13 @@ class Conversione(unittest.TestCase):
             run, = app.abr_runs
             await app.hls_left("primo1234")              # l'altro la usa ancora
             self.assertEqual((app.abr_runs, list(run["who"])), ([run], ["altro1234"]))
-            for chiede in (prendi("primo", 1), app.abr_run("primo1234-1", self.r, 1, 0, 480, 800)):
-                with self.assertRaises(app.HTTPException):       # i pezzi chiesti uscendo non la riaccendono
-                    await chiede
-            await app.hls_left("altro1234")
-            self.assertEqual((app.abr_runs, await run["proc"].wait()), ([], -9))
             tok = app.CURRENT.set(MIO)
             try:
+                for chiede in (prendi("primo", 1), app.abr_run("primo1234-1", self.r, 1, 0, 480, 800)):
+                    with self.assertRaises(app.HTTPException):   # i pezzi chiesti uscendo non la riaccendono
+                        await chiede
+                await app.hls_left("altro1234")
+                self.assertEqual((app.abr_runs, await run["proc"].wait()), ([], -9))
                 with self.assertRaises(app.HTTPException):       # nemmeno l'elenco, se arriva dopo l'uscita
                     await app.abr_master_get(7, "altro1234-2", 0, bw=30000, at=4.1)
             finally:
@@ -503,6 +503,19 @@ class Conversione(unittest.TestCase):
             self.assertEqual(app.abr_runs, [])
             app.abr_janitor.cancel()
         asyncio.run(guarda())
+
+    def test_il_server_si_riavvia_durante_una_pausa(self):
+        """Al Play il player chiede il pezzo dopo: il server appena acceso non lo conosce, ma sa chi e' entrato."""
+        async def riprende(chi):
+            tok = app.CURRENT.set(chi)
+            try:
+                return await app.abr_get(7, "primo1234-1", "a0-v480-800", "s00003.ts")
+            finally:
+                app.CURRENT.reset(tok)
+        with self.assertRaises(app.HTTPException):
+            asyncio.run(riprende(None))
+        with mock.patch.object(app, "abr_janitor", mock.Mock()):
+            self.assertTrue(Path(asyncio.run(riprende(MIO)).path).is_file())
 
     def test_quelle_preparate_e_mai_guardate_non_si_accumulano(self):
         """Telefoni spenti sulla pagina di un titolo: nessuno dice che se ne va. Ne restano ABR_READY; chi guarda resta."""
@@ -555,11 +568,11 @@ class Conversione(unittest.TestCase):
         async def guarda():
             tok = app.CURRENT.set(MIO)
             try:
-                elenco = await app.hls_serve(7, "primo1234-1", "index.m3u8")
+                elenco = await app.hls(7, "primo1234-1", "index.m3u8")
                 self.assertIn("s00001.m4s", elenco.body.decode())        # gia' due pezzi
                 s, = app.hls_sessions.values()
                 for chiesto in (0, 5):                   # il passo lo da' chi guarda
-                    await app.hls_serve(7, "primo1234-1", f"s{chiesto:05d}.m4s")
+                    await app.hls(7, "primo1234-1", f"s{chiesto:05d}.m4s")
                     for _ in range(3):
                         await asyncio.sleep(0.6)
                     pronti = len(list(s["dir"].glob("s*.m4s")))
@@ -571,18 +584,18 @@ class Conversione(unittest.TestCase):
             finally:
                 app.CURRENT.reset(tok)
                 app.hls_janitor.cancel()
-        with mock.patch.object(app, "transcode", flusso), mock.patch.object(app, "hls_janitor", None):
+        with mock.patch.object(app, "run_transcode", flusso), mock.patch.object(app, "hls_janitor", None):
             asyncio.run(guarda())
 
     def test_iphone_stereo_come_ogni_browser_e_tv_5_1(self):
         """L'audio lo dice chi chiede, come per l'MP4."""
         avuti = []
 
-        def flusso(item_id, start, vcopy, audio, aout, height):
-            avuti.append((item_id, start, vcopy, audio, aout, height))
+        def flusso(*chiesto):
+            avuti.append(chiesto)
             raise app.HTTPException(502)
 
-        with mock.patch.object(app, "transcode", flusso), mock.patch.object(app, "hls_janitor", mock.Mock()):
+        with mock.patch.object(app, "run_transcode", flusso), mock.patch.object(app, "hls_janitor", mock.Mock()):
             tok = app.CURRENT.set(MIO)
             try:
                 for altro in ({}, {"aout": "aac"}):
@@ -590,7 +603,7 @@ class Conversione(unittest.TestCase):
                         asyncio.run(app.hls(7, "primo1234-1", "index.m3u8", start=30, vcopy=1, audio=1, height=0, **altro))
             finally:
                 app.CURRENT.reset(tok)
-        self.assertEqual(avuti, [(7, 30, 1, 1, "", 0), (7, 30, 1, 1, "aac", 0)])
+        self.assertEqual(avuti, [(7, 30, 1, 1, 0, ""), (7, 30, 1, 1, 0, "aac")])
 
     def test_iphone_col_pc_lento(self):
         """Il secondo pezzo tarda: dopo un po' si parte col primo."""
@@ -599,7 +612,7 @@ class Conversione(unittest.TestCase):
             s = {"dir": Path(d), "seen": 0, "last": 0, "proc": mock.Mock(returncode=None)}
             t = time.monotonic()
             with mock.patch.dict(app.hls_sessions, {(7, "primo1234-1"): s}):
-                elenco = asyncio.run(app.hls_serve(7, "primo1234-1", "index.m3u8"))
+                elenco = asyncio.run(app.hls(7, "primo1234-1", "index.m3u8"))
             self.assertIn("s00000.m4s", elenco.body.decode())
             self.assertGreater(time.monotonic() - t, 1)
 

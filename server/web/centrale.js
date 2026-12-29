@@ -27,11 +27,10 @@ function cSave() {
   cShareToken();
 }
 
-// Il gettone dell'account all'app Android del telefono: l'installazione sulle TV Samsung
-// lo usa per chiedere il certificato anche quando poi si guarda dal server di casa
-// (dove la pagina non ce l'ha). Subito, prima di passare al server.
+// Il gettone dell'account all'app Android del telefono, che lo usa per chiedere il certificato
+// di una TV Samsung (la sua pagina «Installa sulla TV» e' dentro l'app, e qui non arriva)
 function cShareToken() {
-  if (!APP || !C.token || typeof tvApp.ssAccount !== 'function' || cShareToken.sent === C.token) return;
+  if (!PHONE_APP || !C.token || typeof tvApp.ssAccount !== 'function' || cShareToken.sent === C.token) return;
   cShareToken.sent = C.token;
   callSafe(function () { tvApp.ssAccount(C.token); });
 }

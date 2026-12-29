@@ -1156,7 +1156,6 @@ function tzOffer(tvs) {
   try { localStorage.setItem(key, '1'); } catch (e) { /* chiede di nuovo */ }
   confirmBox('Sulla TV «' + tv.name + '» c\'è BunkerPlex ' + tv.tz.ver + ': è uscita la ' + tv.tz.latest + '. Aggiornarla da questo telefono?',
     'Aggiorna la TV', function () {
-      if (C.token && typeof tvApp.ssAccount === 'function') callSafe(function () { tvApp.ssAccount(C.token); });
       callSafe(function () { tvApp.ssInstall(tv.tz.ip); });
       tvApp.openTvInstall();
     });

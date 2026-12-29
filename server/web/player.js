@@ -178,6 +178,8 @@ function startPlayer(p) {
   // e solo dopo si cambia modo
   v.addEventListener('error', function () {
     if (player !== st || !v.getAttribute('src')) return;
+    // Con l'errore Chrome mette anche in pausa, ma non l'ha chiesto nessuno: se andava, si riapre andando
+    if (st.going) { st.opening = true; st.loaded = false; }
     var id = st.loadId, code = v.error ? v.error.code : 0;
     var why = 'errore ' + code + (v.error && v.error.message ? ' ' + v.error.message : '');
     var same = function () { return player === st && id === st.loadId; };
@@ -227,6 +229,7 @@ function startPlayer(p) {
   v.addEventListener('seeked', function () { st.indexed = true; if (v.paused) st.waiting = false; busy(); });
   v.addEventListener('playing', function () {
     st.opening = st.waiting = false;
+    st.going = true;
     st.seen = st.way;
     started();
     setNote('');
@@ -241,7 +244,7 @@ function startPlayer(p) {
     var t = note.textContent;
     if (t === LOADING || t === CONVERTING) setNote(''); else busy();
   });
-  v.addEventListener('pause', function () { st.pausedAt = Date.now(); setToggle(true); root.classList.remove('idle'); report(); });
+  v.addEventListener('pause', function () { st.going = false; st.pausedAt = Date.now(); setToggle(true); root.classList.remove('idle'); report(); });
   v.addEventListener('progress', showBuffer);
   v.addEventListener('loadedmetadata', drawMarks);
   v.addEventListener('timeupdate', function () {

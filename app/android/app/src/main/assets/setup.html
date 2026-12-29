@@ -79,30 +79,30 @@ function showManual(title, error) {
   $('manual').hidden = false;
   $('mtitle').textContent = title;
   $('err').textContent = error || '';
-  var saved = app ? (app.lastServer ? app.lastServer() : app.getServer()) : '';
+  var saved = app.lastServer();
   if (saved && !$('addr').value) $('addr').value = saved.replace(/^https?:\/\//, '').replace(/:32500$/, '');
   $('connect').focus();
 }
 // Rete mobile: un indirizzo di casa da scrivere non servirebbe a niente
-function noLan() { return !!(app && app.onLan && !app.onLan()); }
+function noLan() { return !app.onLan(); }
 function showNoNet() {
   $('searching').hidden = true;
   $('manual').hidden = true;
   $('nonet').hidden = false;
-  var why = app.loadError ? app.loadError() : '';
+  var why = app.loadError();
   $('why').textContent = why ? 'Errore: ' + why : '';
   $('again').focus();
 }
-function central() { if (app && app.openCentral) app.openCentral(); }
+function central() { app.openCentral(); }
 function search() {
   showSearching();
-  if (app) app.discover(); else setTimeout(setupNotFound, 800);
+  app.discover();
 }
 function connect() {
   var v = $('addr').value.trim();
   if (!v) { $('err').textContent = 'Scrivi prima l\'indirizzo.'; $('addr').focus(); return; }
   showSearching('Mi collego a ' + v + '…');
-  if (app) app.saveServer(v);
+  app.saveServer(v);
 }
 
 // Questa pagina serve solo senza Internet: di solito l'app apre BunkerPlex con l'account
@@ -118,9 +118,9 @@ $('retry').addEventListener('click', search);
 $('central').addEventListener('click', central);
 $('again').addEventListener('click', central);
 window.addEventListener('online', central);     // tornata la rete: si riapre da solo
-$('appset2').addEventListener('click', function () { if (app && app.openAppSettings) app.openAppSettings(); });
+$('appset2').addEventListener('click', function () { app.openAppSettings(); });
 // Versione, aggiornamento e notifiche dell'app: con qualunque server, o nessuno
-$('appset').addEventListener('click', function () { if (app && app.openAppSettings) app.openAppSettings(); });
+$('appset').addEventListener('click', function () { app.openAppSettings(); });
 $('addr').addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.keyCode === 13) connect(); });
 
 // Frecce del telecomando tra campo e pulsanti
@@ -137,20 +137,12 @@ document.addEventListener('keydown', function (e) {
   if (next >= 0) { e.preventDefault(); list[next].focus(); }
 });
 
-// Anche quando il server salvato non risponde (es. il PC ha cambiato indirizzo) rifa' la scansione
-// da solo; se non trova nulla resta il campo per scrivere l'indirizzo a mano.
-var offline = location.hash === '#offline';
+// Si cerca da soli; se non si trova nulla resta il campo per scrivere l'indirizzo a mano
 if (noLan()) {
   showNoNet();
 } else if (location.hash === '#manual') {
   showManual('Indirizzo del server', '');
   $('addr').focus();
-} else if (offline) {
-  window.setupNotFound = function () {
-    showManual('Il server non risponde', 'Controlla che il PC sia acceso e che BunkerPlex sia avviato, oppure scrivi l\'indirizzo.');
-  };
-  showSearching('Il server salvato non risponde, lo cerco sulla rete…');
-  if (app) app.discover(); else setupNotFound();
 } else {
   search();
 }
