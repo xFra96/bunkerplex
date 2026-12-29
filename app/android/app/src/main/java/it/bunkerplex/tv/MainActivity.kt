@@ -248,14 +248,6 @@ class MainActivity : AppCompatActivity() {
                     clearHistoryOnLoad = false
                     view.clearHistory()
                 }
-                // Il gettone dell'account dalla PWA centrale (bpCentral): l'installazione sulle
-                // TV Samsung lo usa anche quando poi si guarda dal server di casa, dove non c'e'
-                if (!isTelevision && url.startsWith(Remote.cloud(this@MainActivity))) {
-                    view.evaluateJavascript("(function(){try{return (JSON.parse(localStorage.getItem('bpCentral'))||{}).token||''}catch(e){return ''}})()") { v ->
-                        val token = v?.trim()?.removeSurrounding("\"") ?: ""
-                        if (Regex("^[A-Za-z0-9._~+/=-]{16,512}$").matches(token)) SamsungInstaller.setAccount(this@MainActivity, token)
-                    }
-                }
                 view.requestFocus()
             }
 
@@ -403,7 +395,7 @@ class MainActivity : AppCompatActivity() {
     /** Senza Internet: apre il server di casa trovato (o scritto) in setup.html, dal primo
      *  indirizzo che risponde: prima quello di casa, poi gli altri del PC. */
     private fun openServer() {
-        val home = server ?: return showSetup(false)
+        val home = server ?: return showSetup()
         onSetup = false
         thread {
             var api = 1
@@ -440,7 +432,7 @@ class MainActivity : AppCompatActivity() {
      *  aperta) si torna a BunkerPlex con l'account; se non si carica neanche quello
      *  (niente Internet) si cerca il server sulla rete di casa. Uguale su telefono e TV. */
     private fun lost() {
-        if (active != null) showCentral() else showSetup(false)
+        if (active != null) showCentral() else showSetup()
     }
 
     /** BunkerPlex con l'account: la pagina del servizio account (accesso, scelta del
@@ -476,10 +468,10 @@ class MainActivity : AppCompatActivity() {
         web.loadUrl(back)
     }
 
-    private fun showSetup(unreachable: Boolean) {
+    private fun showSetup() {
         onSetup = true
         clearHistoryOnLoad = true
-        web.loadUrl("file:///android_asset/setup.html" + if (unreachable) "#offline" else "")
+        web.loadUrl("file:///android_asset/setup.html")
     }
 
     /** Dal telefono: la pagina che installa l'app sulla TV (TvInstaller). Indietro torna dove si era. */
@@ -677,9 +669,9 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
-    /** Funzioni che la pagina puo' chiamare: window.BunkerPlexTV.xxx() */
     private val cloudHost by lazy { Uri.parse(Remote.cloud(this)).host ?: "" }
 
+    /** Funzioni che la pagina puo' chiamare: window.BunkerPlexTV.xxx() */
     inner class Bridge {
         /** Ricerca vocale: c'e' chi riconosce la voce (Google) su questo dispositivo? */
         @JavascriptInterface
@@ -693,7 +685,6 @@ class MainActivity : AppCompatActivity() {
             try { voiceAsk.launch(voiceIntent()) } catch (_: Exception) { js("window.bpVoice&&bpVoice('',2)") }
         }
 
-        /** La frase di «Ok Google, cerca X su BunkerPlex» ancora da cercare ("" se nessuna) */
         /** Dove porta l'avviso toccato ("" se nessuno): lo apre la pagina (noticeGo) */
         @JavascriptInterface
         fun noticeTake(): String {
@@ -702,6 +693,7 @@ class MainActivity : AppCompatActivity() {
             return l
         }
 
+        /** La frase di «Ok Google, cerca X su BunkerPlex» ancora da cercare ("" se nessuna) */
         @JavascriptInterface
         fun voiceTake(): String {
             val q = voicePending ?: ""
@@ -868,9 +860,6 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun isTv(): Boolean = isTelevision
 
-        @JavascriptInterface
-        fun getServer(): String = active ?: server ?: ""
-
         /** L'ultimo server raggiunto (per scriverlo gia' nel campo dell'indirizzo). */
         @JavascriptInterface
         fun lastServer(): String = lastServer ?: server ?: ""
@@ -968,7 +957,7 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun ssCancel() = SamsungInstaller.cancel(this@MainActivity)
 
-        /** Il gettone dell'account (dalla PWA, prima di aprire la pagina): serve per chiedere
+        /** Il gettone dell'account (dalla PWA, appena si entra): serve per chiedere
          *  il certificato Samsung di una TV e, a chi amministra, per l'accesso a Samsung. */
         @JavascriptInterface
         fun ssAccount(token: String) = SamsungInstaller.setAccount(this@MainActivity, token)
@@ -989,7 +978,7 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun resetServer() = runOnUiThread {
             // Su rete mobile non c'e' nessun server di casa da cercare: si resta sulla pagina
-            if (onLocalNetwork()) showSetup(false)
+            if (onLocalNetwork()) showSetup()
         }
 
         @JavascriptInterface
@@ -1014,12 +1003,6 @@ class MainActivity : AppCompatActivity() {
                     js("setupError(${JSONObject.quote(url)})")
                 }
             }
-        }
-
-        @JavascriptInterface
-        fun openSetup() = runOnUiThread {
-            onSetup = true
-            web.loadUrl("file:///android_asset/setup.html#manual")
         }
 
         /** Da setup.html: le impostazioni dell'app, con qualunque server (o nessuno). */

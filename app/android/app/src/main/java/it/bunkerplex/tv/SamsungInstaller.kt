@@ -33,7 +33,7 @@ import kotlin.concurrent.thread
  * Le TV piu' nuove rifiutano il certificato generico: allora il telefono legge il
  * codice della TV («0 getduid»), lo manda al servizio account e aspetta che GitHub
  * prepari l'app firmata Samsung con quella TV (BunkerPlex-samsung-cert.wgt, vedi
- * tizen/certificato_samsung.py). Serve un accesso all'account Samsung di chi
+ * app/samsung/certificato_samsung.py). Serve un accesso all'account Samsung di chi
  * amministra BunkerPlex: dal suo telefono, «Accedi a Samsung» (samsungLogin).
  */
 object SamsungInstaller {
@@ -88,7 +88,7 @@ object SamsungInstaller {
                 .put("dev_ip", it.devIp).put("installed", it.installed).put("ver", it.ver).put("duid", it.duid)
         }))
         .put("latest", latest)
-        .put("account", account.isNotEmpty()).put("admin", admin ?: JSONObject.NULL)
+        .put("admin", admin ?: JSONObject.NULL)
         .put("wait_login", waitLogin).put("login_busy", loginBusy).put("login_msg", loginMsg)
         .put("log", JSONArray(log.takeLast(80)))
         .toString()
@@ -109,6 +109,7 @@ object SamsungInstaller {
         phase = what
         target = ip
         error = ""
+        waitLogin = false
         say(if (what == "scan") "Cerco le TV Samsung" else "Installo su $ip", "sep")
         push(ctx)
         worker = thread(name = "samsung-$what") {
@@ -205,6 +206,11 @@ object SamsungInstaller {
             }
         }
         scanned = true
+        if (found.isEmpty()) {
+            say("Nessuna TV Samsung trovata", "err")
+            step = "dev"
+            return@job
+        }
         // Cosa c'e' gia' sulla TV: se BunkerPlex e' installata e di che versione, per
         // proporre «Aggiorna» o dire che e' gia' l'ultima
         latest = latestVersion().ifEmpty { latest }
@@ -213,11 +219,6 @@ object SamsungInstaller {
             message = "Guardo se su ${tv.name.ifEmpty { tv.ip }} c'è già BunkerPlex…"
             push(ctx)
             probe(tv)
-        }
-        if (found.isEmpty()) {
-            say("Nessuna TV Samsung trovata", "err")
-            step = "dev"
-            return@job
         }
         for (tv in found) {
             val what = if (tv.dev) "Modalità sviluppatore accesa" + (if (tv.devIp.isNotEmpty()) ", IP del PC host ${tv.devIp}" else "")
@@ -458,9 +459,7 @@ object SamsungInstaller {
      * fa da solo, se chi amministra e' entrato in Samsung: se no gli arriva un avviso).
      */
     private fun certificateFor(ctx: Context, tv: Tv) {
-        // Il gettone dell'account se c'e'; se no (entrati dal server di casa) il servizio
-        // accetta lo stesso la richiesta (poche TV nuove al giorno per rete)
-        loadAccount(ctx)
+        // Col gettone dell'account; senza, il servizio accetta lo stesso (poche TV nuove al giorno per rete)
         step = "cert"
         message = "Chiedo il certificato Samsung per questa TV…"
         push(ctx)
@@ -468,9 +467,7 @@ object SamsungInstaller {
             cloudCall(ctx, "POST", "/samsung/tv", JSONObject().put("duid", tv.duid).put("model", tv.model).put("name", tv.name))
         } catch (e: CloudFail) {
             if (e.status != 401) throw e
-            // Gettone scaduto: si dimentica e si chiede senza
-            account = ""
-            ctx.getSharedPreferences("bunkerplex", Context.MODE_PRIVATE).edit().remove("ss_account").apply()
+            account = ""             // scaduto: si chiede senza
             cloudCall(ctx, "POST", "/samsung/tv", JSONObject().put("duid", tv.duid).put("model", tv.model).put("name", tv.name), auth = false)
         }
         say("Chiesto il certificato Samsung per la TV ${tv.duid}", "ok")
@@ -491,9 +488,8 @@ object SamsungInstaller {
             message = now
             push(ctx)
             for (i in 0 until 15) { check(); Thread.sleep(1000) }
-            st = certState(ctx, tv.duid)
+            st = certState(ctx, tv.duid).takeIf { it.length() > 0 } ?: st       // (senza risposta vale l'ultima)
         }
-        waitLogin = false
         say("Certificato Samsung pronto", "ok")
         message = "Certificato pronto: installo l'app firmata Samsung…"
         push(ctx)
@@ -512,20 +508,13 @@ object SamsungInstaller {
         val t = token.trim()
         if (t.isEmpty() || t == account) return
         account = t
-        // Resta anche dopo la chiusura dell'app (come il gettone di remote.html)
-        ctx.getSharedPreferences("bunkerplex", Context.MODE_PRIVATE).edit().putString("ss_account", t).apply()
-        admin = null
-        refreshAdmin(ctx)
-    }
-
-    /** Il gettone salvato, se in memoria non c'e' (app riaperta direttamente sul server). */
-    private fun loadAccount(ctx: Context) {
-        if (account.isEmpty()) account = ctx.getSharedPreferences("bunkerplex", Context.MODE_PRIVATE).getString("ss_account", "") ?: ""
+        admin = null                 // (lo chiede la pagina, quando si apre)
+        // Le app fino alla 3.41 ne tenevano una copia
+        ctx.getSharedPreferences("bunkerplex", Context.MODE_PRIVATE).edit().remove("ss_account").apply()
     }
 
     /** Il pannello del certificato Samsung, solo per chi amministra (se no 403 e niente). */
     fun refreshAdmin(ctx: Context) {
-        loadAccount(ctx)
         if (account.isEmpty()) return
         thread(name = "samsung-admin") {
             admin = try { cloudCall(ctx, "GET", "/samsung/admin") } catch (_: Exception) { null }
@@ -533,12 +522,6 @@ object SamsungInstaller {
         }
     }
 
-    /**
-     * «Accedi a Samsung»: come il Certificate Manager di Tizen Studio, Samsung rimanda il
-     * gettone a http://localhost:4794/signin/callback (un POST con code=<JSON>). Il
-     * telefono ascolta li', apre la pagina di Samsung nel browser e passa il gettone al
-     * servizio account, che lo usa per i certificati finche' vale.
-     */
     /** L'accesso a Samsung ricevuto, finche' la PWA non lo prende (ssPendingCode). */
     @Volatile private var pendingCode = ""
 
@@ -549,6 +532,12 @@ object SamsungInstaller {
     @Synchronized
     fun takeCode(): String = pendingCode.also { pendingCode = "" }
 
+    /**
+     * «Accedi a Samsung»: come il Certificate Manager di Tizen Studio, Samsung rimanda il
+     * gettone a http://localhost:4794/signin/callback (un POST con code=<JSON>). Il
+     * telefono ascolta li', apre la pagina di Samsung nel browser e passa il gettone al
+     * servizio account, che lo usa per i certificati finche' vale.
+     */
     fun samsungLogin(ctx: Context) {
         if (loginBusy) return
         loginBusy = true
@@ -653,12 +642,13 @@ object SamsungInstaller {
 
             fun connect(ip: String, port: Int): Sdb? {
                 repeat(3) {
+                    val s = Socket()
                     try {
-                        val s = Socket()
                         s.connect(InetSocketAddress(ip, port), 5000)
                         s.soTimeout = 10_000
                         return Sdb(s).also { it.handshake() }
                     } catch (_: Exception) {
+                        s.close()
                         Thread.sleep(400)
                     }
                 }

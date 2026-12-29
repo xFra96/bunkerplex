@@ -369,7 +369,8 @@ def uplink_plan(r, height, vcopy=False):
 
 
 @app.get("/api/transcode/{item_id}")
-def transcode(item_id: int, start: float = 0, vcopy: int = 0, audio: int = 0, aout: str = "", height: int = 0):
+def transcode(item_id: int, request: Request, start: float = 0, vcopy: int = 0, audio: int = 0, aout: str = "",
+              height: int = 0):
     """Conversione al volo in MP4 per i dispositivi che non leggono il file
     originale. Non si puo' saltare dentro il flusso: per spostarsi il player
     richiede di nuovo l'indirizzo con un altro 'start'.
@@ -377,7 +378,11 @@ def transcode(item_id: int, start: float = 0, vcopy: int = 0, audio: int = 0, ao
     'aout': che audio vuole il dispositivo (vedi AOUTS).
     'height' HEIGHTS_OK: qualita' adattiva scelta dal player in base alla banda
     misurata: video rimpicciolito con tetto ai dati al secondo (0 = qualita' piena)."""
-    aout = aout if aout in AOUTS else ""
+    # Caduto il collegamento, Chrome richiede il video «dal byte N» e, se torna l'inizio, lo butta finche' non
+    # arriva li': fermo per minuti (28/12/2026). Con un no il player lo riapre subito dal punto in cui era.
+    # (Non 416: Chrome lo prende per la fine del film)
+    if re.match(r"bytes=0*[1-9]", request.headers.get("range", "")):
+        raise HTTPException(409, "Una conversione non si riprende a metà")
     height, vcopy = stream_limits(height, vcopy)
     return run_transcode(item_id, start, vcopy, audio, height, aout)
 
@@ -404,7 +409,7 @@ def item_problem(ev, item_id, who=None, **fields):
 
 
 def run_transcode(item_id, start=0.0, vcopy=0, audio=0, height=0, aout=""):
-    r = get_video(item_id)
+    r, aout = get_video(item_id), aout if aout in AOUTS else ""
     path = r["path"]
     if not os.path.isfile(path):
         raise HTTPException(404, "File non trovato sul disco")

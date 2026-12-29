@@ -206,8 +206,8 @@ function ssBody(t) {
         '<input class="field f num tvaddr" id="ssaddr" data-key="ssaddr" placeholder="Indirizzo della TV, es. 192.168.1.180" data-enter="ssaddrgo">' +
         '<button class="btn f" data-act="ssaddrgo" data-key="ssaddrgo">Installa</button>') + '</div>';
   if ((t.log || []).length) html += '<div class="tvlogtitle"><h3>Cosa sta succedendo</h3></div>' + tvLog(t);
-  html += '<p class="kvnote">Le TV più nuove (dal 2024 circa) possono rifiutare l\'app: vogliono un certificato Samsung fatto per loro. ' +
-    'Il browser della TV va bene con tutte.</p>';
+  html += '<p class="kvnote">Le TV più nuove (dal 2024 circa) vogliono un certificato Samsung fatto per loro: il PC lo chiede da solo ' +
+    'e installa l\'app appena è pronto. Il browser della TV va bene con tutte.</p>';
   return html;
 }
 
@@ -395,11 +395,7 @@ Object.assign(actions, {
     });
   },
   phonetv: function () {
-    if (!phoneTvOk()) return;
-    // Il gettone dell'account all'app: con le TV Samsung che vogliono il certificato
-    // il telefono lo chiede al servizio (e chi amministra entra in Samsung da li')
-    if (CENTRAL && C.token && typeof tvApp.ssAccount === 'function') callSafe(function () { tvApp.ssAccount(C.token); });
-    tvApp.openTvInstall();
+    if (phoneTvOk()) tvApp.openTvInstall();
   },
   ssscan: function () { return ssSend('scan'); },
   ssinstall: function (ip) { return ssSend('install', { ip: ip }); },

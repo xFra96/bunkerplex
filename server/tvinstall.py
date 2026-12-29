@@ -301,12 +301,13 @@ def _scan(host_header):
         if ip not in found:
             found.append(ip)
     names = dict(_state["names"])
-    with ThreadPoolExecutor(8) as pool:
-        futures = {ip: pool.submit(_hostname, ip) for ip in found if ip not in names}
-        wait(futures.values(), timeout=2)
-        for ip, fut in futures.items():
-            if fut.done() and fut.result():
-                names[ip] = fut.result()
+    pool = ThreadPoolExecutor(8)
+    futures = {ip: pool.submit(_hostname, ip) for ip in found if ip not in names}
+    wait(futures.values(), timeout=2)
+    pool.shutdown(wait=False)              # (un nome che non arriva non fa aspettare)
+    for ip, fut in futures.items():
+        if fut.done() and fut.result():
+            names[ip] = fut.result()
     _set(found=found, names=names, scanned_at=time.time())
     for ip in found:
         st = next((v for k, v in known.items() if k.startswith(ip + ":")), "")

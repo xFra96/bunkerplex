@@ -268,8 +268,9 @@ function renderSamsung(t) {
   var lg = $('log'); if (lg) lg.scrollTop = lg.scrollHeight;
 }
 
-// ---- Schede: TV Android (adb) o TV Samsung (sdb)
-var tab = location.hash === '#samsung' ? 'samsung' : 'android';
+// ---- Schede: TV Android (adb) o TV Samsung (sdb). Si apre su questa se il telefono ci sta gia' installando l'app
+// (l'aggiornamento della TV proposto dalla PWA)
+var tab = JSON.parse(app.ssState()).target ? 'samsung' : 'android';
 var INTRO = {
   android: 'Dal telefono, nella rete di casa: niente PC, Downloader o chiavette. Dopo la prima volta l\'app sulla TV si aggiorna da sola.',
   samsung: 'Le Samsung non hanno Android: il telefono installa l\'app per Samsung con la Modalità sviluppatore della TV. Niente PC.'
@@ -280,14 +281,13 @@ function showTab(name) {
   Array.prototype.forEach.call(document.querySelectorAll('[data-tab]'), function (b) { b.className = b.getAttribute('data-tab') === name ? 'on' : ''; });
   $('intro').textContent = INTRO[name];
   $('guide').style.display = name === 'android' ? '' : 'none';
-  if (!app) { $('main').innerHTML = ''; return; }
-  if (name === 'android' && app.tvState) {
+  if (name === 'android') {
     renderAndroid(JSON.parse(app.tvState()));
     if (!state.scanned && !state.phase && state.supported) app.tvScan();
-  } else if (name === 'samsung' && app.ssState) {
+  } else {
     renderSamsung(JSON.parse(app.ssState()));
-    if (app.ssAdmin) app.ssAdmin();
-    if (!ss.scanned && !ss.phase) app.ssScan();
+    app.ssAdmin();
+    if (!ss.scanned && !ss.target) app.ssScan();        // (se si stava installando si vede com'e' andata)
   }
 }
 
@@ -300,7 +300,7 @@ document.addEventListener('click', function (e) {
   var tb = e.target.closest('[data-tab]');
   if (tb) { showTab(tb.getAttribute('data-tab')); return; }
   var b = e.target.closest('[data-act]');
-  if (!b || !app) return;
+  if (!b) return;
   var act = b.getAttribute('data-act'), arg = b.getAttribute('data-arg') || '';
   if (act === 'scan') app.tvScan();
   else if (act === 'install') app.tvInstall(arg, false);
@@ -309,7 +309,7 @@ document.addEventListener('click', function (e) {
   else if (act === 'ssscan') app.ssScan();
   else if (act === 'ssinstall') app.ssInstall(arg);
   else if (act === 'sscancel') app.ssCancel();
-  else if (act === 'sslogin' && app.ssLogin) app.ssLogin();
+  else if (act === 'sslogin') app.ssLogin();
   else if (act === 'ssmanual') {
     var ip = ($('addr').value || '').trim();
     if (ip) app.ssInstall(ip); else $('addr').focus();
@@ -319,16 +319,10 @@ document.addEventListener('click', function (e) {
     if (v) app.tvInstall(v, false); else $('addr').focus();
   }
 });
-$('back').addEventListener('click', function () { if (app && app.tvClose) app.tvClose(); else history.back(); });
+$('back').addEventListener('click', function () { app.tvClose(); });
 
 // La prima volta si cerca subito (nella scheda aperta)
-if (app && app.tvState) {
-  if (!app.ssState) document.querySelector('.tabs').style.display = 'none';   // app di prima
-  showTab(tab);
-} else {
-  showTab('android');
-  renderAndroid({ supported: false, step: 'debug', devices: [], log: [] });
-}
+showTab(tab);
 </script>
 </body>
 </html>

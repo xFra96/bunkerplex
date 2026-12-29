@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 
 from fastapi import HTTPException
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, Response
 
 import registro
 from accounts import CURRENT
@@ -23,8 +23,8 @@ from base import app, db, in_thread
 from video import TO_SDR
 from catalogo import file_info, get_video, next_episode
 from streaming import (
-    audio_tracks, first_audio, guest_cap_height, HEIGHTS_OK, item_problem, needs_sdr, pc_height, SLOW_PC, SLOW_START,
-    stereo_args, stream_limits, transcode, video_problem, X264)
+    audio_tracks, first_audio, guest_cap_height, item_problem, needs_sdr, pc_height, run_transcode, SLOW_PC, SLOW_START,
+    stereo_args, stream_limits, video_problem, X264)
 
 
 # ---- iPhone e iPad: la conversione arriva in HLS -----------------------------------
@@ -44,7 +44,8 @@ HLS_MAX = 4                      # sessioni insieme sul PC (la piu' vecchia lasc
 HLS_BEHIND = 90                  # pezzi gia' visti da tenere (dietro all'ultimo chiesto)
 HLS_AHEAD = 15                   # pezzi pronti oltre l'ultimo chiesto: poi la conversione aspetta
 HLS_DISK = 3 * 1024 ** 3         # oltre questo per conversione si cancellano i pezzi vecchi
-HLS_IDLE = 1800                  # secondi senza richieste: si chiude, e i suoi pezzi si cancellano
+HLS_IDLE = 3600                  # secondi senza richieste: si chiude, e i suoi pezzi si cancellano. Un'ora: e' la pausa
+                                 # dopo la quale il player riapre tutto da se' (asleep, in player/flusso.js)
 hls_sessions = {}                # (id, tok) -> sessione
 hls_janitor = None
 
@@ -100,7 +101,7 @@ async def hls_clean_loop():
                 await asyncio.to_thread(prune, s["dir"], s["last"])
 
 
-async def hls_start(item_id, tok, start, vcopy, audio, height=0, aout=""):
+async def hls_start(item_id, tok, start, vcopy, audio, height, aout):
     global hls_janitor
     if hls_janitor is None:
         hls_janitor = asyncio.get_running_loop().create_task(hls_clean_loop())
@@ -110,9 +111,7 @@ async def hls_start(item_id, tok, start, vcopy, audio, height=0, aout=""):
             hls_stop(key)
     while len(hls_sessions) >= HLS_MAX:
         hls_stop(min(hls_sessions, key=lambda k: hls_sessions[k]["seen"]))
-    src = await asyncio.to_thread(transcode, item_id, start, vcopy, audio, aout, height)
-    if not isinstance(src, StreamingResponse):
-        raise HTTPException(502, "Il video non arriva")
+    src = await asyncio.to_thread(run_transcode, item_id, start, vcopy, audio, height, aout)
     d = pieces_dir(item_id)
     cmd = ["ffmpeg", "-v", "error", "-nostdin", "-i", "pipe:0", "-map", "0", "-c", "copy",
            "-f", "hls", "-hls_time", "4", "-hls_list_size", "0", "-hls_playlist_type", "event",
@@ -141,8 +140,7 @@ async def hls_start(item_id, tok, start, vcopy, audio, height=0, aout=""):
                 proc.stdin.close()
             except Exception:
                 pass
-            if hasattr(it, "aclose"):
-                await it.aclose()         # ferma la conversione (o il collegamento con l'amico)
+            await it.aclose()             # ferma la conversione
 
     s["task"] = asyncio.get_running_loop().create_task(pump())
     hls_sessions[(item_id, tok)] = s
@@ -153,10 +151,6 @@ async def hls_start(item_id, tok, start, vcopy, audio, height=0, aout=""):
 async def hls(item_id: int, tok: str, name: str, start: float = 0, vcopy: int = 0, audio: int = 0,
               height: int = 0, aout: str = ""):
     height, vcopy = stream_limits(height, vcopy)
-    return await hls_serve(item_id, tok, name, start, vcopy, audio, height, aout)
-
-
-async def hls_serve(item_id, tok, name, start=0, vcopy=0, audio=0, height=0, aout=""):
     m = HLS_FILE.match(name)
     if not HLS_TOK.match(tok) or not m:
         raise HTTPException(404)
@@ -169,7 +163,7 @@ async def hls_serve(item_id, tok, name, start=0, vcopy=0, audio=0, height=0, aou
         # (il player di Safari non sempre manda il cookie a ogni pezzo).
         if CURRENT.get() is None:
             raise HTTPException(401, "Scegli chi guarda per continuare")
-        s = await hls_start(item_id, tok, start, vcopy, audio, height if height in HEIGHTS_OK else 0, aout)
+        s = await hls_start(item_id, tok, start, vcopy, audio, height, aout)
     s["seen"] = time.monotonic()
     path = s["dir"] / name
     if name == "index.m3u8":
@@ -474,6 +468,20 @@ def abr_ready(r, audio, rungs, bw):
                  and "weight" in x and (not bw or x["weight"] * 1.15 <= bw)), None)
 
 
+async def abr_token(item_id, tok, user):
+    """Da adesso quel player guarda quel titolo."""
+    m = HLS_TOK.match(tok)
+    if not m:
+        raise HTTPException(404)
+    r = await in_thread(get_video, item_id)
+    if not abr_ok(r):
+        raise HTTPException(404, "Qualità automatica non disponibile per questo titolo")
+    if m.group(1) in abr_left:
+        raise HTTPException(404, "Sessione finita")
+    abr_tokens[tok] = t = {"item": item_id, "row": r, "user": user, "seen": time.monotonic()}
+    return t
+
+
 @app.get("/api/abr/{item_id}/{tok}/master.m3u8")
 async def abr_master_get(item_id: int, tok: str, audio: int = 0, bw: int = 0, at: float = 0, top: int = 0, ready: int = 0):
     """bw: la linea misurata dall'app (kbit/s); at: da che secondo si guarda. Se l'app li dice, la
@@ -482,15 +490,8 @@ async def abr_master_get(item_id: int, tok: str, audio: int = 0, bw: int = 0, at
     u = CURRENT.get()
     if u is None:
         raise HTTPException(401, "Scegli chi guarda per continuare")
-    if not HLS_TOK.match(tok):
-        raise HTTPException(404)
-    r = await in_thread(get_video, item_id)
-    if not abr_ok(r):
-        raise HTTPException(404, "Qualità automatica non disponibile per questo titolo")
+    r = (await abr_token(item_id, tok, u))["row"]
     audio, cap = max(0, audio), min((h for h in (guest_cap_height(u), top) if h > 0), default=0)
-    if HLS_TOK.match(tok).group(1) in abr_left:
-        raise HTTPException(404, "Sessione finita")
-    abr_tokens[tok] = {"item": item_id, "row": r, "user": u, "seen": time.monotonic()}
     if not ready:
         await in_thread(functools.partial(video_problem, "qualità automatica avviata", r, u, info=True, line=bw))
     rungs = abr_rungs(r, cap)
@@ -503,8 +504,9 @@ async def abr_master_get(item_id: int, tok: str, audio: int = 0, bw: int = 0, at
 
 @app.get("/api/abr/{item_id}/{tok}/{variant}/{name}")
 async def abr_get(item_id: int, tok: str, variant: str, name: str):
-    t = abr_tokens.get(tok)
-    vm, fm = ABR_VARIANT.match(variant), ABR_FILE.match(name)
+    t, vm, fm = abr_tokens.get(tok), ABR_VARIANT.match(variant), ABR_FILE.match(name)
+    if not t and CURRENT.get():      # era in pausa mentre il server si riavviava (un aggiornamento): va avanti da li'
+        t = await abr_token(item_id, tok, CURRENT.get())
     if not t or t["item"] != item_id or not vm or not fm:
         raise HTTPException(404, "Sessione finita")
     t["seen"] = time.monotonic()
