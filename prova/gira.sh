@@ -18,12 +18,11 @@ prova() {      # MODO LINEA INDIRIZZO [SECONDI]
 passo() { printf '%s\n' "$@" > $PASSO; echo; echo "######## passo: $*"; }
 M="abr/1/@/master.m3u8?audio=0&bw=12000&at=0"
 passo "1080 0.9 0.22" "720 0.8 0.13" "480 0.7 0.1" "360 0.7 0.1"      # un Full HD su Fra Server
-prova av 12/60/0/0 "$M" 45
-prova web 12/60/0/0 "$M" 45
-passo "1080 2.2 1.0" "720 1.9 0.77" "480 1.7 0.6" "360 1.6 0.5"       # un 4K HDR
-prova av 12/60/0/0 "$M" 60
-prova web 12/60/0/0 "$M" 60
+prova web 12/60/0/0 "$M" 50
 passo "1080 1.5 1.0" "720 1.3 0.77" "480 1.2 0.6" "360 1.1 0.5"       # un 4K HDR, quando va bene
-prova web 12/60/0/0 "$M" 60
+prova web 12/60/0/0 "$M" 50
+passo "1080 2.2 1.0" "720 1.9 0.77" "480 1.7 0.6" "360 1.6 0.5"       # un 4K HDR, quando va male
+prova web 12/60/0/0 "$M" 50
+prova web 12/60/0/3 "$M" 50
 kill $S
 echo "== richieste"; cat /tmp/servi.log

@@ -1,7 +1,7 @@
 """I video di prova serviti dal server vero (hls.py, streaming.py), senza account e senza catalogo.
 /linea/MBIT/MS/ATTESA/MODO/api/...: con una linea da MBIT, MS millisecondi di andata e ritorno, e il primo pezzo della
 qualita' automatica pronto dopo ATTESA secondi. MODO: 0 si risponde quando e' pronto; 1 l'intestazione subito;
-2 l'intestazione subito e intanto pacchetti vuoti"""
+2 l'intestazione subito e intanto pacchetti vuoti; 3 l'elenco delle qualita' arriva quando il primo pezzo e' pronto"""
 import asyncio
 import os
 import re
@@ -86,6 +86,9 @@ class Dentro:
 
         async def di(m):
             nonlocal peso
+            if modo == 3 and nome.endswith("/master.m3u8") and m["type"] == "http.response.start":
+                while not any((x["dir"] / f"s{x['start']:05d}.ts").is_file() for x in hls.abr_runs):
+                    await asyncio.sleep(0.05)
             if m["type"] == "http.response.start":
                 if not (presto and modo):
                     await send(m)

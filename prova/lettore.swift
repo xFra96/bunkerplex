@@ -50,19 +50,22 @@ func pagina(_ u: String) {
     let c = WKWebViewConfiguration()
     c.mediaTypesRequiringUserActionForPlayback = []
     c.userContentController.add(Ascolta(), name: "di")
-    let w = WKWebView(frame: NSRect(x: 0, y: 0, width: 640, height: 360), configuration: c)
-    let win = NSWindow(contentRect: w.frame, styleMask: [.titled], backing: .buffered, defer: false)
+    let w = WKWebView(frame: NSRect(x: 0, y: 0, width: 1920, height: 1080), configuration: c)
+    let win = NSWindow(contentRect: w.frame, styleMask: [.borderless], backing: .buffered, defer: false)
     win.contentView = w
     win.makeKeyAndOrderFront(nil)
     t0 = Date()
     w.loadHTMLString("""
-    <video id=v muted autoplay playsinline width=640></video><script>
+    <style>body{margin:0}</style><video id=v muted autoplay playsinline width=1920 height=1080></video><script>
     const v = document.getElementById('v'), di = (x) => webkit.messageHandlers.di.postMessage(x);
     const come = () => ' ready ' + v.readyState + ' rete ' + v.networkState + ' ora ' + v.currentTime.toFixed(2) + ' fermo ' + v.paused + ' misura ' + v.videoWidth + 'x' + v.videoHeight +
       ' caricato ' + (v.buffered.length ? v.buffered.start(0).toFixed(2) + '-' + v.buffered.end(v.buffered.length - 1).toFixed(2) : '') + (v.error ? ' ERRORE ' + v.error.code + ' ' + v.error.message : '');
     for (const e of ['loadstart', 'loadedmetadata', 'loadeddata', 'canplay', 'playing', 'waiting', 'stalled', 'suspend', 'error', 'ended', 'pause']) v.addEventListener(e, () => di(e + come()));
     v.src = '\(u)'; v.play().then(() => di('play accettato'), (e) => di('play ' + e.name + ' ' + e.message));
     let m = ''; setInterval(() => { if (m !== v.videoWidth + 'x' + v.videoHeight) { m = v.videoWidth + 'x' + v.videoHeight; di('MISURA' + come()); } }, 200); setInterval(() => di('...' + come()), 10000);
+    let salto = 0;
+    setTimeout(async () => { const t = Date.now(); salto = 1; di('SALTO' + come()); if ('\(u)'.includes('/3/api/')) { await fetch('\(u)'.replace('at=0', 'at=80')).then((r) => r.text()); di('pronto dopo ' + (Date.now() - t)); }
+      v.currentTime = 80; const c = setInterval(() => { if (v.currentTime > 80.2 && !v.seeking) { clearInterval(c); di('RIPARTITO dopo ' + (Date.now() - t) + come()); } }, 50); }, 25000);
     </script>
     """, baseURL: URL(string: "http://127.0.0.1:18099/"))
     gira(secondi)
