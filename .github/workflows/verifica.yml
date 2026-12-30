@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mac: [macos-15, macos-26-intel]
+        mac: [macos-26-intel, macos-15-intel, macos-26]
     runs-on: ${{ matrix.mac }}
     timeout-minutes: 25
     steps:
@@ -20,7 +20,10 @@ jobs:
         with:
           python-version: "3.12"
       - run: |
-          brew install -q ffmpeg@7
-          echo "$(brew --prefix ffmpeg@7)/bin" >> "$GITHUB_PATH"
+          case $(uname -m) in arm64) A=osx-arm64 ;; *) A=osx-64 ;; esac
+          curl -Ls "https://micro.mamba.pm/api/micromamba/$A/latest" | tar -xj -C /tmp bin/micromamba
+          /tmp/bin/micromamba create -q -y -r /tmp/mm -p /tmp/ff -c conda-forge 'ffmpeg=7.1.*=gpl*'
+          mkdir -p /tmp/soloff && ln -s /tmp/ff/bin/ffmpeg /tmp/ff/bin/ffprobe /tmp/soloff/
+          echo /tmp/soloff >> "$GITHUB_PATH"
       - run: pip install -q -r server/requirements.txt
       - run: prova/gira.sh
