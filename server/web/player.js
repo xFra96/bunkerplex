@@ -400,7 +400,12 @@ function startPlayer(p) {
     if (still > 3000 && !note.textContent) setNote(LOADING);
     // Fermo da 5 secondi: il server risponde ancora li'? (Se e' da un'altra parte il video si riapre)
     if (still > 5000 && st.looked !== st.lastMove) { st.looked = st.lastMove; cLost(); }
-    if (still > (st.transcoding || st.abr ? 25000 : 15000)) recover('Fermo da ' + Math.round(still / 1000) + ' s');
+    // Mai partito in questo modo, e un altro c'e': certi lettori restano fermi senza dare errore (un iPad, 29/12/2026).
+    // L'originale online si lascia subito, la qualita' automatica parte prima; gli altri si riprovano una volta
+    var other = st.seen !== st.way && (st.orig || st.recov && (st.abr || !st.transcoding || st.vcopy));
+    if (still > (other && st.orig ? 12000 : st.transcoding || st.abr ? 25000 : 15000)) {
+      (other ? unreadable : recover)('Fermo da ' + Math.round(still / 1000) + ' s');
+    }
   }, 1000);
 
   mediaKeys({ title: p.title, artist: p.subtitle || '', poster: p.poster }, {

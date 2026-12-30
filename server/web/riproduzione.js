@@ -259,6 +259,8 @@ function canDecode(v, codec, bits, k4) {
   // Browser delle Samsung fino al 2022: dice di saper leggere l'H.265 ma con il video copiato
   // restava per sempre su «Conversione in corso» (Dr House, H.265 10 bit): il PC lo converte
   if (TIZEN_VER > 0 && TIZEN_VER < 7) return false;
+  // Safari (iPhone, iPad, Mac): lo legge, ma non quando il PC glielo copia a pezzi. Un iPad restava fermo e basta (29/12/2026)
+  if (HLS && codec === 'hevc') return false;
   var type = codec === 'hevc' ? (bits === 10 ? 'hvc1.2.4.L153.B0' : 'hvc1.1.6.L123.B0')
     : codec === 'h264' && k4 && bits === 8 ? 'avc1.640033' : '';      // H.264 4K: non tutti i dispositivi ci arrivano
   if (!type) return false;
@@ -271,7 +273,8 @@ function canDecode(v, codec, bits, k4) {
 // Convertendo, il PC puo' lasciare il video com'e' e cambiare solo contenitore e audio (vcopy: vedi canDecode)
 function copyOk(p, vcopy) { return vcopy || p.vcodec === 'h264' && p.bits === 8 && p.quality !== '4K'; }
 // Online l'originale, se questo dispositivo ne sa leggere il video: il file com'e', o con il
-// video copiato dal PC in un contenitore che il browser legge (quasi nessun lavoro, e parte prima)...
-function origOk(p, vcopy) { return !!p.orig_ok && p.kbps > 0 && (!!p.browser_direct || copyOk(p, vcopy)); }
+// video copiato dal PC in un contenitore che il browser legge (quasi nessun lavoro, e parte prima). A chi la
+// conversione la legge a pezzi (HLS) no: la qualita' automatica li' parte sempre, la copia non si sa...
+function origOk(p, vcopy) { return !!p.orig_ok && p.kbps > 0 && (!!p.browser_direct || !HLS && copyOk(p, vcopy)); }
 // ...e se la linea (Mbit/s) lo regge
 function origFits(p, bw) { return bw * 1000 >= p.kbps * 1.5 + 2000; }
