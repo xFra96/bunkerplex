@@ -259,7 +259,7 @@ function canDecode(v, codec, bits, k4) {
   // Browser delle Samsung fino al 2022: dice di saper leggere l'H.265 ma con il video copiato
   // restava per sempre su «Conversione in corso» (Dr House, H.265 10 bit): il PC lo converte
   if (TIZEN_VER > 0 && TIZEN_VER < 7) return false;
-  // Safari (iPhone, iPad, Mac): lo legge, ma non quando il PC glielo copia a pezzi. Un iPad restava fermo e basta (29/12/2026)
+  // Safari (iPhone, iPad, Mac): il video copiato a pezzi su un Mac parte, su un iPad vero mai (29/12/2026, non si sa perche')
   if (HLS && codec === 'hevc') return false;
   var type = codec === 'hevc' ? (bits === 10 ? 'hvc1.2.4.L153.B0' : 'hvc1.1.6.L123.B0')
     : codec === 'h264' && k4 && bits === 8 ? 'avc1.640033' : '';      // H.264 4K: non tutti i dispositivi ci arrivano

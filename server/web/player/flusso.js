@@ -199,9 +199,10 @@
 
   // Al registro del server: che dispositivo e' questo e in che modo gli arriva il video
   function tell(path, more) {
+    var h = st.abr ? vClass() : st.height;
     post('/playlog/' + p.id + path, Object.assign({
       mode: (st.abr ? 'qualità automatica' : !st.transcoding ? 'file originale' : 'conversione' + (copied() && !st.height ? ' (video copiato)' : '')) +
-        (st.height ? ' ' + st.height + 'p' : '') + (st.early ? ' già pronta' : '') + (v.isAvplay ? ' · lettore Samsung' : HLS ? ' · HLS' : '') +
+        (h ? ' ' + h + 'p' : '') + (st.early ? ' già pronta' : '') + (v.isAvplay ? ' · lettore Samsung' : HLS ? ' · HLS' : '') +
         (hereReach() === 'net' && bwNow() ? ' · linea ' + bwNow().toFixed(1) : ''),
       device: UA.os + (UA.browser ? ' · ' + UA.browser : '') + (UA.model ? ' · ' + UA.model : '') + (TIZEN_VER ? ' · Tizen ' + TIZEN_VER : ''),
       screen: Math.round(screen.width * (window.devicePixelRatio || 1)) + 'x' + Math.round(screen.height * (window.devicePixelRatio || 1))

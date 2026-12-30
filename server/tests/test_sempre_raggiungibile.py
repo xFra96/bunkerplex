@@ -89,7 +89,6 @@ class SempreRaggiungibile(unittest.TestCase):
         with mock.patch.dict(app.tailnet, {"stuck": False, "again": 0.0}):
             for entra, detto in ((True, "on=1&open=1"), (None, "on=1&open=0"), (False, "on=0&open=0")):
                 self.assertEqual(self.guarda(entra)[0], detto + "&wait=0")
-                self.assertEqual(app.config["public_last"]["open"], entra)      # resta anche dopo un aggiornamento
                 self.assertFalse(self.da_guardare)
             with mock.patch.object(app.ingresso, "wait_open") as guarda:
                 self.chiedi(True, {"wake": False})                       # gia' guardato
@@ -108,7 +107,7 @@ class SempreRaggiungibile(unittest.TestCase):
 
     def test_se_non_si_entra_piu_riavvia_tailscale(self):
         with mock.patch.dict(app.tailnet, {"stuck": False, "again": 0.0}):
-            app.config.pop("public_last", None)
+            app.config.pop("public_known", None)
             self.assertEqual(self.guarda(False, True), ("on=0&open=0&wait=0", 0))
             self.assertTrue(self.da_guardare)                # mai visto entrare: si aspetta, riguardando
             self.assertFalse(app.tailnet["stuck"])

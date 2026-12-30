@@ -444,6 +444,66 @@ class Conversione(unittest.TestCase):
         self.assertEqual(asyncio.run(prepara(0, ("ita", "eng"), ("eng", "ita"))), 1)      # l'ordine cambia: l'italiano
         self.assertEqual(asyncio.run(prepara(1, ("ita", "eng"), ("ita",))), 0)
 
+    def test_un_pezzo_che_non_arrivera_non_si_aspetta(self):
+        """La conversione finisce mentre lo si chiede, e quel pezzo, dopo l'ultimo fotogramma, non l'ha fatto."""
+        run = {"key": (7, 0, 480, 800), "who": {}, "proc": mock.Mock(returncode=0), "errors": None, "dir": Path(self.tmp) / "vuota",
+               "start": 0, "paused": False}
+        app.abr_runs.append(run)
+
+        async def guarda():
+            await app.abr_token(7, "abcdefgh-1", MIO)
+            await asyncio.wait_for(app.abr_get(7, "abcdefgh-1", "a0-v480-800", "s00015.ts"), 5)
+        with mock.patch.object(app, "abr_run", mock.AsyncMock(return_value=run)), mock.patch.object(app, "video_problem"), \
+                mock.patch.object(app.registro, "stderr_tail"), self.assertRaises(app.HTTPException) as no:
+            asyncio.run(guarda())
+        self.assertEqual(no.exception.status_code, 502)          # il lettore lo richiede, e la conversione riparte da li'
+
+    def test_i_pezzi_finiscono_con_le_immagini(self):
+        """Coi sottotitoli (o un'altra lingua) oltre la fine, l'elenco prometteva pezzi vuoti e il lettore restava fermo."""
+        srt, lungo = Path(self.tmp) / "fine.srt", os.path.join(self.tmp, "lungo.mkv")
+        srt.write_text("1\n00:00:29,000 --> 00:00:33,000\nfine\n")
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", self.src, "-i", str(srt), "-map", "0", "-map", "1", "-c", "copy",
+                        lungo], check=True)
+        self.assertEqual(app.abr_playlist(app.probe(lungo)).count(".ts"), app.abr_playlist(self.r).count(".ts"))
+        for stream, fine in (({"tags": {"DURATION": "00:01:30.500000000"}}, 90.5), ({"tags": {"DURATION-eng": "00:01:30.5"}}, 90.5),
+                             ({"start_time": "0.5", "duration": "90"}, 90.5), ({}, 95), ({"tags": {"DURATION": "boh"}}, 95),
+                             ({"tags": {"DURATION": "00:01:36"}}, 95),
+                             ({"tags": {"DURATION": "00:00:40"}}, 95)):       # rimasta da un file di prima: non ci si fida
+            self.assertEqual(app.picture_ends(stream, 95), fine, stream)
+
+    def audio_a_pezzi(self, film, k, ultimo):
+        """I tempi dell'audio in ogni pezzo della conversione che parte dal pezzo k."""
+        r, d = dict(self.r, path=film, **app.probe(film)), Path(tempfile.mkdtemp(dir=self.tmp))
+        subprocess.run(app.abr_cmd(r, d, k, 360, 500, 0), check=True)
+        for n in range(k, ultimo + 1):
+            out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "packet=pts_time",
+                                  "-of", "csv=p=0", str(d / f"s{n:05d}.ts")], capture_output=True, text=True).stdout
+            yield n, [float(x.split(",")[0]) - 1.4 for x in out.split()]           # (il TS parte da 1,4 secondi)
+
+    def test_dove_l_audio_manca_c_e_silenzio(self):
+        """Un audio che comincia dopo le immagini o finisce prima: il lettore restava fermo li' ad aspettarlo."""
+        corto = os.path.join(self.tmp, "corto.mkv")          # l'audio c'e' solo da 5 a 20 secondi
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", self.src, "-itsoffset", "5", "-t", "15", "-i", self.src,
+                        "-map", "0:v", "-map", "1:a", "-c", "copy", corto], check=True)
+        for k in (0, 12):                                    # dall'inizio, e da un punto dopo la fine dell'audio
+            for n, times in self.audio_a_pezzi(corto, k, 14):
+                self.assertTrue(times, f"pezzo {n} senza audio, dalla conversione che parte dal {k}")
+                self.assertAlmostEqual(times[0], n * 2, delta=0.1)
+                self.assertAlmostEqual(times[-1], n * 2 + 2, delta=0.1)
+
+    def test_l_audio_che_cambia_a_meta_resta_al_suo_posto(self):
+        """Nelle registrazioni dalla TV passa da stereo a 5.1, e ffmpeg rifa' i filtri da capo: se contassero il tempo
+        dal loro inizio, li' finirebbe tutto il silenzio dall'inizio del film."""
+        misto, raw = os.path.join(self.tmp, "misto.mkv"), b""
+        for canali, secondi in ((2, 34), (6, 8)):
+            raw += subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"sine=sample_rate=48000:duration={secondi}",
+                                   "-ac", str(canali), "-c:a", "ac3", "-f", "ac3", "-"], capture_output=True, check=True).stdout
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-stream_loop", "1", "-i", self.src, "-f", "ac3", "-i", "-", "-map", "0:v",
+                        "-map", "1:a", "-c", "copy", "-t", "40", misto], input=raw, check=True)
+        for n, times in self.audio_a_pezzi(misto, 0, 19):
+            self.assertAlmostEqual(len(times), 94, delta=3)          # 2 secondi di AAC
+            self.assertAlmostEqual(times[0], n * 2, delta=0.1)
+
     def test_i_pezzi_gia_visti_non_restano_sul_disco(self):
         async def guarda():
             tok = app.CURRENT.set(MIO)

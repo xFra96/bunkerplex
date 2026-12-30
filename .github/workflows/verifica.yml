@@ -1,3 +1,8 @@
+# Avviato a mano sul branch di una pull request che tocca l'app Android: controlla
+# che compili, prima di unirla in main (dove la compilazione vera pubblica la release).
+# Compila la versione di prova (debug), firmata con una chiave usa e getta: non
+# serve la chiave vera e non si pubblica niente.
+
 name: Verifica app Android
 
 on:
@@ -7,23 +12,40 @@ permissions:
   contents: read
 
 jobs:
-  prova:
-    strategy:
-      fail-fast: false
-      matrix:
-        mac: [macos-15-intel]
-    runs-on: ${{ matrix.mac }}
-    timeout-minutes: 25
+  compila:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-java@v6
         with:
-          python-version: "3.12"
-      - run: |
-          case $(uname -m) in arm64) A=osx-arm64 ;; *) A=osx-64 ;; esac
-          curl -Ls "https://micro.mamba.pm/api/micromamba/$A/latest" | tar -xj -C /tmp bin/micromamba
-          /tmp/bin/micromamba create -q -y -r /tmp/mm -p /tmp/ff -c conda-forge 'ffmpeg=7.1.*=gpl*'
-          mkdir -p /tmp/soloff && ln -s /tmp/ff/bin/ffmpeg /tmp/ff/bin/ffprobe /tmp/soloff/
-          echo /tmp/soloff >> "$GITHUB_PATH"
-      - run: pip install -q -r server/requirements.txt
-      - run: prova/gira.sh
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: "8.11.1"
+          cache-provider: basic
+      - name: Compila
+        working-directory: app/android
+        run: gradle --no-daemon assembleDebug
+
+      # App del telefono con Firebase (notifiche istantanee), con una configurazione finta:
+      # la vera arriva solo nella release dal segreto GOOGLE_SERVICES_JSON
+      - name: Compila l'app del telefono con Firebase
+        working-directory: app/android
+        run: |
+          cat > app/google-services.json <<'EOF'
+          {
+            "project_info": { "project_number": "123456789012", "project_id": "bunkerplex-prova", "storage_bucket": "bunkerplex-prova.appspot.com" },
+            "client": [{
+              "client_info": { "mobilesdk_app_id": "1:123456789012:android:0123456789abcdef", "android_client_info": { "package_name": "it.bunkerplex.tv" } },
+              "oauth_client": [],
+              "api_key": [{ "current_key": "AIzaSyA-prova-prova-prova-prova-prova0" }],
+              "services": { "appinvite_service": { "other_platform_oauth_client": [] } }
+            }],
+            "configuration_version": "1"
+          }
+          EOF
+          gradle --no-daemon :app:assembleDebug
+          grep -rq google_app_id app/build/generated/res/
+          rm app/google-services.json

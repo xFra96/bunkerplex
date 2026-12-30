@@ -379,7 +379,7 @@ def transcode(item_id: int, request: Request, start: float = 0, vcopy: int = 0, 
     'height' HEIGHTS_OK: qualita' adattiva scelta dal player in base alla banda
     misurata: video rimpicciolito con tetto ai dati al secondo (0 = qualita' piena)."""
     # Caduto il collegamento, Chrome richiede il video «dal byte N» e, se torna l'inizio, lo butta finche' non
-    # arriva li': fermo per minuti (28/12/2026). Con un no il player lo riapre subito dal punto in cui era.
+    # arriva li': fermo per minuti (29/12/2026). Con un no il player lo riapre subito dal punto in cui era.
     # (Non 416: Chrome lo prende per la fine del film)
     if re.match(r"bytes=0*[1-9]", request.headers.get("range", "")):
         raise HTTPException(409, "Una conversione non si riprende a metà")

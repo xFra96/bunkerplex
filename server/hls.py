@@ -290,7 +290,8 @@ def abr_master(r, audio, cap=0, bw=0, at=0, first=None):
 
 def abr_playlist(r):
     dur = float(r["duration"])
-    n = max(1, math.ceil(dur / ABR_SEG - 0.001))
+    # Solo i pezzi dove comincia un'immagine: l'ultima dura al piu' 42 millesimi, cioe' 0.021 di un pezzo
+    n = max(1, math.ceil(dur / ABR_SEG - 0.021))
     lines = ["#EXTM3U", "#EXT-X-VERSION:3", f"#EXT-X-TARGETDURATION:{ABR_SEG + 1}", "#EXT-X-MEDIA-SEQUENCE:0",
              "#EXT-X-PLAYLIST-TYPE:VOD", "#EXT-X-INDEPENDENT-SEGMENTS"]
     for k in range(n):
@@ -304,13 +305,17 @@ def abr_cmd(r, d, k, h, kb, audio):
     chain = f"scale={w}:{hh}:flags=bicubic" + (TO_SDR if needs_sdr(r) else "")
     found = audio_tracks(r)
     track = found[audio] if audio < len(found) else {"codec": r["acodec"] or ""}
-    aargs = [a.replace("aresample=async=1:first_pts=0", "aresample=async=1") for a in stereo_args(track, abr_audio(kb))]
+    # L'audio copre tutto il tempo delle immagini, senno' il lettore si ferma dove manca (30/12/2026). Se comincia dopo, il suo
+    # primo istante va all'inizio, e aresample mette silenzio in quel buco come in ogni altro; se finisce prima lo allunga apad
+    fill = (f"asetpts=if(eq(N\\,0)*between(T\\,{t0}.1\\,{t0 + 30})\\,{t0}/TB\\,PTS),aresample=async=1,apad,"
+            f"asetpts=if(isnan(PTS)\\,N+{t0}/TB\\,PTS),atrim=end={r['duration']:.3f}")
+    aargs = [a.replace("aresample=async=1:first_pts=0", fill) for a in stereo_args(track, abr_audio(kb))]
     return (["nice", "-n", "10", "ffmpeg", "-v", "error", "-nostdin", "-ss", f"{t0:.3f}", "-i", r["path"],
              "-copyts", "-start_at_zero", "-avoid_negative_ts", "disabled", "-map", "0:v:0", "-map", f"0:a:{audio}?", "-sn", "-dn", "-map_chapters", "-1",
              *X264, "ultrafast" if SLOW_PC else "veryfast", "-profile:v", "high", "-level:v", "4.0",
              "-crf", "23", "-maxrate", f"{kb}k", "-bufsize", f"{kb * 2}k", "-vf", chain + ",format=yuv420p",
              "-force_key_frames", f"expr:gte(t,n_forced*{ABR_SEG})", "-sc_threshold", "0"] + aargs +
-            ["-f", "hls", "-hls_time", str(ABR_SEG), "-hls_list_size", "0", "-start_number", str(k),
+            ["-f", "hls", "-max_interleave_delta", "0", "-hls_time", str(ABR_SEG), "-hls_list_size", "0", "-start_number", str(k),
              "-hls_segment_type", "mpegts", "-hls_segment_filename", str(d / "s%05d.ts"),
              "-hls_flags", "independent_segments+temp_file",
              str(d / f"ff{k:05d}.m3u8")])
@@ -533,7 +538,7 @@ async def abr_get(item_id: int, tok: str, variant: str, name: str):
     for _ in range(900):
         if path.is_file():
             break
-        if run not in abr_runs or run["proc"].returncode not in (None, 0):
+        if run not in abr_runs or run["proc"].returncode is not None:
             break
         await asyncio.sleep(0.1)
     waited = round(time.monotonic() - t0)
