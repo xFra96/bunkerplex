@@ -404,7 +404,7 @@ function startPlayer(p) {
     // L'originale online si lascia subito, la qualita' automatica parte prima; gli altri si riprovano una volta
     var other = st.seen !== st.way && (st.orig || st.recov && (st.abr || !st.transcoding || st.vcopy));
     if (still > (other && st.orig ? 12000 : st.transcoding || st.abr ? 25000 : 15000)) {
-      (other ? unreadable : recover)('Fermo da ' + Math.round(still / 1000) + ' s');
+      (other ? unreadable : recover)('Fermo da ' + Math.round(still / 1000) + ' s' + waitsFor());
     }
   }, 1000);
 

@@ -269,7 +269,7 @@ def player_told(body, request):
     """Quello che il player (web, TV Samsung, app Android) racconta di se': che dispositivo e' e in che
     modo gli arriva il video, con l'errore se c'e'."""
     text = {k: str(body.get(k) or "")[:n] for k, n in
-            (("mode", 60), ("error", 400), ("next", 60), ("device", 120), ("app", 40), ("screen", 40))}
+            (("mode", 90), ("error", 400), ("next", 60), ("device", 120), ("app", 40), ("screen", 40))}
     text["device"] = text["device"] or request.headers.get("user-agent", "")[:200]
     return text
 

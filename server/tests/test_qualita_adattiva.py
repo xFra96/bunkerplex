@@ -458,6 +458,24 @@ class Conversione(unittest.TestCase):
             asyncio.run(guarda())
         self.assertEqual(no.exception.status_code, 502)          # il lettore lo richiede, e la conversione riparte da li'
 
+    def test_chi_lascia_un_pezzo_dopo_averlo_aspettato_tanto_resta_scritto(self):
+        """Il lettore si stanca, riapre a un'altra qualita' e la conversione si chiude: nel registro non restava niente."""
+        for tanto, righe in ((0, 1), (60, 0)):
+            run = {"key": (7, 0, 480, 800), "who": {}, "proc": mock.Mock(returncode=None), "errors": None, "dir": Path(self.tmp) / "vuota",
+                   "start": 0, "paused": False}
+            app.abr_runs.append(run)
+
+            async def guarda():
+                await app.abr_token(7, "abcdefgh-1", MIO)
+                pezzo = asyncio.create_task(app.abr_get(7, "abcdefgh-1", "a0-v480-800", "s00015.ts"))
+                await asyncio.sleep(0.7)
+                app.abr_runs.remove(run)
+                await pezzo
+            with mock.patch.object(app, "abr_run", mock.AsyncMock(return_value=run)), mock.patch.object(app, "video_problem") as riga, \
+                    mock.patch.object(app.registro, "stderr_tail"), mock.patch.object(app, "SLOW_START", tanto), self.assertRaises(app.HTTPException):
+                asyncio.run(guarda())
+            self.assertEqual(riga.call_count, righe)
+
     def test_i_pezzi_finiscono_con_le_immagini(self):
         """Coi sottotitoli (o un'altra lingua) oltre la fine, l'elenco prometteva pezzi vuoti e il lettore restava fermo."""
         srt, lungo = Path(self.tmp) / "fine.srt", os.path.join(self.tmp, "lungo.mkv")

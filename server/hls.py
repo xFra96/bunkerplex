@@ -543,7 +543,8 @@ async def abr_get(item_id: int, tok: str, variant: str, name: str):
         await asyncio.sleep(0.1)
     waited = round(time.monotonic() - t0)
     if not path.is_file():
-        if run in abr_runs:              # altrimenti il player e' passato a un'altra qualita'
+        # (la conversione non c'e' piu': il player e' passato a un'altra qualita'. Si dice solo se aspettava da tanto)
+        if run in abr_runs or waited > SLOW_START:
             video_problem("qualità automatica: pezzo non arrivato", r, t["user"], height=h, piece=k, seconds=waited,
                           code=run["proc"].returncode, ffmpeg=registro.stderr_tail(run["errors"]))
         raise HTTPException(502, "Conversione non riuscita")

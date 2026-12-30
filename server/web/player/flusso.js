@@ -71,7 +71,10 @@
           }
           abrFallback('hls.js ' + d.details + (d.response && d.response.code ? ' HTTP ' + d.response.code : ''));
         });
-        h.on(H.Events.FRAG_LOADING, function (e, d) { st.piece = d.frag; });
+        h.on(H.Events.FRAG_LOADING, function (e, d) {
+          if (!st.piece || st.piece.sn !== d.frag.sn) st.asked = Date.now();
+          st.piece = d.frag;
+        });
         h.on(H.Events.FRAG_LOADED, function (e, d) {
           st.hlsRetry = 0;
           if (player !== st || st.hls !== h) return;
@@ -212,6 +215,13 @@
   // Un problema («Problemi di riproduzione»)
   function playlog(error, next) {
     tell('', { error: error, next: next, fatal: !next, at: Math.round(st.at || 0) });
+  }
+
+  // Che cosa aspettava un video fermo: quanto ne aveva di pronto davanti, e che ne e' dell'ultimo pezzo chiesto
+  function waitsFor() {
+    var f = st.hls && st.piece, t = f && f.stats.loading;
+    return ', scorta ' + ahead().toFixed(1) + ' s' + (!f ? '' : ', pezzo ' + f.sn +
+      (t.end ? ' arrivato' : (t.first ? ' a metà' : ' non arrivato') + ' dopo ' + Math.round((Date.now() - st.asked) / 1000) + ' s'));
   }
 
   // C'e' l'immagine: quanto ci ha messo dal tocco su Play («Avvio dei video»)
