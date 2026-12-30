@@ -32,7 +32,7 @@ func lettore(_ u: String) {
         let c = item.loadedTimeRanges.map { $0.timeRangeValue }.map { n($0.start) + "-" + n($0.end) }.joined(separator: " ")
         let s = "stato \(item.status.rawValue) va \(p.timeControlStatus.rawValue) \(p.reasonForWaitingToPlay?.rawValue ?? "") vuoto \(item.isPlaybackBufferEmpty) basta \(item.isPlaybackLikelyToKeepUp) misura \(Int(item.presentationSize.width))x\(Int(item.presentationSize.height))"
         if s != prima { di("\(s) ora \(n(ora)) caricato \(c)"); prima = s }
-        if item.status == .failed || quadri > 48 { break }
+        if item.status == .failed { break }
     }
     let c = item.loadedTimeRanges.map { $0.timeRangeValue }.map { n($0.start) + "-" + n($0.end) }.joined(separator: " ")
     di("FINE: immagini \(quadri), prima dopo \(String(format: "%.1f", primo)) s, ora \(n(item.currentTime())), caricato \(c)")
@@ -62,7 +62,7 @@ func pagina(_ u: String) {
       ' caricato ' + (v.buffered.length ? v.buffered.start(0).toFixed(2) + '-' + v.buffered.end(v.buffered.length - 1).toFixed(2) : '') + (v.error ? ' ERRORE ' + v.error.code + ' ' + v.error.message : '');
     for (const e of ['loadstart', 'loadedmetadata', 'loadeddata', 'canplay', 'playing', 'waiting', 'stalled', 'suspend', 'error', 'ended', 'pause']) v.addEventListener(e, () => di(e + come()));
     v.src = '\(u)'; v.play().then(() => di('play accettato'), (e) => di('play ' + e.name + ' ' + e.message));
-    setInterval(() => di('...' + come()), 5000);
+    let m = ''; setInterval(() => { if (m !== v.videoWidth + 'x' + v.videoHeight) { m = v.videoWidth + 'x' + v.videoHeight; di('MISURA' + come()); } }, 200); setInterval(() => di('...' + come()), 10000);
     </script>
     """, baseURL: URL(string: "http://127.0.0.1:18099/"))
     gira(secondi)
