@@ -32,7 +32,7 @@ func lettore(_ u: String) {
         let c = item.loadedTimeRanges.map { $0.timeRangeValue }.map { n($0.start) + "-" + n($0.end) }.joined(separator: " ")
         let s = "stato \(item.status.rawValue) va \(p.timeControlStatus.rawValue) \(p.reasonForWaitingToPlay?.rawValue ?? "") vuoto \(item.isPlaybackBufferEmpty) basta \(item.isPlaybackLikelyToKeepUp) misura \(Int(item.presentationSize.width))x\(Int(item.presentationSize.height))"
         if s != prima { di("\(s) ora \(n(ora)) caricato \(c)"); prima = s }
-        if item.status == .failed || quadri > 72 { break }
+        if item.status == .failed || quadri > 48 { break }
     }
     let c = item.loadedTimeRanges.map { $0.timeRangeValue }.map { n($0.start) + "-" + n($0.end) }.joined(separator: " ")
     di("FINE: immagini \(quadri), prima dopo \(String(format: "%.1f", primo)) s, ora \(n(item.currentTime())), caricato \(c)")

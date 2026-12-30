@@ -1,7 +1,12 @@
-"""I video di prova serviti dal server vero (hls.py, streaming.py), senza account e senza catalogo."""
+"""I video di prova serviti dal server vero (hls.py, streaming.py), senza account e senza catalogo.
+/linea/MBIT/MS/ATTESA/TD/api/...: con una linea da MBIT, MS millisecondi di andata e ritorno, il primo pezzo della
+qualita' automatica che arriva dopo ATTESA secondi, e TD come durata massima di un pezzo nell'elenco (0: com'e')"""
+import asyncio
 import os
+import re
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
@@ -45,23 +50,50 @@ for m in (catalogo, streaming, hls):
         m.item_problem = lambda *a, **k: print("registro", a[0], k, flush=True)
 
 
+visti, T0 = {}, time.monotonic()
+
+
 class Dentro:
     """Come chi e' entrato, piu' un registro delle richieste."""
 
     def __init__(self, app):
-        self.app = app
+        self.app, self.libera = app, 0.0
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
         accounts.CURRENT.set({"id": 1, "name": "x", "linked": True, "libs": []})
+        mbit = ms = attesa = td = 0
+        c = re.fullmatch(r"/linea/([\d.]+)/(\d+)/([\d.]+)/(\d+)(/api/.*)", scope["path"])
+        if c:
+            mbit, ms, attesa, td = map(float, c.groups()[:4])
+            scope = dict(scope, path=c.group(5), raw_path=c.group(5).encode())
+        nome, t0 = scope["path"].split("/", 4)[-1], time.monotonic()
+        await asyncio.sleep(ms / 1000)
+        if nome.endswith("s00000.ts") and attesa:
+            await asyncio.sleep(max(0, visti.setdefault(nome.split("/")[0], t0) + attesa - t0))
+        peso = 0
 
         async def di(m):
+            nonlocal peso
             if m["type"] == "http.response.start":
-                h = {k.decode(): v.decode() for k, v in scope["headers"]}
-                print("   >", scope["method"], scope["path"].split("/", 4)[-1], h.get("range", ""), m["status"], flush=True)
-            await send(m)
-        await self.app(scope, receive, di)
+                m = dict(m, headers=[x for x in m["headers"] if x[0] != b"content-length" or not td])
+                await send(m)
+                return
+            body = m.get("body", b"")
+            if td and b"TARGETDURATION" in body:
+                body = re.sub(rb"TARGETDURATION:\d+", b"TARGETDURATION:%d" % td, body)
+            for i in range(0, len(body) or 1, 32768):
+                pezzo = body[i:i + 32768]
+                if mbit:                       # una linea sola per tutte le richieste
+                    self.libera = max(self.libera, time.monotonic()) + len(pezzo) * 8 / mbit / 1e6
+                    await asyncio.sleep(max(0, self.libera - time.monotonic()))
+                peso += len(pezzo)
+                await send(dict(m, body=pezzo, more_body=m.get("more_body", False) or i + 32768 < len(body)))
+        try:
+            await self.app(scope, receive, di)
+        finally:
+            print(f"   > {t0 - T0:7.2f} +{time.monotonic() - t0:5.2f} {nome} {peso // 1000} kB", flush=True)
 
 
 uvicorn.run(Dentro(hls.app), host="127.0.0.1", port=int(sys.argv[3]), log_level="warning")
