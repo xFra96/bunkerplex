@@ -13,14 +13,10 @@ prova() {      # MODO LINEA INDIRIZZO [SECONDI]
   echo "#### $1 $2 $3 prova0000$n" >> /tmp/servi.log
   /tmp/lettore "$1" "${4:-25}" "http://127.0.0.1:18099/linea/$2/api/${3/@/prova0000$n-1}"
 }
-prova av 12/60/0/0 "hls/2/@/index.m3u8?start=0&vcopy=1" 60
-prova web 12/60/0/0 "hls/2/@/index.m3u8?start=0&vcopy=1" 60
-prova av 12/60/0/0 "hls/1/@/index.m3u8?start=0"
-prova web 12/60/0/0 "hls/1/@/index.m3u8?start=0"
-prova av 100/5/0/0 "hls/2/@/index.m3u8?start=0&vcopy=1"
-for a in 0/0 5/0 5/10; do
+for a in 5/0 5/1 5/2 9/2; do
   prova av "12/60/$a" "abr/3/@/master.m3u8?audio=0&bw=12000&at=0"
-  prova web "12/60/$a" "abr/3/@/master.m3u8?audio=0&bw=12000&at=0"
+  prova web "12/60/$a" "abr/3/@/master.m3u8?audio=0&bw=12000&at=0" 20
 done
+prova av 12/60/0/0 "abr/2/@/master.m3u8?audio=0&bw=12000&at=0" 40
 kill $S
 echo "== richieste"; cat /tmp/servi.log

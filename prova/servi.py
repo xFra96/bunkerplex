@@ -1,6 +1,7 @@
 """I video di prova serviti dal server vero (hls.py, streaming.py), senza account e senza catalogo.
-/linea/MBIT/MS/ATTESA/TD/api/...: con una linea da MBIT, MS millisecondi di andata e ritorno, il primo pezzo della
-qualita' automatica che arriva dopo ATTESA secondi, e TD come durata massima di un pezzo nell'elenco (0: com'e')"""
+/linea/MBIT/MS/ATTESA/MODO/api/...: con una linea da MBIT, MS millisecondi di andata e ritorno, e il primo pezzo della
+qualita' automatica pronto dopo ATTESA secondi. MODO: 0 si risponde quando e' pronto; 1 l'intestazione subito;
+2 l'intestazione subito e intanto pacchetti vuoti"""
 import asyncio
 import os
 import re
@@ -63,26 +64,33 @@ class Dentro:
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
         accounts.CURRENT.set({"id": 1, "name": "x", "linked": True, "libs": []})
-        mbit = ms = attesa = td = 0
+        mbit = ms = attesa = modo = 0
         c = re.fullmatch(r"/linea/([\d.]+)/(\d+)/([\d.]+)/(\d+)(/api/.*)", scope["path"])
         if c:
-            mbit, ms, attesa, td = map(float, c.groups()[:4])
+            mbit, ms, attesa, modo = map(float, c.groups()[:4])
             scope = dict(scope, path=c.group(5), raw_path=c.group(5).encode())
         nome, t0 = scope["path"].split("/", 4)[-1], time.monotonic()
         await asyncio.sleep(ms / 1000)
-        if nome.endswith("s00000.ts") and attesa:
-            await asyncio.sleep(max(0, visti.setdefault(nome.split("/")[0], t0) + attesa - t0))
+        if nome.endswith(("/index.m3u8", "/master.m3u8")):
+            print("   chi:", dict(scope["headers"]).get(b"user-agent", b"").decode(), flush=True)
+        presto = nome.endswith("s00000.ts") and attesa
+        if presto:
+            fine = visti.setdefault(nome.split("/")[0], t0) + attesa
+            if modo:
+                await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"video/mp2t")]})
+            while time.monotonic() < fine:
+                if modo == 2:
+                    await send({"type": "http.response.body", "body": b"\x47\x1f\xff\x10" + b"\xff" * 184, "more_body": True})
+                await asyncio.sleep(0.5)
         peso = 0
 
         async def di(m):
             nonlocal peso
             if m["type"] == "http.response.start":
-                m = dict(m, headers=[x for x in m["headers"] if x[0] != b"content-length" or not td])
-                await send(m)
+                if not (presto and modo):
+                    await send(m)
                 return
             body = m.get("body", b"")
-            if td and b"TARGETDURATION" in body:
-                body = re.sub(rb"TARGETDURATION:\d+", b"TARGETDURATION:%d" % td, body)
             for i in range(0, len(body) or 1, 32768):
                 pezzo = body[i:i + 32768]
                 if mbit:                       # una linea sola per tutte le richieste
