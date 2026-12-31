@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -49,6 +50,14 @@ class Registro(unittest.TestCase):
         self.assertEqual({(x["device"], x["net"], x["count"]) for x in registro.starts(d)},
                          {("TV", False, 3), ("TV", True, 1), ("PC", False, 1)})
         self.assertEqual(len(registro.rows(d, problems=True)), 2)      # l'avvio non e' un problema
+
+    def test_una_riga_arrivata_tardi_dice_quando_e_successo(self):
+        """Il server non rispondeva, e il player gli ha detto della fermata solo quando e' tornato."""
+        def ora(**body):
+            return app.player_told(body, mock.Mock(headers={})).get("t")
+        self.assertAlmostEqual(ora(error="Fermo da 26 s", late=200), time.time() - 200, delta=2)
+        for late in (0, -5, "200", None, 10 ** 9):
+            self.assertIsNone(ora(error="Fermo da 26 s", late=late))      # adesso (lo mette il registro)
 
     def test_conversione_fallita_con_errore_di_ffmpeg(self):
         with tempfile.NamedTemporaryFile(suffix=".mkv") as f:

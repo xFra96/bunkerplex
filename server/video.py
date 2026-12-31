@@ -35,9 +35,22 @@ def frame_rate(stream):
     return 0
 
 
+def picture_ends(stream, whole):
+    """Il secondo dell'ultima immagine. La durata del file (whole) conta anche i sottotitoli e le altre lingue, che a
+    volte vanno oltre: da fuori casa il lettore aspettava, fermo, i pezzi di video dopo la fine (30/12/2026).
+    Se il file non lo dice, o e' molto meno e non ci si puo' fidare, vale quella."""
+    tags = stream.get("tags") or {}
+    try:
+        h, m, s = (tags.get("DURATION") or tags.get("DURATION-eng") or "0:0:0").split(":")      # Matroska
+        end = int(h) * 3600 + int(m) * 60 + float(s) or float(stream["start_time"]) + float(stream["duration"])
+    except (KeyError, ValueError):
+        return whole
+    return end if whole * 0.9 < end < whole else whole
+
+
 # Cosa guarda probe(): quando impara a guardare una cosa in piu' il numero sale, e i file gia' in
 # catalogo si rileggono da soli, un po' per volta (vedi reread)
-READER = 2
+READER = 3
 UNREADABLE = {"duration": 0, "vcodec": "", "acodec": "", "pix": "", "width": 0, "height": 0, "fps": 0,
               "hdr": "", "alangs": "", "slangs": "", "tracks": '{"audio":[],"subs":[]}', "reader": READER}
 
@@ -82,7 +95,8 @@ def probe(path):
         out = subprocess.run(
             ["ffprobe", "-v", "error", "-show_entries",
              "format=duration:stream=codec_type,codec_name,codec_tag_string,pix_fmt,width,height,avg_frame_rate,"
-             "r_frame_rate,color_transfer,channels,channel_layout:stream_tags=language,title:"
+             "r_frame_rate,color_transfer,channels,channel_layout,start_time,duration:"
+             "stream_tags=language,title,DURATION,DURATION-eng:"
              "stream_disposition=forced,attached_pic:stream_side_data=side_data_type:"
              "chapter=start_time,end_time:chapter_tags=title",
              "-of", "json", path], capture_output=True, text=True, timeout=60)
@@ -103,7 +117,7 @@ def probe(path):
         lang = _lang(tags.get("language"))
         if st is video:
             info.update(vcodec=codec, pix=st.get("pix_fmt") or "", width=st.get("width") or 0,
-                        height=st.get("height") or 0, fps=frame_rate(st))
+                        height=st.get("height") or 0, fps=frame_rate(st), duration=picture_ends(st, info["duration"]))
             side = " ".join(x.get("side_data_type", "") for x in st.get("side_data_list") or [])
             if "DOVI" in side.upper() or st.get("codec_tag_string") in ("dvh1", "dvhe", "dva1", "dvav"):
                 hdr.append("DV")

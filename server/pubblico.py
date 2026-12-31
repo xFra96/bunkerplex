@@ -94,7 +94,7 @@ def wake_ask():
                                    token=cred["secret"], timeout=wait + 12).get("wake")
             if wanted:
                 public_need(10 * 60)
-            if (on and enters is False and public["named"] and config["public_last"]["known"]
+            if (on and enters is False and public["named"] and config.get("public_known")
                     and time.time() - public["since"] > 10 and start - tailnet["again"] > 10 * 60):
                 tailnet["stuck"] = True          # le altre volte si entrava, e non e' appena acceso: da capo
                 tailnet_wake.set()
@@ -113,14 +113,12 @@ def wake_ask():
 def public_look():
     """Guarda se da Internet si entra (vedi ingresso.py). Appena acceso serve un momento; se prima
     si entrava, o risponde subito o e' fermo."""
-    start = time.time()
     enters, named = ingresso.wait_open(public["url"].removeprefix("https://"), 4 if public["open"] else 12)
     public.update(open=enters, named=named, look=False, looked=time.time())
-    with config_lock:                    # (il log si azzera a ogni aggiornamento)
-        known = (config.get("public_last") or {}).get("known", 0)
-        config["public_last"] = {"at": int(start), "open": enters, "seconds": round(time.time() - start, 1),
-                                 "known": int(start) if enters else known}
-        save_config()
+    if enters and not config.get("public_known"):
+        with config_lock:
+            config["public_known"] = True        # da questa rete lo si puo' vedere (vedi wake_ask)
+            save_config()
     if enters:
         shutil.rmtree(TS_DIR / "bin.prima", ignore_errors=True)      # questa versione di Tailscale va bene
 

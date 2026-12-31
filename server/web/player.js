@@ -1,3 +1,16 @@
+// ---- Il registro dei video, sul server -------------------------------------------------
+// Una riga che non arriva, perche' il server non risponde, parte con la prossima (o al prossimo video):
+// se no proprio delle fermate piu' lunghe non resterebbe scritto niente
+var untold = [];
+function tellServer(path, row) {
+  if (path) untold.push({ sid: C.sid, path: path, row: row, at: Date.now() });
+  untold.splice(0).forEach(function (x) {
+    if (x.sid !== C.sid) return;                 // (intanto si e' aperto un altro server)
+    x.row.late = Math.round((Date.now() - x.at) / 1000);
+    post(x.path, x.row).catch(function (e) { if (e.net) untold.push(x); });
+  });
+}
+
 // ---- Velocita' della linea fino al server aperto ------------------------------------
 // Si misura in sottofondo appena aperto un server da fuori casa (e quando si torna nell'app) e vale mezz'ora,
 // o finche' il dispositivo non cambia rete: quando si preme Play si sa gia' se ci passa il file originale.
@@ -404,7 +417,7 @@ function startPlayer(p) {
     // L'originale online si lascia subito, la qualita' automatica parte prima; gli altri si riprovano una volta
     var other = st.seen !== st.way && (st.orig || st.recov && (st.abr || !st.transcoding || st.vcopy));
     if (still > (other && st.orig ? 12000 : st.transcoding || st.abr ? 25000 : 15000)) {
-      (other ? unreadable : recover)('Fermo da ' + Math.round(still / 1000) + ' s');
+      (other ? unreadable : recover)('Fermo da ' + Math.round(still / 1000) + ' s' + waitsFor());
     }
   }, 1000);
 

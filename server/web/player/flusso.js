@@ -71,7 +71,10 @@
           }
           abrFallback('hls.js ' + d.details + (d.response && d.response.code ? ' HTTP ' + d.response.code : ''));
         });
-        h.on(H.Events.FRAG_LOADING, function (e, d) { st.piece = d.frag; });
+        h.on(H.Events.FRAG_LOADING, function (e, d) {
+          if (!st.piece || st.piece.sn !== d.frag.sn) st.asked = Date.now();
+          st.piece = d.frag;
+        });
         h.on(H.Events.FRAG_LOADED, function (e, d) {
           st.hlsRetry = 0;
           if (player !== st || st.hls !== h) return;
@@ -199,13 +202,14 @@
 
   // Al registro del server: che dispositivo e' questo e in che modo gli arriva il video
   function tell(path, more) {
-    post('/playlog/' + p.id + path, Object.assign({
+    var h = st.abr ? vClass() : st.height;
+    tellServer('/playlog/' + p.id + path, Object.assign({
       mode: (st.abr ? 'qualità automatica' : !st.transcoding ? 'file originale' : 'conversione' + (copied() && !st.height ? ' (video copiato)' : '')) +
-        (st.height ? ' ' + st.height + 'p' : '') + (st.early ? ' già pronta' : '') + (v.isAvplay ? ' · lettore Samsung' : HLS ? ' · HLS' : '') +
+        (h ? ' ' + h + 'p' : '') + (st.early ? ' già pronta' : '') + (v.isAvplay ? ' · lettore Samsung' : HLS ? ' · HLS' : '') +
         (hereReach() === 'net' && bwNow() ? ' · linea ' + bwNow().toFixed(1) : ''),
       device: UA.os + (UA.browser ? ' · ' + UA.browser : '') + (UA.model ? ' · ' + UA.model : '') + (TIZEN_VER ? ' · Tizen ' + TIZEN_VER : ''),
       screen: Math.round(screen.width * (window.devicePixelRatio || 1)) + 'x' + Math.round(screen.height * (window.devicePixelRatio || 1))
-    }, more)).catch(function () {});
+    }, more));
   }
 
   // Un problema («Problemi di riproduzione»)
@@ -213,9 +217,17 @@
     tell('', { error: error, next: next, fatal: !next, at: Math.round(st.at || 0) });
   }
 
+  // Che cosa aspettava un video fermo: quanto ne aveva di pronto davanti, e che ne e' dell'ultimo pezzo chiesto
+  function waitsFor() {
+    var f = st.hls && st.piece, t = f && f.stats.loading;
+    return ', scorta ' + ahead().toFixed(1) + ' s' + (!f ? '' : ', pezzo ' + f.sn +
+      (t.end ? ' arrivato' : (t.first ? ' a metà' : ' non arrivato') + ' dopo ' + Math.round((Date.now() - st.asked) / 1000) + ' s'));
+  }
+
   // C'e' l'immagine: quanto ci ha messo dal tocco su Play («Avvio dei video»)
   function started() {
     if (p.pressed && !document.hidden) tell('/start', { seconds: (Date.now() - p.pressed) / 1000, net: hereReach() === 'net' });
+    else tellServer();
     p.pressed = 0;
   }
 
