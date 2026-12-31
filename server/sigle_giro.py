@@ -167,7 +167,7 @@ def sigle_recap(con, r, stop=None):
             others = []
             for o in picked:
                 b = sigle_points(o, "f", True, stop)
-                if not b and stop():
+                if not (a and b) and stop():
                     return False
                 skip = []
                 if o["intro_s"] is not None and o["intro_e"]:

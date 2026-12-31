@@ -198,6 +198,16 @@ class Stagione(unittest.TestCase):
         self.image.assert_called_once()
         self.assertEqual(self.con.execute("SELECT marks_v FROM items").fetchone()[0], 0)
 
+    def test_riassunto_interrotto(self):
+        """Qualcuno comincia a guardare mentre se ne ascolta l'inizio: le puntate prima sono gia' da parte."""
+        self.add(1)
+        self.add(2)
+        self.audio.update({(1, "f"): self.audio[1, "h"], (2, "h"): []})
+        r = self.con.execute("SELECT * FROM items WHERE id=2").fetchone()
+        with mock.patch.object(app.sigle, "sub_tracks", return_value=[]):
+            self.assertIs(app.sigle_recap(self.con, r, lambda: True), False)
+        self.assertEqual(self.con.execute("SELECT recap_v FROM items WHERE id=2").fetchone()[0] or 0, 0)
+
     def test_stagione_nuova(self):
         """La prima puntata di una stagione si confronta con quelle di prima."""
         self.add(1)
