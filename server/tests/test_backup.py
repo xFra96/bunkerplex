@@ -6,6 +6,7 @@ import sqlite3
 import tempfile
 import time
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -34,7 +35,8 @@ class Backup(unittest.TestCase):
     def setUp(self):
         self.data = Path(tempfile.mkdtemp())
         catalogo(self.data, "Seven")
-        (self.data / "config.json").write_text(json.dumps({"libraries": [1], "server_cred": {"secret": "vecchio"}}))
+        (self.data / "config.json").write_text(json.dumps({"libraries": [1], "server_cred": {"secret": "vecchio"},
+                                                           "public_url": "https://vecchio"}))
         (self.data / "subs").mkdir()
         (self.data / "subs" / "a.srt").write_text("1")
         (self.data / "images").mkdir()
@@ -46,13 +48,15 @@ class Backup(unittest.TestCase):
         self.assertNotIn("images/p.jpg", backup.check(path.read_bytes()))
         # Poi cambia tutto: altro titolo, raccolte e un server nuovo
         catalogo(self.data, "Alien")
-        (self.data / "config.json").write_text(json.dumps({"libraries": [2], "server_cred": {"secret": "nuovo"}}))
+        (self.data / "config.json").write_text(json.dumps({"libraries": [2], "server_cred": {"secret": "nuovo"},
+                                                           "public_url": "https://nuovo"}))
         backup.prepare(self.data, path.read_bytes())
         self.assertTrue(backup.apply_pending(self.data))
         self.assertEqual(titolo(self.data), "Seven")
         cfg = json.loads((self.data / "config.json").read_text())
         self.assertEqual(cfg["libraries"], [1])                     # le impostazioni del backup
         self.assertEqual(cfg["server_cred"]["secret"], "nuovo")     # ma il server resta quello di adesso
+        self.assertEqual(cfg["public_url"], "https://nuovo")
         self.assertTrue(cfg["backup"]["restored"])
         self.assertFalse((self.data / "ripristino").exists())
         # Prima di ripristinare si salva com'era
@@ -122,8 +126,24 @@ class Backup(unittest.TestCase):
     def test_si_prende_l_ultimo_backup_buono(self):
         buono = backup.make(self.data)
         os.utime(buono, (1, 1))
-        (backup.folder(self.data) / "bunkerplex-29990101-000000.zip").write_bytes(buono.read_bytes()[:300])
+        a_meta = bytearray(buono.read_bytes())
+        with zipfile.ZipFile(buono) as z:
+            i = z.getinfo("bunkerplex.db")
+        at = i.header_offset + 30 + len(i.filename)
+        a_meta[at:at + 200] = bytes(200)
+        for rovinato in (buono.read_bytes()[:300], a_meta):
+            (backup.folder(self.data) / "bunkerplex-29990101-000000.zip").write_bytes(rovinato)
+            (self.data / "config.json").write_bytes(bytes(300))
+            backup.mend(self.data)
+            self.assertEqual(json.loads((self.data / "config.json").read_text())["libraries"], [1])
+
+    def test_backup_che_adesso_non_si_leggono(self):
+        """E' il disco che non risponde: non si riparte da zero, si riprova alla prossima riaccensione."""
+        backup.make(self.data)
         (self.data / "config.json").write_bytes(bytes(300))
+        with mock.patch.object(backup, "check", side_effect=OSError(5, "Input/output error")), self.assertRaises(OSError):
+            backup.mend(self.data)
+        self.assertEqual((self.data / "config.json").read_bytes(), bytes(300))
         backup.mend(self.data)
         self.assertEqual(json.loads((self.data / "config.json").read_text())["libraries"], [1])
 

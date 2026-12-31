@@ -21,6 +21,7 @@ import sqlite3
 import threading
 import time
 import zipfile
+import zlib
 from datetime import datetime
 from pathlib import Path
 
@@ -37,7 +38,7 @@ CLOUD_MAX = 20 * 1024 * 1024
 # Le impostazioni che appartengono a questa installazione, non al catalogo: in un
 # ripristino restano quelle di adesso (chi e' il server, il suo account, gli aggiornamenti)
 KEEP_CONFIG = ("server_cred", "pc_id", "machine_id", "media_secret", "accounts_adopted",
-               "seen_commit", "update_notice", "notified_update", "presence", "public",
+               "seen_commit", "update_notice", "notified_update", "public_url", "public_known",
                "tmdb_shared", "backup_key", "backup")
 
 
@@ -175,7 +176,7 @@ def check(blob):
             finally:
                 tmp.unlink(missing_ok=True)
             return names
-    except (zipfile.BadZipFile, KeyError, sqlite3.Error, json.JSONDecodeError) as ex:
+    except (zipfile.BadZipFile, zlib.error, KeyError, sqlite3.Error, json.JSONDecodeError) as ex:
         raise ValueError("backup non valido") from ex
 
 
@@ -186,7 +187,7 @@ def mend(data):
     l'account (visti, punti di ripresa) e la lettura delle raccolte. Il file rovinato resta li' accanto."""
     data = Path(data)
     bad = [f for f in ("config.json", DB_NAME) if (data / f).is_file() and not sound(data / f)]
-    good, name = {}, ""
+    good, name, trouble = {}, "", None
     for r in listing(data) if bad else ():
         try:
             blob = (folder(data) / r["name"]).read_bytes()
@@ -194,8 +195,11 @@ def mend(data):
             with zipfile.ZipFile(io.BytesIO(blob)) as z:
                 good, name = {f: z.read(f) for f in bad}, r["name"]
             break
-        except (OSError, ValueError, KeyError):
+        except (OSError, ValueError, KeyError) as ex:
+            trouble = ex if isinstance(ex, OSError) else trouble
             print("Backup saltato, non si legge:", r["name"], flush=True)
+    if trouble and not good:
+        raise trouble            # i backup ci sono, e' il disco che adesso non risponde: non si riparte da zero
     for f in bad:
         aside = f + ".rovinato"
         shutil.copyfile(data / f, data / aside)
