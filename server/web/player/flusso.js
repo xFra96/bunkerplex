@@ -203,13 +203,13 @@
   // Al registro del server: che dispositivo e' questo e in che modo gli arriva il video
   function tell(path, more) {
     var h = st.abr ? vClass() : st.height;
-    post('/playlog/' + p.id + path, Object.assign({
+    tellServer('/playlog/' + p.id + path, Object.assign({
       mode: (st.abr ? 'qualità automatica' : !st.transcoding ? 'file originale' : 'conversione' + (copied() && !st.height ? ' (video copiato)' : '')) +
         (h ? ' ' + h + 'p' : '') + (st.early ? ' già pronta' : '') + (v.isAvplay ? ' · lettore Samsung' : HLS ? ' · HLS' : '') +
         (hereReach() === 'net' && bwNow() ? ' · linea ' + bwNow().toFixed(1) : ''),
       device: UA.os + (UA.browser ? ' · ' + UA.browser : '') + (UA.model ? ' · ' + UA.model : '') + (TIZEN_VER ? ' · Tizen ' + TIZEN_VER : ''),
       screen: Math.round(screen.width * (window.devicePixelRatio || 1)) + 'x' + Math.round(screen.height * (window.devicePixelRatio || 1))
-    }, more)).catch(function () {});
+    }, more));
   }
 
   // Un problema («Problemi di riproduzione»)
@@ -227,6 +227,7 @@
   // C'e' l'immagine: quanto ci ha messo dal tocco su Play («Avvio dei video»)
   function started() {
     if (p.pressed && !document.hidden) tell('/start', { seconds: (Date.now() - p.pressed) / 1000, net: hereReach() === 'net' });
+    else tellServer();
     p.pressed = 0;
   }
 
