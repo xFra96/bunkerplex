@@ -1,6 +1,7 @@
 """Riassunto «Nelle puntate precedenti». Avvio (da server/): python -m unittest tests.test_riassunto"""
 import os
 import random
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -204,6 +205,21 @@ class BattuteSalvate(unittest.TestCase):
                 with open(f, "r+b") as rovinato:
                     rovinato.seek(giro * 500)
                     rovinato.write(random.Random(giro).randbytes(os.path.getsize(f) - giro * 500))
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(sigle, "fingerprint", return_value=[1, 2]):
+            open(os.path.join(d, "a.fp.gz"), "w").close()       # ...o non ne aveva ancora scritto niente
+            self.assertEqual(sigle.cached(d, "a", "/x.mkv", 0, 10), [1, 2])
+
+    def test_file_enorme(self):
+        """Un'ora non basta a leggerli: e' come se non ci fossero, se no si ricomincerebbe ogni notte. Chi si e'
+        fermato per lasciare il posto a chi guarda invece riprende."""
+        def communicate(timeout=None):
+            if timeout:
+                raise subprocess.TimeoutExpired("ffmpeg", timeout)
+            return b"", b""
+        with mock.patch.object(sigle, "_stream", return_value={}), mock.patch.object(sigle.subprocess, "Popen") as popen:
+            popen.return_value.communicate = communicate
+            self.assertEqual(sigle.read_subs("/x.mkv", 2), [])
+            self.assertIsNone(sigle.read_subs("/x.mkv", 2, stop=lambda: True))
 
 
 if __name__ == "__main__":

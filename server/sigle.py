@@ -53,6 +53,7 @@ SUB_GAP = 25                    # battute ripetute a meno di 25 s: stesso riassu
 SUB_SAID_GAP = 45               # dopo la formula: battute ripetute fino a 45 s l'una dall'altra
                                 # (le altre vengono da episodi piu' vecchi, non confrontati)
 SUB_HEAD = 600                  # i sottotitoli dell'episodio si leggono fino a qui
+SUB_READ = 3600                 # secondi per leggerli da un file intero, anche enorme: oltre, e' come se non ci fossero
 MIN_EPISODE = 8 * 60            # episodi piu' corti: niente ricerca nell'audio
 
 INTRO_NAMES = re.compile(
@@ -201,17 +202,19 @@ def movie_credits(path, duration, stop=None):
 
 def episode_credits(path, duration, music, stop=None):
     """Inizio dei titoli di coda di una puntata (secondi) o None. Prima si guarda: si vede il secondo esatto. Se sono
-    sopra ad altre immagini non si riconoscono, e vale quando parte la sigla finale: lo dice music()."""
-    at, kinds = look_back(path, duration, stop, short=True) or (0, "")
-    i = credits_in(kinds, episode=True)
+    sopra ad altre immagini non si riconoscono, e vale quando parte la sigla finale: lo dice music(). Senza aver
+    visto le immagini fin li' (non si leggono, o ci si e' fermati) non si segna niente."""
+    seen = look_back(path, duration, stop, short=True)
+    i = credits_in(seen[1], episode=True) if seen else None
     if i is not None:
-        return at + i * CRED_STEP
-    heard = None if stop and stop() else music()
-    if heard is None:
+        return seen[0] + i * CRED_STEP
+    heard = music() if seen else None
+    if heard is not None and heard < seen[0]:
+        seen = look_back(path, duration, stop, short=True, upto=heard)
+    if heard is None or not seen:
         return None
-    if heard < at:
-        at, kinds = look_back(path, duration, stop, short=True, upto=heard) or (0, "")
     # I titoli si vedono, ma dopo c'e' ancora una scena: non si salta niente
+    at, kinds = seen
     return None if any(at + m.end() * CRED_STEP > heard for m in credit_runs(kinds)) else heard
 
 
@@ -265,7 +268,8 @@ def cached(folder, key, path, start, length, nice=True, stop=None):
     f = Path(folder) / f"{key}.fp.gz"
     try:
         raw = gzip.decompress(f.read_bytes())
-        return list(struct.unpack(f"<{len(raw) // 4}I", raw))
+        if raw:
+            return list(struct.unpack(f"<{len(raw) // 4}I", raw))
     except (OSError, EOFError, struct.error, zlib.error):       # non c'e', o rovinato: si rifa'
         pass
     points = fingerprint(path, start, length, nice, stop)
@@ -521,7 +525,7 @@ def read_image_subs(path, index, info, length=None, nice=True, stop=None):
 
 
 def read_subs(path, index, length=None, nice=True, stop=None):
-    """Le battute di una traccia: [(inizio, fine, testo normalizzato)]."""
+    """Le battute di una traccia: [(inizio, fine, testo normalizzato)]. None se interrotto: si rifa'."""
     info = _stream(path, index)
     if info.get("codec_name") in SUB_IMAGE:
         return read_image_subs(path, index, info, length, nice, stop)
@@ -540,10 +544,10 @@ def read_subs(path, index, length=None, nice=True, stop=None):
                 break
             except subprocess.TimeoutExpired:
                 waited += 2
-                if waited > 300 or (stop and stop()):
+                if waited > SUB_READ or (stop and stop()):
                     proc.kill()
                     proc.communicate()
-                    return None
+                    return [] if waited > SUB_READ else None
     except Exception:
         return []
     cues = []

@@ -111,6 +111,12 @@ class TitoliDiCoda(unittest.TestCase):
         self.assertIsNone(at("c" * 15 + "n" * 45, 1050))        # ...con la musica che parte prima dei titoli
         self.assertEqual(at("cc" + "n" * 45, 1080), 1080)       # due luci in una scena buia non sono titoli
 
+    def test_senza_vedere_non_si_segna(self):
+        """Le immagini non si leggono, o qualcuno comincia a guardare durante la seconda occhiata."""
+        for seen in ([None], [(1100, "n" * 50), None]):
+            with mock.patch.object(sigle, "look_back", side_effect=seen):
+                self.assertIsNone(sigle.episode_credits("x", 1200, lambda: 1000))
+
     @unittest.skipUnless(shutil.which("ffmpeg"), "serve ffmpeg")
     def test_video_vero(self):
         """Una stanza buia fino a 300 s, poi le scritte: un disegno a quadretti fa da lettere."""
