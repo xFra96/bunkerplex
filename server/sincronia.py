@@ -38,9 +38,6 @@ def lib_export(uid):
             folders += [m for m in lib.get("missing") or [] if m not in folders]
             out.append({"id": lib["sync_id"], "name": lib["name"], "shared": bool(lib.get("shared")),
                         "folders": folders})
-            if not lib.get("synced"):
-                lib["synced"] = True
-                changed = True
         if changed:
             save_config()
     return out
@@ -72,13 +69,13 @@ def folder_places(entry):
 
 
 def reconcile_libraries(uid):
-    """Allinea le raccolte di questo PC all'elenco dell'account. Le raccolte nate qui
-    e mai sincronizzate restano (e poi vanno nell'account); quelle tolte su un altro PC
-    spariscono anche qui."""
+    """Allinea le raccolte di questo PC all'elenco dell'account. Le raccolte nate qui e mai
+    viste in quell'elenco (synced) restano, e poi ci vanno: un altro PC puo' averlo cambiato prima
+    che arrivassero. Quelle tolte su un altro PC spariscono anche qui."""
     cloud = user_setting(uid, "libraries")
     if not isinstance(cloud, list):
         return False
-    changed = False
+    changed = arrived = False
     # Le cartelle che mancano si cercano sui dischi adesso: un disco che dorme ci mette secondi, e con
     # config_lock in mano aspetterebbe ogni richiesta
     with config_lock:
@@ -101,6 +98,8 @@ def reconcile_libraries(uid):
                 continue
             seen.add(sid)
             lib = by_sync.get(sid)
+            if lib is not None and not lib.get("synced"):
+                lib["synced"] = arrived = True
             extra = []
             if lib is None:
                 # Un profilo locale appena collegato: la sua raccolta con le stesse
@@ -147,7 +146,7 @@ def reconcile_libraries(uid):
             if sid not in seen and lib.get("synced"):
                 libs.remove(lib)        # tolta su un altro PC
                 changed = True
-        if changed:
+        if changed or arrived:
             save_config()
     if changed:
         scan_async()

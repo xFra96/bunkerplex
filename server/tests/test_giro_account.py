@@ -15,11 +15,12 @@ OSPITI = (42, 43)
 
 
 class Servizio:
-    """Il servizio account, quanto basta: visti per account e profilo, e il segno di tutto il resto."""
+    """Il servizio account, quanto basta: visti per account e profilo, impostazioni (vince l'ultima), e il segno di tutto il resto."""
 
     def __init__(self):
         self.sign, self.rows, self.calls, self.down, self.off, self.page = "segno", {}, [], "", [], 2000
         self.profiles = [{"id": 0, "name": "anna", "main": True}, {"id": 7, "name": "Leo", "main": False}]
+        self.settings = {}
 
     def seen(self, who, key, rev):
         self.rows.setdefault(who, []).append({"k": key, "pos": 0, "w": 1, "fav": 0, "lp": rev / 1000, "t": rev / 1000, "rev": rev})
@@ -30,7 +31,8 @@ class Servizio:
             raise app.accounts.CloudOffline("giu'")
         if path == "/server/heartbeat":
             top = {k: max(r["rev"] for r in rows) for k, rows in self.rows.items()}
-            return {"ok": True, "news": {"account": self.sign, "state": {str(i): top.get(i, 0) for i in [OWNER, *body["guests"]]},
+            sign = self.sign and f"{self.sign}{sum(e['t'] for e in self.settings.values())}"
+            return {"ok": True, "news": {"account": sign, "state": {str(i): top.get(i, 0) for i in [OWNER, *body["guests"]]},
                                          "off": [i for i in self.off if i in body["guests"]], "profiles": {"7": top.get("p7", 0)}}}
         if path.startswith(("/state", "/server/state")):
             who = int(path.split("user=")[1].split("&")[0]) if "user=" in path else "p7" if "profile=7" in path else OWNER
@@ -41,7 +43,9 @@ class Servizio:
             since = float(path.split("since=")[1])
             rows = sorted((r for r in self.rows.get(who, []) if r["rev"] > since), key=lambda r: r["rev"])[:self.page]
             return {"rows": rows, "more": len(rows) == self.page}
-        return {"/profiles": {"profiles": self.profiles}, "/settings": {"data": {}}, "/me": {"user": {"admin": False, "must_change": False}},
+        if method == "PUT":
+            self.settings.update((k, e) for k, e in body["data"].items() if e["t"] > self.settings.get(k, {"t": 0})["t"])
+        return {"/profiles": {"profiles": self.profiles}, "/settings": {"data": self.settings}, "/me": {"user": {"admin": False, "must_change": False}},
                 "/notices": {"notices": [], "seen": []}}[path]
 
 
@@ -131,6 +135,32 @@ class Giro(unittest.TestCase):
         self.giro()                       # (quello appena partito torna indietro una volta)
         self.s.calls.clear()
         self.assertEqual(self.giro(), [("POST", "/server/heartbeat")])
+
+    def test_raccolta_creata_senza_internet_mentre_un_altro_server_ne_cambia_una(self):
+        def nomi(elenco):
+            return [r["name"] for r in elenco]
+
+        def altrove(*elenco):
+            self.s.settings["libraries"] = {"v": list(elenco), "t": time.time()}
+        qui = app.config["libraries"] = [{"id": 1, "name": "Film", "folders": [], "owner": self.uid}]
+        self.addCleanup(app.config.pop, "libraries")
+        with mock.patch.object(app, "scan_async"):
+            app.push_libraries(self.uid)
+            self.giro()
+            # Senza Internet qui nasce «Serie»; intanto, sull'altro server, «Film» cambia nome
+            qui.append({"id": 2, "name": "Serie", "folders": [], "owner": self.uid})
+            app.push_libraries(self.uid)
+            altrove(dict(self.s.settings["libraries"]["v"][0], name="Cinema"))
+            self.giro()
+            self.assertEqual(nomi(qui), ["Cinema", "Serie"])
+            self.assertEqual(nomi(self.s.settings["libraries"]["v"]), ["Cinema", "Serie"])
+            self.giro()
+            self.s.calls.clear()
+            self.assertEqual(self.giro(), [("POST", "/server/heartbeat")])
+            # Ora nell'account c'e': tolta sull'altro server, se ne va anche da qui
+            altrove(self.s.settings["libraries"]["v"][0])
+            self.giro()
+            self.assertEqual(nomi(qui), ["Cinema"])
 
     def test_ospite_entrato_da_piu_di_un_mese_ma_che_guarda_ancora(self):
         con = app.db(raw=True)
