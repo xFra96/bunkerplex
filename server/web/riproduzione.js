@@ -57,6 +57,7 @@ function appPlay(p) {
   p.line_kbps = Math.round(lineNow() * 1000);                          // gia' misurata: non la misura lui
   if (p.group && langMemo()[p.group]) p.lang_memo = langMemo()[p.group];
   tvApp.play(JSON.stringify(p));
+  tellServer();
 }
 // Una lingua scelta li' si ricorda qui, come quelle scelte nel player del browser
 window.fpLang = function (o) { rememberLang(o.group, o.what, o.value); };
@@ -64,12 +65,18 @@ window.fpLang = function (o) { rememberLang(o.group, o.what, o.value); };
 // Lui non lo trova piu' dov'era (si e' usciti di casa, la pausa e' stata lunga, il server si riavvia), o
 // torna sullo schermo dopo un po': lo si ritrova qui, e il video aperto riprende da li' (again)
 window.fpLost = function (o) {
-  var end = Date.now() + 75000;
+  var t0 = Date.now(), end = t0 + 75000;
+  // Al registro del server. (Fino a 15 secondi no: dopo una pausa il suo indirizzo pubblico si riaccende)
+  var tell = function (how) {
+    var s = Math.round((Date.now() - t0) / 1000);
+    if (s > 15) tellServer('/playlog/' + o.id, { error: 'server ' + how + ' dopo ' + s + ' s', at: Math.round(o.at), device: UA.os + (UA.model ? ' · ' + UA.model : ''), app: appVer() });
+  };
   cBack();
   (function look() {
     // ({}: da dove risponde adesso, non la copia di un attimo fa, vedi once)
-    api('/play/' + o.id, {}).then(function (p) { p.start = o.at; return fromHere(p); }).catch(function (e) {
+    api('/play/' + o.id, {}).then(function (p) { tell('ritrovato'); p.start = o.at; return fromHere(p); }).catch(function (e) {
       if (e.net && Date.now() < end) { setTimeout(look, 2000); return null; }
+      if (e.net) tell('non ritrovato');
       return { id: o.id, error: e.message };
     }).then(function (p) { if (p) { p.again = true; appPlay(p); } });
   })();
