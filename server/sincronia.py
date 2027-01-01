@@ -308,7 +308,7 @@ def state_path(profile, guest=None):
 
 
 def push_state(uid, token, profile=None, guest=None):
-    """Visti e lista cambiati su questo PC, per titolo TMDB (i titoli senza scheda restano qui).
+    """Visti e lista cambiati su questo PC, per titolo TMDB (i titoli senza scheda aspettano di averla).
     uid: di chi sono in user_items (-id locale per un profilo), profile: id nel servizio."""
     con = db(raw=True)
     try:
@@ -323,15 +323,15 @@ def push_state(uid, token, profile=None, guest=None):
             # (i pezzi di una puntata divisa no: nell'account avrebbero lo stesso nome)
             elif r["show_tmdb"] and r["season"] is not None and r["episode"] is not None and not r["piece"]:
                 key = f"e{r['show_tmdb']}:{r['season']}:{r['episode']}"
-            done_items.append((uid, r["item_id"], r["t"], r["fav"]))
             if key:
+                done_items.append((uid, r["item_id"], r["t"], r["fav"]))
                 rows.append({"k": key, "pos": r["position"] or 0, "w": 1 if r["watched"] else 0,
                              "fav": r["fav"] or 0 if r["kind"] == "movie" else 0,
                              "lp": r["last_played"] or 0, "t": r["t"] or 0})
         for r in con.execute("SELECT u.show_id, u.fav, s.tmdb_id FROM user_shows u JOIN shows s "
                              "ON s.id=u.show_id WHERE u.user_id=? AND u.dirty=1", (uid,)).fetchall():
-            done_shows.append((uid, r["show_id"], r["fav"]))
             if r["tmdb_id"]:
+                done_shows.append((uid, r["show_id"], r["fav"]))
                 rows.append({"k": f"s{r['tmdb_id']}", "fav": r["fav"] or 0, "t": abs(r["fav"] or 0)})
         for part in chunks(rows):
             accounts.call("POST", state_path(profile, guest), {"rows": part}, token)
@@ -363,11 +363,15 @@ def pull_state(uid, token, profile=None, guest=None, there=None):
             rows = res.get("rows") or []
             remember_cloud(con, uid, rows)
             con.commit()
-            if rows:
-                top = max(top, max(int(r["rev"]) for r in rows))
-            if not res.get("more") or not rows:
+            if not rows:
                 break
-            since = max(int(r["rev"]) for r in rows)
+            end = max(int(r["rev"]) for r in rows)
+            top = max(top, end)
+            if not res.get("more"):
+                break
+            # Le righe mandate insieme hanno lo stesso rev, e la pagina puo' finire fra di loro: si riparte
+            # da quel rev compreso, se no le altre non arriverebbero mai
+            since = max(since + 1, end - 1)
         con.execute(f"UPDATE {table} SET state_rev=? WHERE id=?", (top, rid))
         con.commit()
     finally:

@@ -153,12 +153,13 @@ class CosaGuardoPreciso(unittest.TestCase):
         con = app.db(raw=True)
         for t in ("items", "shows", "user_items"):
             con.execute(f"DELETE FROM {t}")
+        now = time.localtime().tm_year       # («nuovo» = degli ultimi tre anni)
         film = [  # id, titolo, generi, minuti, voto, anno
-            (1, "Corto", '["Commedia"]', 88, 7.0, 2024),
+            (1, "Corto", '["Commedia"]', 88, 7.0, now - 2),
             (2, "Medio", '["Commedia"]', 110, 7.8, 2015),
             (3, "Due ore", '["Commedia"]', 140, 7.1, 1995),
             (4, "Fiume", '["Dramma"]', 185, 8.4, 1975),
-            (5, "Paura", '["Horror"]', 92, 6.0, 2023),
+            (5, "Paura", '["Horror"]', 92, 6.0, now - 3),
         ]
         for i, t, g, m, v, y in film:
             con.execute("INSERT INTO items(id, kind, path, title, genres, duration, rating, year, library_id) "

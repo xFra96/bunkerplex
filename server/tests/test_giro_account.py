@@ -18,7 +18,7 @@ class Servizio:
     """Il servizio account, quanto basta: visti per account e profilo, e il segno di tutto il resto."""
 
     def __init__(self):
-        self.sign, self.rows, self.calls, self.down, self.off = "segno", {}, [], "", []
+        self.sign, self.rows, self.calls, self.down, self.off, self.page = "segno", {}, [], "", [], 2000
         self.profiles = [{"id": 0, "name": "anna", "main": True}, {"id": 7, "name": "Leo", "main": False}]
 
     def seen(self, who, key, rev):
@@ -39,7 +39,8 @@ class Servizio:
                     self.rows.setdefault(who, []).append(dict(r, rev=int(time.time() * 1000)))
                 return {"ok": True}
             since = float(path.split("since=")[1])
-            return {"rows": [r for r in self.rows.get(who, []) if r["rev"] > since], "more": False}
+            rows = sorted((r for r in self.rows.get(who, []) if r["rev"] > since), key=lambda r: r["rev"])[:self.page]
+            return {"rows": rows, "more": len(rows) == self.page}
         return {"/profiles": {"profiles": self.profiles}, "/settings": {"data": {}}, "/me": {"user": {"admin": False, "must_change": False}},
                 "/notices": {"notices": [], "seen": []}}[path]
 
@@ -103,6 +104,33 @@ class Giro(unittest.TestCase):
         self.s.calls.clear()
         self.assertEqual(self.giro(), [("POST", "/server/heartbeat"), ("GET", "/state?profile=7"), ("GET", "/server/state?user=43")])
         self.assertEqual([self.visto(g, 2) for g in self.guests], [False, True])
+
+    def test_tanti_visti_arrivano_tutti_una_pagina_alla_volta(self):
+        # Partiti a 40 per volta, e quei 40 hanno lo stesso rev: la pagina finisce in mezzo
+        self.s.page = 100
+        for n in range(330):
+            self.s.seen(OWNER, f"m{1000 + n}", 5000 + n // 40)
+        self.giro()
+        con = app.db(raw=True)
+        self.assertEqual(con.execute("SELECT COUNT(*) FROM cloud_state WHERE user_id=?", (self.uid,)).fetchone()[0], 330)
+        con.close()
+        self.s.calls.clear()
+        self.assertEqual(self.giro(), [("POST", "/server/heartbeat")])
+
+    def test_visto_prima_di_avere_la_scheda(self):
+        con = app.db(raw=True)
+        con.execute("INSERT INTO items(id, kind, title) VALUES(3, 'movie', 'Senza scheda')")
+        con.execute("INSERT INTO user_items(user_id, item_id, watched, t, dirty) VALUES(?, 3, 1, 1234, 1)", (self.uid,))
+        con.commit()
+        self.assertEqual(self.giro(), [("POST", "/server/heartbeat")])
+        con.execute("UPDATE items SET tmdb_id=503 WHERE id=3")
+        con.commit()
+        con.close()
+        self.giro()
+        self.assertEqual([(r["k"], r["w"], r["t"]) for r in self.s.rows[OWNER]], [("m503", 1, 1234)])
+        self.giro()                       # (quello appena partito torna indietro una volta)
+        self.s.calls.clear()
+        self.assertEqual(self.giro(), [("POST", "/server/heartbeat")])
 
     def test_ospite_entrato_da_piu_di_un_mese_ma_che_guarda_ancora(self):
         con = app.db(raw=True)

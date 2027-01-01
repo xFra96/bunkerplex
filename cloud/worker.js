@@ -1847,7 +1847,6 @@ async function serverNews(env, owner, guests) {
     state, off: ids.filter((id) => !(id in state)), profiles: revs(profiles.filter((p) => !p.main)) };
 }
 
-// Il profilo per visti e ripresa (?profile=<id>): 0 = il principale (tabella state)
 // Visti / ripresa / lista di un account (pid = profilo, 0 = l'account). Li usano
 // l'account stesso (/state) e il server di un amico per i suoi ospiti (/server/state).
 async function stateRead(env, userId, pid, since) {
@@ -1883,6 +1882,7 @@ async function stateWrite(env, userId, pid, list) {
   return { ok: true, saved: stmts.length, rev };
 }
 
+// Il profilo per visti e ripresa (?profile=<id>): 0 = il principale (tabella state)
 async function stateProfile(env, user, url) {
   const id = Number(url.searchParams.get('profile') || 0);
   if (!Number.isInteger(id) || id < 0) fail(400, 'Profilo non valido');

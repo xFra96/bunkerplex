@@ -82,7 +82,7 @@ def store_user(con, cloud_user, token, ver, guest=False):
     account), l'account prende quello con tutto quello che ha. Torna l'id.
     guest: un altro account (vedi is_guest). Gettone NULL: le sue raccolte e impostazioni restano
     sul suo server; visti e ripresa vanno nel suo account con la credenziale di questo
-    server (sync_guest_state)."""
+    server (sync_state)."""
     owner = owner_row(con)
     if owner and owner["cloud_id"] != cloud_user["id"] and not guest:
         raise owner_only_error(owner)
